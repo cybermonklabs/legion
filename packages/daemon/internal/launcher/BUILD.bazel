@@ -124,7 +124,9 @@ go_test(
     srcs = [
         "claude_opening_test.go",
         "claude_opens_linux_test.go",
+        "claude_orders_test.go",
         "claude_save_test.go",
+        "claude_start_test.go",
         "claude_test.go",
         "codex_test.go",
         "credential_wait_test.go",

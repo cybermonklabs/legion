@@ -67,14 +67,17 @@ type delivery struct {
 	answer     chan<- InboxAnswer
 	stopped    bool
 	started    bool
+	echoed     bool
 	correlated bool
+	place      *correlation
+	late       bool
 }
 
 func (d delivery) first() string { return cmp.Or(d.repeats, d.uuid) }
 
 type issuedInput struct {
-	first              string
-	confirmed, dropped bool
+	first                       string
+	confirmed, started, dropped bool
 }
 
 type firstInput struct {
@@ -460,22 +463,14 @@ func (b *bridge) deliver(d delivery) {
 		return
 	}
 	if d.uuid != "" {
-		b.noteFirst(d.uuid, firstInput{received: true})
-	}
-	if b.refuseRepeat(d) {
-		return
-	}
-	if d.repeats != "" {
-		repeated := func(earlier delivery) bool { return earlier.first() == d.repeats }
-		for _, held := range [][]delivery{b.taking, b.queue, b.unsettled} {
-			if i := slices.IndexFunc(held, repeated); i >= 0 {
-				earlier := &held[i]
-				b.log.Printf("Envoy delivery %s takes the place of %s", d.id, earlier.id)
-				earlier.refuse(codeRepeatPending, "a later copy of the message took its place")
-				earlier.id, earlier.answer, earlier.correlated = d.id, d.answer, d.correlated
-				return
-			}
+		first := firstInput{received: true}
+		if known := b.firsts[d.uuid]; !known.received {
+			first.stop = known.stop
 		}
+		b.noteFirst(d.uuid, first)
+	}
+	if b.refuseRepeat(d) || b.joinHeldCopy(d) {
+		return
 	}
 	b.queue = append(b.queue, d)
 	if b.turn != "" || b.holdingStartup() {
@@ -493,18 +488,48 @@ func (b *bridge) noteFirst(uuid string, first firstInput) {
 	b.firsts[uuid] = first
 }
 
+func (b *bridge) joinHeldCopy(d delivery) bool {
+	first := d.first()
+	if first == "" {
+		return false
+	}
+	same := func(held delivery) bool { return held.first() == first }
+	for _, held := range [][]delivery{b.taking, b.queue, b.unsettled} {
+		i := slices.IndexFunc(held, same)
+		if i < 0 {
+			continue
+		}
+		earlier := &held[i]
+		if d.repeats == "" {
+			b.log.Printf("Envoy delivery %s comes after its later copy %s", d.id, earlier.id)
+			d.refuse(codeRepeatPending, "the bridge already has a later copy of the message")
+			return true
+		}
+		b.log.Printf("Envoy delivery %s takes the place of %s", d.id, earlier.id)
+		earlier.refuse(codeRepeatPending, "a later copy of the message took its place")
+		earlier.id, earlier.answer, earlier.correlated = d.id, d.answer, d.correlated
+		earlier.place, earlier.late = d.place, false
+		if slices.ContainsFunc(b.unsettled, same) {
+			earlier.giveBackPlace()
+		}
+		return true
+	}
+	return false
+}
+
 func (b *bridge) refuseRepeat(d delivery) bool {
-	if d.repeats == "" {
+	first := d.first()
+	if first == "" {
 		return false
 	}
 	for _, given := range b.issued {
-		if given.first == d.repeats && given.confirmed {
+		if given.first == first && given.confirmed {
 			b.log.Printf("Envoy delivery %s repeats a message that Claude Code confirmed", d.id)
 			d.refuse(codeRepeatPending, "Claude Code already confirmed this message")
 			return true
 		}
 	}
-	if code := b.firsts[d.repeats].stop; code != "" {
+	if code := b.firsts[first].stop; code != "" {
 		b.log.Printf("Envoy delivery %s repeats a message that a stop answered as %s", d.id, code)
 		d.refuse(code, "an earlier stop already answered this message")
 		return true
@@ -651,7 +676,66 @@ func providerFailed(res resultLine) bool {
 	return res.isError && res.terminalReason == terminalAPIError && res.subtype != subtypeMaxTurns
 }
 
+func (b *bridge) noteLifecycle(input, state string) {
+	given, issued := b.issued[input]
+	if !issued || given.started {
+		return
+	}
+	switch state {
+	case "started":
+		given.started = true
+	case "cancelled", "discarded", "refused":
+		given.dropped = true
+	default:
+		return
+	}
+	b.issued[input] = given
+	first := b.firsts[given.first]
+	if first.stop == codeNotKnown && !b.mayRun(delivery{repeats: given.first}) {
+		first.stop = codeWithdrawn
+		b.noteFirst(given.first, first)
+	}
+}
+
+func (b *bridge) openLifecycle(input, state string) {
+	i := slices.IndexFunc(b.unsettled, func(d delivery) bool { return d.uuid == input })
+	if i < 0 {
+		return
+	}
+	d := &b.unsettled[i]
+	switch state {
+	case "started":
+		if b.turn == "" && d.echoed && !d.started {
+			b.log.Printf("Claude Code still has the input of Envoy delivery %s", d.id)
+			b.taking = append(b.taking, *d)
+			b.unsettled = slices.Delete(b.unsettled, i, i+1)
+			b.beginRun("")
+			b.native = nativeStep{uuid: input, echoed: true}
+			return
+		}
+		d.started = true
+	case "completed":
+		if d.echoed {
+			b.confirmOpen(i)
+		}
+	case "cancelled", "discarded", "refused":
+		b.dropUnsettled(input)
+	}
+}
+
+func (b *bridge) confirmOpen(i int) {
+	d := b.unsettled[i]
+	if given, issued := b.issued[d.uuid]; issued {
+		given.confirmed = true
+		b.issued[d.uuid] = given
+	}
+	d.respond(nil)
+	b.unsettled = slices.Delete(b.unsettled, i, i+1)
+}
+
 func (b *bridge) commandLifecycle(command, state string) {
+	b.noteLifecycle(command, state)
+	b.openLifecycle(command, state)
 	if command != "" && command == b.native.uuid {
 		b.native.acknowledged = true
 		switch state {
@@ -669,9 +753,6 @@ func (b *bridge) commandLifecycle(command, state string) {
 			}
 		}
 		return
-	}
-	if state == "cancelled" || state == "discarded" || state == "refused" {
-		b.dropUnsettled(command)
 	}
 	switch {
 	case state == "started":
@@ -747,6 +828,7 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 
 func (b *bridge) start() {
 	b.native.started = true
+	b.noteLifecycle(b.native.uuid, "started")
 	if i := slices.IndexFunc(b.taking, func(d delivery) bool { return d.uuid == b.native.uuid }); i >= 0 {
 		b.taking[i].started = true
 	}
@@ -757,10 +839,6 @@ func (b *bridge) dropUnsettled(input string) {
 	if i < 0 {
 		return
 	}
-	if given, issued := b.issued[input]; issued {
-		given.dropped = true
-		b.issued[input] = given
-	}
 	b.unsettled[i].respond(errNotTaken)
 	b.unsettled = slices.Delete(b.unsettled, i, i+1)
 }
@@ -769,14 +847,19 @@ func (b *bridge) echoed(uuid string) {
 	if uuid == "" {
 		return
 	}
-	own := uuid == b.native.uuid
 	named := func(d delivery) bool { return d.uuid == uuid }
-	correlated := slices.ContainsFunc(b.taking, func(d delivery) bool { return named(d) && d.correlated })
-	if own && correlated && b.native.acknowledged && !b.native.started {
-		b.native.echoed = true
+	if i := slices.IndexFunc(b.unsettled, named); i >= 0 {
+		b.confirmOpen(i)
 		return
 	}
+	own, taking := uuid == b.native.uuid, slices.IndexFunc(b.taking, named)
+	correlated := taking >= 0 && b.taking[taking].correlated
 	given, issued := b.issued[uuid]
+	isCopy := issued && given.first != uuid
+	if own && correlated && (b.native.acknowledged || isCopy) && !b.native.started {
+		b.native.echoed, b.taking[taking].echoed = true, true
+		return
+	}
 	replayOnly := own && given.first == uuid && !b.native.acknowledged && !b.native.started
 	if issued && !replayOnly {
 		given.confirmed = true
@@ -786,17 +869,19 @@ func (b *bridge) echoed(uuid string) {
 		b.native.taken = true
 		b.native.started = b.native.started || !correlated
 	}
-	if i := slices.IndexFunc(b.unsettled, named); i >= 0 {
-		b.unsettled[i].respond(nil)
-		b.unsettled = slices.Delete(b.unsettled, i, i+1)
-	}
-	if i := slices.IndexFunc(b.taking, named); i >= 0 {
+	stopTells := replayOnly && correlated && b.pendingStop != nil && b.taking[taking].stopped && b.taking[taking].message != ""
+	if taking >= 0 && !stopTells {
+		d := b.taking[taking]
+		b.taking = slices.Delete(b.taking, taking, taking+1)
 		if replayOnly {
-			b.taking[i].refuse(codeRepeatPending, "Claude Code only echoed input "+uuid)
+			d.refuse(codeRepeatPending, "Claude Code only echoed input "+uuid)
 		} else {
-			b.taking[i].respond(nil)
+			d.respond(nil)
 		}
-		b.taking = slices.Delete(b.taking, i, i+1)
+		if replayOnly && correlated {
+			d.answer, d.place, d.late, d.echoed = nil, nil, true, true
+			b.unsettled = append(b.unsettled, d)
+		}
 	}
 	if !replayOnly {
 		return
@@ -822,6 +907,7 @@ func (b *bridge) endTaking(dropped, echoed bool) {
 			d.respond(nil)
 		default:
 			b.log.Printf("Envoy delivery %s stays open: Claude Code ended its step without saying whether it took it", d.id)
+			d.giveBackPlace()
 			b.unsettled = append(b.unsettled, d)
 		}
 	}
@@ -838,6 +924,12 @@ func (b *bridge) result(res resultLine) {
 		}
 		b.releaseStartup()
 		return
+	}
+	for i := len(b.unsettled) - 1; i >= 0; i-- {
+		d := b.unsettled[i]
+		if res.takes(d.uuid) || d.echoed && res.numTurns > 0 && (res.user == d.uuid || slices.Contains(res.users, d.uuid)) {
+			b.confirmOpen(i)
+		}
 	}
 	matches := b.native.uuid != "" && (res.user == b.native.uuid || slices.Contains(res.users, b.native.uuid))
 	if b.commandResult && !matches {

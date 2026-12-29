@@ -509,8 +509,8 @@ func TestClaudeKeeperStartPutsTheSavedRecordBackOverALocalFileThatDoesNotExtendI
 			found, records := local(t, path), tc.saved
 			if tc.kept {
 				records = tc.local[:strings.LastIndexByte(tc.local, '\n')+1]
-				if found != tc.local {
-					t.Errorf("the start left %q, want the local file %q as it was", found, tc.local)
+				if semanticTranscript(found) != semanticTranscript(tc.local) {
+					t.Errorf("the start left %q, want each line of the local file %q", found, tc.local)
 				}
 			} else if semanticTranscript(found) != semanticTranscript(tc.saved) {
 				t.Errorf("the start left %q, want the saved record %q", found, tc.saved)

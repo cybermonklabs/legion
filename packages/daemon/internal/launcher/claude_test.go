@@ -242,7 +242,7 @@ func TestAClaudeResumeRestoresThePhaseReminderRecordWithItsCount(t *testing.T) {
 func TestAClaudeAgentInANewPodFindsTheSavedRecordsAndTheSocketThatSavesThem(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	records := filepath.Join(c.configDir, "envoy-host-records-"+claudeSession+".jsonl")
+	records := filepath.Join(c.configDir, "envoy-host-records-"+claudeSession+".ndjson")
 	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
 	c.seed(records, "{\"r\":1}\n", time.Now())
 	told := filepath.Join(t.TempDir(), "seen")

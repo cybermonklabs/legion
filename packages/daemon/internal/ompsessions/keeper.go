@@ -51,6 +51,21 @@ type KeeperRange struct {
 	Start, End int64
 }
 
+type KeeperRow struct {
+	Content []byte
+	Written time.Time
+}
+
+type KeeperOpening struct {
+	KeeperState
+	Rows map[string]KeeperRow
+}
+
+// KeeperUnsaved gives the bytes that a claim adds to the row of the file at path, and when the file was written, also where it adds none.
+// The time is zero only where there is no such file, or where file and row differ: the claim then leaves the row's time as it is.
+// It can run more than once.
+type KeeperUnsaved func(path string, row []byte) (added []byte, written time.Time)
+
 func (f KeeperFence) path() string { return KeeperMetadataPrefix + f.Claim + "/" + f.Session }
 
 func (f KeeperFence) valid() bool {
@@ -110,32 +125,85 @@ func storedLength(ctx context.Context, p pinned, path string) (int64, error) {
 	return length, err
 }
 
-func reserve(ctx context.Context, p pinned, path, blank string) (int64, error) {
-	length, err := storedLength(ctx, p, path)
-	if err != nil {
-		return 0, err
-	}
-	if length == Absent {
-		_, err := p.exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, 0, $3)",
-			path, blank, len(blank))
-		return int64(len(blank)), err
-	}
-	if err := insertPart(ctx, p, path, length, []byte{'\n'}); err != nil {
-		return 0, err
-	}
-	_, err = p.exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2 WHERE path = $1", path, length+1)
-	return length + 1, err
+func keeperTransaction(ctx context.Context, conn *Conn, fn func(pinned) error) error {
+	return inTransaction(ctx, conn, false, func(p pinned) error {
+		if _, err := p.exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = '10s'"); err != nil {
+			return err
+		}
+		return fn(p)
+	})
 }
 
-func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files KeeperFiles) (KeeperState, error) {
+func claimRow(ctx context.Context, p pinned, path, blank string, opens bool, unsaved KeeperUnsaved) (before int64, claimed KeeperRow, err error) {
+	var row []byte
+	var length, mtime int64
+	err = p.queryRow(ctx, "SELECT content, COALESCE(byte_len, -1), mtime_ms FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).
+		Scan(&row, &length, &mtime)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, 0, $3)",
+			path, blank, len(blank)); err != nil {
+			return 0, KeeperRow{}, err
+		}
+		before, row, length, opens, err = Absent, []byte(blank), int64(len(blank)), false, nil
+	case err != nil:
+		return 0, KeeperRow{}, err
+	default:
+		if row, err = appendParts(ctx, p, path, row); err != nil {
+			return 0, KeeperRow{}, err
+		}
+		before = int64(len(row))
+	}
+	var added []byte
+	written := time.UnixMilli(mtime)
+	if unsaved != nil {
+		lines, at := unsaved(path, row)
+		added = lines
+		if at.After(written) {
+			written = at
+		}
+	}
+	if opens {
+		added = append([]byte{'\n'}, added...)
+	}
+	held := int64(len(row))
+	row = append(row, added...)
+	switch {
+	case length != held:
+		err = replaceContent(ctx, p, path, row, written)
+	case len(added) > 0:
+		err = appendContent(ctx, p, path, held, added, written)
+	}
+	return before, KeeperRow{Content: row, Written: written}, err
+}
+
+func appendParts(ctx context.Context, p pinned, path string, row []byte) ([]byte, error) {
+	rows, err := p.query(ctx, "SELECT content FROM public.omp_session_files_parts WHERE path = $1 ORDER BY start_offset", path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var part []byte
+		if err := rows.Scan(&part); err != nil {
+			return nil, err
+		}
+		row = append(row, part...)
+	}
+	return row, rows.Err()
+}
+
+// AcquireKeeper gives the session to fence. In the same transaction each row gets an empty line, so that a launcher that compares only its length
+// finds that it moved, and then what unsaved gives for it. The opening holds each row as the claim left it, and when its file was written.
+func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files KeeperFiles, unsaved KeeperUnsaved) (KeeperOpening, error) {
 	if !fence.valid() {
-		return KeeperState{}, errors.New("own a session as its keeper: the fence names no claim, session, generation or owner")
+		return KeeperOpening{}, errors.New("own a session as its keeper: the fence names no claim, session, generation or owner")
 	}
 	if !files.valid() {
-		return KeeperState{}, fmt.Errorf("own session %s as its keeper: %w", fence.Session, ErrKeeperFiles)
+		return KeeperOpening{}, fmt.Errorf("own session %s as its keeper: %w", fence.Session, ErrKeeperFiles)
 	}
-	var state KeeperState
-	err := inTransaction(ctx, conn, false, func(p pinned) error {
+	var opening KeeperOpening
+	err := keeperTransaction(ctx, conn, func(p pinned) error {
 		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, '{}', 0, 2) "+
 			"ON CONFLICT (path) DO NOTHING", fence.path()); err != nil {
 			return err
@@ -144,8 +212,8 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 		if err != nil {
 			return err
 		}
-		owned := held.Fence.Owner != ""
-		if owned && held.Fence != fence && fence.Generation <= held.Fence.Generation {
+		owned, opens := held.Fence.Owner != "", held.Fence != fence
+		if owned && opens && fence.Generation <= held.Fence.Generation {
 			return ErrStaleKeeper
 		}
 		bound := files
@@ -156,43 +224,39 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 			held.Files.Transcript != "" && bound.Transcript != held.Files.Transcript) {
 			return ErrKeeperFiles
 		}
-		if held.Fence == fence {
-			state = held
-			return nil
-		}
-		state = KeeperState{Fence: fence, Files: bound, TranscriptBytes: Absent, Unfenced: held.Unfenced}
-		if bound.Transcript != "" {
-			before, err := storedLength(ctx, p, bound.Transcript)
+		opening = KeeperOpening{Rows: make(map[string]KeeperRow),
+			KeeperState: KeeperState{Fence: fence, Files: bound, TranscriptBytes: Absent, Unfenced: held.Unfenced}}
+		for _, file := range []struct{ path, blank string }{{bound.Transcript, "\n"}, {bound.Phase, "{}"}, {bound.Records, "\n"}} {
+			if file.path == "" {
+				continue
+			}
+			before, row, err := claimRow(ctx, p, file.path, file.blank, opens, unsaved)
 			if err != nil {
 				return err
 			}
-			if owned && before != held.TranscriptBytes {
+			opening.Rows[file.path] = row
+			if file.path != bound.Transcript {
+				continue
+			}
+			opening.TranscriptBytes = int64(len(row.Content))
+			if owned && opens && before != held.TranscriptBytes {
 				previous := max(held.TranscriptBytes, 0)
 				if held.Unfenced != nil {
 					previous = held.Unfenced.PreviousByteLen
 				}
-				state.Unfenced = &UnfencedWrite{ID: fence.Owner, PreviousByteLen: previous, CurrentByteLen: max(before, 0)}
-			}
-			if state.TranscriptBytes, err = reserve(ctx, p, bound.Transcript, "\n"); err != nil {
-				return err
+				opening.Unfenced = &UnfencedWrite{ID: fence.Owner, PreviousByteLen: previous, CurrentByteLen: max(before, 0)}
 			}
 		}
-		if _, err := reserve(ctx, p, bound.Phase, "{}"); err != nil {
-			return err
-		}
-		if _, err := reserve(ctx, p, bound.Records, "\n"); err != nil {
-			return err
-		}
-		return storeKeeper(ctx, p, state)
+		return storeKeeper(ctx, p, opening.KeeperState)
 	})
 	if err != nil {
-		return KeeperState{}, fmt.Errorf("own session %s as its keeper: %w", fence.Session, err)
+		return KeeperOpening{}, fmt.Errorf("own session %s as its keeper: %w", fence.Session, err)
 	}
-	return state, nil
+	return opening, nil
 }
 
 func BindKeeperTranscript(ctx context.Context, conn *Conn, fence KeeperFence, path string) error {
-	err := inTransaction(ctx, conn, false, func(p pinned) error {
+	err := keeperTransaction(ctx, conn, func(p pinned) error {
 		state, err := ownKeeper(ctx, p, fence)
 		if err != nil {
 			return err
@@ -207,9 +271,11 @@ func BindKeeperTranscript(ctx context.Context, conn *Conn, fence KeeperFence, pa
 		if !state.Files.valid() || path == "" {
 			return ErrKeeperFiles
 		}
-		if state.TranscriptBytes, err = reserve(ctx, p, path, "\n"); err != nil {
+		_, row, err := claimRow(ctx, p, path, "\n", true, nil)
+		if err != nil {
 			return err
 		}
+		state.TranscriptBytes = int64(len(row.Content))
 		return storeKeeper(ctx, p, state)
 	})
 	if err != nil {
@@ -221,7 +287,7 @@ func BindKeeperTranscript(ctx context.Context, conn *Conn, fence KeeperFence, pa
 func WriteKeeper(ctx context.Context, conn *Conn, fence KeeperFence, path string, saved int64, content []byte, mtime time.Time, appended bool) (int64, error) {
 	var length int64
 	var moved *MovedError
-	err := inTransaction(ctx, conn, false, func(p pinned) error {
+	err := keeperTransaction(ctx, conn, func(p pinned) error {
 		moved = nil
 		state, err := ownKeeper(ctx, p, fence)
 		if err != nil {
@@ -269,7 +335,7 @@ func WriteKeeper(ctx context.Context, conn *Conn, fence KeeperFence, path string
 }
 
 func ReadKeeper(ctx context.Context, conn *Conn, fence KeeperFence, path string) (content []byte, ok bool, err error) {
-	err = inTransaction(ctx, conn, false, func(p pinned) error {
+	err = keeperTransaction(ctx, conn, func(p pinned) error {
 		content, ok = nil, false
 		state, err := ownKeeper(ctx, p, fence)
 		if err != nil {
@@ -298,7 +364,7 @@ func ReadKeeper(ctx context.Context, conn *Conn, fence KeeperFence, path string)
 
 func ReadKeeperRanges(ctx context.Context, conn *Conn, fence KeeperFence, ranges []KeeperRange) ([][]byte, error) {
 	var content [][]byte
-	err := inTransaction(ctx, conn, false, func(p pinned) error {
+	err := keeperTransaction(ctx, conn, func(p pinned) error {
 		content = make([][]byte, len(ranges))
 		state, err := ownKeeper(ctx, p, fence)
 		if err != nil {
@@ -343,7 +409,7 @@ func readRanges(ctx context.Context, p pinned, path string, ranges []KeeperRange
 	content := make([][]byte, len(ranges))
 	starts, ends := make([]int64, len(ranges)), make([]int64, len(ranges))
 	for i, r := range ranges {
-		content[i] = make([]byte, 0, r.End-r.Start)
+		content[i] = make([]byte, 0, min(r.End-r.Start, partBytes))
 		starts[i], ends[i] = r.Start, r.End
 	}
 	rows, err := p.query(ctx,
@@ -391,7 +457,7 @@ func readRanges(ctx context.Context, p pinned, path string, ranges []KeeperRange
 }
 
 func AcknowledgeKeeperTakeover(ctx context.Context, conn *Conn, fence KeeperFence, id string) error {
-	err := inTransaction(ctx, conn, false, func(p pinned) error {
+	err := keeperTransaction(ctx, conn, func(p pinned) error {
 		state, err := ownKeeper(ctx, p, fence)
 		if err != nil || state.Unfenced == nil {
 			return err

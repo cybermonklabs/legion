@@ -1677,17 +1677,86 @@ func TestNativeLaterCopyOfAMessageThatAStopCalledNotKnownDoesNotRun(t *testing.T
 	}
 }
 
-func TestNativeStopCallsAFirstLineReadAfterItsLaterCopyNotKnown(t *testing.T) {
+func TestNativeFirstLineReadAfterItsLaterCopyGivesWayToIt(t *testing.T) {
+	running := func(b *bridge) {
+		input, _ := identitySend(b, "running")
+		identityStart(b, input)
+	}
+	for _, tc := range []struct {
+		name          string
+		before, after func(b *bridge)
+		code          string
+		later         func(t *testing.T, b *bridge, later <-chan InboxAnswer)
+	}{
+		{name: "the copy waits", before: running, code: "repeat_pending", later: func(t *testing.T, b *bridge, later <-chan InboxAnswer) {
+			identityPending(t, later)
+			identityOwnResult(b, b.native.uuid)
+			identityStart(b, b.native.uuid)
+			identityEcho(b, b.native.uuid)
+			identityAnswer(t, later, true)
+		}},
+		{name: "Claude Code has the copy", code: "repeat_pending", later: func(t *testing.T, b *bridge, later <-chan InboxAnswer) {
+			identityPending(t, later)
+			identityStart(b, b.native.uuid)
+			identityEcho(b, b.native.uuid)
+			identityAnswer(t, later, true)
+		}},
+		{name: "the copy is open past its step", after: identityUnsaid, code: "repeat_pending", later: func(t *testing.T, b *bridge, later <-chan InboxAnswer) {
+			identityPending(t, later)
+		}},
+		{name: "the copy ran", after: func(b *bridge) {
+			input := b.native.uuid
+			identityStart(b, input)
+			identityEcho(b, input)
+			identityOwnResult(b, input)
+		}, code: "repeat_pending", later: func(t *testing.T, b *bridge, later <-chan InboxAnswer) {
+			identityAnswer(t, later, true)
+		}},
+		{name: "a Stop answered the copy", after: func(b *bridge) {
+			input := b.native.uuid
+			identityStart(b, input)
+			identityStop(b)
+			identityLine(b, input, zeroTurnInterrupt)
+		}, code: "not_known", later: func(t *testing.T, b *bridge, later <-chan InboxAnswer) {
+			identityRefused(t, later, "not_known")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := identityBridge()
+			if tc.before != nil {
+				tc.before(b)
+			}
+			written := len(b.toClaude.pending)
+			later := identityRepeat(b, recordedInput)
+			if tc.after != nil {
+				tc.after(b)
+			}
+			first := identityStable(b, "person", recordedInput)
+			identityRefused(t, first, tc.code)
+			tc.later(t, b, later)
+			inputs := 0
+			for _, line := range b.toClaude.pending[written:] {
+				if strings.Contains(string(line.data), `"type":"user"`) {
+					inputs++
+				}
+			}
+			if inputs != 1 {
+				t.Fatalf("Claude Code got the message %d times", inputs)
+			}
+		})
+	}
+}
+
+func TestNativeFirstLineOfADroppedLaterCopyRuns(t *testing.T) {
 	b := identityBridge()
 	later := identityRepeat(b, recordedInput)
-	sent := b.native.uuid
-	identityStart(b, sent)
+	identityCancelled(b)
+	identityAnswer(t, later, false)
 	first := identityStable(b, "person", recordedInput)
-	stopped := identityStop(b)
-	identityLine(b, sent, oneTurnInterrupt)
-	identityRefused(t, first, "not_known")
-	identityAnswer(t, later, true)
-	identityStopped(t, stopped)
+	identityPending(t, first)
+	if b.native.uuid != recordedInput {
+		t.Fatal("the first line did not go to Claude Code, which dropped its later copy")
+	}
 }
 
 func TestNativeEarlyEchoStartsAnInputWithoutCapabilities(t *testing.T) {
@@ -2091,13 +2160,196 @@ func TestNativeMessageComesAgainAfterClaudeCodeDropsItsMergedCopies(t *testing.T
 	identityAnswer(t, again, true)
 }
 
-func TestNativeLaterCopyIsTakenAtItsEcho(t *testing.T) {
-	b := identityBridge()
-	identityStable(b, "person", recordedInput)
-	identityCancelled(b)
-	later := identityRepeat(b, recordedInput)
-	identityEcho(b, b.native.uuid)
-	identityAnswer(t, later, true)
+func TestNativeLaterCopyEchoedBeforeItIsQueuedWaitsForItsEnd(t *testing.T) {
+	copied := func(t *testing.T) (*bridge, string, <-chan InboxAnswer) {
+		b := identityBridge()
+		identityStable(b, "person", recordedInput)
+		identityCancelled(b)
+		later := identityRepeat(b, recordedInput)
+		input := b.native.uuid
+		identityEcho(b, input)
+		identityPending(t, later)
+		return b, input, later
+	}
+	t.Run("it runs", func(t *testing.T) {
+		b, input, later := copied(t)
+		identityStart(b, input)
+		identityOwnResult(b, input)
+		identityAnswer(t, later, true)
+		identityRefused(t, identityRepeat(b, recordedInput), "repeat_pending")
+	})
+	t.Run("only its result names it", func(t *testing.T) {
+		b, input, later := copied(t)
+		identityOwnResult(b, input)
+		identityAnswer(t, later, true)
+	})
+	for _, queued := range []bool{true, false} {
+		t.Run(fmt.Sprintf("Claude Code drops it, queued=%t", queued), func(t *testing.T) {
+			b, input, later := copied(t)
+			if queued {
+				identityRow(b, input, "queued")
+			}
+			identityCancelled(b)
+			identityAnswer(t, later, false)
+			again := identityRepeat(b, recordedInput)
+			identityPending(t, again)
+			if b.native.uuid == "" || b.native.uuid == input {
+				t.Fatal("a message whose copies Claude Code dropped did not go to it again")
+			}
+		})
+	}
+}
+
+func TestNativeFirstLineEchoedBeforeItIsQueuedStaysWithClaudeCode(t *testing.T) {
+	echoed := func(t *testing.T) *bridge {
+		b := identityBridge()
+		first := identityStable(b, "person", recordedInput)
+		identityEcho(b, recordedInput)
+		identityRefused(t, first, "repeat_pending")
+		if b.turn != "" {
+			t.Fatal("an echo with no other word keeps the turn")
+		}
+		return b
+	}
+	waits := func(t *testing.T, b *bridge) <-chan InboxAnswer {
+		t.Helper()
+		written := len(b.toClaude.pending)
+		later := identityRepeat(b, recordedInput)
+		identityPending(t, later)
+		if len(b.toClaude.pending) != written {
+			t.Fatal("Claude Code got a message again that it still has")
+		}
+		return later
+	}
+	t.Run("it runs after its later copy came", func(t *testing.T) {
+		b := echoed(t)
+		later := waits(t, b)
+		identityStart(b, recordedInput)
+		if b.turn == "" {
+			t.Fatal("the bridge shows no turn while Claude Code runs the message")
+		}
+		identityOwnResult(b, recordedInput)
+		identityAnswer(t, later, true)
+		if b.turn != "" {
+			t.Fatalf("turn %q runs on after the message's result", b.turn)
+		}
+	})
+	t.Run("it ran before its later copy came", func(t *testing.T) {
+		b := echoed(t)
+		identityStart(b, recordedInput)
+		identityOwnResult(b, recordedInput)
+		identityRefused(t, identityRepeat(b, recordedInput), "repeat_pending")
+	})
+	t.Run("Claude Code drops it", func(t *testing.T) {
+		b := echoed(t)
+		later := waits(t, b)
+		identityRow(b, recordedInput, "queued")
+		identityRow(b, recordedInput, "cancelled")
+		identityLine(b, recordedInput, zeroTurnInterrupt)
+		identityAnswer(t, later, false)
+		identityPending(t, identityRepeat(b, recordedInput))
+		if b.native.uuid == "" || b.native.uuid == recordedInput {
+			t.Fatal("a message that Claude Code dropped did not go to it again")
+		}
+	})
+	t.Run("Claude Code queues it and drops it with no result", func(t *testing.T) {
+		b := echoed(t)
+		later := waits(t, b)
+		identityRow(b, recordedInput, "queued")
+		if b.turn != "" {
+			t.Fatal("the bridge shows a turn for a message that Claude Code has not started")
+		}
+		identityRow(b, recordedInput, "cancelled")
+		identityAnswer(t, later, false)
+	})
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a Stop finds it beside another turn, dropped=%t", dropped), func(t *testing.T) {
+			b := identityBridge()
+			first := identityStable(b, "person", recordedInput)
+			b.fromClaude([]byte(`{"type":"system","subtype":"init"}`))
+			stopped := identityStop(b)
+			identityEcho(b, recordedInput)
+			identityPending(t, first)
+			if dropped {
+				identityRow(b, recordedInput, "queued")
+				identityCancelled(b)
+				identityRefused(t, first, "withdrawn")
+				identityStopped(t, stopped, "dispatch-person")
+				identityRefused(t, identityRepeat(b, recordedInput), "withdrawn")
+				return
+			}
+			b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1}`))
+			identityRefused(t, first, "not_known")
+			identityStopped(t, stopped)
+			identityRefused(t, identityRepeat(b, recordedInput), "not_known")
+		})
+	}
+	t.Run("it runs behind the next message's step", func(t *testing.T) {
+		b := echoed(t)
+		next := identityStable(b, "next", nextInput)
+		later := waits(t, b)
+		identityRow(b, nextInput, "queued")
+		identityStart(b, recordedInput)
+		identityOwnResult(b, recordedInput)
+		identityAnswer(t, later, true)
+		identityPending(t, next)
+		identityStart(b, nextInput)
+		identityOwnResult(b, nextInput)
+		identityAnswer(t, next, true)
+		if b.turn != "" || len(b.unsettled) != 0 {
+			t.Fatalf("turn %q, open %+v after both ran", b.turn, b.unsettled)
+		}
+	})
+}
+
+func TestNativeLaterCopyHearsOfADropThatFollowedTheStop(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		t.Run(fmt.Sprintf("started=%t", started), func(t *testing.T) {
+			b := identityBridge()
+			first := identityStable(b, "person", recordedInput)
+			identityRow(b, recordedInput, "queued")
+			identityStop(b)
+			identityLine(b, recordedInput, zeroTurnInterrupt)
+			identityRefused(t, first, "not_known")
+			if started {
+				identityRow(b, recordedInput, "started")
+			}
+			identityRow(b, recordedInput, "cancelled")
+			identityRefused(t, identityRepeat(b, recordedInput), map[bool]string{false: "withdrawn", true: "not_known"}[started])
+		})
+	}
+}
+
+func TestNativeOpenInputIsTakenAtItsLateCompletionOnceItWasEchoed(t *testing.T) {
+	for _, echoed := range []bool{true, false} {
+		for _, copied := range []bool{false, true} {
+			t.Run(fmt.Sprintf("echoed=%t, a later copy waits=%t", echoed, copied), func(t *testing.T) {
+				b := identityBridge()
+				answer := identityStable(b, "person", recordedInput)
+				identityRow(b, recordedInput, "queued")
+				if echoed {
+					identityEcho(b, recordedInput)
+				}
+				identityUnsaid(b)
+				identityOpen(t, b, recordedInput, answer)
+				if copied {
+					later := identityRepeat(b, recordedInput)
+					identityRefused(t, answer, "repeat_pending")
+					answer = later
+				}
+				identityRow(b, recordedInput, "completed")
+				if !echoed {
+					identityOpen(t, b, recordedInput, answer)
+					return
+				}
+				identityAnswer(t, answer, true)
+				identityRefused(t, identityRepeat(b, recordedInput), "repeat_pending")
+				if len(b.unsettled) != 0 {
+					t.Fatalf("the completed input stays open: %+v", b.unsettled)
+				}
+			})
+		}
+	}
 }
 
 func TestALaterCopyFromAnotherConnectionRunsOnceThroughRun(t *testing.T) {
@@ -2265,6 +2517,67 @@ func identityInbox(t *testing.T, b *bridge) (*inboxClient, <-chan event) {
 		<-served
 	})
 	return &inboxClient{t: t, conn: client, answers: bufio.NewReader(client)}, events
+}
+
+func TestOpenMessagesDoNotStopTheMailOfTheirConnection(t *testing.T) {
+	b := identityBridge()
+	c, events := identityInbox(t, b)
+	c.negotiate("capabilities")
+	input := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+	hear := func(n int) {
+		t.Helper()
+		select {
+		case ev := <-events:
+			b.deliver(*ev.delivery)
+		case <-time.After(waitBound(t)):
+			t.Fatalf("the bridge does not read line %d of the connection", n)
+		}
+	}
+	send := func(n int, line map[string]string) {
+		t.Helper()
+		c.writeLine(line)
+		hear(n)
+	}
+	for n := range 2*inboxPending + 1 {
+		send(n, map[string]string{"id": fmt.Sprint("open-", n), "inputUuid": input(n), "content": "same text"})
+		identityRow(b, input(n), "queued")
+		identityEcho(b, input(n))
+		identityUnsaid(b)
+	}
+	if len(b.unsettled) != 2*inboxPending+1 {
+		t.Fatalf("%d messages are open, want %d", len(b.unsettled), 2*inboxPending+1)
+	}
+	for n := range inboxPending + 1 {
+		send(n, map[string]string{"id": fmt.Sprint("again-", n), "repeats": input(n), "content": "same text"})
+		c.deliveryAnswer(fmt.Sprint("open-", n), "a later copy of the message took its place", "repeat_pending")
+	}
+	identityRow(b, input(0), "completed")
+	c.deliveryAnswer("again-0", "", "")
+	identityEcho(b, input(2*inboxPending))
+	c.deliveryAnswer(fmt.Sprint("open-", 2*inboxPending), "", "")
+	c.noAnswer()
+}
+
+func TestWaitingMessagesKeepTheirPlacesAtTheirConnection(t *testing.T) {
+	b := identityBridge()
+	c, events := identityInbox(t, b)
+	c.negotiate("capabilities")
+	for n := range inboxPending {
+		c.writeLine(map[string]string{"id": fmt.Sprint("waits-", n), "content": "same text"})
+		b.deliver(*(<-events).delivery)
+	}
+	c.writeLine(map[string]string{"id": "beyond", "content": "same text"})
+	select {
+	case ev := <-events:
+		t.Fatalf("the bridge read %s beside %d messages that wait for it", ev.delivery.id, inboxPending)
+	case <-time.After(50 * time.Millisecond):
+	}
+	identityStart(b, b.native.uuid)
+	identityEcho(b, b.native.uuid)
+	c.deliveryAnswer("waits-0", "", "")
+	if ev := <-events; ev.delivery.id != "beyond" {
+		t.Fatalf("the bridge read %s, want the line behind the full connection", ev.delivery.id)
+	}
 }
 
 func TestInboxLineNamesTheInputItRepeats(t *testing.T) {
