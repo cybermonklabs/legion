@@ -606,7 +606,7 @@ export function routes({
               503,
               "unavailable",
               `The transcript read is held. The replica check reported ${error.reason}.`,
-              2
+              error.retryable ? 2 : undefined
             );
           throw error;
         }

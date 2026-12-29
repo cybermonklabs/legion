@@ -372,7 +372,7 @@ export async function readSessionSkills(
         503,
         "skills_replica_held",
         `The skill evidence read is held. The replica check reported ${error.reason}.`,
-        2
+        error.retryable ? 2 : undefined
       );
     throw error;
   }

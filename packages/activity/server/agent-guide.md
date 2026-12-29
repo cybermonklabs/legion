@@ -117,9 +117,9 @@ To ask a follow-up, send the new `question` and `previous` (the ID of the last c
 A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist.
 The response gives the issue the session belongs to in `issue`; for an experiment selection, `issue` is `null` and `experiment` gives the experiment.
 The link stays valid after a new snapshot while the session still belongs to the selection during the window.
-If the transcript store refuses the read, the link returns 503 `unavailable` with `Retry-After`. Try again after that many seconds.
-To read the rest, page through `GET /api/timeline/transcript` with its cursor.
-`GET /api/timeline/skills` returns 503 `skills_replica_held` with `Retry-After` when its replica check refuses the read.
+If the store is unavailable, the Ask transcript link returns 503 `unavailable` with `Retry-After`. Try again after that many seconds.
+To read the rest, page through `GET /api/timeline/transcript` with its cursor. When its replica check holds the read, it returns 503 `unavailable` with the reason. For transient replication lag, it also sends `Retry-After`. The browser uses this delay when retrying a Timeline transcript read.
+`GET /api/timeline/skills` returns 503 `skills_replica_held` with the replica reason. For transient replication lag, it also sends `Retry-After` in seconds.
 
 To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`. You can read or cancel only your own questions. Each caller can run two questions at a time, and the service runs at most eight; a start beyond either limit returns 429 `ask_busy`. Questions are temporary and are lost when the service restarts. If a question is no longer available (404 `ask_not_found`), ask it again.
 

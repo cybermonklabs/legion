@@ -69,12 +69,15 @@ export const replicaRefreshFailure =
   "The transcript store did not prove a replica at the cut, so the activity data refresh failed.";
 
 export class ReplicaCutError extends Error {
+  readonly retryable: boolean;
+
   constructor(
     readonly reason: string,
-    options?: ErrorOptions
+    options?: ErrorOptions & { retryable?: boolean }
   ) {
     super(replicaRefreshFailure, options);
     this.name = "ReplicaCutError";
+    this.retryable = options?.retryable === true;
   }
 }
 
@@ -151,6 +154,7 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
     queue_size, parts_to_check, lost_part_count ${tableFilter}`;
   const unavailable = new Set(current.unavailable);
   const missingRequired = new Set<string>();
+  let laggingTable: string | undefined;
   const check = async <Row extends z.output<typeof status>>(
     sql: string,
     schema: z.ZodType<Row>,
@@ -165,7 +169,7 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
       if (row.is_session_expired !== 0n)
         throw new ReplicaCutError(`${table} lost its Keeper session`);
       const state = verdict(row);
-      if (state === "lagging") throw new ReplicaCutError(`replication is behind for ${table}`);
+      if (state === "lagging") laggingTable ??= table;
       if (state === "unknown") unavailable.add(table);
     }
     for (const table of missing) {
@@ -186,6 +190,9 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
     if (missingRequired.size > 0)
       throw new ReplicaCutError(`no replication status for ${[...missingRequired].join(", ")}`);
     if (current.backend === undefined) throw new ReplicaCutError("missing backend identity");
+    // Check the queue even if a log is behind: it can report persistent part loss.
+    if (laggingTable !== undefined)
+      throw new ReplicaCutError(`replication is behind for ${laggingTable}`, { retryable: true });
     current.unavailable = [...unavailable];
   } catch (cause) {
     signal.throwIfAborted();

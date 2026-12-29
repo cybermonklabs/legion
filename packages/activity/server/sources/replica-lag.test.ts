@@ -4,6 +4,7 @@ import { withSelection } from "../selection";
 import { cutHostsSql } from "./cut-guard";
 import { createSources } from "./index";
 import { queries } from "./queries";
+import { proveReplica, ReplicaCutError, withReplicaScope } from "./replica";
 import { createReader } from "./store";
 import { replicaStatusRows, storeAnswer } from "./store.fixture";
 import type { Sources } from "./types";
@@ -298,7 +299,14 @@ for (const state of lagStates) {
       }
       phase = "recovered";
       if ("lostPart" in state) {
-        await expect(model.refresh(sources, recoveredCut, signal)).rejects.toThrow(/lost parts/);
+        const prove = withReplicaScope(() => proveReplica(read, signal));
+        const refusal = await prove().catch((cause: unknown) => cause);
+        expect(refusal).toBeInstanceOf(ReplicaCutError);
+        expect(refusal).toMatchObject({
+          reason: expect.stringContaining(state.missing),
+          retryable: false,
+        });
+        await expect(model.refresh(sources, recoveredCut, signal)).rejects.toThrow(state.missing);
         expect(model.current()?.id).toBe(first?.id);
         expect(model.current()?.observedAt).toBe(firstCut.observedAt);
         expect(members()).toEqual([["original"]]);

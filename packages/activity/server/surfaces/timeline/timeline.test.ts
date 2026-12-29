@@ -278,6 +278,8 @@ function fixture(): Sources {
 test.each([
   ["missing load starts", "no replication status for transcripts.load_starts", 0],
   ["queued reset after read", "replication is behind for transcripts.resets", 1],
+  ["lost part before read", "transcripts.messages", 0],
+  ["lost part after read", "transcripts.messages", 1],
   ["changed backend", "the backend changed", 1],
   ["ambiguous messages after read", "transcripts.messages", 1],
   ["hidden invalidations", "events.session_invalidations", 1],
@@ -295,6 +297,12 @@ test.each([
           if (table === "transcripts.load_starts" && fault === "missing load starts") return null;
           if (table === "events.session_invalidations" && fault === "hidden invalidations")
             return null;
+          if (
+            table === "transcripts.messages" &&
+            (fault === "lost part before read" ||
+              (fault === "lost part after read" && transcriptReads > 0))
+          )
+            return { lost_part_count: 1 };
           if (transcriptReads === 0) return {};
           if (table === "transcripts.resets" && fault === "queued reset after read")
             return { queue_size: 1 };
@@ -338,7 +346,9 @@ test.each([
       });
     } else {
       expect(response.status).toBe(503);
-      expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
+      const retry = response.headers.get("Retry-After");
+      if (fault === "queued reset after read") expect(Number(retry)).toBeGreaterThan(0);
+      else expect(retry).toBeNull();
       expect(errorSchema.parse(await response.json()).error).toMatchObject({
         code: "unavailable",
         message: expect.stringContaining(detail),
@@ -351,8 +361,15 @@ test.each([
   }
 });
 
-test("Timeline Skills tells a caller when to retry after replica lag", async () => {
-  let queued = true;
+test("Timeline Skills advertises a retry for transient replica lag", async () => {
+  type ReplicaStatus = Record<string, number>;
+  type ReplicaRows = Record<string, ReplicaStatus>;
+  const resets = "transcripts.resets";
+  const lagging = { log_pointer: 19, log_max_index: 20 };
+  const lost = { lost_part_count: 1 };
+  let statuses: ReplicaRows = {};
+  let finalStatuses: ReplicaRows | null = null;
+  let reads = 0;
   const incoming = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -361,12 +378,12 @@ test("Timeline Skills tells a caller when to retry after replica lag", async () 
       const sql = String(form.get("query")).replaceAll("\r\n", "\n");
       const headers = { "X-ClickHouse-Server-Display-Name": "skills-replica" };
       if (sql.includes("FROM system.replicas")) {
-        const rows = replicaStatusRows(sql, (table) => ({
-          queue_size: queued && table === "transcripts.resets" ? 1 : 0,
-        }));
+        const rows = replicaStatusRows(sql, (table) => statuses[table] ?? {});
         return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
       }
       if (sql !== skillHistoryCallsQuery) return new Response(null, { status: 422 });
+      reads++;
+      if (finalStatuses !== null) statuses = finalStatuses;
       return storeAnswer(
         JSON.stringify({
           sessionId: "same",
@@ -389,13 +406,48 @@ test("Timeline Skills tells a caller when to retry after replica lag", async () 
       `http://localhost/api/timeline/skills?root=DEMO-1&issue=DEMO-2&host=good&session=same&generation=${id}&${window}`,
       { headers: header }
     );
-    const held = await handle(request.clone());
-    expect(held.status).toBe(503);
-    expect(errorSchema.parse(await held.json()).error.code).toBe("skills_replica_held");
-    expect(Number(held.headers.get("Retry-After"))).toBeGreaterThan(0);
-    queued = false;
+    const checkHeld = async (before: ReplicaRows, after: ReplicaRows | null = null) => {
+      statuses = before;
+      finalStatuses = after;
+      reads = 0;
+      const response = await handle(request.clone());
+      expect(response.status).toBe(503);
+      const { code, message } = errorSchema.parse(await response.json()).error;
+      expect(code).toBe("skills_replica_held");
+      expect(reads).toBe(after === null ? 0 : 1);
+      return { retry: response.headers.get("Retry-After"), message };
+    };
+
+    const transientFaults: ReplicaStatus[] = [{ queue_size: 1 }, { parts_to_check: 1 }, lagging];
+    for (const fault of transientFaults) {
+      const held = await checkHeld({ [resets]: fault });
+      expect(Number(held.retry)).toBeGreaterThan(0);
+    }
+
+    const afterDrain = await checkHeld({ [resets]: lost });
+    expect(afterDrain.retry).toBeNull();
+    const crossTable = { "transcripts.loads": lagging, [resets]: lost };
+    const mixedFaults: ReplicaRows[] = [
+      { [resets]: { ...lost, queue_size: 1 } },
+      { [resets]: { ...lost, ...lagging } },
+      crossTable,
+    ];
+    for (const fault of mixedFaults) {
+      expect(await checkHeld(fault)).toEqual(afterDrain);
+    }
+    const durableFaults: ReplicaStatus[] = [{ is_readonly: 1 }, { is_session_expired: 1 }];
+    for (const fault of durableFaults) {
+      expect((await checkHeld({ [resets]: fault })).retry).toBeNull();
+    }
+    expect(await checkHeld({}, crossTable)).toEqual(afterDrain);
+
+    statuses = {};
+    finalStatuses = null;
+    reads = 0;
     const ready = await handle(request);
     expect(ready.status).toBe(200);
+    expect(reads).toBe(1);
+    expect(ready.headers.get("Retry-After")).toBeNull();
     expect(await ready.json()).toMatchObject({ sessions: [{ offered: ["example"] }] });
   } finally {
     model.close();
