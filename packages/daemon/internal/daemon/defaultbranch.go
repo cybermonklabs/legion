@@ -123,5 +123,5 @@ func (d *defaultBranches) fetch(ctx context.Context, repo ghrepo.Repository) (gh
 	if err != nil {
 		return ghbranch.Repository{}, fmt.Errorf("mint the implement App token to read the default branch of %s: %w", served, err)
 	}
-	return ghbranch.Read(ctx, githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(d.githubAPI, served)}, served)
+	return ghbranch.Read(ctx, githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(d.githubAPI, repo)}, served)
 }
