@@ -26,7 +26,7 @@ var keptSourceTriggerSpecs = []keptSourceTriggerSpec{
 
 var keptSourceTables = []string{"asks", "comments", "messages"}
 
-var keptUntrackedSourceTables = []string{"check_results", "components", "handoffs", "issues", "project_privacy_preparations", "projects"}
+var keptUntrackedSourceTables = []string{"check_results", "components", "handoffs", "issues", "projects"}
 
 var keptTrackedSourceKinds = []string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block",

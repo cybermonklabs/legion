@@ -92,7 +92,13 @@ go_library(
 
 go_test(
     name = "refstest_test",
-    srcs = ["graph_view_test.go"],
+    srcs = [
+        "graph_view_rows_test.go",
+        "graph_view_test.go",
+    ],
     embed = [":refstest"],
-    deps = ["//packages/envoy/internal/dispatch/store"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
 )
