@@ -1405,8 +1405,6 @@ _RELEASE_WEB_PHASES = [
     ("3_roll_to_a", "--grep", _RELEASE_WEB_ROLL_TO_A),
 ]
 
-_MULTIPROCESS_DASHBOARD_EXCLUDED = "cross-build\\.multiprocess\\.e2e\\.ts "
-
 _MULTIPROCESS_PHASES = [
     (
         "dashboard_%d" % shard,

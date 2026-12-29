@@ -38,6 +38,7 @@ import {
   userHeaders,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
+import { sameBuildStoreSuffix } from "./configurations";
 import { waitingOf } from "./dashboard-support";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
@@ -1351,6 +1352,8 @@ const crossProcessHeldMs = 8_000;
 
 const crossProcessReleasedMs = 30_000;
 
+const storeProbeBuildSuffix = binaryB === undefined ? sameBuildStoreSuffix : "";
+
 const capableSocket = {
   [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
   delete_count: "0",
@@ -1635,7 +1638,7 @@ async function closeStoreProbes(gate: StoreGate | undefined, opened: readonly Ro
 }
 
 // SLOW(>=2s): four raw sockets, the document's lock held for crossProcessHeldMs, then the wait
-test("safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E", async ({
+test(`safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E${storeProbeBuildSuffix}`, async ({
   browser,
 }) => {
   await setSafeDeleteSwitches("b", {});
@@ -1729,7 +1732,7 @@ test("safe delete: store across processes: held append: no socket on B receives 
 });
 
 // SLOW(>=2s): three raw sockets, the document's lock held for crossProcessHeldMs, then the wait for
-test("safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails", async ({
+test(`safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails${storeProbeBuildSuffix}`, async ({
   browser,
 }) => {
   await setSafeDeleteSwitches("b", {});

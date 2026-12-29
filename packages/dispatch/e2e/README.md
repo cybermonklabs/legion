@@ -676,9 +676,9 @@ All take the earlier server and web app from
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
 
-The regular dashboard shards exclude the cross-build spec.
-`//packages/dispatch:e2e_cross_build_roster` lists the release selections and the weighted
-assignments of every regular dashboard shard, and checks that each cross-build case has one owner.
+The regular dashboard shards run the two raw store cases with both servers built from this tree.
+The previous-release targets run the cross-build cases, including the two raw store cases with the released server as B.
+`//packages/dispatch:e2e_cross_build_roster` checks that each case has one owner for its server combination.
 
 To supply B yourself outside Bazel:
 

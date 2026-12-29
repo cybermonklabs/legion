@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Listing, rowsOfListing } from "./configurations";
+import { crossBuildSpec, type Listing, rowsOfListing, sameBuildStoreTitle } from "./configurations";
 import type { Row } from "./shard-split";
 
 type Selection = readonly [label: string, titles: readonly string[]];
@@ -43,8 +43,6 @@ export function assertCasePartition(
 }
 
 type Phase = readonly [label: string, flag: "--grep" | "--grep-invert", pattern: string];
-
-const spec = "cross-build.multiprocess.e2e.ts";
 
 async function list(
   label: string,
@@ -92,7 +90,7 @@ async function listCrossBuild(
   filters: readonly string[],
   listingBinaryB: string
 ): Promise<readonly string[]> {
-  const stdout = await list(label, ["--reporter=json", `e2e/${spec}`, ...filters], {
+  const stdout = await list(label, ["--reporter=json", `e2e/${crossBuildSpec}`, ...filters], {
     DISPATCH_E2E_BINARY_B: listingBinaryB,
   });
   const titles = rowsOfListing(JSON.parse(stdout) as Listing).map(({ title }) => title);
@@ -113,7 +111,7 @@ async function listDashboardShards(
   })[];
   if (new Set(assignments.map(({ shard }) => shard)).size !== total)
     throw new Error(`Playwright did not list rows across all ${total} regular dashboard shards`);
-  const crossBuild = assignments.filter(({ file }) => file === spec);
+  const crossBuild = assignments.filter(({ file }) => file === crossBuildSpec);
   return Array.from({ length: total }, (_, index) => {
     const shard = index + 1;
     return [
@@ -140,6 +138,16 @@ if (import.meta.main) {
     await mkdir(join(fixture, "web", "assets"), { recursive: true });
     const listingBinaryB = join(fixture, "envoy-dispatch");
     const declared = await listCrossBuild("unfiltered cross-build spec", [], listingBinaryB);
+    const sameBuild = await listCrossBuild(
+      "store cases with both servers from this tree",
+      ["--grep", sameBuildStoreTitle.source],
+      ""
+    );
+    if (sameBuild.length !== 2) {
+      throw new Error(
+        `Playwright listed ${sameBuild.length} store cases with both servers from this tree, expected 2`
+      );
+    }
 
     const assignments = join(
       process.env.TEST_UNDECLARED_OUTPUTS_DIR ?? fixture,
@@ -155,10 +163,10 @@ if (import.meta.main) {
       )
     );
     const selections: Selection[] = [...release, ...regular];
-    assertCasePartition(declared, selections);
+    assertCasePartition([...declared, ...sameBuild], selections);
     for (const [label, titles] of selections) console.log(`${label}: ${titles.length}`);
     console.log(
-      `${declared.length} cases each selected once across ${release.length} release labels, with ${regular.length} regular dashboard shards checked`
+      `${declared.length + sameBuild.length} cases each selected once across ${release.length} release labels and ${regular.length} regular dashboard shards`
     );
   } finally {
     await rm(fixture, { recursive: true, force: true });
