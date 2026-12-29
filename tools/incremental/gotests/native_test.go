@@ -123,8 +123,19 @@ func TestATestIsNotKeptWhereCodeOfCRunsBeforeGo(t *testing.T) {
 		t.Fatalf("it ended with %q", ended)
 	}
 	const want = "a constructor of C code runs before Go does"
-	if why := h.records["example.com/project TestForeign"].why; !strings.HasPrefix(why, want) {
-		t.Errorf("it may not be kept because %q, want %q", why, want)
+	record := h.records["example.com/project TestForeign"]
+	if !strings.HasPrefix(record.why, want) {
+		t.Errorf("it may not be kept because %q, want %q", record.why, want)
+	}
+	if record.parts {
+		t.Error("the plug-in names a start, and code of C ran in it")
+	}
+	h = only(t, foreign)
+	h.env = append(h.env, "CGO_ENABLED=1")
+	withC(processorsOfC)(h)
+	h.settle()
+	if record := h.records["example.com/project TestForeign"]; record.why != "" || !record.parts {
+		t.Errorf("without the constructor: it may not be kept because %q, a start is named: %v", record.why, record.parts)
 	}
 }
 

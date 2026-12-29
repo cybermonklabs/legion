@@ -49,6 +49,8 @@ type kept struct {
 	ended string
 	facts map[question]string
 	why   string
+	// parts says that the plug-in named files that the unit used only in part.
+	parts bool
 }
 
 type talk struct {
@@ -283,12 +285,12 @@ func (h *host) record(c *talk, out map[string]string) {
 		}
 	}
 	for _, r := range lines {
-		k := kept{ended: r.Ended, facts: map[question]string{}}
+		k := kept{ended: r.Ended, facts: map[question]string{}, parts: len(r.Parts) > 0}
 		if r.Complete != true {
 			k.why = fmt.Sprint(r.Complete)
 		}
 		var numbers []int
-		for _, p := range r.Parts {
+		for _, p := range append(r.Parts, part{Asked: r.Asked}) {
 			for _, a := range p.Asked {
 				numbers = append(numbers, int(a.(float64)))
 			}

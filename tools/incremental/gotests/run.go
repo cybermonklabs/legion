@@ -62,7 +62,10 @@ type process struct {
 	marks marks.Process
 	// blind says why the marks and the analysis do not show what the process ran, and is empty where they do.
 	blind string
-	home  home
+	// foreign says that code of C runs before Go does, so what the process used before its look at "ready" is not only what
+	// Go's own start uses.
+	foreign bool
+	home    home
 	// binary is the recorded test binary, and dir names the directory that it ran in.
 	binary, dir string
 	limits      limits
@@ -327,10 +330,12 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 			r.Complete = true
 		}
 		r.Beside = besideOf(b, slices.Concat(run.Shared, t.Own, t.Left, roots), decl)
-		r.Parts, r.Asked = []part{
-			{Files: []string{p.binary}, Asked: r.Asked, Start: true},
-			{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
-		}, nil
+		if !p.foreign {
+			r.Parts, r.Asked = []part{
+				{Files: []string{p.binary}, Asked: r.Asked, Start: true},
+				{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
+			}, nil
+		}
 		lines = append(lines, r)
 	}
 	if len(f.fresh) > 0 {
