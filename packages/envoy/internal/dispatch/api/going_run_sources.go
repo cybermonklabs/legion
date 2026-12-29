@@ -321,6 +321,13 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, path st
 			read.add(sourceProject, project)
 		}
 	}
+	if goingReadSources[pattern].kind == sourceSession {
+		projects, err := w.a.s.projectsOfSessions(ctx, read)
+		if err != nil {
+			return err
+		}
+		maps.Copy(read, projects)
+	}
 	if goingReadSources[pattern].unheld {
 		hidden, err := w.a.s.hiddenSources(ctx, reader, read)
 		if err != nil {
@@ -330,6 +337,32 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, path st
 	}
 	w.sources.record(read, dropped)
 	return nil
+}
+
+func (s *server) projectsOfSessions(ctx context.Context, read goingSources) (goingSources, error) {
+	var sessions []string
+	for source := range read {
+		if source.kind == sourceSession {
+			sessions = append(sessions, source.id)
+		}
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select project_key from session_projects where session_id = any($1::text[])
+		union select project_key from session_reached_projects where session_id = any($1::text[])
+		union select listed.key from route_roster_session_projects listener
+			cross join jsonb_each(listener.projects) named cross join jsonb_array_elements_text(named.value) listed(key)
+			where listener.id = true and named.key = any($1::text[])`, sessions)
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the listed sessions: %w", err)
+	}
+	projects := make(goingSources)
+	var project string
+	if _, err := pgx.ForEachRow(rows, []any{&project}, func() error {
+		projects.add(sourceProject, project)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the projects of the listed sessions: %w", err)
+	}
+	return projects, nil
 }
 
 func (w *changeWork) saveSources(ctx context.Context) error {
@@ -557,10 +590,6 @@ func (s *server) hiddenSources(ctx context.Context, reader model.Actor, wanted g
 	return hidden, nil
 }
 
-// sessionsStillKnown says, for each session asked about, whether Dispatch still holds anything
-// that says which projects the session is of: a pair it wrote, or a listener record of the
-// running roster. A session in neither is gone, and a reader who may no longer see it has lost
-// nothing: nothing of it is left to withhold an answer for.
 func (s *server) sessionsStillKnown(ctx context.Context, sessions []string) (map[string]bool, error) {
 	known := make(map[string]bool, len(sessions))
 	rows, err := s.deps.Store.Pool.Query(ctx, `select wanted.id from unnest($1::text[]) wanted(id)
