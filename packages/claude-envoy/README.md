@@ -1199,14 +1199,18 @@ digest and the row it draws against what the live view drew. A rollout that was 
 short gets no page, and the plugin says why on its standard error.
 
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
-Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. The row carries a
-cursor once that record has given a row, and its page holds that record alone, in file order, drawn
-as the session's own page draws its rows. A page says that the sessions its rows come from are
-unknown. The prompt the parent wrote opens a record and shows as a row of Claude Code, since the
-runtime records no person behind it. Where a subagent's call has no result yet, as with a
-foreground Agent call, the `toolUseId` in the record's `agent-<agent id>.meta.json` joins the
-subagent to its call; the plugin reads the meta files it does not hold already when it finds the
-session's transcript and on each watch or replay message. It writes nothing in a subagent record.
+Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id
+of word characters and hyphens, at most 128 of them, becomes that path, the rule the record's meta
+file already takes. The row carries a cursor once that record has given a row, and its page holds
+that record alone, in file order, drawn as the session's own page draws its rows, but for a row a
+plugin wrote that nothing confirms: a subagent's record has no row-identity index, so the page
+leaves such a row out, where the session's own page draws it. A page says that the sessions its
+rows come from are unknown. The prompt the parent wrote opens a record and shows as a row of
+Claude Code, since the runtime records no person behind it. Where a subagent's call has no result
+yet, as with a foreground Agent call, the `toolUseId` in the record's `agent-<agent id>.meta.json`
+joins the subagent to its call; the plugin reads the meta files it does not hold already when it
+finds the session's transcript and on each watch or replay message. It writes nothing in a
+subagent record.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display

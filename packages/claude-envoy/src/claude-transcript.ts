@@ -36,6 +36,8 @@ import { paneCardText } from "./legion-inbox"
 export const TRANSCRIPT_READ_FAILED =
   "the live view could not read this Claude session's transcript"
 
+export const CHILD_RECORD_READ_FAILED = "the live view could not read this Claude subagent's record"
+
 export interface TranscriptClock {
   now(): number
   sleep(ms: number): Promise<void>
@@ -1189,8 +1191,11 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     if (moreArrived) void flush()
   }
 
+  const readFailed = child === undefined ? TRANSCRIPT_READ_FAILED : CHILD_RECORD_READ_FAILED
+  const sourceName = child === undefined ? "the transcript" : "the subagent's record"
+
   const warnRead = (error: unknown): undefined => {
-    options.warn(`${TRANSCRIPT_READ_FAILED} — ${messageFor(error)}`)
+    options.warn(`${readFailed} — ${messageFor(error)}`)
     return undefined
   }
 
@@ -1238,7 +1243,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       options.tagFor?.(uuid) ?? identityOf(uuid)?.dispatchMessageId
     const snapshot = await refreshIndexAcrossAppends(
       source,
-      "the transcript",
+      sourceName,
       native,
       (data, range, body) => describeNativeRow(data, range, body, options, tagOf),
       wait,
@@ -1255,7 +1260,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     const refuseSnapshot = (state: Exclude<SettledState, "current">): undefined => {
       rejectSnapshot()
       if (state === "stale") return undefined
-      return warnRead(new TranscriptChanged(unsettledReason("the transcript")))
+      return warnRead(new TranscriptChanged(unsettledReason(sourceName)))
     }
     const { chains, places } = timelinePlaces(snapshot, identityOf)
     const messages = transcriptMessages(snapshot, identityOf, tagOf, options)
