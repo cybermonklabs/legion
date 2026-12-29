@@ -66,7 +66,9 @@ case "$*" in
     case "$overlay" in
     *malformed*)
       printf '%s\n          ^\nerror: Failed to parse config overlay %s: SyntaxError: YAML Parse error\n' "` + strings.Repeat("x", 400) + `" "$overlay" >&2; exit 1 ;;
-    *refuses-late*) trap 'echo "malformed overlay" >&2; exit 1' TERM; waiting "config get $overlay"; sleep 30 & wait ;;
+    # The trap ends the stand-in wait itself: a SIGTERM that reaches the child before it execs
+    # sleep is caught by the shell's handler there and lost, and sleep would run its 30 s.
+    *refuses-late*) trap 'kill -KILL $! 2>/dev/null; echo "malformed overlay" >&2; exit 1' TERM; sleep 30 & waiting "config get $overlay"; wait ;;
     *slow*) waiting "config get $overlay"; exec sleep 30 ;;
     esac
   done
