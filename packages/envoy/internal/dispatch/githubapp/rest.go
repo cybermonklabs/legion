@@ -198,7 +198,7 @@ func (c *Client) buildREST() error {
 			return response, nil
 		}
 		call.terminal = true
-		if answer.limited != nil && answer.limited.Refusal {
+		if answer.limited != nil {
 			return nil, answer.limited
 		}
 		return nil, errRESTStatusHandled
@@ -471,7 +471,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		return nil, 0, nil, refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
-		if answer.limited != nil && answer.limited.Refusal && !call.raw {
+		if answer.limited != nil && !call.raw {
 			return answer.body, answer.status, answer.header, answer.limited
 		}
 		return answer.body, answer.status, answer.header, nil
