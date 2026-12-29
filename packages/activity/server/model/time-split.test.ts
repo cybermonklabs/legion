@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
+import { exactWindow, type ExactWindow, nsOfMs } from "./time-ns";
 import {
   type ApiPart,
+  type AskSpan,
+  type DeclaredWait,
+  type GapInput,
+  type GapDefect,
+  type LegionRecords,
+  type PullRequestFacts,
   type EnvoyCall,
   errorKind,
   type Member,
@@ -19,8 +26,8 @@ import {
 } from "./time-split";
 
 const H = 3_600_000;
-const T = Date.UTC(2026, 11, 26, 19);
-const window = { from: T, to: T + 6 * H };
+const T = Date.UTC(2030, 0, 1, 19);
+const window = exact(T, T + 6 * H);
 const at = (seconds: number) => T + Math.round(seconds * 1000);
 const priorTag = "r6-2026-12-22.2";
 const nextTag = "r6-2026-12-28.1";
@@ -130,19 +137,38 @@ function input(intervals: StateInterval[], over: InputOver = {}): SessionInput {
     span: { from, to },
     set: { classifier, classified, intervals, facts },
     messages: [],
+    edges: [],
     lastMessage: null,
     callClasses: new Map(),
     jobs: [],
     envoyCalls: [],
     cutCalls: [],
+    unparsed: [],
     declaredWaits: [],
     pullRequests: new Map(),
     legion: null,
     lostIntervals: [],
     asks: [],
     toolCalls: [],
+    covered: { jobs: { from: -Infinity, to: Infinity }, admission: { from: -Infinity, to: Infinity } },
     ...rest,
   };
+}
+
+function envoy(at: number, op: EnvoyCall["op"], topics: EnvoyCall["topics"]): EnvoyCall {
+  return { at, op, topics, callId: `${op}-${at}`, outcome: "ok" };
+}
+
+function declare(at: number, wakeAt: number, text: string): DeclaredWait {
+  return { at, wakeAtNs: nsOfMs(wakeAt), text, callId: `declare-${at}`, outcome: "ok" };
+}
+
+function askSpan(from: number, to: number): AskSpan {
+  return { from, to, askId: `ask-${from}` };
+}
+
+function prFacts(over: Partial<PullRequestFacts>): PullRequestFacts {
+  return { active: [], queue: [], ci: [], mergedAt: null, subscriptionCloses: [], closeReceipts: [], stateGap: null, ...over };
 }
 
 function setOf(session: SessionInput): StateSet {
@@ -163,17 +189,22 @@ const call = (callId: string, cls: string, from: number, to: number): ToolCall =
   from,
   to,
 });
-const midnight = Date.UTC(2026, 11, 27);
+const midnight = Date.UTC(2030, 0, 2);
 
 function spans(split: TimeSplit) {
-  return split.slices.map((s) => [s.member, s.startMs, s.endMs] as const);
+  return split.slices.map(({ member, startNs, endNs }) => [member, startNs, endNs] as const);
 }
 
-function expectApartByRule(split: TimeSplit, edge: number) {
-  const before = split.slices.find((s) => s.endMs === edge);
-  const after = split.slices.find((s) => s.startMs === edge);
+function spanAt(member: Member, fromMs: number, toMs: number) {
+  return [member, BigInt(fromMs) * 1_000_000n, BigInt(toMs) * 1_000_000n] as const;
+}
+
+function expectApartByRuleId(split: TimeSplit, edge: number) {
+  const ns = BigInt(edge) * 1_000_000n;
+  const before = split.slices.find((s) => s.endNs === ns);
+  const after = split.slices.find((s) => s.startNs === ns);
   expect(before === undefined || after === undefined).toBe(false);
-  expect(before?.rule).not.toBe(after?.rule);
+  expect(before?.ruleId).not.toBe(after?.ruleId);
 }
 
 function members(split: TimeSplit) {
@@ -181,36 +212,29 @@ function members(split: TimeSplit) {
 }
 
 function expectIdentities(split: TimeSplit) {
-  if (split.openMs === null) expect(split.slices).toEqual([]);
-  const open = split.openMs ?? 0;
-  const sumMembers = activityNames.reduce((total, m) => total + split.sums[m], 0);
-  expect(sumMembers).toBe(open);
-  const sumGroups = groupNames.reduce((total, g) => total + split.groups[g], 0);
-  expect(sumGroups).toBe(open);
-  const inGroups = (member: Member, groups: readonly string[]) =>
-    split.slices
-      .filter((s) => s.member === member && groups.includes(s.group))
-      .reduce((total, s) => total + s.endMs - s.startMs, 0);
+  if (split.openNs === null) expect(split.slices).toEqual([]);
+  const sumMembers = activityNames.reduce((total, member) => total + split.sumsNs[member], 0n);
+  const sumGroups = groupNames.reduce((total, group) => total + split.groupsNs[group], 0n);
+  expect(sumMembers).toBe(split.openNs ?? 0n);
+  expect(sumGroups).toBe(split.openNs ?? 0n);
+  const inGroups = (member: Member, groups: readonly string[]) => split.slices
+    .filter((slice) => slice.member === member && groups.includes(slice.group))
+    .reduce((total, slice) => total + slice.endNs - slice.startNs, 0n);
   const failedInWork = inGroups("failed_model_request", ["work"]);
   const ruleGroups = ["waiting", "interrupted", "outside_classifier"];
-  const fromRules = waitNames.reduce((total, m) => total + split.sums[m], 0);
-  expect(
-    split.groups.waiting + split.groups.interrupted + split.groups.outside_classifier + failedInWork
-  ).toBe(fromRules + inGroups("unknown", ruleGroups));
-  expect(split.groups.work).toBe(
-    split.sums.model_work + split.sums.tool_work + failedInWork + inGroups("unknown", ["work"])
-  );
-  let previous = Number.NEGATIVE_INFINITY;
+  const fromRules = waitNames.reduce((total, member) => total + split.sumsNs[member], 0n);
+  expect(split.groupsNs.waiting + split.groupsNs.interrupted + split.groupsNs.outside_classifier + failedInWork)
+    .toBe(fromRules + inGroups("unknown", ruleGroups) - inGroups("cause_unknown", ["work"]));
+  expect(split.groupsNs.work).toBe(split.sumsNs.model_work + split.sumsNs.tool_work + failedInWork +
+    inGroups("unknown", ["work"]) + inGroups("cause_unknown", ["work"]));
+  let previous: bigint | undefined;
   for (const slice of split.slices) {
-    expect(Number.isInteger(slice.startMs) && Number.isInteger(slice.endMs)).toBe(true);
-    expect(slice.startMs).toBeGreaterThanOrEqual(previous);
-    expect(slice.endMs).toBeGreaterThan(slice.startMs);
-    previous = slice.endMs;
+    if (previous !== undefined) expect(slice.startNs).toBe(previous);
+    expect(slice.endNs > slice.startNs).toBe(true);
+    previous = slice.endNs;
   }
   if (split.toolsWorkUnknown === null)
-    expect(split.tools.reduce((total, t) => total + (t.workMs ?? Number.NaN), 0)).toBe(
-      split.sums.tool_work
-    );
+    expect(split.tools.reduce((total, row) => total + row.workNs!, 0n)).toBe(split.sumsNs.tool_work);
 }
 
 test("model, tool_work, stalled and residual gaps keep their level-one member", () => {
@@ -222,11 +246,11 @@ test("model, tool_work, stalled and residual gaps keep their level-one member", 
   ];
   const split = splitSession(input(intervals), window);
   expect(spans(split)).toEqual([
-    ["model_work", at(0), at(3.41)],
-    ["tool_work", at(3.41), at(4.81)],
-    ["stalled", at(4.81), at(6)],
-    ["residual_gap", at(6), at(8)],
-    ["model_work", at(8), at(9)],
+    spanAt("model_work", at(0), at(3.41)),
+    spanAt("tool_work", at(3.41), at(4.81)),
+    spanAt("stalled", at(4.81), at(6)),
+    spanAt("residual_gap", at(6), at(8)),
+    spanAt("model_work", at(8), at(9)),
   ]);
   expectIdentities(split);
 });
@@ -247,15 +271,15 @@ test("R1: a 429 or quota text in a row that is not an assistant error starts no 
 });
 
 test("R1: time that R6 labels model and that ends at a failed request stays a failed request", () => {
-  const attempt = iv("model", at(0), at(1.778));
-  const retry = iv("model", at(1.778), at(30.568));
+  const attempt = iv("model", at(0), at(1.25));
+  const retry = iv("model", at(1.25), at(20));
   const split = splitSession(
     input([attempt, retry], { messages: [error(attempt.to, rateLimit)] }),
     window
   );
   expect(spans(split)).toEqual([
-    ["failed_model_request", attempt.from, attempt.to],
-    ["model_work", retry.from, retry.to],
+    spanAt("failed_model_request", attempt.from, attempt.to),
+    spanAt("model_work", retry.from, retry.to),
   ]);
   expect(split.groups.work).toBe(retry.to - attempt.from);
 });
@@ -287,7 +311,7 @@ test("an unread transcript span leaves every part and the open time unknown, not
       "sessions_latest not read"
     );
   }
-  expect(split.toolsWorkUnknown).toContain("sessions_latest not read");
+  expect(split.toolsWorkUnknown?.reason).toContain("sessions_latest not read");
 });
 
 test("an unread set, or a session with no ok set and no intervals, is unknown with the reason, not work 0", () => {
@@ -312,15 +336,15 @@ test("an unread set, or a session with no ok set and no intervals, is unknown wi
     expect(split.groupsUnknown).toContain(reason);
     expect(split.unknownMembers.map((u) => u.member).sort()).toEqual([...activityNames].sort());
     expect(split.tools.map((t) => t.workMs)).toEqual([null]);
-    expect(split.toolsWorkUnknown).toContain(reason);
+    expect(split.toolsWorkUnknown?.reason).toContain(reason);
   }
 });
 
 test("intervals are cut at the window's edges", () => {
   const split = splitSession(input([iv("parked", T - H, T + 7 * H)]), window);
   expect(split.openMs).toBe(6 * H);
-  expect(split.slices[0]?.startMs).toBe(window.from);
-  expect(split.slices.at(-1)?.endMs).toBe(window.to);
+  expect(split.slices[0]?.startNs).toBe(BigInt(T) * 1_000_000n);
+  expect(split.slices.at(-1)?.endNs).toBe(BigInt(T + 6 * H) * 1_000_000n);
 });
 
 test("refusal: a pipeline lost interval with cause refusal gives refused_model_call, model seconds stay model work", () => {
@@ -332,11 +356,11 @@ test("refusal: a pipeline lost interval with cause refusal gives refused_model_c
   ];
   const split = splitSession(input(intervals, { lostIntervals: [lost] }), window);
   expect(spans(split)).toEqual([
-    ["cause_unknown", at(0), lost.from],
-    ["refused_model_call", lost.from, at(20)],
-    ["model_work", at(20), at(30)],
-    ["refused_model_call", at(30), lost.to],
-    ["interrupted_other", lost.to, at(50)],
+    spanAt("cause_unknown", at(0), lost.from),
+    spanAt("refused_model_call", lost.from, at(20)),
+    spanAt("model_work", at(20), at(30)),
+    spanAt("refused_model_call", at(30), lost.to),
+    spanAt("interrupted_other", lost.to, at(50)),
   ]);
   expectIdentities(split);
 });
@@ -350,7 +374,7 @@ test("refusal: a lost interval without cause refusal gives nothing", () => {
   expect(members(split)).toEqual({ cause_unknown: at(20) - at(0) });
 });
 
-test("refusal: an unread lost-interval view makes refused_model_call unknown and its seconds go on", () => {
+test("refusal: an unread lost-interval view makes refused_model_call unknown and stops attribution", () => {
   const reason = "stored 0 of the 1024 slices";
   const split = splitSession(
     input([iv("interrupted", at(0), at(2))], {
@@ -359,15 +383,15 @@ test("refusal: an unread lost-interval view makes refused_model_call unknown and
     }),
     window
   );
-  expect(split.unknownMembers).toEqual([{ member: "refused_model_call", reason }]);
+  expect(split.unknownMembers).toEqual([{ member: "refused_model_call", reason, sources: [source("lostIntervals", "read", "unread")] }]);
   expect(split.values.refused_model_call).toBeNull();
-  expect(members(split)).toEqual({ failed_model_request: at(2) - at(0) });
+  expect(members(split)).toEqual({ cause_unknown: at(2) - at(0) });
 });
 
 test("R1: a wait that ends at a rate-limit error row is a failed model request", () => {
   const wait = iv("message_wait", at(0), at(2));
   const split = splitSession(input([wait], { messages: [error(wait.to, rateLimit)] }), window);
-  expect(spans(split)).toEqual([["failed_model_request", wait.from, wait.to]]);
+  expect(spans(split)).toEqual([spanAt("failed_model_request", wait.from, wait.to)]);
 });
 
 test("R1 against an abort and a process exit: only the failed request is failed_model_request", () => {
@@ -375,13 +399,13 @@ test("R1 against an abort and a process exit: only the failed request is failed_
   const wait = iv("message_wait", at(0), at(2));
   const ends = (text: string, interval: StateInterval) =>
     spans(splitSession(input([interval], { messages: [error(interval.to, text)] }), window));
-  expect(ends(rateLimit, interrupted)).toEqual([["failed_model_request", at(0), at(2)]]);
-  expect(ends(abort, interrupted)).toEqual([["interrupted_other", at(0), at(2)]]);
-  expect(ends(abort, wait)).toEqual([["cause_unknown", at(0), at(2)]]);
-  expect(ends(processExit, wait)).toEqual([["idle", at(0), at(2)]]);
-  expect(ends(processExit, interrupted)).toEqual([["interrupted_other", at(0), at(2)]]);
+  expect(ends(rateLimit, interrupted)).toEqual([spanAt("failed_model_request", at(0), at(2))]);
+  expect(ends(abort, interrupted)).toEqual([spanAt("interrupted_other", at(0), at(2))]);
+  expect(ends(abort, wait)).toEqual([spanAt("cause_unknown", at(0), at(2))]);
+  expect(ends(processExit, wait)).toEqual([spanAt("idle", at(0), at(2))]);
+  expect(ends(processExit, interrupted)).toEqual([spanAt("interrupted_other", at(0), at(2))]);
   const otherError = "stopReason: error\n500 Internal Server Error: upstream reset";
-  expect(ends(otherError, wait)).toEqual([["failed_model_request", at(0), at(2)]]);
+  expect(ends(otherError, wait)).toEqual([spanAt("failed_model_request", at(0), at(2))]);
 });
 
 test("R1 excludes a provider's refusal and omp's notices that sent no request", () => {
@@ -398,7 +422,7 @@ test("R1 excludes a provider's refusal and omp's notices that sent no request", 
     "stopReason: error\nThe route is cooling; no request goes to gpt-6.2-sol until 21:40:00",
     "stopReason: error\nThe apiKey command `op read x` produced no key",
   ])
-    expect([text, ends(text)]).toEqual([text, [["cause_unknown", at(0), at(2)]]]);
+    expect([text, ends(text)]).toEqual([text, [spanAt("cause_unknown", at(0), at(2))]]);
 });
 
 function endsAtRow(text: string) {
@@ -511,7 +535,7 @@ test("process exit: the daemon's relaunch turn ends the time the process was dow
   const wait = iv("parked", at(0), at(600));
   const turn: SessionMessage = { at: wait.to, role: "user", kind: "user", text: relaunch };
   const split = splitSession(input([wait], { messages: [turn] }), window);
-  expect(spans(split)).toEqual([["idle", wait.from, wait.to]]);
+  expect(spans(split)).toEqual([spanAt("idle", wait.from, wait.to)]);
 });
 
 test("R1 and R2 match the original interval's edge to the millisecond", () => {
@@ -531,6 +555,8 @@ test("the wait after a failed request is not failed time: it goes by its own rul
       { at: at(50), role: "planner", claim: "idle" },
     ],
     phases: [{ at: at(-100), phase: "implementing" }],
+    admissionKnownFrom: at(-3600),
+    corrupt: [],
     admissionWaiting: [],
   };
   const split = splitSession(
@@ -538,31 +564,25 @@ test("the wait after a failed request is not failed time: it goes by its own rul
     window
   );
   expect(spans(split)).toEqual([
-    ["cause_unknown", at(0), at(50)],
-    ["idle", at(50), at(100)],
+    spanAt("cause_unknown", at(0), at(50)),
+    spanAt("idle", at(50), at(100)),
   ]);
 });
 
 test("R3: an interrupted interval with no refusal and no failed request is interrupted_other", () => {
   const split = splitSession(input([iv("interrupted", at(0), at(9.825))]), window);
-  expect(spans(split)).toEqual([["interrupted_other", at(0), at(9.825)]]);
+  expect(spans(split)).toEqual([spanAt("interrupted_other", at(0), at(9.825))]);
 });
 
-test("R3: a failed request that R6 labels interrupted does not land in interrupted_other", () => {
-  const interrupted = iv("interrupted", at(0), at(1.778));
-  const wait = iv("message_wait", at(1.778), at(3.778));
-  const split = splitSession(
-    input(
-      [interrupted, iv("model", at(3.778), at(32.568)), wait].sort((a, b) => a.from - b.from),
-      {
-        messages: [error(at(1.778), rateLimit), error(at(3.778), rateLimit)],
-      }
-    ),
-    window
-  );
-  expect(split.sums.interrupted_other).toBe(0);
-  expect(split.sums.failed_model_request).toBe(at(3.778) - at(0));
-  expect(split.sums.model_work).toBe(at(32.568) - at(3.778));
+test("an interrupted assistant request and its failed retry count as failed request time", () => {
+  const attempt = iv("interrupted", at(0), at(1.25));
+  const retry = iv("message_wait", at(1.25), at(2.5));
+  const split = splitSession(input([attempt, retry, iv("model", at(2.5), at(20))], {
+    messages: [error(attempt.to, rateLimit), error(retry.to, rateLimit)],
+  }), window);
+  expect(split.sumsNs.interrupted_other).toBe(0n);
+  expect(split.sumsNs.failed_model_request).toBe(2_500_000_000n);
+  expect(split.sumsNs.model_work).toBe(17_500_000_000n);
 });
 
 test("the interval that ends at an assistant error row is failed; the wait after it goes by its own rules", () => {
@@ -571,55 +591,46 @@ test("the interval that ends at an assistant error row is failed; the wait after
   const split = splitSession(
     input([attempt, wait], {
       messages: [error(attempt.to, rateLimit)],
-      declaredWaits: [{ at: at(-5), wakeAt: at(10), text: "the tester's verdict" }],
+      declaredWaits: [declare(at(-5), at(10), "the tester's verdict")],
     }),
     window
   );
   expect(spans(split)).toEqual([
-    ["failed_model_request", at(0), at(1.5)],
-    ["agent_wait", at(1.5), at(10)],
-    ["cause_unknown", at(10), at(30)],
+    spanAt("failed_model_request", at(0), at(1.5)),
+    spanAt("agent_wait", at(1.5), at(10)),
+    spanAt("cause_unknown", at(10), at(30)),
   ]);
-  expectApartByRule(split, attempt.to);
+  expectApartByRuleId(split, attempt.to);
 });
 
-test("the method's F4: an error, a same-model retry, then model work: 3.778 s failed, 28.790 s model", () => {
-  const m = (seconds: number) => at(38 * 60 + seconds);
-  const row429 = "stopReason: error\n429 Rate limit reached for gpt-6.2-sol";
+test("an error, a same-model retry, then model work", () => {
   const split = splitSession(
-    input(
-      [
-        iv("tool_work", m(30), m(34.226)),
-        iv("interrupted", m(34.226), m(36.004)),
-        iv("message_wait", m(36.004), m(38.004)),
-        iv("model", m(38.004), m(66.794)),
-        iv("tool_work", m(66.794), m(70)),
-      ],
-      { messages: [error(m(36.004), row429), error(m(38.004), row429)] }
-    ),
-    window
+    input([
+      iv("interrupted", at(0), at(1.25)),
+      iv("message_wait", at(1.25), at(2.5)),
+      iv("model", at(2.5), at(20)),
+    ], { messages: [error(at(1.25), rateLimit), error(at(2.5), rateLimit)] }),
+    window,
   );
   expect(spans(split)).toEqual([
-    ["tool_work", m(30), m(34.226)],
-    ["failed_model_request", m(34.226), m(36.004)],
-    ["failed_model_request", m(36.004), m(38.004)],
-    ["model_work", m(38.004), m(66.794)],
-    ["tool_work", m(66.794), m(70)],
+    spanAt("failed_model_request", at(0), at(1.25)),
+    spanAt("failed_model_request", at(1.25), at(2.5)),
+    spanAt("model_work", at(2.5), at(20)),
   ]);
-  expect(split.sums.failed_model_request).toBe(3_778);
-  expect(split.sums.model_work).toBe(28_790);
+  expect(members(split)).toEqual({ failed_model_request: 2_500, model_work: 17_500 });
+  expectIdentities(split);
 });
 
 test("R4: an R6 target beats a later rule's evidence: a standing subscription, a declared wait, an open ask", () => {
   const later = [
     {
-      envoyCalls: [{ at: at(-60), op: "subscribe" as const, topics: [prTopic(5)] }],
+      envoyCalls: [envoy(at(-60), "subscribe", [prTopic(5)])],
       pullRequests: new Map([
-        [5, { queue: [{ from: at(-100), to: at(100) }], ci: [], closed: [] }],
+        [5, prFacts({ queue: [{ from: at(-100), to: at(100) }], ci: [], subscriptionCloses: [] })],
       ]),
-      declaredWaits: [{ at: at(-30), wakeAt: at(60), text: "the tester's verdict" }],
+      declaredWaits: [declare(at(-30), at(60), "the tester's verdict")],
     },
-    { asks: [{ from: at(-20), to: Number.POSITIVE_INFINITY }] },
+    { asks: [askSpan(at(-20), Number.POSITIVE_INFINITY)] },
   ];
   const ten = at(10) - at(0);
   for (const [kind, target, member] of [
@@ -672,7 +683,7 @@ test("R4: a command goes by the pipeline's class of its call, through the job's 
 
 test("R4: an unread call class makes a command's member unknown, not a command wait", () => {
   const split = splitSession(
-    input([iv("message_wait", at(0), at(5), [["command", "bg_1", "call-1"]])], {
+    input([iv("message_wait", at(0), at(5), [["command", "foreground", "call-1"]])], {
       callClasses: { missing: "tool_call_days_scoped not read" },
     }),
     window
@@ -696,20 +707,15 @@ test("R4: a command whose call the class read does not hold makes its members un
     expect(split.unknownMembers.find((u) => u.member === m)?.reason).toContain("call-launch");
 });
 
-test("multiple: one equal consecutive piece per distinct kind, the remainder to the last", () => {
-  const wait = iv("message_wait", at(0), at(1.001), [
-    ["build", "bg_82"],
-    ["subagent", "CallerVerdictRead"],
-    ["build", "bg_83"],
-    ["ci", "bg_9"],
+test("multiple: distinct kinds get consecutive exact shares in first-appearance order", () => {
+  const wait = iv("message_wait", 0, 1_001, [
+    ["build", "bg_82"], ["subagent", "example-reader"], ["build", "bg_83"], ["ci", "bg_9"],
   ]);
-  const split = splitSession(input([wait]), window);
-  const length = wait.to - wait.from;
-  const piece = Math.floor(length / 3);
-  expect(spans(split)).toEqual([
-    ["build_wait", wait.from, wait.from + piece],
-    ["agent_wait", wait.from + piece, wait.from + 2 * piece],
-    ["ci_wait", wait.from + 2 * piece, wait.to],
+  const split = splitSession(input([wait]), exact(0, 1_001));
+  expect(exactSlices(split)).toEqual([
+    ["build_wait", 0n, 333_666_667n],
+    ["agent_wait", 333_666_667n, 667_333_334n],
+    ["ci_wait", 667_333_334n, 1_001_000_000n],
   ]);
   expectIdentities(split);
 });
@@ -721,13 +727,13 @@ test("multiple: the kind pieces are cut before the pull request's state", () => 
     ["build", "bg_1"],
   ]);
   const split = splitSession(
-    input([wait], { pullRequests: new Map([[62, { queue: [queue], ci: [], closed: [] }]]) }),
+    input([wait], { pullRequests: new Map([[62, prFacts({ queue: [queue], active: [{ from: wait.from, to: queue.to }] })]]) }),
     window
   );
   expect(spans(split)).toEqual([
-    ["agent_wait", at(0), queue.from],
-    ["merge_queue_wait", queue.from, at(5)],
-    ["build_wait", at(5), at(10)],
+    spanAt("cause_unknown", at(0), queue.from),
+    spanAt("merge_queue_wait", queue.from, at(5)),
+    spanAt("build_wait", at(5), at(10)),
   ]);
 });
 
@@ -736,26 +742,26 @@ test("R4 envoy: a wait is cut where the pull request enters the queue", () => {
   const wait = iv("message_wait", at(0), at(464.582), [["envoy", prTopic(119)]]);
   const split = splitSession(
     input([wait], {
-      pullRequests: new Map([[119, { queue: [queue], ci: [], closed: [at(488.533)] }]]),
+      pullRequests: new Map([[119, prFacts({ queue: [queue], active: [{ from: wait.from, to: queue.to }] })]]),
     }),
     window
   );
   expect(spans(split)).toEqual([
-    ["agent_wait", wait.from, queue.from],
-    ["merge_queue_wait", queue.from, wait.to],
+    spanAt("cause_unknown", wait.from, queue.from),
+    spanAt("merge_queue_wait", queue.from, wait.to),
   ]);
 });
 
-test("R4 envoy: a checks topic is a CI wait while the run is queued or running, then a wait on agents", () => {
+test("R4 envoy: a checks topic is a CI wait while the run is queued or running, then needs a completeness witness", () => {
   const run = { from: at(-36.177), to: at(299.823) };
   const wait = iv("message_wait", at(0), at(310.134), [["envoy", prTopic(97, ".checks")]]);
   const split = splitSession(
-    input([wait], { pullRequests: new Map([[97, { queue: [], ci: [run], closed: [] }]]) }),
+    input([wait], { pullRequests: new Map([[97, prFacts({ ci: [run], active: [wait] })]]) }),
     window
   );
   expect(spans(split)).toEqual([
-    ["ci_wait", wait.from, run.to],
-    ["agent_wait", run.to, wait.to],
+    spanAt("ci_wait", wait.from, run.to),
+    spanAt("cause_unknown", run.to, wait.to),
   ]);
 });
 
@@ -763,13 +769,13 @@ test("R4 envoy: a topic that gives no cause falls through to the later rules", (
   const wait = iv("message_wait", at(0), at(10), [["envoy", "weather.today"]]);
   const split = splitSession(
     input([wait], {
-      declaredWaits: [{ at: at(-5), wakeAt: at(4), text: "EXA-1004 tester verdict" }],
+      declaredWaits: [declare(at(-5), at(4), "EXA-1004 tester verdict")],
     }),
     window
   );
   expect(spans(split)).toEqual([
-    ["agent_wait", at(0), at(4)],
-    ["cause_unknown", at(4), at(10)],
+    spanAt("agent_wait", at(0), at(4)),
+    spanAt("cause_unknown", at(4), at(10)),
   ]);
 });
 
@@ -778,35 +784,36 @@ test("R5: a standing subscription to a pull request goes by its state", () => {
   const wait = iv("message_wait", at(47.785), at(488.078));
   const split = splitSession(
     input([wait], {
-      envoyCalls: [{ at: at(-34.257), op: "subscribe", topics: [prTopic(62)] }],
-      pullRequests: new Map([[62, { queue: [queue], ci: [], closed: [queue.to] }]]),
+      envoyCalls: [envoy(at(-34.257), "subscribe", [prTopic(62)])],
+      pullRequests: new Map([[62, prFacts({ queue: [queue], mergedAt: queue.to })]]),
     }),
     window
   );
-  expect(spans(split)).toEqual([["merge_queue_wait", wait.from, wait.to]]);
+  expect(spans(split)).toEqual([spanAt("merge_queue_wait", wait.from, wait.to)]);
 });
 
 test("R5: merge queue beats CI beats a wait on agents across live subscriptions", () => {
   const wait = iv("parked", at(0), at(30));
   const pullRequests = new Map([
-    [5, { queue: [{ from: at(20), to: at(25) }], ci: [], closed: [] }],
-    [6, { queue: [], ci: [{ from: at(10), to: at(22) }], closed: [] }],
+    [5, prFacts({ queue: [{ from: at(20), to: at(25) }], mergedAt: at(25) })],
+    [6, prFacts({ active: [{ from: at(10), to: at(22) }], ci: [{ from: at(10), to: at(22) }], mergedAt: at(22) })],
   ]);
   const split = splitSession(
     input([wait], {
       envoyCalls: [
-        { at: at(-9), op: "subscribe", topics: ["notifications.dispatch.issue.EXA.EXA-1009.>"] },
-        { at: at(-8), op: "subscribe", topics: [prTopic(5), prTopic(6, ".checks")] },
+        envoy(at(-9), "subscribe", ["notifications.dispatch.issue.EXA.EXA-1009.>"]),
+        envoy(at(10), "subscribe", [prTopic(6, ".checks")]),
+        envoy(at(20), "subscribe", [prTopic(5)]),
       ],
       pullRequests,
     }),
     window
   );
   expect(spans(split)).toEqual([
-    ["agent_wait", at(0), at(10)],
-    ["ci_wait", at(10), at(20)],
-    ["merge_queue_wait", at(20), at(25)],
-    ["agent_wait", at(25), at(30)],
+    spanAt("agent_wait", at(0), at(10)),
+    spanAt("ci_wait", at(10), at(20)),
+    spanAt("merge_queue_wait", at(20), at(25)),
+    spanAt("agent_wait", at(25), at(30)),
   ]);
 });
 
@@ -816,8 +823,8 @@ test("R5: an unsubscribe ends the subscription", () => {
   const split = splitSession(
     input([wait], {
       envoyCalls: [
-        { at: at(-9), op: "subscribe", topics: [topic] },
-        { at: at(-3), op: "unsubscribe", topics: [topic] },
+        envoy(at(-9), "subscribe", [topic]),
+        envoy(at(-3), "unsubscribe", [topic]),
       ],
     }),
     window
@@ -830,26 +837,26 @@ test("R5: a subscription to a pull request that merged gives nothing", () => {
   const wait = iv("message_wait", at(0), at(20));
   const split = splitSession(
     input([wait], {
-      envoyCalls: [{ at: at(-600), op: "subscribe", topics: [prTopic(62)] }],
+      envoyCalls: [envoy(at(-600), "subscribe", [prTopic(62)])],
       pullRequests: new Map([
-        [62, { queue: [{ from: at(-500), to: merged }], ci: [], closed: [merged] }],
+        [62, prFacts({ queue: [{ from: at(-500), to: merged }], mergedAt: merged })],
       ]),
     }),
     window
   );
-  expect(spans(split)).toEqual([["cause_unknown", wait.from, wait.to]]);
+  expect(spans(split)).toEqual([spanAt("cause_unknown", wait.from, wait.to)]);
 });
 
 test("R5: a subscription renewed after the pull request closed is a cause again; one held from before is not", () => {
   const closed = at(-300);
   const requeued = { from: at(-100), to: at(500) };
   const pullRequests = new Map([
-    [70, { queue: [{ from: at(-900), to: closed }, requeued], ci: [], closed: [closed] }],
+    [70, prFacts({ queue: [{ from: at(-900), to: closed }, requeued], ci: [], subscriptionCloses: [closed] })],
   ]);
   const wait = iv("message_wait", at(0), at(20));
   const held = splitSession(
     input([wait], {
-      envoyCalls: [{ at: at(-1000), op: "subscribe", topics: [prTopic(70)] }],
+      envoyCalls: [envoy(at(-1000), "subscribe", [prTopic(70)])],
       pullRequests,
     }),
     window
@@ -858,8 +865,8 @@ test("R5: a subscription renewed after the pull request closed is a cause again;
   const renewed = splitSession(
     input([wait], {
       envoyCalls: [
-        { at: at(-1000), op: "subscribe", topics: [prTopic(70)] },
-        { at: at(-50), op: "subscribe", topics: [prTopic(70)] },
+        envoy(at(-1000), "subscribe", [prTopic(70)]),
+        envoy(at(-50), "subscribe", [prTopic(70)]),
       ],
       pullRequests,
     }),
@@ -868,53 +875,53 @@ test("R5: a subscription renewed after the pull request closed is a cause again;
   expect(members(renewed)).toEqual({ merge_queue_wait: wait.to - wait.from });
   const declared = splitSession(
     input([wait], {
-      envoyCalls: [{ at: at(-1000), op: "subscribe", topics: [prTopic(70)] }],
-      declaredWaits: [{ at: at(-50), wakeAt: at(5), text: `${repository}#70 in the queue again` }],
+      envoyCalls: [envoy(at(-1000), "subscribe", [prTopic(70)])],
+      declaredWaits: [declare(at(-50), at(5), `${repository}#70 in the queue again`)],
       pullRequests,
     }),
     window
   );
-  expect(spans(declared)).toEqual([["merge_queue_wait", wait.from, wait.to]]);
+  expect(spans(declared)).toEqual([spanAt("merge_queue_wait", wait.from, wait.to)]);
 });
 
 test("R5: a subscription whose topics give no cause falls through to the declared wait", () => {
   const wait = iv("parked", at(0), at(30));
   const split = splitSession(
     input([wait], {
-      envoyCalls: [{ at: at(-9), op: "subscribe", topics: ["weather.today"] }],
-      declaredWaits: [{ at: at(-5), wakeAt: at(60), text: "the tester's verdict" }],
+      envoyCalls: [envoy(at(-9), "subscribe", ["weather.today"])],
+      declaredWaits: [declare(at(-5), at(60), "the tester's verdict")],
     }),
     window
   );
-  expect(spans(split)).toEqual([["agent_wait", at(0), at(30)]]);
+  expect(spans(split)).toEqual([spanAt("agent_wait", at(0), at(30))]);
 });
 
 test("R6: an accepted declared wait counts until its wake_at; one naming a pull request goes by it", () => {
   const wait = iv("message_wait", at(0), at(100));
   const plain = splitSession(
     input([wait], {
-      declaredWaits: [{ at: at(-5), wakeAt: at(40), text: "EXA-1003's remaining proof" }],
+      declaredWaits: [declare(at(-5), at(40), "EXA-1003's remaining proof")],
     }),
     window
   );
   expect(spans(plain)).toEqual([
-    ["agent_wait", at(0), at(40)],
-    ["cause_unknown", at(40), at(100)],
+    spanAt("agent_wait", at(0), at(40)),
+    spanAt("cause_unknown", at(40), at(100)),
   ]);
   const queue = { from: at(10), to: at(70) };
   const named = splitSession(
     input([wait], {
       declaredWaits: [
-        { at: at(-5), wakeAt: at(200), text: "Formatter PR #115 is enqueued, not merged." },
+        declare(at(-5), at(200), "Formatter PR #115 is enqueued, not merged."),
       ],
-      pullRequests: new Map([[115, { queue: [queue], ci: [], closed: [queue.to] }]]),
+      pullRequests: new Map([[115, prFacts({ queue: [queue], active: [{ from: wait.from, to: queue.to }], mergedAt: queue.to })]]),
     }),
     window
   );
   expect(spans(named)).toEqual([
-    ["agent_wait", at(0), queue.from],
-    ["merge_queue_wait", queue.from, queue.to],
-    ["cause_unknown", queue.to, at(100)],
+    spanAt("cause_unknown", at(0), queue.from),
+    spanAt("merge_queue_wait", queue.from, queue.to),
+    spanAt("cause_unknown", queue.to, at(100)),
   ]);
 });
 
@@ -932,6 +939,8 @@ const planner = (
     { at: at(-3600), phase: "planning" },
     { at: at(-7.576), phase: "implementing" },
   ],
+  admissionKnownFrom: at(-3600),
+  corrupt: [],
   admissionWaiting: [],
   ...over,
 });
@@ -948,12 +957,14 @@ test("R7: a worker between Legion's end and its next launch is idle", () => {
     ],
     claims: [{ at: at(-900), role: "architect", claim: "working" }],
     phases: [{ at: at(-900), phase: "merging" }],
+    admissionKnownFrom: at(-3600),
+    corrupt: [],
     admissionWaiting: [],
   };
   const split = splitSession(input([wait], { kind: "worker", legion }), window);
   expect(spans(split)).toEqual([
-    ["cause_unknown", at(0), at(765.472)],
-    ["idle", at(765.472), wait.to],
+    spanAt("cause_unknown", at(0), at(765.472)),
+    spanAt("idle", at(765.472), wait.to),
   ]);
 });
 
@@ -961,8 +972,8 @@ test("R8: a phase worker whose claim is idle while another role owns the phase i
   const wait = iv("parked", at(0), at(20075));
   const split = splitSession(input([wait], { kind: "worker", legion: planner() }), window);
   expect(spans(split)).toEqual([
-    ["cause_unknown", at(0), at(0.629)],
-    ["idle", at(0.629), wait.to],
+    spanAt("cause_unknown", at(0), at(0.629)),
+    spanAt("idle", at(0.629), wait.to),
   ]);
 });
 
@@ -990,14 +1001,16 @@ test("R9: an idle architect while another role works, or an issue in the admissi
       { at: at(300), role: "implementer", claim: "idle" },
     ],
     phases: [{ at: at(-3600), phase: "implementing" }],
+    admissionKnownFrom: at(-3600),
+    corrupt: [],
     admissionWaiting: [{ from: at(320), to: at(330) }],
   };
   const split = splitSession(input([wait], { kind: "worker", legion }), window);
   expect(spans(split)).toEqual([
-    ["agent_wait", at(0), at(300)],
-    ["cause_unknown", at(300), at(320)],
-    ["agent_wait", at(320), at(330)],
-    ["cause_unknown", at(330), wait.to],
+    spanAt("agent_wait", at(0), at(300)),
+    spanAt("cause_unknown", at(300), at(320)),
+    spanAt("agent_wait", at(320), at(330)),
+    spanAt("cause_unknown", at(330), wait.to),
   ]);
 });
 
@@ -1006,7 +1019,7 @@ test("R10: a subagent after its own answer until its parent writes is idle", () 
   const answer: SessionMessage = { at: wait.from, role: "assistant", kind: "assistant" };
   const parent = (role: string, kind: string): SessionMessage => ({ at: wait.to, role, kind });
   const split = (end: SessionMessage) =>
-    members(splitSession(input([wait], { kind: "subagent", messages: [answer, end] }), window));
+    members(splitSession(input([wait], { kind: "subagent", edges: [answer, end] }), window));
   const ms = wait.to - wait.from;
   expect(split(parent("custom:irc:incoming", "system"))).toEqual({ idle: ms });
   expect(split(parent("user:agent", "user"))).toEqual({ idle: ms });
@@ -1014,15 +1027,15 @@ test("R10: a subagent after its own answer until its parent writes is idle", () 
 });
 
 test("R10a: the session's own open Dispatch ask is a person wait when no earlier rule matched, cut at its close", () => {
-  const ask = { from: at(-20.148), to: at(60) };
+  const ask = askSpan(at(-20.148), at(60));
   const wait = iv("message_wait", at(0), at(100));
   const split = splitSession(input([wait], { asks: [ask] }), window);
   expect(spans(split)).toEqual([
-    ["person_wait", wait.from, ask.to],
-    ["cause_unknown", ask.to, wait.to],
+    spanAt("person_wait", wait.from, ask.to),
+    spanAt("cause_unknown", ask.to, wait.to),
   ]);
   const open = splitSession(
-    input([wait], { asks: [{ from: ask.from, to: Number.POSITIVE_INFINITY }] }),
+    input([wait], { asks: [askSpan(ask.from, Number.POSITIVE_INFINITY)] }),
     window
   );
   expect(members(open)).toEqual({ person_wait: wait.to - wait.from });
@@ -1032,7 +1045,7 @@ test("R10a: the session's own open Dispatch ask is a person wait when no earlier
 });
 
 test("R10a: an open ask never takes model work, tool work or a recorded build, CI or merge-queue wait", () => {
-  const ask = { from: at(-10), to: Number.POSITIVE_INFINITY };
+  const ask = askSpan(at(-10), Number.POSITIVE_INFINITY);
   const model = iv("model", at(0), at(10));
   const tool = iv("tool_work", at(10), at(20));
   const build = iv("message_wait", at(20), at(30), [["build", "bg_1"]]);
@@ -1050,13 +1063,13 @@ test("R10a: an open ask never takes model work, tool work or a recorded build, C
   });
 });
 
-test("R10a: an unread ask view makes person_wait unknown; the seconds go on", () => {
+test("R10a: an unread ask view makes person_wait unknown with the read reason", () => {
   const reason = "dispatch_events_public not read";
   const split = splitSession(
     input([iv("parked", at(0), at(50))], { asks: { missing: reason } }),
     window
   );
-  expect(split.unknownMembers).toEqual([{ member: "person_wait", reason }]);
+  expect(split.unknownMembers).toEqual([{ member: "person_wait", reason, sources: [source("asks", "read", "unread")] }]);
   expect(split.values.person_wait).toBeNull();
   expect(members(split)).toEqual({ cause_unknown: at(50) - at(0) });
 });
@@ -1071,9 +1084,9 @@ test("outside: a subagent after its last interval is idle when its last message 
     window
   );
   expect(spans(split)).toEqual([
-    ["cause_unknown", span.from, last.from],
-    ["model_work", last.from, last.to],
-    ["idle", last.to, span.to],
+    spanAt("cause_unknown", span.from, last.from),
+    spanAt("model_work", last.from, last.to),
+    spanAt("idle", last.to, span.to),
   ]);
   const prompt: SessionMessage = { at: last.to, role: "user:agent", kind: "user" };
   const other = splitSession(
@@ -1096,21 +1109,21 @@ test("outside: a worker after its last interval goes by R8", () => {
   });
   const split = splitSession(input([last], { kind: "worker", span, legion }), window);
   expect(spans(split)).toEqual([
-    ["model_work", at(0), at(10)],
-    ["cause_unknown", at(10), at(500)],
-    ["idle", at(500), span.to],
+    spanAt("model_work", at(0), at(10)),
+    spanAt("cause_unknown", at(10), at(500)),
+    spanAt("idle", at(500), span.to),
   ]);
 });
 
 test("outside: the seconds after the last record go through the time rules; an open ask gives person_wait", () => {
-  const ask = { from: at(100), to: at(100 + 10368.279) };
+  const ask = askSpan(at(100), at(100 + 10368.279));
   const last = iv("model", at(90), at(100 + 36.497));
   const span = { from: at(90), to: at(100 + 10368.279 + 600) };
   const split = splitSession(input([last], { span, asks: [ask] }), window);
   expect(spans(split)).toEqual([
-    ["model_work", last.from, last.to],
-    ["person_wait", last.to, ask.to],
-    ["cause_unknown", ask.to, span.to],
+    spanAt("model_work", last.from, last.to),
+    spanAt("person_wait", last.to, ask.to),
+    spanAt("cause_unknown", ask.to, span.to),
   ]);
 });
 
@@ -1120,13 +1133,13 @@ test("outside: a standing subscription before the first record gives its cause",
   const split = splitSession(
     input([first], {
       span,
-      envoyCalls: [{ at: at(0), op: "subscribe", topics: ["dispatch.issue.EXA.EXA-1007.>"] }],
+      envoyCalls: [envoy(at(0), "subscribe", ["dispatch.issue.EXA.EXA-1007.>"])],
     }),
     window
   );
   expect(spans(split)).toEqual([
-    ["agent_wait", span.from, first.from],
-    ["model_work", first.from, first.to],
+    spanAt("agent_wait", span.from, first.from),
+    spanAt("model_work", first.from, first.to),
   ]);
 });
 
@@ -1134,11 +1147,11 @@ test("the time rules run in one order on a wait interval and on outside seconds:
   const first = iv("model", at(200), at(210));
   const span = { from: at(100), to: at(210) };
   const subscribed = {
-    envoyCalls: [{ at: at(0), op: "subscribe" as const, topics: [prTopic(62)] }],
-    pullRequests: new Map([[62, { queue: [], ci: [{ from: at(0), to: at(300) }], closed: [] }]]),
+    envoyCalls: [envoy(at(0), "subscribe", [prTopic(62)])],
+    pullRequests: new Map([[62, prFacts({ active: [{ from: at(0), to: at(300) }], ci: [{ from: at(0), to: at(300) }] })]]),
   };
   const declared = {
-    declaredWaits: [{ at: at(0), wakeAt: at(300), text: "the tester's verdict" }],
+    declaredWaits: [declare(at(0), at(300), "the tester's verdict")],
   };
   const ended = {
     kind: "worker" as const,
@@ -1149,7 +1162,7 @@ test("the time rules run in one order on a wait interval and on outside seconds:
       ],
     }),
   };
-  const ask = { asks: [{ from: at(0), to: at(300) }] };
+  const ask = { asks: [askSpan(at(0), at(300))] };
   const cases = [
     ["R5 subscription before R6 declared wait", { ...subscribed, ...declared }, "ci_wait"],
     ["R6 declared wait before R7 Legion's end", { ...declared, ...ended }, "agent_wait"],
@@ -1157,10 +1170,10 @@ test("the time rules run in one order on a wait interval and on outside seconds:
   ] as const;
   for (const [name, over, member] of cases) {
     const outside = splitSession(input([first], { span, ...over }), window);
-    expect([name, spans(outside)[0]]).toEqual([name, [member, span.from, first.from]]);
+    expect([name, spans(outside)[0]]).toEqual([name, spanAt(member, span.from, first.from)]);
     const wait = iv("parked", span.from, first.from);
     const inWait = splitSession(input([wait, first], { span, ...over }), window);
-    expect([name, spans(inWait)[0]]).toEqual([name, [member, span.from, first.from]]);
+    expect([name, spans(inWait)[0]]).toEqual([name, spanAt(member, span.from, first.from)]);
   }
   const last = iv("model", at(100), at(110));
   const answer: SessionMessage = { at: last.to, role: "assistant", kind: "assistant" };
@@ -1173,14 +1186,14 @@ test("the time rules run in one order on a wait interval and on outside seconds:
     }),
     window
   );
-  expect(spans(outside).at(-1)).toEqual(["idle", last.to, at(200)]);
+  expect(spans(outside).at(-1)).toEqual(spanAt("idle", last.to, at(200)));
   const wait = iv("parked", last.to, at(200));
   const parent: SessionMessage = { at: wait.to, role: "user:agent", kind: "user" };
   const inWait = splitSession(
-    input([last, wait], { kind: "subagent", messages: [answer, parent], ...ask }),
+    input([last, wait], { kind: "subagent", edges: [answer, parent], ...ask }),
     window
   );
-  expect(spans(inWait).at(-1)).toEqual(["idle", last.to, at(200)]);
+  expect(spans(inWait).at(-1)).toEqual(spanAt("idle", last.to, at(200)));
 });
 
 test("a subagent's declared wait comes before its idle time after its answer, in a wait and outside", () => {
@@ -1188,7 +1201,7 @@ test("a subagent's declared wait comes before its idle time after its answer, in
   const answer: SessionMessage = { at: last.to, role: "assistant", kind: "assistant" };
   const parent: SessionMessage = { at: at(200), role: "user:agent", kind: "user" };
   const wait = iv("parked", last.to, at(200));
-  const declared = [{ at: at(105), wakeAt: at(300), text: "the reviewer's verdict" }];
+  const declared = [declare(at(105), at(300), "the reviewer's verdict")];
   for (const [declaredWaits, member] of [
     [[], "idle"],
     [declared, "agent_wait"],
@@ -1202,12 +1215,12 @@ test("a subagent's declared wait comes before its idle time after its answer, in
       }),
       window
     );
-    expect(spans(outside).at(-1)).toEqual([member, last.to, at(200)]);
+    expect(spans(outside).at(-1)).toEqual(spanAt(member, last.to, at(200)));
     const inWait = splitSession(
-      input([last, wait], { kind: "subagent", messages: [answer, parent], declaredWaits }),
+      input([last, wait], { kind: "subagent", edges: [answer, parent], declaredWaits }),
       window
     );
-    expect(spans(inWait).at(-1)).toEqual([member, last.to, at(200)]);
+    expect(spans(inWait).at(-1)).toEqual(spanAt(member, last.to, at(200)));
   }
 });
 
@@ -1314,7 +1327,7 @@ test("the identities hold exactly on a random mix of sessions", () => {
     const intervals: StateInterval[] = [];
     const messages: SessionMessage[] = [];
     const calls: [string, number, number][] = [];
-    let t = window.from + rnd(-2 * H, H);
+    let t = T + rnd(-2 * H, H);
     const count = rnd(1, 40);
     for (let i = 0; i < count; i++) {
       t += rnd(0, 3) === 0 ? rnd(1, 90_000) : 0;
@@ -1338,18 +1351,19 @@ test("the identities hold exactly on a random mix of sessions", () => {
         messages.push(error(rnd(0, 1) ? t : t + length, texts[rnd(0, texts.length - 1)] ?? ""));
       t += length;
     }
-    const first = intervals[0]?.from ?? window.from;
+    const first = intervals[0]?.from ?? T;
     const span = { from: first - rnd(0, 5000), to: t + rnd(0, 3 * H) };
     const pullRequests = new Map(
       [1, 2, 3, 4].map((pr) => {
-        const q = window.from + rnd(-H, 5 * H);
+        const q = T + rnd(-H, 5 * H);
         return [
           pr,
-          {
+          prFacts({
             queue: [{ from: q, to: q + rnd(1, H) }],
             ci: [{ from: q - rnd(1, H), to: q }],
-            closed: rnd(0, 1) ? [q + H] : [],
-          },
+            active: [{ from: q - H, to: q + H }],
+            subscriptionCloses: rnd(0, 1) ? [q + H] : [],
+          }),
         ];
       })
     );
@@ -1358,15 +1372,17 @@ test("the identities hold exactly on a random mix of sessions", () => {
       role: rnd(0, 1) ? "architect" : "tester",
       lifecycle: [
         { at: first - H, kind: "launch" as const },
-        { at: window.from + rnd(0, 6 * H), kind: "end" as const },
+        { at: T + rnd(0, 6 * H), kind: "end" as const },
       ],
       claims: [
         { at: first - H, role: "architect", claim: "idle" },
-        { at: window.from + rnd(0, 6 * H), role: "tester", claim: rnd(0, 1) ? "working" : "idle" },
+        { at: T + rnd(0, 6 * H), role: "tester", claim: rnd(0, 1) ? "working" : "idle" },
       ],
       phases: [{ at: first - H, phase: rnd(0, 1) ? "testing" : "reviewing" }],
+      admissionKnownFrom: at(-3600),
+      corrupt: [],
       admissionWaiting: [
-        { from: window.from + rnd(0, 3 * H), to: window.from + rnd(3 * H, 6 * H) },
+        { from: T + rnd(0, 3 * H), to: T + rnd(3 * H, 6 * H) },
       ],
     };
     const split = splitSession(
@@ -1381,23 +1397,19 @@ test("the identities hold exactly on a random mix of sessions", () => {
           ["call-2", "other shell"],
         ]),
         envoyCalls: [
-          {
-            at: first - 10,
-            op: "subscribe",
-            topics: [prTopic(rnd(1, 4)), "dispatch.issue.EXA.EXA-2.>"],
-          },
+          envoy(first - 10, "subscribe", [prTopic(rnd(1, 4)), "dispatch.issue.EXA.EXA-2.>"]),
         ],
-        declaredWaits: [{ at: first, wakeAt: first + rnd(0, 4 * H), text: `PR #${rnd(1, 4)}` }],
+        declaredWaits: [declare(first, first + rnd(0, 4 * H), `PR #${rnd(1, 4)}`)],
         pullRequests,
         legion: rnd(0, 4) === 0 ? { missing: "not read" } : legion,
         lostIntervals: [
           {
-            from: window.from + rnd(0, 3 * H),
-            to: window.from + rnd(3 * H, 6 * H),
+            from: T + rnd(0, 3 * H),
+            to: T + rnd(3 * H, 6 * H),
             causes: ["refusal"],
           },
         ],
-        asks: [{ from: window.from + rnd(0, 3 * H), to: window.from + rnd(3 * H, 6 * H) }],
+        asks: [askSpan(T + rnd(0, 3 * H), T + rnd(3 * H, 6 * H))],
         toolCalls: calls.flatMap(([cls, from, to], k) =>
           from < midnight && midnight < to
             ? [call(`c${k}`, cls, from, midnight), call(`c${k}`, cls, midnight, to)]
@@ -1409,12 +1421,10 @@ test("the identities hold exactly on a random mix of sessions", () => {
     expectIdentities(split);
     expectApiSums(split, intervals);
     expect(split.toolsWorkUnknown).toBeNull();
-    expect(split.tools.reduce((total, x) => total + (x.workMs ?? Number.NaN), 0)).toBe(
-      split.sums.tool_work
-    );
+    expect(split.tools.reduce((total, row) => total + row.workNs!, 0n)).toBe(split.sumsNs.tool_work);
     const expected = Object.fromEntries(groupNames.map((g) => [g, 0])) as TimeSplit["groups"];
     const clip = (from: number, to: number) =>
-      Math.max(0, Math.min(to, window.to) - Math.max(from, window.from));
+      Math.max(0, Math.min(to, (T + 6 * H)) - Math.max(from, T));
     let previous = first;
     for (const i of intervals) {
       const group = Object.hasOwn(stateGroup, i.state) ? stateGroup[i.state] : undefined;
@@ -1432,6 +1442,7 @@ type Rnd = (lo: number, hi: number) => number;
 const pick = <T>(rnd: Rnd, values: readonly T[]): T => values[rnd(0, values.length - 1)] as T;
 const readKeys = [
   "messages",
+  "edges",
   "lastMessage",
   "callClasses",
   "jobs",
@@ -1459,6 +1470,7 @@ function recordsOf(key: ReadKey, rnd: Rnd, intervals: readonly StateInterval[]):
   };
   switch (key) {
     case "messages":
+    case "edges":
       return intervals.flatMap((i): SessionMessage[] => [
         ...(rnd(0, 2) === 0
           ? [
@@ -1495,11 +1507,8 @@ function recordsOf(key: ReadKey, rnd: Rnd, intervals: readonly StateInterval[]):
         at: first - rnd(1, 9_000),
       }));
     case "envoyCalls":
-      return Array.from({ length: rnd(0, 4) }, () => ({
-        at: when(),
-        op: pick(rnd, ["subscribe", "subscribe", "unsubscribe"] as const),
-        topics: rnd(0, 5) === 0 ? null : [topic(), topic()],
-      }));
+      return Array.from({ length: rnd(0, 4) }, () => envoy(when(), pick(rnd, ["subscribe", "subscribe", "unsubscribe"] as const),
+        rnd(0, 5) === 0 ? null : [topic(), topic()]));
     case "declaredWaits":
       return Array.from({ length: rnd(0, 3) }, () => {
         const at = when();
@@ -1509,13 +1518,13 @@ function recordsOf(key: ReadKey, rnd: Rnd, intervals: readonly StateInterval[]):
           `${repository}#${n} in the queue`,
           "the tester's verdict",
         ]);
-        return { at, wakeAt: at + rnd(1_000, 120_000), text };
+        return declare(at, at + rnd(1_000, 120_000), text);
       });
     case "pullRequests":
       return new Map(
         [1, 2, 3, 4]
           .filter(() => rnd(0, 3) > 0)
-          .map((n) => [n, { queue: [span()], ci: [span()], closed: rnd(0, 1) ? [when()] : [] }])
+          .map((n) => [n, prFacts({ queue: [span()], ci: [span()], active: [span()], subscriptionCloses: rnd(0, 1) ? [when()] : [] })])
       );
     case "legion":
       return {
@@ -1531,6 +1540,8 @@ function recordsOf(key: ReadKey, rnd: Rnd, intervals: readonly StateInterval[]):
           { at: when(), role: "planner", claim: pick(rnd, ["idle", "working"]) },
         ],
         phases: [{ at: first - H, phase: pick(rnd, ["testing", "planning", "reviewing"]) }],
+        admissionKnownFrom: at(-3600),
+        corrupt: [],
         admissionWaiting: rnd(0, 1) ? [span()] : [],
       };
     case "lostIntervals":
@@ -1541,7 +1552,7 @@ function recordsOf(key: ReadKey, rnd: Rnd, intervals: readonly StateInterval[]):
     case "asks":
       return Array.from({ length: rnd(0, 2) }, () => {
         const s = span();
-        return rnd(0, 2) === 0 ? { from: s.from, to: Number.POSITIVE_INFINITY } : s;
+        return askSpan(s.from, rnd(0, 2) === 0 ? Number.POSITIVE_INFINITY : s.to);
       });
     case "facts":
       return intervals.flatMap((i, k) => [
@@ -1565,7 +1576,7 @@ function recordsOf(key: ReadKey, rnd: Rnd, intervals: readonly StateInterval[]):
 
 function randomSession(rnd: Rnd): SessionInput {
   const intervals: StateInterval[] = [];
-  let t = window.from + rnd(0, 2 * H);
+  let t = T + rnd(0, 2 * H);
   for (let k = rnd(3, 14); k > 0; k--) {
     t += rnd(0, 3) === 0 ? rnd(1, 30_000) : 0;
     const length = rnd(1_000, 60_000);
@@ -1621,10 +1632,9 @@ function withRead(base: SessionInput, key: ReadKey, value: unknown): SessionInpu
   return { ...base, set: { ...setOf(base), facts: value as StateSet["facts"] } };
 }
 
-test("every member an input's records move is unknown or may include, when that input is not read", () => {
+test("a refused read has an explicit source only on slices that reach it", () => {
   const rnd = random(14_597);
-  const failures: string[] = [];
-  const moved = new Map<ReadKey, Set<Member>>(readKeys.map((key) => [key, new Set()]));
+  const reached = new Set<ReadKey>();
   for (let n = 0; n < 150; n++) {
     const base = randomSession(rnd);
     const reference = splitSession(base, window);
@@ -1632,35 +1642,28 @@ test("every member an input's records move is unknown or may include, when that 
     expectApiSums(reference, intervals);
     for (const key of readKeys) {
       if (key === "facts" && setOf(base).facts === null) continue;
-      const blind = splitSession(withRead(base, key, { missing: `${key} not read` }), window);
-      const unknown = blind.unknownMembers.map((u) => u.member);
-      const included = blind.mayInclude.map((m) => m.member);
-      expect(new Set(included).size).toBe(included.length);
-      expect(included.filter((m) => unknown.includes(m))).toEqual([]);
-      const covered = new Set([...unknown, ...included]);
-      const changed = [
-        blind,
-        ...[1, 2, 3].map(() =>
-          splitSession(withRead(base, key, recordsOf(key, rnd, intervals)), window)
-        ),
-      ];
-      for (const split of changed) {
-        expectApiSums(split, intervals);
-        for (const m of activityNames)
-          if (split.sums[m] !== reference.sums[m]) {
-            moved.get(key)?.add(m);
-            if (!covered.has(m))
-              failures.push(
-                `session ${n}: ${key} moves ${m}, which is neither unknown nor may include`
-              );
-          }
+      const reason = `${key} not read`;
+      const blind = splitSession(withRead(base, key, { missing: reason }), window);
+      expectApiSums(blind, intervals);
+      expect(blind.mayInclude).toEqual([]);
+      if (key === "toolCalls") {
+        expect(blind.sumsNs).toEqual(reference.sumsNs);
+        expect(blind.toolsUnknown).toEqual({ reason, source: source("toolCalls", "read", "unread") });
+        reached.add(key);
+        continue;
       }
+      for (const slice of blind.slices.filter((slice) => slice.sources.some((item) => item.input === key && item.defect === "unread"))) {
+        reached.add(key);
+        expect(slice).toMatchObject({ member: "cause_unknown", ruleId: "gap", notes: [] });
+        expect(slice.reason).toContain(reason);
+        for (const member of slice.unknownMembers) expect(blind.values[member]).toBeNull();
+      }
+      const changed = splitSession(withRead(base, key, recordsOf(key, rnd, intervals)), window);
+      expectApiSums(changed, intervals);
+      expect(changed.groupsNs).toEqual(reference.groupsNs);
     }
   }
-  expect(failures.slice(0, 10)).toEqual([]);
-  expect([...(moved.get("toolCalls") ?? [])]).toEqual([]);
-  for (const key of readKeys)
-    if (key !== "toolCalls") expect([key, (moved.get(key)?.size ?? 0) > 0]).toEqual([key, true]);
+  expect([...reached].sort()).toEqual([...readKeys].sort());
 }, 60_000);
 
 test("the parts are the API design's 20 parts, and every activity has a sum and a value unless it is unknown", () => {
@@ -1672,21 +1675,18 @@ test("the parts are the API design's 20 parts, and every activity has a sum and 
   for (const member of activityNames) expect(split.values[member]).toBe(split.sums[member]);
 });
 
-test("parts_unknown gives each null part with its reason, and no part that has a value", () => {
+test("parts_unknown reports the first applicable refused input with its source", () => {
   const parked = [iv("parked", at(0), at(10))];
-  const split = splitSession(
-    input(parked, {
-      lostIntervals: { missing: "lost intervals not read" },
-      asks: { missing: "asks not read" },
-    }),
-    window
-  );
-  expect(partsUnknownOf(split).sort((a, b) => (a.part < b.part ? -1 : 1))).toEqual([
-    { part: "person_wait", reason: expect.stringContaining("asks not read") },
-    { part: "refused_model_call", reason: expect.stringContaining("lost intervals not read") },
+  const asks = { missing: "asks not read" };
+  const both = splitSession(input(parked, { lostIntervals: { missing: "lost intervals not read" }, asks }), window);
+  expect(partsUnknownOf(both)).toEqual([
+    { part: "refused_model_call", reason: "lost intervals not read", sources: [source("lostIntervals", "read", "unread")] },
   ]);
-  const nulls = Object.entries(partsOf(split)).filter(([, v]) => v === null);
-  expect(nulls.map(([part]) => part).sort()).toEqual(["person_wait", "refused_model_call"]);
+  expect(partsOf(both).person_wait).toBe(0);
+  const onlyAsk = splitSession(input(parked, { asks }), window);
+  expect(partsUnknownOf(onlyAsk)).toEqual([
+    { part: "person_wait", reason: "asks not read", sources: [source("asks", "read", "unread")] },
+  ]);
   expect(partsUnknownOf(splitSession(input(parked), window))).toEqual([]);
 });
 
@@ -1720,13 +1720,13 @@ test("R6 versions: a prior set derives F2 and F4; a next set reads them from its
   );
   expectIdentities(prior);
   expect(spans(prior)).toEqual([
-    ["model_work", at(0), at(2)],
-    ["interrupted_other", at(2), at(3)],
-    ["build_wait", at(3), at(10)],
-    ["failed_model_request", at(10), at(12)],
-    ["model_work", at(12), at(12.5)],
-    ["failed_model_request", at(12.5), at(14)],
-    ["cause_unknown", at(14), at(15)],
+    spanAt("model_work", at(0), at(2)),
+    spanAt("interrupted_other", at(2), at(3)),
+    spanAt("build_wait", at(3), at(10)),
+    spanAt("failed_model_request", at(10), at(12)),
+    spanAt("model_work", at(12), at(12.5)),
+    spanAt("failed_model_request", at(12.5), at(14)),
+    spanAt("cause_unknown", at(14), at(15)),
   ]);
   const next = splitSession(
     input(
@@ -1753,11 +1753,11 @@ test("R6 versions: a prior set derives F2 and F4; a next set reads them from its
   );
   expectIdentities(next);
   expect(spans(next)).toEqual([
-    ["model_work", at(0), at(3)],
-    ["command_wait", at(3), at(10)],
-    ["failed_model_request", at(10), at(12)],
-    ["model_work", at(12), at(12.5)],
-    ["cause_unknown", at(12.5), at(15)],
+    spanAt("model_work", at(0), at(3)),
+    spanAt("command_wait", at(3), at(10)),
+    spanAt("failed_model_request", at(10), at(12)),
+    spanAt("model_work", at(12), at(12.5)),
+    spanAt("cause_unknown", at(12.5), at(15)),
   ]);
   expect(next.unknownMembers).toEqual([]);
 });
@@ -1794,10 +1794,10 @@ test("R6 versions: a next set's missing or unmatched fact reads its part unknown
   );
   expectIdentities(unmatched);
   expect(spans(unmatched)).toEqual([
-    ["model_work", at(0), at(1)],
-    ["unknown", at(1), at(2)],
-    ["model_work", at(2), at(3)],
-    ["cause_unknown", at(3), at(5)],
+    spanAt("model_work", at(0), at(1)),
+    spanAt("unknown", at(1), at(2)),
+    spanAt("model_work", at(2), at(3)),
+    spanAt("cause_unknown", at(3), at(5)),
   ]);
   expect(unmatched.values.failed_model_request).toBeNull();
   const reason = unmatched.unknownMembers.find((u) => u.member === "failed_model_request")?.reason;
@@ -1815,9 +1815,9 @@ test("R6 versions: a failed interval inside model time counts once, as a failed 
   );
   expectIdentities(split);
   expect(spans(split)).toEqual([
-    ["model_work", at(0), at(3)],
-    ["failed_model_request", at(3), at(5)],
-    ["model_work", at(5), at(10)],
+    spanAt("model_work", at(0), at(3)),
+    spanAt("failed_model_request", at(3), at(5)),
+    spanAt("model_work", at(5), at(10)),
   ]);
   expect(split.sums.model_work + split.sums.failed_model_request).toBe(split.openMs ?? Number.NaN);
   expect(split.groups.work).toBe(10_000);
@@ -1869,8 +1869,8 @@ test("omp's exit text on a row the capture's rule calls a failed request is fail
     window
   );
   expect(spans(next)).toEqual([
-    ["failed_model_request", at(0), at(2)],
-    ["interrupted_other", at(2), at(5)],
+    spanAt("failed_model_request", at(0), at(2)),
+    spanAt("interrupted_other", at(2), at(5)),
   ]);
   expectIdentities(next);
   expect(errorKind(exitAsFailure)).toBe("other");
@@ -1882,7 +1882,7 @@ test("omp's exit text on a row the capture's rule calls a failed request is fail
       }),
       window
     );
-    expect([state, spans(prior)]).toEqual([state, [["failed_model_request", at(0), at(2)]]]);
+    expect([state, spans(prior)]).toEqual([state, [spanAt("failed_model_request", at(0), at(2))]]);
   }
   for (const [classifier, facts] of [
     [priorTag, null],
@@ -1896,7 +1896,7 @@ test("omp's exit text on a row the capture's rule calls a failed request is fail
       }),
       window
     );
-    expect([classifier, spans(exit)]).toEqual([classifier, [["idle", at(0), at(2)]]]);
+    expect([classifier, spans(exit)]).toEqual([classifier, [spanAt("idle", at(0), at(2))]]);
   }
 });
 
@@ -1921,23 +1921,23 @@ test("an exit row the capture excepts (shapes A and B): idle before it only in a
         );
       expect([label, before(iv("tool_work", at(0), at(2)))]).toEqual([
         label,
-        [["tool_work", at(0), at(2)]],
+        [spanAt("tool_work", at(0), at(2))],
       ]);
       expect([label, before(iv("poll_loop", at(0), at(2), [["build", "bg_1"]]))]).toEqual([
         label,
-        [["build_wait", at(0), at(2)]],
+        [spanAt("build_wait", at(0), at(2))],
       ]);
       expect([label, before(iv("interrupted", at(0), at(2)))]).toEqual([
         label,
-        [["interrupted_other", at(0), at(2)]],
+        [spanAt("interrupted_other", at(0), at(2))],
       ]);
       expect([label, before(iv("message_wait", at(0), at(2)))]).toEqual([
         label,
-        [["idle", at(0), at(2)]],
+        [spanAt("idle", at(0), at(2))],
       ]);
       expect([label, before(iv("parked", at(0), at(700)))]).toEqual([
         label,
-        [["idle", at(0), at(700)]],
+        [spanAt("idle", at(0), at(700))],
       ]);
     }
   const failed = `stopReason: error\n${exitText}`;
@@ -1946,7 +1946,7 @@ test("an exit row the capture excepts (shapes A and B): idle before it only in a
       input([iv(state, at(0), at(2))], { classifier: priorTag, messages: [error(at(2), failed)] }),
       window
     );
-    expect([state, spans(split)]).toEqual([state, [["failed_model_request", at(0), at(2)]]]);
+    expect([state, spans(split)]).toEqual([state, [spanAt("failed_model_request", at(0), at(2))]]);
   }
 });
 
@@ -1961,9 +1961,9 @@ test("the refusal rule keeps the seconds it takes in both versions; a failed-req
     window
   );
   expect(spans(prior)).toEqual([
-    ["failed_model_request", at(0), at(1)],
-    ["refused_model_call", at(1), at(2)],
-    ["refused_model_call", at(2), at(5)],
+    spanAt("failed_model_request", at(0), at(1)),
+    spanAt("refused_model_call", at(1), at(2)),
+    spanAt("refused_model_call", at(2), at(5)),
   ]);
   const after = fact("after_failed_request", "rate_limit", at(2), at(5));
   const next = splitSession(
@@ -1975,8 +1975,8 @@ test("the refusal rule keeps the seconds it takes in both versions; a failed-req
     window
   );
   expect(spans(next)).toEqual([
-    ["failed_model_request", at(0), at(2)],
-    ["refused_model_call", at(2), at(5)],
+    spanAt("failed_model_request", at(0), at(2)),
+    spanAt("refused_model_call", at(2), at(5)),
   ]);
   const offModel = splitSession(
     input([iv("interrupted", at(0), at(2)), iv("message_wait", at(2), at(5))], {
@@ -1987,9 +1987,17 @@ test("the refusal rule keeps the seconds it takes in both versions; a failed-req
     window
   );
   expect(spans(offModel)).toEqual([
-    ["unknown", at(0), at(2)],
-    ["refused_model_call", at(2), at(5)],
+    spanAt("unknown", at(0), at(1)),
+    spanAt("unknown", at(1), at(2)),
+    spanAt("refused_model_call", at(2), at(5)),
   ]);
+  expect(offModel.slices.slice(0, 2).map(({ sources, unknownMembers }) => ({ sources, unknownMembers })))
+    .toEqual([
+      { sources: [source("facts", `model_request_failed [${at(0)},${at(2)})`, "corrupt")],
+        unknownMembers: ["failed_model_request", "interrupted_other"] },
+      { sources: [source("facts", `model_request_failed [${at(0)},${at(2)})`, "corrupt")],
+        unknownMembers: ["failed_model_request", "refused_model_call"] },
+    ]);
   expect(offModel.values.failed_model_request).toBeNull();
   const reason = offModel.unknownMembers.find((u) => u.member === "failed_model_request")?.reason;
   expect(reason).toContain(nextTag);
@@ -2005,10 +2013,10 @@ test("a fact the reader marks matched, whose interval the module did not receive
     window
   );
   expect(spans(split)).toEqual([
-    ["model_work", at(0), at(3)],
-    ["cause_unknown", at(3), at(3.5)],
-    ["unknown", at(3.5), at(4.5)],
-    ["cause_unknown", at(4.5), at(5)],
+    spanAt("model_work", at(0), at(3)),
+    spanAt("cause_unknown", at(3), at(3.5)),
+    spanAt("unknown", at(3.5), at(4.5)),
+    spanAt("cause_unknown", at(4.5), at(5)),
   ]);
   expect(split.values.failed_model_request).toBeNull();
   const reason = split.unknownMembers.find((u) => u.member === "failed_model_request")?.reason;
@@ -2034,18 +2042,18 @@ test("an unmatched fact's span is unknown wherever it falls: an interval, a resi
     window
   );
   expect(spans(split)).toEqual([
-    ["model_work", at(0), at(2)],
-    ["unknown", at(2), at(4)],
-    ["model_work", at(4), at(9)],
-    ["unknown", at(9), at(10)],
-    ["unknown", at(10), at(12)],
-    ["residual_gap", at(12), at(16)],
-    ["unknown", at(16), at(18)],
-    ["residual_gap", at(18), at(20)],
-    ["model_work", at(20), at(30)],
-    ["cause_unknown", at(30), at(32)],
-    ["unknown", at(32), at(35)],
-    ["cause_unknown", at(35), at(40)],
+    spanAt("model_work", at(0), at(2)),
+    spanAt("unknown", at(2), at(4)),
+    spanAt("model_work", at(4), at(9)),
+    spanAt("unknown", at(9), at(10)),
+    spanAt("unknown", at(10), at(12)),
+    spanAt("residual_gap", at(12), at(16)),
+    spanAt("unknown", at(16), at(18)),
+    spanAt("residual_gap", at(18), at(20)),
+    spanAt("model_work", at(20), at(30)),
+    spanAt("cause_unknown", at(30), at(32)),
+    spanAt("unknown", at(32), at(35)),
+    spanAt("cause_unknown", at(35), at(40)),
   ]);
   expect([split.groups.work, split.groups.residual_gap, split.groups.outside_classifier]).toEqual([
     20_000, 10_000, 10_000,
@@ -2062,8 +2070,8 @@ test("a failed-request fact on tool work is unmatched, not a failed request", ()
     window
   );
   expect(spans(split)).toEqual([
-    ["model_work", at(0), at(1)],
-    ["unknown", at(1), at(4)],
+    spanAt("model_work", at(0), at(1)),
+    spanAt("unknown", at(1), at(4)),
   ]);
   expect(split.values.failed_model_request).toBeNull();
   const reason = split.unknownMembers.find((u) => u.member === "failed_model_request")?.reason;
@@ -2072,58 +2080,26 @@ test("a failed-request fact on tool work is unmatched, not a failed request", ()
 });
 
 function expectApiSums(split: TimeSplit, intervals: readonly StateInterval[]) {
-  const p = partsOf(split);
-  const total = (keys: readonly ApiPart[]) =>
-    keys.some((k) => p[k] === null) ? null : keys.reduce((t, k) => t + (p[k] ?? 0), 0);
-  const holds = (what: string, left: number | null, right: number | null) => {
-    if (left !== null && right !== null) expect([what, left]).toEqual([what, right]);
-  };
-  holds(
-    "parts of open_ms",
-    total([
-      "work",
-      "waiting",
-      "stalled",
-      "interrupted",
-      "outside_classifier",
-      "residual_gap",
-      "unknown",
-    ]),
-    split.openMs
-  );
-  holds(
-    "wait parts",
-    total(["waiting", "interrupted", "outside_classifier", "failed_request_in_model"]),
-    total([
-      "refused_model_call",
-      "failed_model_request",
-      "build_wait",
-      "ci_wait",
-      "merge_queue_wait",
-      "person_wait",
-      "agent_wait",
-      "command_wait",
-      "idle",
-      "interrupted_other",
-      "cause_unknown",
-    ])
-  );
-  const statesModel = intervals
-    .filter((i) => i.state === "model")
-    .reduce(
-      (t, i) => t + Math.max(0, Math.min(i.to, window.to) - Math.max(i.from, window.from)),
-      0
+  const parts = partsOf(split);
+  const unknown = new Set(partsUnknownOf(split).map(({ part }) => part));
+  expect(Object.keys(parts).filter((part) => parts[part as ApiPart] === null).sort()).toEqual([...unknown].sort());
+  const failedInModel = split.slices.filter((slice) => slice.group === "work" && slice.member === "failed_model_request")
+    .reduce((total, slice) => total + slice.endNs - slice.startNs, 0n);
+  for (const part of Object.keys(parts) as ApiPart[]) {
+    if (unknown.has(part)) continue;
+    const ns = part === "failed_request_in_model" ? failedInModel
+      : Object.hasOwn(split.groupsNs, part) ? split.groupsNs[part as keyof TimeSplit["groupsNs"]]
+        : split.sumsNs[part as Member];
+    expect([part, parts[part]]).toEqual([part, Number(ns) / 1e6]);
+  }
+  if (!unknown.has("model_work") && !unknown.has("failed_request_in_model")) {
+    const statesModel = intervals.filter(({ state }) => state === "model").reduce(
+      (total, row) => total + BigInt(Math.max(0, Math.min(row.to, T + 6 * H) - Math.max(row.from, T))) * 1_000_000n,
+      0n,
     );
-  holds("states.model", total(["model_work", "failed_request_in_model"]), statesModel);
-  const work = total(["work"]);
-  const netModel = total(["model_work", "failed_request_in_model"]);
-  holds(
-    "tool shares",
-    split.toolsWorkUnknown === null
-      ? split.tools.reduce((t, x) => t + (x.workMs ?? Number.NaN), 0)
-      : null,
-    work === null || netModel === null ? null : work - netModel
-  );
+    expect(split.sumsNs.model_work + failedInModel).toBe(statesModel);
+  }
+  expectIdentities(split);
 }
 
 function expectAllPartsKnown(split: TimeSplit) {
@@ -2172,10 +2148,10 @@ test("an unmatched after_failed_request over a wait makes the wait's member unkn
     window
   );
   expect(spans(split)).toEqual([
-    ["model_work", at(0), at(3)],
-    ["cause_unknown", at(3), at(3.5)],
-    ["unknown", at(3.5), at(5)],
-    ["cause_unknown", at(5), at(6)],
+    spanAt("model_work", at(0), at(3)),
+    spanAt("cause_unknown", at(3), at(3.5)),
+    spanAt("unknown", at(3.5), at(5)),
+    spanAt("cause_unknown", at(5), at(6)),
   ]);
   expect(split.values.cause_unknown).toBeNull();
   expect(partsOf(split).cause_unknown).toBeNull();
@@ -2236,7 +2212,7 @@ test("an unmatched fact over tool work with a call open makes tool_work and ever
     window
   );
   expect(split.values.tool_work).toBeNull();
-  expect(split.toolsWorkUnknown).toContain("after_failed_request");
+  expect(split.toolsWorkUnknown?.reason).toContain("after_failed_request");
   expect(split.tools.map((t) => [t.class, t.workMs])).toEqual([["tool:read", null]]);
   expect(split.values.model_work).toBe(1_000);
   expectIdentities(split);
@@ -2284,6 +2260,7 @@ test("model work and the failed time inside model are unknown together when the 
   expect(split.unknownMembers).toContainEqual({
     member: "model_work",
     reason: "messages not read",
+    sources: [source("messages", "read", "unread")],
   });
   expect(partsOf(split).model_work).toBeNull();
   expect(partsOf(split).failed_request_in_model).toBeNull();
@@ -2311,49 +2288,48 @@ test("in an R6 next set, unread error rows make only idle unknown; failed time c
   expect(split.values.failed_model_request).toBe(0);
 });
 
-test("unread pull request facts do not end the rule chain: the later rules run, and the pull request waits are unknown", () => {
+test("an unread pull request stops subscription and direct target attribution before the ask rule", () => {
   const reason = "github deliveries not read";
   const wait = iv("message_wait", at(0), at(10));
   const named = {
-    envoyCalls: [{ at: at(-60), op: "subscribe" as const, topics: [prTopic(62)] }],
-    declaredWaits: [{ at: at(-30), wakeAt: at(60), text: `${repository}#62 in the queue` }],
-    asks: [{ from: at(-20), to: Number.POSITIVE_INFINITY }],
+    envoyCalls: [envoy(at(-60), "subscribe", [prTopic(62)])],
+    declaredWaits: [declare(at(-30), at(60), `${repository}#62 in the queue`)],
+    asks: [askSpan(at(-20), Number.POSITIVE_INFINITY)],
   };
   for (const interval of [wait, iv("message_wait", at(0), at(10), [["envoy", prTopic(62)]])]) {
     const split = splitSession(
       input([interval], { ...named, pullRequests: { missing: reason } }),
       window
     );
-    expect(spans(split)).toEqual([["person_wait", at(0), at(10)]]);
-    expect(split.unknownMembers).toEqual([
-      { member: "merge_queue_wait", reason },
-      { member: "ci_wait", reason },
-      { member: "agent_wait", reason },
-    ]);
+    expect(spans(split)).toEqual([spanAt("cause_unknown", at(0), at(10))]);
+    expect(split.unknownMembers).toEqual((["agent_wait", "ci_wait", "merge_queue_wait"] as const).map((member) =>
+      ({ member, reason, sources: [source("pullRequests", "read", "unread")] })));
+    expect(partsOf(split).person_wait).toBe(0);
   }
 });
 
 test("a pull request with no fact in the read is not read for the wait that names it, never open", () => {
   const wait = iv("message_wait", at(0), at(10));
-  const pullRequests = new Map([[70, { queue: [], ci: [], closed: [at(-600)] }]]);
-  const ask = { asks: [{ from: at(-20), to: Number.POSITIVE_INFINITY }] };
+  const pullRequests = new Map([[70, prFacts({ mergedAt: at(-600) })]]);
+  const ask = { asks: [askSpan(at(-20), Number.POSITIVE_INFINITY)] };
   for (const over of [
-    { envoyCalls: [{ at: at(-60), op: "subscribe" as const, topics: [prTopic(62)] }] },
-    { declaredWaits: [{ at: at(-30), wakeAt: at(60), text: `${repository}#62 in the queue` }] },
+    { envoyCalls: [envoy(at(-60), "subscribe", [prTopic(62)])] },
+    { declaredWaits: [declare(at(-30), at(60), `${repository}#62 in the queue`)] },
   ]) {
     for (const interval of [wait, iv("message_wait", at(0), at(10), [["envoy", prTopic(62)]])]) {
       const split = splitSession(input([interval], { ...over, ...ask, pullRequests }), window);
-      expect(spans(split)).toEqual([["person_wait", at(0), at(10)]]);
+      expect(spans(split)).toEqual([spanAt("cause_unknown", at(0), at(10))]);
       expect(split.values.agent_wait).toBeNull();
       expect(split.values.merge_queue_wait).toBeNull();
       expect(split.values.ci_wait).toBeNull();
       expect(split.unknownMembers.every((u) => u.reason.includes("62"))).toBe(true);
-      expect(split.mayInclude.map((m) => m.member)).toEqual(["person_wait"]);
+      expect(split.slices[0]?.sources).toEqual([source("pullRequests", "pull request 62", "absent")]);
+      expect(split.mayInclude).toEqual([]);
     }
   }
 });
 
-test("a known member that takes the seconds of an unread rule says what it may include", () => {
+test("an unread lost-interval rule stops an otherwise known idle rule", () => {
   const legion = {
     issue: "EXA-1002",
     role: "architect",
@@ -2363,6 +2339,8 @@ test("a known member that takes the seconds of an unread rule says what it may i
     ],
     claims: [{ at: at(-900), role: "architect", claim: "working" }],
     phases: [{ at: at(-900), phase: "merging" }],
+    admissionKnownFrom: at(-3600),
+    corrupt: [],
     admissionWaiting: [],
   };
   const split = splitSession(
@@ -2373,27 +2351,27 @@ test("a known member that takes the seconds of an unread rule says what it may i
     }),
     window
   );
-  expect(members(split)).toEqual({ idle: 10_000 });
-  expect(split.mayInclude.map((m) => m.member)).toEqual(["idle"]);
-  expect(split.mayInclude[0]?.reason).toContain("stored 0 of the 1024 slices");
+  expect(members(split)).toEqual({ cause_unknown: 10_000 });
+  expect(split.mayInclude).toEqual([]);
+  expect(split.slices[0]?.sources).toEqual([source("lostIntervals", "read", "unread")]);
 });
 
-test("each member is listed once, naming every unread input, and never both unknown and in mayInclude", () => {
+test("an earlier unread source stops the wait while an outside slice can reach another unread source", () => {
   const split = splitSession(
-    input([iv("message_wait", at(0), at(10)), iv("parked", at(10), at(20))], {
+    input([iv("message_wait", at(0), at(10))], {
+      span: { from: at(0), to: at(20) },
       lostIntervals: { missing: "lost intervals not read" },
       envoyCalls: { missing: "Envoy calls not read" },
-      declaredWaits: [{ at: at(-5), wakeAt: at(5), text: "the tester's verdict" }],
+      declaredWaits: [declare(at(-5), at(15), "the tester's verdict")],
     }),
-    window
+    window,
   );
-  expect(members(split)).toEqual({ agent_wait: 5_000, cause_unknown: 15_000 });
+  expect(members(split)).toEqual({ cause_unknown: 20_000 });
+  expect(split.slices.map(({ sources }) => sources)).toEqual([
+    [source("lostIntervals", "read", "unread")], [source("envoyCalls", "read", "unread")],
+  ]);
   expect(split.values.agent_wait).toBeNull();
-  expect(split.mayInclude.map((m) => m.member)).toEqual(["cause_unknown"]);
-  for (const reason of ["lost intervals not read", "Envoy calls not read"])
-    expect(split.mayInclude[0]?.reason).toContain(reason);
-  const unknown = new Set(split.unknownMembers.map((u) => u.member));
-  for (const { member } of split.mayInclude) expect(unknown.has(member)).toBe(false);
+  expect(split.mayInclude).toEqual([]);
 });
 
 const endedArchitect = {
@@ -2405,9 +2383,11 @@ const endedArchitect = {
   ],
   claims: [{ at: at(-900), role: "architect", claim: "working" }],
   phases: [{ at: at(-900), phase: "merging" }],
+  admissionKnownFrom: at(-3600),
+  corrupt: [],
   admissionWaiting: [],
 };
-const unsubscribeAll = { at: at(20), op: "unsubscribe" as const, topics: null };
+const unsubscribeAll = envoy(at(20), "unsubscribe", null);
 const noteOf = (split: ReturnType<typeof splitSession>) => {
   const noted = split.mayInclude.map((m) => m.member);
   expect(new Set(noted).size).toBe(noted.length);
@@ -2426,10 +2406,10 @@ test("the idle and cause_unknown seconds from a cut call to a read unsubscribe o
   const split = splitSession(input([wait], over), window);
   expectIdentities(split);
   expect(spans(split)).toEqual([
-    ["cause_unknown", at(0), at(5)],
-    ["cause_unknown", at(5), at(10)],
-    ["idle", at(10), at(20)],
-    ["idle", at(20), at(30)],
+    spanAt("cause_unknown", at(0), at(5)),
+    spanAt("cause_unknown", at(5), at(10)),
+    spanAt("idle", at(10), at(20)),
+    spanAt("idle", at(20), at(30)),
   ]);
   expect(split.cutCallMs).toBe(15_000);
   const evalNote = noteOf(split);
@@ -2439,7 +2419,10 @@ test("the idle and cause_unknown seconds from a cut call to a read unsubscribe o
     input([wait], { ...over, envoyCalls: { missing: "Envoy calls not read" } }),
     window
   );
-  expect(blind.cutCallMs).toBe(25_000);
+  expect(blind.cutCallNs).toBe(0n);
+  expect(blind.cutSubscriptionWaitNs).toBe(0n);
+  expect(blind.mayInclude).toEqual([]);
+  expect(blind.slices[0]?.sources).toEqual([source("envoyCalls", "read", "unread")]);
   const write = splitSession(
     input([wait], { ...over, cutCalls: [{ at: at(5), tool: "write" as const }] }),
     window
@@ -2451,7 +2434,7 @@ test("the idle and cause_unknown seconds from a cut call to a read unsubscribe o
   const declared = splitSession(
     input([iv("message_wait", at(0), at(10))], {
       cutCalls: [{ at: at(0), tool: "eval" }],
-      declaredWaits: [{ at: at(0), wakeAt: at(4), text: "the tester's verdict" }],
+      declaredWaits: [declare(at(0), at(4), "the tester's verdict")],
     }),
     window
   );
@@ -2471,8 +2454,8 @@ test("a cut call's note runs past a read subscribe or unsubscribe of named topic
     input([wait], {
       ...cutAt12,
       envoyCalls: [
-        { at: at(16), op: "subscribe", topics: ["agent.exa.events.>"] },
-        { at: at(20), op: "unsubscribe", topics: ["agent.exa.events.>"] },
+        envoy(at(16), "subscribe", ["agent.exa.events.>"]),
+        envoy(at(20), "unsubscribe", ["agent.exa.events.>"]),
       ],
     }),
     window
@@ -2487,8 +2470,8 @@ test("a cut call's note runs past a read subscribe or unsubscribe of named topic
       ...cutAt12,
       cutCalls: [{ at: at(12), tool: "write" }],
       envoyCalls: [
-        { at: at(16), op: "subscribe", topics: ["agent.exa.events.>"] },
-        { at: at(20), op: "unsubscribe", topics: ["agent.exa.events.>"] },
+        envoy(at(16), "subscribe", ["agent.exa.events.>"]),
+        envoy(at(20), "unsubscribe", ["agent.exa.events.>"]),
       ],
     }),
     window
@@ -2500,8 +2483,8 @@ test("a cut call's note runs past a read subscribe or unsubscribe of named topic
     input([wait], {
       ...cutAt12,
       envoyCalls: [
-        { at: at(16), op: "subscribe", topics: ["agent.exa.events.>"] },
-        { at: at(24), op: "unsubscribe", topics: null },
+        envoy(at(16), "subscribe", ["agent.exa.events.>"]),
+        envoy(at(24), "unsubscribe", null),
       ],
     }),
     window
@@ -2509,7 +2492,7 @@ test("a cut call's note runs past a read subscribe or unsubscribe of named topic
   expect(members(reset)).toEqual({ cause_unknown: 10_000, idle: 30_000 });
   expect(reset.cutCallMs).toBe(12_000);
   const resetFirst = splitSession(
-    input([wait], { ...cutAt12, envoyCalls: [{ at: at(16), op: "unsubscribe", topics: null }] }),
+    input([wait], { ...cutAt12, envoyCalls: [envoy(at(16), "unsubscribe", null)] }),
     window
   );
   expect(resetFirst.cutCallMs).toBe(4_000);
@@ -2524,7 +2507,7 @@ test("the agent_wait seconds a subscription read before a cut call gives may inc
     cutCalls: [{ at: at(5), tool: "eval" as const }],
   };
   const before = splitSession(
-    input([wait], { ...cutAt5, envoyCalls: [{ at: at(0), op: "subscribe", topics: [issue] }] }),
+    input([wait], { ...cutAt5, envoyCalls: [envoy(at(0), "subscribe", [issue])] }),
     window
   );
   expectIdentities(before);
@@ -2541,9 +2524,9 @@ test("the agent_wait seconds a subscription read before a cut call gives may inc
     input([wait], {
       ...cutAt5,
       envoyCalls: [
-        { at: at(0), op: "subscribe", topics: [issue] },
-        { at: at(15), op: "unsubscribe", topics: null },
-        { at: at(20), op: "subscribe", topics: [issue] },
+        envoy(at(0), "subscribe", [issue]),
+        envoy(at(15), "unsubscribe", null),
+        envoy(at(20), "subscribe", [issue]),
       ],
     }),
     window
@@ -2552,7 +2535,7 @@ test("the agent_wait seconds a subscription read before a cut call gives may inc
   expect(resubscribed.cutSubscriptionWaitMs).toBe(10_000);
   expect(resubscribed.cutCallMs).toBe(0);
   const after = splitSession(
-    input([wait], { ...cutAt5, envoyCalls: [{ at: at(8), op: "subscribe", topics: [issue] }] }),
+    input([wait], { ...cutAt5, envoyCalls: [envoy(at(8), "subscribe", [issue])] }),
     window
   );
   expect(members(after)).toEqual({ cause_unknown: 8_000, agent_wait: 22_000 });
@@ -2564,11 +2547,11 @@ test("the agent_wait seconds a subscription read before a cut call gives may inc
 test("the ci_wait and merge_queue_wait seconds a pull request subscription read before a cut call gives may include other activities; none with no cut call or a subscription read after it", () => {
   const wait = iv("parked", at(0), at(30));
   const pullRequests = new Map([
-    [62, { queue: [{ from: at(15), to: at(30) }], ci: [{ from: at(0), to: at(15) }], closed: [] }],
+    [62, prFacts({ active: [wait], queue: [{ from: at(15), to: at(30) }], ci: [{ from: at(0), to: at(15) }] })],
   ]);
   const base = { kind: "worker" as const, legion: endedArchitect, pullRequests };
   const cut = { cutCalls: [{ at: at(5), tool: "eval" as const }] };
-  const subscribe = (s: number) => [{ at: at(s), op: "subscribe" as const, topics: [prTopic(62)] }];
+  const subscribe = (s: number) => [envoy(at(s), "subscribe", [prTopic(62)])];
   const before = splitSession(input([wait], { ...base, ...cut, envoyCalls: subscribe(0) }), window);
   expectIdentities(before);
   expect(members(before)).toEqual({ ci_wait: 15_000, merge_queue_wait: 15_000 });
@@ -2589,12 +2572,12 @@ test("the ci_wait and merge_queue_wait seconds a pull request subscription read 
 test("merge_queue_wait from a pull request subscription read before a cut call may include other activities where a subscription read after the cut gives another member, as an unsubscribe of all topics in the cut call would give; no note with no cut call, or after a later subscription that gives the same member", () => {
   const wait = iv("parked", at(0), at(30));
   const pullRequests = new Map([
-    [62, { queue: [{ from: at(0), to: at(30) }], ci: [], closed: [] }],
+    [62, prFacts({ queue: [{ from: at(0), to: at(30) }], ci: [], subscriptionCloses: [] })],
   ]);
   const base = { kind: "worker" as const, legion: endedArchitect, pullRequests };
   const cut = { cutCalls: [{ at: at(5), tool: "eval" as const }] };
-  const pr = { at: at(0), op: "subscribe" as const, topics: [prTopic(62)] };
-  const issue = { at: at(8), op: "subscribe" as const, topics: ["dispatch.issue.EXA.EXA-1.>"] };
+  const pr = envoy(at(0), "subscribe", [prTopic(62)]);
+  const issue = envoy(at(8), "subscribe", ["dispatch.issue.EXA.EXA-1.>"]);
   const noted = splitSession(input([wait], { ...base, ...cut, envoyCalls: [pr, issue] }), window);
   expectIdentities(noted);
   expect(members(noted)).toEqual({ merge_queue_wait: 30_000 });
@@ -2605,7 +2588,7 @@ test("merge_queue_wait from a pull request subscription read before a cut call m
     window
   );
   expect(byWrite.mayInclude[0]?.reason).not.toBe(noted.mayInclude[0]?.reason);
-  const endedAtCut = { at: at(5), op: "unsubscribe" as const, topics: null };
+  const endedAtCut = envoy(at(5), "unsubscribe", null);
   const ended = splitSession(
     input([wait], { ...base, envoyCalls: [pr, endedAtCut, issue] }),
     window
@@ -2639,13 +2622,9 @@ test("merge_queue_wait from a pull request subscription read before a cut call m
   expect(renewedWriteNote.reason).not.toBe(renewedNote.reason);
 });
 
-test("the reverse note: a subscription read after the cut call ends it where both give agent_wait, one read in the cut call's own millisecond keeps it, unknown agent_wait is not counted, and a write's note is the write's", () => {
+test("the reverse note: a subscription read after the cut call ends it where both give agent_wait, one read in the cut call's own millisecond keeps it, an unused Legion refusal leaves agent_wait known, and a write's note is the write's", () => {
   const wait = iv("parked", at(0), at(30));
-  const sub = (s: number, topic: string) => ({
-    at: at(s),
-    op: "subscribe" as const,
-    topics: [topic],
-  });
+  const sub = (s: number, topic: string) => (envoy(at(s), "subscribe", [topic]));
   const split = (
     cutAt: number,
     tool: "eval" | "write",
@@ -2668,8 +2647,8 @@ test("the reverse note: a subscription read after the cut call ends it where bot
     0
   );
   const unread = split(5, "eval", one, { missing: "no Legion worker events for this session" });
-  expect(unread.values.agent_wait).toBeNull();
-  expect(unread.cutSubscriptionWaitMs).toBe(0);
+  expect(unread.values.agent_wait).toBe(30_000);
+  expect(unread.cutSubscriptionWaitNs).toBe(25_000_000_000n);
   const byEval = split(5, "eval", one).mayInclude;
   const byWrite = split(5, "write", one).mayInclude;
   expect(byWrite.map((m) => m.member)).toEqual(["agent_wait"]);
@@ -2679,7 +2658,7 @@ test("the reverse note: a subscription read after the cut call ends it where bot
 test("a session with no cut call carries neither note", () => {
   for (const envoyCalls of [
     [unsubscribeAll],
-    [{ at: at(0), op: "subscribe" as const, topics: ["dispatch.issue.EXA.EXA-1.>"] }],
+    [envoy(at(0), "subscribe", ["dispatch.issue.EXA.EXA-1.>"])],
   ]) {
     const split = splitSession(
       input([iv("parked", at(0), at(30))], { kind: "worker", legion: endedArchitect, envoyCalls }),
@@ -2699,7 +2678,7 @@ test("a read unsubscribe of all topics in the cut call's own millisecond does no
         kind: "worker",
         legion: endedArchitect,
         cutCalls: [{ at: at(12), tool: "eval" }],
-        envoyCalls: [{ at: at(reset), op: "unsubscribe", topics: null }],
+        envoyCalls: [envoy(at(reset), "unsubscribe", null)],
       }),
       window
     );
@@ -2738,9 +2717,9 @@ test("tools: two classes open through one second of tool work get 500 ms of work
     }),
     window
   );
-  expect(split.tools).toEqual([
-    { class: "lean build", workMs: 500 },
-    { class: "tool:read", workMs: 500 },
+  expect(toolsOf(split)).toEqual([
+    { class: "lean build", work_ms: 500 },
+    { class: "tool:read", work_ms: 500 },
   ]);
   expect(split.toolsUnknown).toBeNull();
   expect(split.toolsWorkUnknown).toBeNull();
@@ -2761,7 +2740,7 @@ test("two cut calls on either side of a read unsubscribe of all topics: the firs
         { at: at(5), tool: "eval" },
         { at: at(15), tool: "write" },
       ],
-      envoyCalls: [{ at: at(10), op: "unsubscribe", topics: null }],
+      envoyCalls: [envoy(at(10), "unsubscribe", null)],
     }),
     window
   );
@@ -2779,13 +2758,13 @@ test("tools: a second of tool work is shared per class, not per call", () => {
     }),
     window
   );
-  expect(split.tools).toEqual([
-    { class: "tool:bash", workMs: 500 },
-    { class: "tool:read", workMs: 500 },
+  expect(toolsOf(split)).toEqual([
+    { class: "tool:bash", work_ms: 500 },
+    { class: "tool:read", work_ms: 500 },
   ]);
 });
 
-test("tools: the work shares add up to tool_work, by largest remainder, ties by class name", () => {
+test("tools: the work shares count epoch positions in class-name order", () => {
   const tie = splitSession(
     input([iv("tool_work", at(0), at(1))], {
       toolCalls: [
@@ -2796,11 +2775,9 @@ test("tools: the work shares add up to tool_work, by largest remainder, ties by 
     }),
     window
   );
-  expect(tie.tools).toEqual([
-    { class: "lean build", workMs: 334 },
-    { class: "other shell", workMs: 333 },
-    { class: "tool:read", workMs: 333 },
-  ]);
+  expect(exactTools(tie)).toEqual({
+    "lean build": 333_333_334n, "other shell": 333_333_333n, "tool:read": 333_333_333n,
+  });
   const four = ["tool:edit", "tool:eval", "tool:grep", "tool:write"];
   const others = ["lean build", "other shell", "tool:bash", "tool:read"];
   const remainders = splitSession(
@@ -2812,16 +2789,10 @@ test("tools: the work shares add up to tool_work, by largest remainder, ties by 
     }),
     window
   );
-  expect(remainders.tools).toEqual([
-    { class: "lean build", workMs: 0 },
-    { class: "other shell", workMs: 0 },
-    { class: "tool:bash", workMs: 0 },
-    { class: "tool:edit", workMs: 1 },
-    { class: "tool:eval", workMs: 1 },
-    { class: "tool:grep", workMs: 1 },
-    { class: "tool:read", workMs: 0 },
-    { class: "tool:write", workMs: 1 },
-  ]);
+  expect(exactTools(remainders)).toEqual({
+    "lean build": 250_000n, "other shell": 250_000n, "tool:bash": 250_000n, "tool:edit": 750_000n,
+    "tool:eval": 750_000n, "tool:grep": 750_000n, "tool:read": 250_000n, "tool:write": 750_000n,
+  });
 });
 
 test("tools: a call open while the agent waits takes no work share; a class with no call open in the window is not listed", () => {
@@ -2835,9 +2806,9 @@ test("tools: a call open while the agent waits takes no work share; a class with
     }),
     window
   );
-  expect(split.tools).toEqual([
-    { class: "lean build", workMs: 1_500 },
-    { class: "tool:read", workMs: 500 },
+  expect(toolsOf(split)).toEqual([
+    { class: "lean build", work_ms: 1_500 },
+    { class: "tool:read", work_ms: 500 },
   ]);
 });
 
@@ -2852,9 +2823,9 @@ test("tools: a call that crosses midnight is two rows with one call id", () => {
     }),
     window
   );
-  expect(split.tools).toEqual([
-    { class: "tool:bash", workMs: 1_000 },
-    { class: "tool:read", workMs: 1_000 },
+  expect(toolsOf(split)).toEqual([
+    { class: "tool:bash", work_ms: 1_000 },
+    { class: "tool:read", work_ms: 1_000 },
   ]);
 });
 
@@ -2865,9 +2836,9 @@ test("tools: tool work with no call open makes every work share unknown", () => 
     }),
     window
   );
-  expect(split.tools).toEqual([{ class: "tool:read", workMs: null }]);
+  expect(toolsOf(split)).toEqual([{ class: "tool:read", work_ms: null }]);
   expect(split.toolsUnknown).toBeNull();
-  expect(split.toolsWorkUnknown).toContain("no call open");
+  expect(split.toolsWorkUnknown?.reason).toContain("no call open");
 });
 
 test("tools: unread calls make the list and its work shares unknown, with the read's reason", () => {
@@ -2877,8 +2848,8 @@ test("tools: unread calls make the list and its work shares unknown, with the re
     window
   );
   expect(split.tools).toEqual([]);
-  expect(split.toolsUnknown).toBe(reason);
-  expect(split.toolsWorkUnknown).toBe(reason);
+  expect(split.toolsUnknown?.reason).toBe(reason);
+  expect(split.toolsWorkUnknown?.reason).toBe(reason);
 });
 
 test("an interval is cut at the transcript's span as well as at the window: no second outside the span is open", () => {
@@ -2886,7 +2857,7 @@ test("an interval is cut at the transcript's span as well as at the window: no s
     input([iv("model", at(0), at(30))], { span: { from: at(5), to: at(20) } }),
     window
   );
-  expect(spans(split)).toEqual([["model_work", at(5), at(20)]]);
+  expect(spans(split)).toEqual([spanAt("model_work", at(5), at(20))]);
   expect(split.openMs).toBe(15_000);
 });
 
@@ -2904,9 +2875,9 @@ test("a kind, a state or a fact kind named like an object's own property is not 
     window
   );
   expect(spans(orphan)).toEqual([
-    ["model_work", at(0), at(1)],
-    ["unknown", at(1), at(2)],
-    ["model_work", at(2), at(3)],
+    spanAt("model_work", at(0), at(1)),
+    spanAt("unknown", at(1), at(2)),
+    spanAt("model_work", at(2), at(3)),
   ]);
   expect(orphan.unknownMembers.map((u) => u.member)).toEqual(["model_work"]);
 });
@@ -2929,6 +2900,8 @@ test("F8: every worker role but the architect is idle while its claim is idle in
     lifecycle: [{ at: at(-3600), kind: "launch" as const }],
     claims: [{ at: at(-60), role, claim: "idle" }],
     phases: [{ at: at(-60), phase: "testing" }],
+    admissionKnownFrom: at(-3600),
+    corrupt: [],
     admissionWaiting: [],
   });
   const split = (role: string) =>
@@ -2937,4 +2910,513 @@ test("F8: every worker role but the architect is idle while its claim is idle in
     expect([role, split(role)]).toEqual([role, { idle: 100_000 }]);
   for (const role of ["tester", "architect"])
     expect([role, split(role)]).toEqual([role, { cause_unknown: 100_000 }]);
+});
+
+function exact(from: string | number, to: string | number): ExactWindow {
+  const window = exactWindow(from, to);
+  if ("missing" in window) throw new Error(window.missing);
+  return window;
+}
+
+const recoveryIdle: LegionRecords = {
+  issue: "EX-1",
+  role: "planner",
+  lifecycle: [{ at: -10, kind: "launch" }],
+  claims: [{ at: -10, role: "planner", claim: "idle" }],
+  phases: [{ at: -10, phase: "implementing" }],
+  admissionWaiting: [],
+  admissionKnownFrom: -10,
+  corrupt: [],
+};
+const recoveryWait = iv("parked", 100, 1000);
+const recoveryWindow = exact(100, 1000);
+const prSubscription: EnvoyCall = {
+  at: 50, callId: "subscribe-7", op: "subscribe", topics: [prTopic(7)], outcome: "ok",
+};
+const recoverPr = (over: Partial<PullRequestFacts> = {}): PullRequestFacts => ({
+  queue: [],
+  ci: [],
+  active: [{ from: 0, to: 2000 }],
+  mergedAt: null,
+  subscriptionCloses: [],
+  closeReceipts: [],
+  stateGap: null,
+  ...over,
+});
+
+function recoveryInput(intervals: StateInterval[], over: Partial<SessionInput> = {}): SessionInput {
+  const from = Math.min(...intervals.map((i) => i.from));
+  const to = Math.max(...intervals.map((i) => i.to));
+  return {
+    kind: "other", repository, span: { from, to },
+    set: { classifier: priorTag, classified: { from, to }, intervals, facts: null },
+    messages: [], edges: [], lastMessage: null, callClasses: new Map(), jobs: [],
+    envoyCalls: [], cutCalls: [], declaredWaits: [], unparsed: [], pullRequests: new Map(),
+    legion: null, lostIntervals: [], asks: [], toolCalls: [],
+    covered: { jobs: { from: -Infinity, to: Infinity }, admission: { from: -Infinity, to: Infinity } },
+    ...over,
+  };
+}
+
+const source = (input: GapInput, key: string, defect: GapDefect) => ({ input, key, defect });
+const exactSlices = (split: TimeSplit) =>
+  split.slices.map(({ member, startNs, endNs }) => [member, startNs, endNs]);
+const exactTools = (split: TimeSplit) =>
+  Object.fromEntries(split.tools.map((tool) => [tool.class, tool.workNs]));
+
+test("recovery C-CUT1 and C-CUT2 preserve cut notes only on decided time", () => {
+  const over = { kind: "worker", cutCalls: [{ at: 50, tool: "eval" }] } as const;
+  const read = (legion: LegionRecords) =>
+    splitSession(recoveryInput([recoveryWait], { ...over, legion }), recoveryWindow);
+  const positive = read(recoveryIdle);
+  expect(positive.sumsNs.idle).toBe(900_000_000n);
+  expect(positive.sumsNs.cause_unknown).toBe(0n);
+  expect(positive.cutCallNs).toBe(900_000_000n);
+  expect(positive.cutSubscriptionWaitNs).toBe(0n);
+  expect(positive.mayInclude).toEqual([{ member: "idle", reason: expect.stringContaining("eval cell cut") }]);
+  const negative = read({ ...recoveryIdle, corrupt: [{ at: 50, seq: 1 }] });
+  expect(negative.sumsNs.cause_unknown).toBe(900_000_000n);
+  expect(negative.slices[0]).toMatchObject({
+    member: "cause_unknown", ruleId: "gap",
+    sources: [source("legion", "Legion state event at 50 seq 1", "corrupt")],
+  });
+  expect(partsOf(negative).idle).toBeNull();
+  expect(negative.mayInclude).toEqual([]);
+  expect(negative.cutCallNs).toBe(0n);
+  expect(negative.cutSubscriptionWaitNs).toBe(0n);
+});
+
+test("recovery C-CI1 through C-CI3 require a covering attempt, witnessed queue or compatible merge", () => {
+  const run = { from: 100, to: 1000, key: "run-b" };
+  const read = (pullRequests: SessionInput["pullRequests"]) => splitSession(recoveryInput(
+    [recoveryWait], { kind: "worker", legion: recoveryIdle, envoyCalls: [prSubscription], pullRequests },
+  ), recoveryWindow);
+  expect(read(new Map([[7, recoverPr({ ci: [run] })]])).sumsNs.ci_wait).toBe(900_000_000n);
+  for (const ci of [[], [{ from: 0, to: 50, key: "run-a" }]]) {
+    const gap = read(new Map([[7, recoverPr({ ci })]]));
+    expect(gap.slices[0]).toMatchObject({
+      member: "cause_unknown", ruleId: "gap", sources: [source("ciRuns", "pull request 7", "absent")],
+    });
+    expect(partsOf(gap)).toMatchObject({ ci_wait: null, agent_wait: null });
+  }
+  expect(read(new Map([[7, recoverPr({ active: [], mergedAt: 100 })]])).sumsNs.idle).toBe(900_000_000n);
+  expect(read(new Map([[7, recoverPr({ queue: [run], ci: [run] })]])).sumsNs.merge_queue_wait).toBe(900_000_000n);
+  expect(read(new Map()).slices[0]?.sources).toEqual([source("pullRequests", "pull request 7", "absent")]);
+  expect(read({ missing: "pull-request read refused" }).slices[0]?.sources).toEqual([
+    source("pullRequests", "read", "unread"),
+  ]);
+});
+
+test("recovery C-CI4 ends an open attempt at the source duration limit", () => {
+  const day = 86_400_000;
+  const wait = iv("parked", 0, 6 * H);
+  const read = (ci: PullRequestFacts["ci"], window: ExactWindow) => splitSession(recoveryInput([wait], {
+    envoyCalls: [{ ...prSubscription, at: 0 }],
+    pullRequests: new Map([[7, recoverPr({ active: [wait], ci })]]),
+  }), window);
+  const wide = exact(0, 6 * H);
+  const narrow = exact(5 * H, 6 * H);
+  const open = { from: -35 * day + 4 * H, to: Infinity };
+  expect(read([open], wide).sumsNs.ci_wait).toBe(14_400_000_000_000n);
+  expect(read([open], wide).slices.at(-1)?.sources).toEqual(read([], narrow).slices[0]?.sources);
+  const covering = { from: 5 * H - day, to: 7 * H };
+  expect(read([covering], wide).sumsNs.ci_wait).toBe(21_600_000_000_000n);
+  expect(read([covering], narrow).sumsNs.ci_wait).toBe(3_600_000_000_000n);
+});
+
+test("recovery C-CI5, C-CI7 and C-CI8 distinguish state bounds, occurrence and receipt", () => {
+  const queue = [{ from: 0, to: 1500 }, { from: 1600, to: 1900 }];
+  const whole = exact(1000, 2000);
+  const read = (facts: PullRequestFacts, subscriptionAt: number | null, window = whole) =>
+    splitSession(recoveryInput(
+      [subscriptionAt === null
+        ? iv("parked", 1000, 2000, [["envoy", prTopic(7)]])
+        : iv("parked", 1000, 2000)], {
+        kind: "worker", legion: recoveryIdle,
+        envoyCalls: subscriptionAt === null ? [] : [{ ...prSubscription, at: subscriptionAt }],
+        pullRequests: new Map([[7, facts]]),
+      },
+    ), window);
+  const merged = recoverPr({ active: queue.slice(0, 1), queue: queue.slice(0, 1), mergedAt: 1500 });
+  expect(exactSlices(read(merged, 50))).toEqual([
+    ["merge_queue_wait", 1_000_000_000n, 1_500_000_000n],
+    ["idle", 1_500_000_000n, 2_000_000_000n],
+  ]);
+  expect(read({ ...merged, mergedAt: null }, 50).slices.at(-1)?.sources).toEqual([
+    source("pullRequests", "pull request 7", "absent"),
+  ]);
+  const withReceipt = recoverPr({ active: queue, queue, closeReceipts: [1500] });
+  expect(read(withReceipt, 1700, exact(1750, 1751)).sumsNs.merge_queue_wait).toBe(1_000_000n);
+  const delayed = { ...withReceipt, closeReceipts: [1800] };
+  for (const at of [1750, 1850]) {
+    const point = exact(at, at + 1);
+    expect(read(delayed, 1700, point).slices[0]?.sources).toEqual([
+      source("pullRequests", "pull request 7", "absent"),
+    ]);
+    expect(read({ ...delayed, subscriptionCloses: [1500] }, 1700, point).sumsNs.merge_queue_wait).toBe(1_000_000n);
+  }
+  expect(read(delayed, null, exact(1850, 1851)).sumsNs.merge_queue_wait).toBe(1_000_000n);
+  expect(read(delayed, 1810, exact(1850, 1851)).sumsNs.merge_queue_wait).toBe(1_000_000n);
+  const late = [queue[0]!, { from: 1800, to: 1900 }];
+  for (const renewal of [null, 1700]) {
+    expect(read({ ...withReceipt, active: late, queue: late }, renewal, exact(1750, 1751)).slices[0]?.sources)
+      .toEqual([source("pullRequests", "pull request 7", "absent")]);
+  }
+  expect(read({ ...withReceipt, subscriptionCloses: [1500] }, 50, exact(1500, 1501)).sumsNs.idle).toBe(1_000_000n);
+});
+
+test("recovery C-ADM1 waits for a witnessed admission snapshot", () => {
+  const wait = iv("parked", 0, 1000);
+  const architect: LegionRecords = {
+    ...recoveryIdle, role: "architect", claims: [], phases: [],
+    admissionWaiting: [{ from: -100, to: 500 }], admissionKnownFrom: -100,
+  };
+  const read = (legion: LegionRecords) => splitSession(recoveryInput(
+    [wait], { kind: "worker", legion },
+  ), exact(0, 1000));
+  expect(read(architect).sumsNs.agent_wait).toBe(500_000_000n);
+  for (const knownFrom of [500, null]) {
+    const split = read({ ...architect, admissionKnownFrom: knownFrom, admissionWaiting: [] });
+    expect(split.slices[0]).toMatchObject({
+      startNs: 0n, endNs: knownFrom === null ? 1_000_000_000n : 500_000_000n, ruleId: "gap",
+      sources: [source("admission", "admission", "absent")],
+    });
+  }
+});
+
+test("recovery C-JOB1 requires the background launch and its class", () => {
+  const wait = (target: string) => iv("parked", 100, 1000, [["command", target, "call-9"]]);
+  const launch = { job: "bg_3", callId: "launch-1", at: 50 };
+  const read = (jobs: SessionInput["jobs"], target = "bg_3", hasLaunchClass = true) =>
+    splitSession(recoveryInput([wait(target)], {
+      jobs, callClasses: new Map(hasLaunchClass ? [["call-9", "other shell"], ["launch-1", "lean build"]] : [["call-9", "other shell"]]),
+    }), recoveryWindow);
+  expect(read([launch]).sumsNs.build_wait).toBe(900_000_000n);
+  expect(read([], "call-9").sumsNs.command_wait).toBe(900_000_000n);
+  for (const jobs of [[], [{ ...launch, at: 101 }], [{ ...launch, job: "bg_4" }]]) {
+    const drop = read(jobs);
+    expect(drop.slices[0]?.sources).toEqual([source("jobs", "bg_3", "absent")]);
+    expect(partsOf(drop)).toMatchObject({ build_wait: null, command_wait: null });
+    expect(drop.sumsNs.command_wait).toBe(0n);
+  }
+  expect(read([{ undecodable: { at: 50, callId: "broken" } }]).slices[0]?.sources).toEqual([
+    source("jobs", "broken", "corrupt"),
+  ]);
+  expect(read([launch], "bg_3", false).slices[0]?.sources).toEqual([
+    source("callClasses", "launch-1", "absent"),
+  ]);
+});
+
+test("recovery C-LEG1 a corrupt worker event stops attribution until both valid changes", () => {
+  const waitBefore = iv("parked", 0, 40);
+  const read = (legion: LegionRecords) => splitSession(recoveryInput([waitBefore, recoveryWait], {
+    legion, kind: "worker", asks: [{ askId: "ask-a", from: 50, to: Infinity }],
+  }), exact(0, 1000));
+  expect(read(recoveryIdle).sumsNs.idle).toBe(940_000_000n);
+  const corrupt = { ...recoveryIdle, corrupt: [{ at: 50, seq: 2 }] };
+  const missing = read(corrupt);
+  expect(missing.sumsNs.idle).toBe(40_000_000n);
+  expect(missing.sumsNs.person_wait).toBe(0n);
+  expect(missing.sumsNs.cause_unknown).toBe(900_000_000n);
+  expect(read({
+    ...corrupt,
+    claims: [...corrupt.claims, { at: 60, role: "planner", claim: "idle" }],
+    phases: [...corrupt.phases, { at: 70, phase: "implementing" }],
+  }).sumsNs.idle).toBe(940_000_000n);
+});
+
+test("recovery C-ASK1 distinguishes an open ask, a missing close and an unread unused source", () => {
+  const read = (asks: SessionInput["asks"], wait = recoveryWait) =>
+    splitSession(recoveryInput([wait], { asks }), recoveryWindow);
+  expect(read([{ askId: "ask-a", from: 100, to: Infinity }]).slices[0]).toMatchObject({
+    member: "person_wait", ruleId: "13", startNs: 100_000_000n, endNs: 1_000_000_000n,
+  });
+  expect(read([{ askId: "ask-a", from: 50, to: 100 }]).sumsNs.person_wait).toBe(0n);
+  expect(partsOf(read([])).person_wait).toBe(0);
+  for (const defect of ["absent", "conflict"] as const) {
+    expect(read([{ askId: "ask-a", at: 100, defect }]).slices[0]?.sources).toEqual([
+      source("asks", "ask-a", defect),
+    ]);
+  }
+  expect(partsOf(read({ missing: "asks refused" }, iv("parked", 100, 1000, [["build"]]))).person_wait).toBe(0);
+});
+
+test("recovery C-OUT1 uncertain calls stop attribution only while they can matter", () => {
+  const run = { from: 100, to: 1000 };
+  const read = (envoyCalls: SessionInput["envoyCalls"], unparsed: SessionInput["unparsed"] = [], pr = recoverPr({ ci: [run] })) =>
+    splitSession(recoveryInput([iv("parked", 0, 40), recoveryWait], {
+      envoyCalls, unparsed, kind: "worker", legion: recoveryIdle, pullRequests: new Map([[7, pr]]),
+    }), exact(0, 1000));
+  expect(read([prSubscription]).sumsNs.ci_wait).toBe(900_000_000n);
+  expect(read([]).sumsNs.idle).toBe(940_000_000n);
+  const unknown = { ...prSubscription, outcome: "unknown" } as const;
+  expect(read([unknown]).slices.at(-1)?.sources).toEqual([source("envoyCalls", "subscribe-7", "outcome_unknown")]);
+  const reset: EnvoyCall = { callId: "reset", at: 500, op: "unsubscribe", topics: null, outcome: "ok" };
+  expect(exactSlices(read([unknown, reset])).slice(-2)).toEqual([
+    ["cause_unknown", 100_000_000n, 500_000_000n], ["idle", 500_000_000n, 1_000_000_000n],
+  ]);
+  expect(read([unknown], [], recoverPr({ active: [], mergedAt: 100 })).sumsNs.idle).toBe(940_000_000n);
+  const wild = read([], [{ at: 50, callId: "wild", input: "envoyCalls", reason: "invalid arguments" }]);
+  expect(wild.slices[0]?.member).toBe("idle");
+  expect(wild.slices.at(-1)?.sources).toEqual([source("envoyCalls", "wild", "corrupt")]);
+});
+
+test("recovery C-LOST1 a refusal read is required only for an applicable wait", () => {
+  const intervals = [recoveryWait, iv("model", 1000, 1100)];
+  const read = (lostIntervals: SessionInput["lostIntervals"]) =>
+    splitSession(recoveryInput(intervals, { lostIntervals }), exact(100, 1100));
+  expect(read([{ from: 100, to: 1100, causes: ["refusal"] }]).sumsNs).toMatchObject({
+    refused_model_call: 900_000_000n, model_work: 100_000_000n,
+  });
+  expect(read([{ from: 100, to: 1100, causes: ["compaction"] }]).sumsNs.refused_model_call).toBe(0n);
+  const unread = read({ missing: "lost intervals refused" });
+  expect(unread.slices[0]).toMatchObject({ reason: "lost intervals refused", sources: [source("lostIntervals", "read", "unread")] });
+  expect(unread.sumsNs).toMatchObject({ cause_unknown: 900_000_000n, model_work: 100_000_000n });
+  expect(partsOf(unread).refused_model_call).toBeNull();
+});
+
+test("recovery C-CONF1 gives intersecting counted intervals one conflict slice", () => {
+  const model = iv("model", 0, 900);
+  const build = (from: number, to: number) => iv("parked", from, to, [["build"]]);
+  const read = (intervals: StateInterval[]) => splitSession(recoveryInput(intervals), exact(0, 1800));
+  expect(read([model, build(900, 1800)]).sumsNs).toMatchObject({
+    model_work: 900_000_000n, build_wait: 900_000_000n, cause_unknown: 0n,
+  });
+  const simultaneous = read([model, build(0, 900)]);
+  expect(simultaneous.slices).toHaveLength(1);
+  expect(simultaneous.slices[0]).toMatchObject({
+    member: "cause_unknown", group: "waiting", ruleId: "conflict",
+    sources: [source("intervals", "model [0,900) and parked [0,900)", "conflict")],
+  });
+  expect(partsOf(simultaneous)).toMatchObject({ work: null, waiting: null, model_work: null, build_wait: null });
+  expect(read([build(0, 900), model]).slices).toEqual(simultaneous.slices);
+  expect(exactSlices(read([model, build(600, 1200)]))).toEqual([
+    ["model_work", 0n, 600_000_000n], ["cause_unknown", 600_000_000n, 900_000_000n],
+    ["build_wait", 900_000_000n, 1_200_000_000n],
+  ]);
+  expect(read([model, iv("tool_work", 0, 900)]).slices[0]?.unknownMembers).toEqual(["model_work", "tool_work"]);
+});
+
+test("recovery C-STATE1 reports an unrecognized state separately from a complete read with no cause", () => {
+  const read = (state: string) => splitSession(recoveryInput([iv(state, 100, 1000)]), recoveryWindow);
+  expect(read("parked").slices[0]).toMatchObject({
+    member: "cause_unknown", ruleId: "14", sources: [], reason: "the records do not identify the cause",
+  });
+  const unknown = read("dreaming");
+  expect(unknown.slices[0]).toMatchObject({
+    member: "unknown", ruleId: "L1-unknown", reason: 'R6 state \"dreaming\" is not one the module knows',
+  });
+  expect(unknown.unknownMembers).toEqual([]);
+  expect(unknown.unknownTime[0]?.ns).toBe(900_000_000n);
+});
+
+test("recovery C-MODEL1 unknown model attribution preserves observed work", () => {
+  const intervals = [iv("model", 0, 900), iv("tool_work", 900, 1000)];
+  const read = (over: Partial<SessionInput> = {}) => splitSession(recoveryInput(intervals, {
+    toolCalls: [call("one", "read", 900, 1000)], ...over,
+  }), exact(0, 1000));
+  expect(read().sumsNs.model_work).toBe(900_000_000n);
+  const failed = read({ messages: [error(900, quota)] });
+  expect(failed.sumsNs.failed_model_request).toBe(900_000_000n);
+  expect(partsOf(failed)).toMatchObject({ waiting: 0, failed_request_in_model: 900, failed_model_request: 900 });
+  for (const [over, expected] of [
+    [{ messages: { missing: "marks refused" } }, source("messages", "read", "unread")],
+    [{ set: { classifier: nextTag, classified: { from: 0, to: 1000 }, intervals, facts: { missing: "facts refused" } } }, source("facts", "read", "unread")],
+  ] as const) {
+    const gap = read(over);
+    expect(gap.groupsNs).toMatchObject({ work: 1_000_000_000n, waiting: 0n });
+    expect(gap.slices[0]).toMatchObject({ member: "cause_unknown", group: "work", sources: [expected] });
+    expect(gap.unknownTime[0]).toMatchObject({ member: "cause_unknown", group: "work", ns: 900_000_000n });
+    expect(gap.sumsNs.tool_work).toBe(100_000_000n);
+    expect(partsOf(gap)).toMatchObject({ work: 1000, model_work: null, failed_model_request: null, failed_request_in_model: null });
+  }
+});
+
+test("recovery C-SOURCES1 and C-API1 keep independent source triples in sorted order", () => {
+  const wait = iv("parked", 100, 1000, [
+    ["command", "bg_3", "wait"], ["command", "call-fg", "call-fg"],
+  ]);
+  const read = (targets: StateInterval["targets"]) => splitSession(recoveryInput([{ ...wait, targets }], {
+    jobs: [{ undecodable: { callId: "bad-launch", at: 50 } }],
+    callClasses: { missing: "classes refused" },
+  }), recoveryWindow);
+  const expected = [source("callClasses", "read", "unread"), source("jobs", "bad-launch", "corrupt")];
+  for (const targets of [wait.targets, [...wait.targets].reverse()]) {
+    const split = read(targets);
+    expect(split.slices[0]?.sources).toEqual(expected);
+    expect(split.unknownTime[0]?.sources).toEqual(expected);
+    expect(partsUnknownOf(split).find(({ part }) => part === "command_wait")?.sources).toEqual(expected);
+  }
+});
+
+test("recovery C-OPEN1 an exact open span and a structured span defect are exclusive", () => {
+  const window = exact("1970-01-01T00:00:00.235000001Z", "1970-01-01T00:00:00.997000002Z");
+  const read = (span: SessionInput["span"]) =>
+    splitSession(recoveryInput([iv("model", 0, 1000)], { span }), window);
+  expect(read({ from: 0, to: 1000 })).toMatchObject({ openNs: 762_000_001n, openUnknown: null });
+  for (const [span, defect] of [
+    [{ missing: "span refused" }, "unread"],
+    [{ missing: "sessions_latest holds no row for the session" }, "absent"],
+    [{ from: 1000, to: 0 }, "corrupt"],
+  ] as const) {
+    expect(read(span)).toMatchObject({
+      openNs: null, slices: [], openUnknown: { source: { input: "span", defect } },
+    });
+  }
+});
+
+test("recovery C-WIN1 clips model work on whole-millisecond and fractional edges", () => {
+  const make = (window: ExactWindow) => splitSession(recoveryInput([iv("model", 0, 1000)]), window);
+  expect(exactSlices(make(exact(235, 997)))).toEqual([["model_work", 235_000_000n, 997_000_000n]]);
+  expect(exactSlices(make(exact("1970-01-01T00:00:00.235000001Z", "1970-01-01T00:00:00.997000002Z")))).toEqual([
+    ["model_work", 235_000_001n, 997_000_002n],
+  ]);
+});
+
+test("recovery C-WIN3 and C-WIN4 split the full extent by first appearance of wait kind", () => {
+  const read = (from: number, to: number) => splitSession(recoveryInput([
+    iv("parked", 0, 1200, [["build"], ["ci"]]),
+  ]), exact(from, to));
+  expect(exactSlices(read(700, 950))).toEqual([["ci_wait", 700_000_000n, 950_000_000n]]);
+  expect(exactSlices(read(550, 650))).toEqual([
+    ["build_wait", 550_000_000n, 600_000_000n], ["ci_wait", 600_000_000n, 650_000_000n],
+  ]);
+  expect([read(0, 600), read(600, 900), read(900, 1200)].map((s) => [s.sumsNs.build_wait, s.sumsNs.ci_wait]))
+    .toEqual([[600_000_000n, 0n], [0n, 300_000_000n], [0n, 300_000_000n]]);
+  const three = recoveryInput([iv("parked", 0, 10, [["build"], ["ci"], ["person"]])]);
+  const shares = new Map<Member, number>();
+  for (let sample = 0n; sample < 10n; sample++) {
+    const fromNs = sample * 1_000_000n;
+    const member = splitSession(three, { fromNs, toNs: fromNs + 1n }).slices[0]?.member;
+    if (member === undefined) throw new Error("sample has no wait share");
+    shares.set(member, (shares.get(member) ?? 0) + 1);
+  }
+  expect([...shares]).toEqual([["build_wait", 4], ["ci_wait", 3], ["person_wait", 3]]);
+  expect(splitSession(three, exact(0, 10)).sumsNs).toMatchObject({
+    build_wait: 3_333_334n, ci_wait: 3_333_333n, person_wait: 3_333_333n,
+  });
+});
+
+test("recovery C-TOOL1 shares fractional, uneven and overlapping call windows", () => {
+  const half = splitSession(recoveryInput([iv("tool_work", 0, 2000)], {
+    toolCalls: [call("a1", "a", 0, 2000)],
+  }), exact("1970-01-01T00:00:00.99975Z", "1970-01-01T00:00:01.00025Z"));
+  expect(exactTools(half)).toEqual({ a: 500_000n });
+  expect(toolsOf(half)).toEqual([{ class: "a", work_ms: 0.5 }]);
+  const work = iv("tool_work", 0, 900);
+  const rows = [call("a1", "a", 0, 900), call("b1", "b", 300, 900), call("a2", "a", 300, 750)];
+  for (const [from, to, want] of [
+    [0, 900, { a: 600_000_000n, b: 300_000_000n }],
+    [450, 750, { a: 150_000_000n, b: 150_000_000n }],
+    [150, 450, { a: 225_000_000n, b: 75_000_000n }],
+    [0, 150, { a: 150_000_000n }],
+    [450, 900, { a: 225_000_000n, b: 225_000_000n }],
+  ] as const) {
+    expect(exactTools(splitSession(recoveryInput([work], { toolCalls: rows }), exact(from, to)))).toEqual(want);
+  }
+});
+
+test("recovery C-TOOL2 counts epoch positions across negative and positive windows", () => {
+  const allocation = (classes: readonly string[], fromNs: bigint, toNs: bigint) =>
+    exactTools(splitSession(recoveryInput([iv("tool_work", -1, 1)], {
+      toolCalls: classes.map((cls) => call(`call-${cls}`, cls, -1, 1)),
+    }), { fromNs, toNs }));
+  const three = ["a", "b", "c"];
+  expect(allocation(three, 0n, 1_000_000n)).toEqual({ a: 333_334n, b: 333_333n, c: 333_333n });
+  for (const start of [-3n, 0n]) {
+    expect(allocation(three, start, start + 3n)).toEqual({ a: 1n, b: 1n, c: 1n });
+    expect(allocation(three, start, start + 1n)).toEqual({ a: 1n, b: 0n, c: 0n });
+    expect(allocation(three, start + 1n, start + 2n)).toEqual({ a: 0n, b: 1n, c: 0n });
+    expect(allocation(three, start + 2n, start + 3n)).toEqual({ a: 0n, b: 0n, c: 1n });
+  }
+  for (let count = 1; count <= 4; count++) {
+    const classes = ["a", "b", "c", "d"].slice(0, count);
+    for (let lo = -7; lo <= 7; lo++) for (let hi = lo + 1; hi <= 7; hi++) {
+      const expected = Object.fromEntries(classes.map((cls) => [cls, 0n]));
+      for (let pos = lo; pos < hi; pos++) {
+        const cls = classes[(pos + 28 * count) % count]!;
+        expected[cls] = (expected[cls] ?? 0n) + 1n;
+      }
+      expect(allocation(classes, BigInt(lo), BigInt(hi))).toEqual(expected);
+    }
+  }
+});
+
+test("recovery C-TOOL3 dropping an early nonoverlapping call preserves the epoch rank", () => {
+  const rows = [call("x", "x", 0, 100), ...["a", "b", "c"].map((cls) => call(cls, cls, 50, 300))];
+  const read = (toolCalls: ToolCall[], window: ExactWindow) => splitSession(
+    recoveryInput([iv("tool_work", 0, 300)], { toolCalls }), window,
+  );
+  const wide = read(rows, exact(0, 300));
+  expect(exactTools(wide)).toEqual({ a: 79_166_666n, b: 79_166_667n, c: 79_166_667n, x: 62_500_000n });
+  const point = { fromNs: 150_000_000n, toNs: 150_000_001n };
+  const narrow = read(rows.slice(1), point);
+  expect(exactTools(narrow)).toEqual({ a: 1n, b: 0n, c: 0n });
+  expect(narrow.slices[0]?.openClasses).toEqual(["a", "b", "c"]);
+  expect(wide.slices.find((s) => s.startNs <= point.fromNs && s.endNs >= point.toNs)?.openClasses)
+    .toEqual(["a", "b", "c"]);
+});
+
+test("recovery C-NEST1 narrowed reads keep exact attribution, reasons, cut notes and tool shares", () => {
+  const rng = random(5201);
+  for (let n = 0; n < 200; n++) {
+    const begin = rng(-4, 0);
+    const end = rng(4, 8);
+    const divide = rng(1, 3);
+    const intervals = [
+      iv("parked", begin, divide, [["build"], ["person"], ["weather"]]),
+      iv("tool_work", divide + 1, end),
+    ];
+    const rows = [call("a", "a", divide + 1, end), call("b", "b", divide + 2, end)];
+    const input = recoveryInput(intervals, {
+      kind: "worker", legion: n % 3 === 0 ? { ...recoveryIdle, corrupt: [{ at: begin, seq: 2 }] } : recoveryIdle,
+      cutCalls: [{ at: begin, tool: "eval" }], toolCalls: rows,
+    });
+    const wide = splitSession(input, exact(begin, end));
+    const place = rng(begin, end - 1);
+    const fromNs = nsOfMs(place) + BigInt(rng(0, 999_998));
+    const toNs = fromNs + BigInt(rng(1, 12));
+    const narrow = splitSession({
+      ...input,
+      toolCalls: rows.filter((row) => nsOfMs(row.from) < toNs && nsOfMs(row.to) > fromNs),
+    }, { fromNs, toNs });
+    const at = (split: TimeSplit, point: bigint) => {
+      const slice = split.slices.find((slice) => slice.startNs <= point && point < slice.endNs);
+      if (slice === undefined) throw new Error(`no slice covers ${point}`);
+      return {
+        member: slice.member, group: slice.group, ruleId: slice.ruleId,
+        sources: slice.sources, reason: slice.reason, notes: slice.notes, openClasses: slice.openClasses,
+        unknownMembers: slice.unknownMembers, unknownGroups: slice.unknownGroups,
+      };
+    };
+    const sums = new Map<Member, bigint>();
+    const allocation = new Map<string, bigint>();
+    let cut = 0n;
+    let cutSubscription = 0n;
+    for (let point = fromNs; point < toNs; point++) {
+      const expected = at(wide, point);
+      expect(at(narrow, point)).toEqual(expected);
+      sums.set(expected.member, (sums.get(expected.member) ?? 0n) + 1n);
+      if (expected.notes.some((note) => note.cut === "call")) cut++;
+      if (expected.notes.some((note) => note.cut === "subscription")) cutSubscription++;
+      const count = expected.openClasses.length;
+      const cls = count === 0 ? undefined : expected.openClasses[(Number(point) + 24_000_000) % count];
+      if (cls !== undefined) allocation.set(cls, (allocation.get(cls) ?? 0n) + 1n);
+    }
+    expect(Object.entries(narrow.sumsNs).filter(([, ns]) => ns !== 0n).sort()).toEqual([...sums].sort());
+    expect(Object.entries(exactTools(narrow)).filter(([, ns]) => ns !== 0n).sort()).toEqual([...allocation].sort());
+    expect(narrow.cutCallNs).toBe(cut);
+    expect(narrow.cutSubscriptionWaitNs).toBe(cutSubscription);
+  }
+});
+
+test("recovery rule 12 takes outside idle only from the witnessed last answer", () => {
+  const model = iv("model", 0, 100);
+  const split = splitSession(recoveryInput([model], {
+    kind: "subagent", span: { from: 0, to: 300 },
+    lastMessage: { at: 200, kind: "assistant", role: "assistant" },
+  }), exact(100, 300));
+  expect(exactSlices(split)).toEqual([
+    ["cause_unknown", 100_000_000n, 200_000_000n], ["idle", 200_000_000n, 300_000_000n],
+  ]);
 });
