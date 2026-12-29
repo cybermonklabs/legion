@@ -460,8 +460,8 @@ export const AskCard = memo(function AskCard({
             {content}
           </>
         ) : scrolls && pane !== null ? (
-          <PaneCardColumn head={inDocument ? frameHead : undefined} pane={pane}>
-            {inDocument ? framedBody : framedContent}
+          <PaneCardColumn head={inDocument && !dense ? frameHead : undefined} pane={pane}>
+            {inDocument && !dense ? framedBody : framedContent}
           </PaneCardColumn>
         ) : (
           framedContent
