@@ -16,3 +16,7 @@ const OwnerReadsProjectRepositories OwnerRule = "read a private project's reposi
 // them from, before the key fill has reached them. A copy kept without them would stay readable after the project of
 // its source became private.
 const OwnerFillsCopiedSources OwnerRule = "give the sources of a run's copies their keys"
+
+// OwnerFindsCopiedProjects reads which of the names in a copy are projects. To the caller a hidden project looks like a name
+// that no project has, and the copy would lose its protection.
+const OwnerFindsCopiedProjects OwnerRule = "find which names in a copy are projects"
