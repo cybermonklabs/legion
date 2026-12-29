@@ -33,8 +33,15 @@ go_test(
     name = "question_test",
     size = "small",
     srcs = [
+        "counts_test.go",
+        "files_test.go",
+        "kept_test.go",
         "links_test.go",
+        "me_test.go",
+        "noanswer_test.go",
         "question_test.go",
+        "spans_test.go",
+        "threads_test.go",
     ],
     embed = [":question"],
     deps = [
