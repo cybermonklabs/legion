@@ -317,6 +317,9 @@ func TestQueueCapCountsAnEntryPutInAgainstAHeldVerdict(t *testing.T) {
 	unnamed := append(inQueue(1, 2), mergewindow.QueueEntry{Head: "h99"})
 	v = evaluate(capped(3, unnamed, append(queuedPulls(1, 2), pull(10, issueAt("ACME", 10)))...)).Heads
 	requireWait(t, v, 10, 3, 3, 0)
+	if _, wait := verdictOf(t, v, 10); wait.Named != nil {
+		t.Errorf("#10 waits behind an entry of no known pull request, and its verdict names %v as all of them", wait.Named)
+	}
 }
 
 // With a cap and no read of the queue recorded, the queue's length is not known, so no ready pull

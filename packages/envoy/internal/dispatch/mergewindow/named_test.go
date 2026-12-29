@@ -15,7 +15,7 @@ var numberInLine = regexp.MustCompile(`#([0-9]+)`)
 func requireNamed(t *testing.T, v mergewindow.PullRequestVerdict) {
 	t.Helper()
 	if v.Named == nil {
-		if v.Kind != mergewindow.NotJudged && v.Kind != mergewindow.GivesWay && !strings.Contains(v.Line, " not read") {
+		if v.Kind != mergewindow.NotJudged && v.Kind != mergewindow.GivesWay && !v.Wait.CountsUnnamedEntry() && !strings.Contains(v.Line, " not read") {
 			t.Errorf("#%d's line %q has no known names", v.Number, v.Line)
 		}
 		return
@@ -35,6 +35,7 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 	held := window(pull(1, issueAt("ACME", 35)), pull(2, issueAt("ACME", 29)))
 	noApproval := func(p *mergewindow.PullRequest) { p.Approvals = nil }
 	conflict := conflictEdges(headOf(1), headOf(2))
+	unreadRank := mergewindow.DeliveryRank{Unread: "the Dispatch issue of #11517"}
 	for _, tc := range []struct {
 		name       string
 		evaluation mergewindow.Evaluation
@@ -50,9 +51,18 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 				"with 0 places taken first and 1 place given to heads above it in this pass. Its head needs 1 place, and no pull request waits above it."},
 		{"another that waits above it", evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), pull(5, issueAt("ACME", 10)), pull(6, issueAt("ACME", 45)), pull(7, issueAt("ACME", 50)))...)),
 			7, mergewindow.WaitsForCap, []int{1, 2, 5, 6}, "1 pull request waits above it"},
+		{"a layer above it that waits for another layer", evaluate(capped(3, inQueue(1, 2, 3), append(queuedPulls(1, 2, 3),
+			pull(30, issueAt("ACME", 15), layerOf(7, "main")), pull(31, issueAt("ACME", 20), layerOf(7, "b30")), pull(40, issueAt("ACME", 45)))...)),
+			40, mergewindow.WaitsForCap, []int{1, 2, 3, 30, 31}, "2 pull requests wait above it"},
+		{"a queue entry that GitHub gives no pull request", evaluate(capped(3, append(inQueue(1, 2), mergewindow.QueueEntry{Head: "h99"}), append(queuedPulls(1, 2), pull(10, issueAt("ACME", 10)))...)),
+			10, mergewindow.WaitsForCap, nil, "the queue holds 3 entries"},
 		{"a layer below it", evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2),
 			pull(30, issueAt("ACME", 35), layerOf(7, "main"), noApproval), pull(31, issueAt("ACME", 15), layerOf(7, "b30")))...)),
 			31, mergewindow.WaitsForLayer, []int{30}, "waits for #30, a layer below it"},
+		{"a queued one whose rank was not read", evaluate(window(pull(1, unreadRank, queued))),
+			1, mergewindow.Queued, nil, "the Dispatch issue of #11517 not read; queued) is in the merge queue and lands."},
+		{"a conflict with a queued one whose rank was not read", evaluate(window(pull(1, issueAt("ACME", 35)), pull(2, unreadRank, queued)), conflict...),
+			1, mergewindow.Held, nil, "#2 (the Dispatch issue of #11517 not read; queued)"},
 		{"a conflict that was not read", mergewindow.Evaluate(held, nil), 1, mergewindow.NotJudged, nil, "is not judged"},
 		{"another of the same rank at its head, which the line leaves out", evaluate(window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 20), atHead(headOf(1))))),
 			1, mergewindow.Free, []int{}, "no ready pull request of higher delivery rank conflicts with it."},

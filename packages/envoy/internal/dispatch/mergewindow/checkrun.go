@@ -269,14 +269,17 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
 // ready layer above it in its stack whose rank it also counts at, as in "ACME-3 at board rank V,
 // at the rank of #2 above it".
-func (w *window) effectiveRankText(i int, ranks []int) string {
+func (w *window) effectiveRankText(i int, ranks []int, names *lineNames) string {
 	text := rankText(w.prs[i].Rank, w.s.Private)
+	names.quotesAFailedRead = names.quotesAFailedRead || !w.prs[i].Rank.Known
 	lenders := ranks[1:]
 	if len(lenders) == 0 {
 		return text
 	}
-	names := pullNames(lenders, w.prs)
-	return text + ", at the rank of " + strings.Join(names, " and ") + " above it"
+	for _, lender := range lenders {
+		names.add(w.prs[lender].Number)
+	}
+	return text + ", at the rank of " + strings.Join(pullNames(lenders, w.prs), " and ") + " above it"
 }
 
 // admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
@@ -334,17 +337,34 @@ func unreadText(v PullRequestVerdict) string {
 	return strings.Join(named, "; ")
 }
 
+type lineNames struct {
+	numbers           []int
+	quotesAFailedRead bool
+}
+
+func (n *lineNames) add(numbers ...int) { n.numbers = append(n.numbers, numbers...) }
+
+func (n *lineNames) besides(own int) []int {
+	if n.quotesAFailedRead || slices.Contains(n.numbers, 0) {
+		return nil
+	}
+	named := append([]int{}, n.numbers...)
+	slices.Sort(named)
+	return slices.DeleteFunc(slices.Compact(named), func(number int) bool { return number == own })
+}
+
 // line is pull request i's line of its head's summary, for its verdict v; tops are the numbers of
 // the head's top ready pull requests, at whose rank the head is judged.
-func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
+func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames) string {
 	p := w.prs[i]
-	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
+	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged, names), basisText(w.readiness[i]))
 	if v.Kind == Queued {
 		return name + " is in the merge queue and lands."
 	}
 	notes := ""
 	if len(tops) > 0 && !slices.Contains(tops, p.Number) {
 		others := pullNames(tops, nil)
+		names.add(tops...)
 		notes = fmt.Sprintf(" It shares its head with %s, so the head is judged at that rank.", strings.Join(others, " and "))
 	}
 	// Naming no issue here keeps the check from disclosing a foreign issue that did not supply a rank.
@@ -364,60 +384,28 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 			if k > 0 {
 				b.WriteString(" ")
 			}
-			b.WriteString(w.heldSentence(p, h))
+			b.WriteString(w.heldSentence(p, h, names))
 		}
 		return name + ": " + b.String() + notes
 	case NotJudged:
+		names.quotesAFailedRead = true
 		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), notes)
 	case GivesWay:
+		names.quotesAFailedRead = true
 		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:
+		names.add(v.Wait.Taken...)
+		names.add(v.Wait.counted...)
 		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), notes)
 	case WaitsForLayer:
+		names.add(v.LowerLayer)
 		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), notes)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes
 }
 
-func (w *window) named(i int, v PullRequestVerdict, tops []int) []int {
-	if v.Kind == NotJudged || v.Kind == GivesWay {
-		return nil
-	}
-	named, known := []int{}, true
-	ranked := func(i int, ranks []int) {
-		known = known && w.prs[i].Rank.Known
-		for _, lender := range ranks[1:] {
-			named = append(named, w.prs[lender].Number)
-		}
-	}
-	ranked(i, w.sources[i].judged)
-	if v.Kind != Queued && !slices.Contains(tops, v.Number) {
-		named = append(named, tops...)
-	}
-	switch v.Kind {
-	case Held:
-		for _, h := range v.Holders {
-			q := w.byNumber(h.Number)
-			named = append(named, h.Number)
-			if w.headOfNumber(h.Layer) != w.prs[i].Head {
-				named = append(named, h.Layer)
-			}
-			ranked(q, w.sources[q].holds)
-		}
-	case WaitsForCap:
-		named = append(append(named, v.Wait.Taken...), v.Wait.counted...)
-	case WaitsForLayer:
-		named = append(named, v.LowerLayer)
-	}
-	if !known {
-		return nil
-	}
-	slices.Sort(named)
-	return slices.DeleteFunc(slices.Compact(named), func(number int) bool { return number == v.Number })
-}
-
 // heldSentence is the sentences of one holder h in a held line of p.
-func (w *window) heldSentence(p PullRequest, h Holder) string {
+func (w *window) heldSentence(p PullRequest, h Holder, names *lineNames) string {
 	files := "files git does not name"
 	if len(h.Files) > 0 {
 		var paths strings.Builder
@@ -434,9 +422,11 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 	if w.inFlight(q) {
 		basis = "in a group the merge bot tests or merges"
 	}
-	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q, w.sources[q].holds), basis)
+	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q, w.sources[q].holds, names), basis)
+	names.add(h.Number)
 	change := fmt.Sprintf("#%d would add a conflict to %s in %s.", p.Number, holder, files)
 	if w.headOfNumber(h.Layer) != p.Head {
+		names.add(h.Layer)
 		change = fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s.", h.Layer, holder, files)
 	}
 	return fmt.Sprintf("%s #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", change, h.Number, w.s.DefaultBranch)

@@ -311,15 +311,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	wait := false
 	for _, m := range members {
-		restsOnCI, err := l.b.landingMemberReady(ctx, l.s, seen, m)
+		restsOnCI, named, err := l.b.landingMemberReady(ctx, l.s, seen, m)
 		if err != nil {
 			if errors.Is(err, errPeerReadPending) {
 				wait = true
 				continue
-			}
-			named := []int{}
-			if errors.Unwrap(err) != nil {
-				named = nil
 			}
 			return false, "", l.failFor(ctx, m, err.Error(), named)
 		}

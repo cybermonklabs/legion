@@ -150,7 +150,8 @@ type PullRequestVerdict struct {
 // them. A layer that waits for a layer below it that cannot be freed in the pass, or that is Not
 // judged, takes no next place and is not counted.
 //
-// counted is the numbers of the pull requests in Length, Given, Needed and Above, some of them twice.
+// counted is the numbers of the pull requests in Length, Given, Needed and Above, some of them
+// twice, and 0 for a queue entry that GitHub gave no pull request.
 type CapWait struct {
 	Length, Cap, Above int
 	Taken              []int
@@ -1386,13 +1387,13 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	}
 	for k, i := range h.members {
 		v := &verdict.PullRequests[k]
-		v.Line, v.Named = w.line(i, *v, topNumbers), w.named(i, *v, topNumbers)
+		var names lineNames
+		v.Line = w.line(i, *v, topNumbers, &names)
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)
-			if v.Named != nil {
-				v.Named = append(v.Named, queuedNumber)
-			}
+			names.add(queuedNumber)
 		}
+		v.Named = names.besides(v.Number)
 	}
 	verdict.Summary = summary(verdict.PullRequests)
 	return verdict

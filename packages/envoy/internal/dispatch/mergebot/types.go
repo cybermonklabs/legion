@@ -404,6 +404,8 @@ type RetryPair struct {
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,
 // not departure rows, and carry Detail rather than a failed Test.
+// Named is each other pull request that Test, Log and Detail may name: nil where that is not
+// known, and empty where they name none.
 type StagingLeft struct {
 	Repo         string
 	Staging      uuid.UUID
