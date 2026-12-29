@@ -23,6 +23,7 @@ It also makes `omp_session_leases` (one row per session a live process holds: `s
 It also makes the blob table `omp_session_files_blobs` (one row per image a session names and cannot draw again: `sha256`, `content`, `byte_len`, `mime_type`, `created_ms`) and the reference table `omp_session_files_refs` (`path`, `sha256`) with its index `omp_session_files_rhash` on `sha256` the same way, and it refuses to start unless the reference table has an index on `sha256` and its login holds `INSERT`, `UPDATE` and `DELETE` on both tables.
 It also makes the id table `omp_session_files_ids` (`path`, `session_id`: one row per stored file whose session header names an id) with its index `omp_session_files_sid` on `session_id`, where its login may create them.
 A login that does not own that table needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on it.
+With a new id table on PostgreSQL it also makes the index `omp_session_files_ids_cpath` on `path COLLATE "C"`, and it runs without that index where the table was there before.
 Oh My Pi fills in no row for a file that was there before the table.
 If the pod's session login cannot create tables, make all of the session tables as their owner first, `omp_session_files_ids` and its index `omp_session_files_sid` among them.
 Set `OMP_SESSION_SQL_CREATE_TABLE: "0"` in `runtime.kubernetes.pod.env`.

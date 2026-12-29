@@ -239,8 +239,11 @@ func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer) 
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
 	handler, deps, _, stop := newStoppableTestServer(t, testServerOptions{
-		store: database, tracer: tracer, settle: time.Hour, documentSocket: true, leavesOwedSettlements: true,
-		logger: quiet, documentLogger: quiet, graphExcerptLogs: quiet,
+		store: database, tracer: tracer, settle: time.Hour, logger: quiet,
+		docsTestOptions: docsTestOptions{
+			documentSocket: true, leavesOwedSettlements: true, documentLogger: quiet,
+		},
+		graphTestOptions: graphTestOptions{graphExcerptLogs: quiet},
 	})
 	testcleanup.Add(t, stop)
 	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
@@ -250,7 +253,13 @@ func (s *editServer) issue(t *testing.T, title string) string {
 	t.Helper()
 	seedExec(t, s.database, "the project of the edited documents",
 		`insert into projects (key, name, default_assignee) values ($1, 'Edits', 'alice') on conflict do nothing`, editProject)
-	return createProjectIssue(t, s.handler, editProject, title, "The issue of an edited document.")
+	response := dispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": editProject, "title": title, "spec": "The issue of an edited document.", "force": true,
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+	}
+	return decodeBody[model.Issue](t, response).Key
 }
 
 func (s *editServer) upload(t *testing.T, name, markdown string) editedDocument {
