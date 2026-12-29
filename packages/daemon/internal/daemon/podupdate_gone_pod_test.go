@@ -181,7 +181,11 @@ func TestAnUnansweredRoundOverAGonePodIsDecidedOnce(t *testing.T) {
 
 func (r *podUpdateRig) wantRoundGone(line, round, pod string, unanswered ...claim.Role) map[string]any {
 	r.t.Helper()
-	ended := r.wantGoneRoundLog(line, round, pod, unanswered...)
+	if len(unanswered) > 0 {
+		ended, _ := r.wantReportedPodDeparture(line, round, pod, unanswered...)
+		return ended
+	}
+	ended := r.wantGoneRoundLog(line, round, pod)
 	if messages := r.messages(); len(messages) != 0 {
 		r.t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
 	}
