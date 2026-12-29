@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/sessionmail"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsconn"
 )
@@ -54,7 +55,7 @@ type operatorCase struct {
 func operatorCases() []operatorCase {
 	var cases []operatorCase
 	for _, reason := range []string{"host_busy", "future_reason"} {
-		cases = append(cases, operatorCase{name: "reason_" + reason, args: reportArgs, report: reportWith(reason), first: "unread:", want: []string{reason, "by: session-b", "session: session-before", "change: 8", "seq: 48212", "log_seq: 19205", "lag_ms: 70100", "why: loss_look", "direct_mail: true", "log_id: log-1", "waiting: at least 2", "oldest:", "2026-12-29T", "at_host:", mailID, "session-before", "refused_above_place:", "withheld_newest: 48211", "passed_unseen: 48209", "fanout:", "Older refusals", "log_may_hold_more: true", "Mail may remain in the log without a mailbox copy yet.", "given_again: 2", "next: 48002", "next: 32011", "to: 33000", "slice: 3 sessions: session-a", "slice: 4 sessions: session-before", "log_behind: 9", "reason: future_gap_reason", "late: 5", "mailboxes_left_out: 3", "at_host_left_out: 4", "noted: false"}, calls: 1})
+		cases = append(cases, operatorCase{name: "reason_" + reason, args: reportArgs, report: reportWith(reason), first: "unread:", want: []string{"reason: " + reason + " by: session-b session: session-before since: 2026-12-29T06:18:20Z change: 8 seq: 48212 log_seq: 19205 lag_ms: 70100 log_behind: 9 why: loss_look direct_mail: true\n", "log_id: log-1", "waiting: at least 2", "oldest:", "2026-12-29T", "at_host:", mailID, "session-before", "refused_above_place:", "withheld_newest: 48211", "passed_unseen: 48209", "fanout:", "Older refusals", "log_may_hold_more: true", "Mail may remain in the log without a mailbox copy yet.", "given_again: 2", "next: 48002", "next: 32011", "to: 33000", "slice: 3 sessions: session-a", "slice: 4 sessions: session-before", "log_behind: 9", "reason: future_gap_reason", "late: 5", "mailboxes_left_out: 3", "at_host_left_out: 4", "noted: false"}, calls: 1})
 	}
 	cases = append(cases,
 		operatorCase{name: "nothing_waits", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[],"mailboxes":[{"session":"session-a","waiting":0,"waiting_is_least":false,"log_may_hold_more":false,"oldest":null,"withheld_newest":null,"passed_unseen":null}],"mailboxes_left_out":0,"at_host":[],"at_host_left_out":0,"refused_above_place":[],"gaps":[],"given_again":[],"late":0,"fanout":[]}`, want: []string{"waiting: 0", "oldest: none", "withheld_newest: none", "nothing holds it back", "given_again: none", "fanout: 0"}, calls: 1},
@@ -231,7 +232,10 @@ func TestCommandCasesAndNoContentEscapes(t *testing.T) {
 			if len(s.requests) != tc.calls {
 				t.Errorf("%d service requests, want %d", len(s.requests), tc.calls)
 			}
-			for _, request := range s.requests {
+			for i, request := range s.requests {
+				if mailbox, _ := request["mailbox"].(string); i == 0 && mailbox != tc.mailbox {
+					t.Errorf("mailbox %q was sent, want %q", mailbox, tc.mailbox)
+				}
 				if request["session"] != "session-a" {
 					t.Errorf("wrong session: %v", request)
 				}
@@ -248,9 +252,6 @@ func TestCommandCasesAndNoContentEscapes(t *testing.T) {
 						t.Errorf("invented request field %s", key)
 					}
 				}
-			}
-			if mailbox, _ := s.requests[0]["mailbox"].(string); mailbox != tc.mailbox {
-				t.Errorf("mailbox %q was sent, want %q", mailbox, tc.mailbox)
 			}
 			for _, content := range []string{privateMessage, privateTopic, privateSender} {
 				if strings.Contains(out+errout+logs.String(), content) {
@@ -423,10 +424,11 @@ func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left
 
 func TestGiveAgainSendsNothingWhereItsRequestIDCannotBePrinted(t *testing.T) {
 	t.Parallel()
+	const id = "0123456789abcdef0123456789abcdef"
 	s := &readStandin{test: operatorCase{give: `{"status":"nothing"}`}, messages: []string{privateMessage}}
 	var out bytes.Buffer
-	code := run(context.Background(), append(append([]string{}, giveArgs...), "--servers", "nats://127.0.0.1:4222", "--token-file", "/operator/token"), overStandin(s.answer), &out, fullDisk{})
-	if code != 1 || len(s.requests) != 0 || !strings.Contains(out.String(), "was not sent") {
+	code := run(context.Background(), append(append([]string{}, giveArgs...), "--request-id", id, "--servers", "nats://127.0.0.1:4222", "--token-file", "/operator/token"), overStandin(s.answer), &out, fullDisk{})
+	if code != 1 || len(s.requests) != 0 || !strings.Contains(out.String(), "the request "+id+" was not sent") {
 		t.Fatalf("exit %d after %d requests: %s", code, len(s.requests), out.String())
 	}
 }
@@ -462,13 +464,13 @@ func operatorToken(t *testing.T) string {
 func TestOpenDialsOnlyTheNamedServers(t *testing.T) {
 	t.Parallel()
 	tokenFile := operatorToken(t)
-	for _, servers := range [][]string{nil, {""}, {"nats://"}, {"nats://127.0.0.1:1", "tls://:4222"}} {
+	for _, servers := range [][]string{nil, {","}, {"nats://127.0.0.1:1", "tls://:4222"}} {
 		if _, err := sessionmail.Open(sessionmail.Hub{Servers: servers, TokenFile: tokenFile}); err == nil || !strings.Contains(err.Error(), "names no host") {
 			t.Errorf("servers %q: %v", servers, err)
 		}
 	}
 	listen := func() net.Listener {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		listener, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatal(err)
 		}

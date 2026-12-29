@@ -14,7 +14,8 @@ envoy-admin session report session-example --servers tls://hub.example.test:4222
 `--token-file` names the operator's platform identity token for the hub's sign-in service.
 Keep the token in its file, and use the operator identity configured by the deployment.
 `--servers` takes `nats`, `tls`, `ws` and `wss` URLs with a host and with no credential or query.
-Use `tls` or `wss` unless the link to the hub is encrypted already: with `nats` the token is encrypted only where the hub demands it, and with `ws` never.
+Use `tls` or `wss` unless the link to the hub is encrypted already: one such URL makes the command ask every server of the list for TLS.
+In a list without one, the token is encrypted with `nats` only where the hub demands it, and with `ws` never.
 The command waits 15 seconds for each answer.
 No answer is an error, not an empty mailbox.
 
@@ -69,7 +70,7 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 | `host_busy` | The host already has every waiting copy and has not confirmed them all; some can be handled already, behind an open one. Check its work before giving anything again. |
 | `own_mail_waits` | Its own mail waits behind the named replaced session, for at most one minute from the handover. Repeat the report after that session's mail is handed out. |
 | `list_unchecked` | The records have a new identity and the copied list has not been compared with the log. Wait for the service's comparison, then repeat the report. |
-| `whole_list_wanted` | The log and records lost the newest list and the program has not sent its whole list. Check the session's running library, then repeat the report after it signs in. |
+| `whole_list_wanted` | The log and records lost the newest list, and no whole list has been stored since. Check the session's running library, then repeat the report after it signs in. |
 | `no_row` | A list stands but fan-out has no row for it. Check the slice and repeat the report. |
 | `gap_not_written` | A gap is owed but its record cannot be written, so no page goes out. Restore the session-record writes before retrying the report. |
 | `newer_record` | The named session's record is newer than this service understands. Run a compatible read-service build. |

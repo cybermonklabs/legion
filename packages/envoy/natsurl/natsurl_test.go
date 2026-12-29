@@ -6,6 +6,27 @@ import (
 	"testing"
 )
 
+func TestNamesHosts(t *testing.T) {
+	for _, tc := range []struct {
+		servers []string
+		want    bool
+	}{
+		{[]string{"nats://hub.example.test:4222", "TLS://hub.example.test"}, true},
+		{[]string{"wss://hub.example.test", "hub.example.test:443"}, true},
+		{nil, false},
+		{[]string{""}, false},
+		{[]string{","}, false},
+		{[]string{"nats://hub.example.test,"}, false},
+		{[]string{"nats://"}, false},
+		{[]string{"nats://hub.example.test", "tls://:4222"}, false},
+		{[]string{"https://hub.example.test"}, false},
+	} {
+		if got := NamesHosts(tc.servers); got != tc.want {
+			t.Errorf("NamesHosts(%q) = %t, want %t", tc.servers, got, tc.want)
+		}
+	}
+}
+
 func TestCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

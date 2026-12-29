@@ -94,6 +94,15 @@ func Named(dialled []string) []string {
 	return named
 }
 
+// NamesHosts reports whether servers lists at least one server, and each entry is one server with a host
+// and a scheme of NATS. For a server without a host nats.go dials this machine.
+func NamesHosts(servers []string) bool {
+	return len(servers) != 0 && !slices.ContainsFunc(Named(servers), func(server string) bool {
+		parsed, err := url.Parse(server)
+		return err != nil || strings.Contains(server, ",") || parsed.Hostname() == "" || !slices.Contains(schemes, parsed.Scheme)
+	})
+}
+
 // AsksForTLS reports whether server is written with the scheme that makes nats.go ask every server of
 // its list for TLS.
 func AsksForTLS(server string) bool {

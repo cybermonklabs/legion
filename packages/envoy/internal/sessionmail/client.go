@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -43,21 +41,12 @@ type Hub struct {
 	TokenFile string
 }
 
-// NamesHub reports whether servers names at least one server, each by a nats, tls, ws or wss URL with
-// a host. For a server without a host nats.go dials this machine, with the operator's token.
-func NamesHub(servers []string) bool {
-	return len(servers) != 0 && !slices.ContainsFunc(natsurl.Named(servers), func(server string) bool {
-		parsed, err := url.Parse(server)
-		return err != nil || parsed.Hostname() == "" || !slices.Contains([]string{"nats", "tls", "ws", "wss"}, parsed.Scheme)
-	})
-}
-
 // Open connects to the hub as the operator and confines replies to the operator's catch-up inboxes.
 // A request goes out only once the hub has accepted its reply subscription: one whose answer cannot
 // come back could still take effect. From its publish on only the hub's refusal of that publish shows
 // that it reached nobody, since nats.go can fail in the middle of a write.
 func Open(hub Hub) (*Client, error) {
-	if !NamesHub(hub.Servers) {
+	if !natsurl.NamesHosts(hub.Servers) {
 		return nil, errors.New("the server list names no host of the hub")
 	}
 	token, err := natscred.ServiceFile(hub.TokenFile, "--token-file").Read()

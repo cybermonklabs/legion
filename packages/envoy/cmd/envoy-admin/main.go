@@ -125,7 +125,7 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	}
 	var why string
 	hub.Servers, _, why = natsurl.Check(strings.Split(servers, ","))
-	if why != "" || !sessionmail.NamesHub(hub.Servers) {
+	if why != "" || !natsurl.NamesHosts(hub.Servers) {
 		return wrong("--servers must name the hub's hosts as nats, tls, ws or wss URLs")
 	}
 	failed := func(err error) int {
@@ -149,7 +149,7 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 		return 0
 	}
 	if _, err := fmt.Fprintf(stderr, "request_id: %s\n", request.RequestID); err != nil {
-		fmt.Fprintln(stdout, "envoy-admin: the request id could not be printed, so the request was not sent")
+		fmt.Fprintf(stdout, "envoy-admin: the request %s was not sent: standard error did not take its id\n", request.RequestID)
 		return 1
 	}
 	outcome, err := client.GiveAgain(ctx, request)
