@@ -12,10 +12,12 @@ ci_bazel_prepare() {
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
   ci_bazel_started=$SECONDS
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
-  if [[ ${LEGION_PACKAGE_TESTS:-} == required ]]; then
+  if [[ ${LEGION_PACKAGE_TESTS:-} == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
     local selected="$RUNNER_TEMP/affected-targets.txt"
-    if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
-      ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json" 'selection did not complete for the tested commit'
+    if [[ ! -f "$selected" ]]; then
+      ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json"
+    elif [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" ]]; then
+      ci_bazel_report_not_run --unknown "$selected" 'selection did not complete for the tested commit'
     elif [[ ! -s "$selected" ]]; then
       ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json"
     fi
@@ -76,7 +78,13 @@ import sys
 
 def read_results(path):
     results = set()
-    started = finished = last = False
+    started = finished = last = verified = False
+    attempt = os.environ.get('GITHUB_RUN_ATTEMPT')
+    part_prefix = f'bazel-bep-part-{attempt}-'
+    receipt = None
+    if path.parent.name.startswith(part_prefix):
+        part = path.parent.name.removeprefix(part_prefix)
+        receipt = f"{os.environ['GITHUB_RUN_ID']}:{attempt}:{part}"
     with path.open(encoding='utf-8') as events:
         for line in events:
             event = json.loads(line)
@@ -88,6 +96,12 @@ def read_results(path):
                 if started or event['started']['command'] != 'test':
                     raise ValueError('expected one Bazel test start')
                 started = True
+            elif kind == 'buildMetadata' and receipt is not None:
+                metadata = event['buildMetadata']['metadata']
+                if (verified or metadata.get('COMMIT_SHA') != os.environ['TESTED_SHA']
+                        or metadata.get('LEGION_PACKAGE_RECEIPT') != receipt):
+                    raise ValueError('test events are for a different commit, job or attempt')
+                verified = True
             elif kind == 'buildFinished':
                 if not started or finished or not event['finished']['exitCode']['name']:
                     raise ValueError('invalid Bazel test finish')
@@ -100,42 +114,66 @@ def read_results(path):
                     results.add(label[2:] if label.startswith('@@//') else label)
     if not (started and finished and last):
         raise ValueError('incomplete Bazel test event stream')
+    if receipt is not None and not verified:
+        raise ValueError('missing package test metadata')
     return results
 
 
 def unknown(path, error):
     reason = error.strerror if isinstance(error, OSError) else str(error)
-    return f'UNKNOWN labels not run (cannot read {path.name}: {reason})'
+    name = f'{path.parent.name}/{path.name}' if path.parent.name.startswith('bazel-bep-part-') else path.name
+    return f'UNKNOWN labels not run (cannot read {name}: {reason})'
 
 
-selection, bep = map(Path, sys.argv[1:3])
-try:
-    labels = set(selection.read_text(encoding='utf-8').splitlines())
-    if len(sys.argv) > 3:
-        raise ValueError(sys.argv[3])
-    if not labels:
-        raise ValueError('empty selection')
-    if any(not re.fullmatch(r'//[^\s:*]*:[^\s:*]+', label) for label in labels):
-        raise ValueError('expected one explicit label per line')
-except (OSError, ValueError) as error:
-    line = unknown(selection, error)
+def report(paths):
+    not_run = set()
+    for selection, bep in zip(paths[::2], paths[1::2], strict=True):
+        try:
+            labels = set(selection.read_text(encoding='utf-8').splitlines())
+            if not labels:
+                raise ValueError('empty selection')
+            if any(not re.fullmatch(r'//[^\s:*]*:[^\s:*]+', label) for label in labels):
+                raise ValueError('expected one explicit label per line')
+        except (OSError, ValueError) as error:
+            return unknown(selection, error)
+        try:
+            not_run.update(labels - read_results(bep))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            return unknown(bep, error)
+    if not_run:
+        print('not run')
+        for label in sorted(not_run):
+            print(f'  {label}')
+    return f'{len(not_run)} labels not run'
+
+
+if sys.argv[1] == '--unknown':
+    line = unknown(Path(sys.argv[2]), sys.argv[3])
 else:
-    try:
-        not_run = sorted(labels - read_results(bep))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        line = unknown(bep, error)
-    else:
-        if not_run:
-            print('not run')
-            for label in not_run:
-                print(f'  {label}')
-        line = f'{len(not_run)} labels not run'
+    line = report(list(map(Path, sys.argv[1:])))
 
 print(line)
 if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
     with Path(summary).open('a', encoding='utf-8') as output:
         print(line, file=output)
 PY
+}
+
+ci_bazel_report_package_parts() {
+  local selected="$RUNNER_TEMP/affected-targets.txt" results="$RUNNER_TEMP/package-results" checked folder
+  local -a inputs=()
+  if [[ ! -s "$selected" ]]; then
+    ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json"
+  elif [[ "${LEGION_SELECTION_COMPLETE:-}" != "${TESTED_SHA:-}" ]]; then
+    ci_bazel_report_not_run --unknown "$selected" 'selection did not complete for the tested commit'
+  elif ! checked=$(python3 -I "$script_dir/ci-package-parts.py" check) || [[ -z "$checked" ]]; then
+    ci_bazel_report_not_run --unknown "$results" 'could not verify the test parts against affected-targets.txt'
+  else
+    while IFS= read -r folder; do
+      inputs+=("$RUNNER_TEMP/$folder.txt" "$results/$folder/bep.json")
+    done <<< "$checked"
+    ci_bazel_report_not_run "${inputs[@]}"
+  fi
 }
 
 phase_started() { [[ -e "$state/$1.timeout" || -e "$state/$1.exit" ]]; }
@@ -183,6 +221,9 @@ record_phase() {
 record() {
   local build_bep=$BEP_DIR/build.json test_bep=$BEP_DIR/bep.json status=0
   mkdir -p "$BEP_DIR"
+  if [[ ${GITHUB_JOB:-} == ci && ${LEGION_PACKAGE_TESTS:-} == required && -n ${LEGION_PACKAGE_PARTS:-} ]]; then
+    ci_bazel_report_package_parts
+  fi
   # After a build that let no test start, the one record and the one event file are the build's.
   if ! phase_started test && ! phase_started test-build && [[ -s "$state/command" && $(<"$state/command") == build ]]; then
     if [[ ! -f "$test_bep" && -f "$build_bep" ]]; then mv -- "$build_bep" "$test_bep"; fi
