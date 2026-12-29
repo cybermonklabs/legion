@@ -118,6 +118,23 @@ const laterSchemaStatement = `update graph_nodes
 	set attributes = (attributes - 'creatable_since') || jsonb_build_object('default', 'warning')
 	where kind = 'attribute' and id = 'callout/kind' and state = 'live'`
 
+func seedSettledUnderServedSchema(t *testing.T, service *Service, id, markdown string) string {
+	t.Helper()
+	seedServiceText(t, service, id, markdown)
+	settleCurrentGeneration(t, service, id)
+	if service.srv.GetDoc(id) == nil {
+		t.Fatal("no room holds the document, so its reads would be cold ones")
+	}
+	rendered, err := documentMarkdown(liveTree(t, service, id))
+	if err != nil {
+		t.Fatalf("render the room's document whole: %v", err)
+	}
+	if stored := latestVersionMarkdown(t, service, id); stored != rendered {
+		t.Fatalf("the settled version holds %q, want the room's whole render %q", stored, rendered)
+	}
+	return rendered
+}
+
 // A version that a build before the deployment stored names no schema. The deployment's schema
 // serves it from its stored text. A later schema, on a room loaded under it, reads the room
 // instead and answers what the resident read answers; once a write stores a version that the
@@ -131,8 +148,7 @@ func TestOnlyTheDeploymentsSchemaServesALegacyVersionsStoredText(t *testing.T) {
 	service := newTestServiceOnTo(t, database, nil)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
-	seedSettledDocument(t, service, id, calloutsDocument)
-	legacy := latestVersionMarkdown(t, service, id)
+	legacy := seedSettledUnderServedSchema(t, service, id, calloutsDocument)
 	if tag, err := database.Pool.Exec(ctx, legacyVersionStamp, id, deployment.Digest()); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("make the latest version a legacy one: %v, %v; the write stamped it with another schema than the deployment's", tag, err)
 	}
@@ -204,8 +220,7 @@ func TestTheDeploymentsSchemaServesNoCopiedVersionAsTheStoredText(t *testing.T) 
 	service := newTestServiceOnTo(t, database, nil)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
-	seedSettledDocument(t, service, id, calloutsDocument)
-	written := latestVersionMarkdown(t, service, id)
+	written := seedSettledUnderServedSchema(t, service, id, calloutsDocument)
 	if digest := latestVersionDigest(t, service, id); digest != deployment.Digest() {
 		t.Fatalf("the written version names schema %q, want the deployment's %q", digest, deployment.Digest())
 	}
