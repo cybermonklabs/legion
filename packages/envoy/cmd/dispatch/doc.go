@@ -777,8 +777,7 @@
 // that acts for the token's person is logged as that session with credential=token:<owner>
 // (accesslog.NoteActingSession), and so is an unchanged repeat of such an answer or decline.
 // An unproved session is checked against the token's person before it is noted, including on an
-// unchanged answer or decline; a request refused for naming another person's session remains
-// charged to its authenticated caller.
+// unchanged answer or decline.
 // A repeat of a keyed request that its key answers once it has matched the repeat's content, with a
 // run's stored answer, with KEY_COMMITTED or, once a run committed a write, with KEY_IN_FLIGHT, is
 // logged, where its token proves no session, as the session that the key holds: the one that the

@@ -25,7 +25,6 @@ The caller is the first of these that applies:
 - `address`: the client's address, for every other request, such as one with the shared token and no session.
 
 A session that the server does not accept as the one that makes the request, or that the route does not read, changes nothing: the request is charged as if it did not name that session.
-A request refused for naming another person's session stays charged to its authenticated caller, not that session.
 An unchanged answer or decline checks an unproved body's session before charging it.
 
 Dispatch can answer a repeated keyed request without running it, for example with the result of its first run, with `KEY_COMMITTED` if that run's write was committed and its result was lost, or with `KEY_IN_FLIGHT` if that run has not stored its result.
