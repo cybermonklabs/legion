@@ -43,7 +43,11 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 	}
 	for _, fault := range []string{"keyed_handler_refusal", "router_no_route", "render_failure", "decoder_metadata"} {
 		t.Run(fault, func(t *testing.T) {
-			for _, kind := range []string{"notice", "status"} {
+			kinds := []string{"notice", "status"}
+			if fault == "router_no_route" {
+				kinds = append(kinds, "legacy_display_reason")
+			}
+			for _, kind := range kinds {
 				t.Run(kind, func(t *testing.T) {
 					run := fixture.scenario(t, kind, fault == "decoder_metadata" && kind == "notice")
 					switch fault {
@@ -317,6 +321,7 @@ type retentionRun struct {
 	publisher                  *outboxPublisher
 	runner                     *outbox
 	before                     retentionContent
+	statusEvents               []string
 	eventFloor                 int64
 	stop                       func()
 }
@@ -333,24 +338,35 @@ func (fixture *retentionFixture) scenario(t *testing.T, kind string, artifact bo
 	}
 	run := &retentionRun{
 		t: t, fixture: fixture, issue: issue.Key, kind: kind, clock: microClock(),
-		body:       "Legacy raw intent: " + strings.Repeat("dispatch://role/a ", 1750) + "end.",
-		escaped:    "Legacy raw intent: " + strings.Repeat(`dispatch\://role/a `, 1750) + "end.",
-		annotation: artifact,
-		publisher:  &outboxPublisher{},
+		body:         "Legacy raw intent: " + strings.Repeat("dispatch://role/a ", 1750) + "end.",
+		escaped:      "Legacy raw intent: " + strings.Repeat(`dispatch\://role/a `, 1750) + "end.",
+		annotation:   artifact,
+		publisher:    &outboxPublisher{},
+		statusEvents: []string{"retro", "todo"},
 	}
 	payload := map[string]any{"body": run.body}
 	rowKind := record.OutboxKindDispatchMessage
 	switch {
-	case kind == "status":
-		payload = map[string]any{"kind": "ordinary", "status": "retro", "observedStatus": "in_progress", "reason": run.body}
+	case kind == "status" || kind == "legacy_display_reason":
+		status := "retro"
+		if kind == "legacy_display_reason" {
+			status = "needs_review"
+			run.kind = "status"
+			run.statusEvents = []string{"todo"}
+		}
+		payload = map[string]any{"kind": "ordinary", "status": status, "observedStatus": "in_progress", "reason": run.body}
 		rowKind = record.OutboxKindDispatchStatus
 	case artifact:
 		payload["artifact"] = map[string]string{"name": "legacy-full-list", "content": "The original supplementary list."}
 	}
 	run.row = run.seed(run.issue, rowKind, payload)
-	if kind == "status" {
+	if run.kind == "status" {
+		observed := "retro"
+		if kind == "legacy_display_reason" {
+			observed = "in_progress"
+		}
 		run.later = run.seed(run.issue, record.OutboxKindDispatchStatus,
-			map[string]string{"kind": "ordinary", "status": "todo", "observedStatus": "retro"})
+			map[string]string{"kind": "ordinary", "status": "todo", "observedStatus": observed})
 	}
 	run.transport = &retentionTransport{
 		t: t, base: fixture.signed, key: run.row.key(), marker: run.row.marker(),
@@ -642,8 +658,8 @@ func (run *retentionRun) finished(companions bool) {
 		if err := run.fixture.database.QueryRow(context.Background(), `
 			select coalesce(array_agg(payload->>'status' order by seq), '{}')
 			from events where issue_key = $1 and id > $2 and type = 'issue.updated' and payload->'changed' ? 'status'`,
-			run.issue, run.eventFloor).Scan(&statuses); err != nil || !slices.Equal(statuses, []string{"retro", "todo"}) {
-			run.t.Fatalf("status events = %q (%v), want retro then todo exactly once", statuses, err)
+			run.issue, run.eventFloor).Scan(&statuses); err != nil || !slices.Equal(statuses, run.statusEvents) {
+			run.t.Fatalf("status events = %q (%v), want %q exactly once in order", statuses, err, run.statusEvents)
 		}
 	}
 	run.stop()
