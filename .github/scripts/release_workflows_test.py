@@ -408,7 +408,7 @@ case $program in
             fi ;;
         esac ;;
       'attestation verify') exit 1 ;;
-      *) exit 2 ;;
+      *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
     esac ;;
   bazel)
     name=${*: -1}
@@ -703,7 +703,7 @@ class WorkflowRun:
             "FIXTURE_RECORDED": recorded, "FIXTURE_IDENTITY": PROVIDER_IDENTITY,
             "FIXTURE_PROVIDER_NAME": f"aws-v{PROVIDER_VERSION}", "REAL_PLAN": string(real_plan), "REAL_SCRIPTS": str(SCRIPTS),
             "FIXTURE_JUDGE_FAILURE": judge_failure,
-            "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_RUN_ID": "100",
+            "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
             "GITHUB_WORKFLOW_REF": f"example/project/.github/workflows/{workflow_name}@{ref}",
             "GITHUB_WORKFLOW_SHA": self.sha,
@@ -724,7 +724,7 @@ class WorkflowRun:
         ctx = {"needs": {name: results[name] for name in ([needs] if isinstance(needs, str) else needs)},
                "steps": {}, "inputs": inputs, "env": {}, "runner": {"temp": str(self.root / scoped.replace("/", "__") / "temp")},
                "github": {"event_name": self.event, "ref": self.ref, "sha": self.sha, "token": "fixture-token",
-                          "repository": "example/project", "actor": "fixture", "run_id": "100",
+                          "repository": "example/project", "actor": "fixture",
                           "workflow_ref": self.base["GITHUB_WORKFLOW_REF"], "workflow_sha": self.sha},
                "matrix": {"arch": "amd64", "target": "linux/amd64", "name": "linux-amd64"},
                "secrets": {"PRIVATE_NAME_TERMS": "fixture-term", "DEPLOY_KEY": "fixture-key"}}
@@ -998,7 +998,7 @@ class WorkflowRun:
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
             r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
-            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory", step["run"]
+            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|\bgh\b", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
                 name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
@@ -1029,6 +1029,8 @@ class WorkflowRun:
         return True, {}
 
     def assert_published(self, *groups):
+        if self.ledger("unanswered"):
+            raise AssertionError(f"{self.name}: a release asks GitHub for more than tags and releases: {self.ledger('unanswered')}")
         wanted = Counter(effect for group in groups for effect in expected_effects(self.sha)[group])
         seen = Counter(row[:3] if row[0] == "npm" else row for row in self.ledger("npm", "release", "image", "index", "pin"))
         if seen != wanted:
@@ -1060,12 +1062,25 @@ def simulate_queue(config, arrivals):
 def release_runs(arrivals):
     """For each concurrency group of release.yaml, the runs GitHub keeps, the running one first, and
     those it cancels, when every (run id, event) arrives before the first run of its group ends."""
-    config = load_workflow("release.yaml").get("concurrency") or {"group": "${{ github.run_id }}"}
+    config = load_workflow("release.yaml")["concurrency"]
     groups = {}
     for run_id, event in arrivals:
         group = rendered(config["group"], {"github": {"event_name": event, "run_id": run_id}})
         groups.setdefault(group, []).append(run_id)
     return {group: simulate_queue(config, runs) for group, runs in groups.items()}
+
+
+def inner_queues():
+    """The concurrency group of planning, of the provider's reservation and of each signer, by the
+    workflow or job that holds it; release.yaml's own group, which a whole run holds, is not one."""
+    return {
+        scope: item["concurrency"]
+        for filename in ("release.yaml", "release-plan-reserve.yaml", "worker-image.yaml", "release-envoy-listener.yaml",
+                         "release-envoy-infra.yaml", "aws-provider.yaml")
+        for scope, item in [(filename, load_workflow(filename)),
+                            *((f"{filename}/{name}", job) for name, job in load_workflow(filename)["jobs"].items())]
+        if scope != "release.yaml" and str((item.get("concurrency") or {}).get("group", "")).startswith("release-")
+    }
 
 
 def check_test_image_tags(workflows, work):
@@ -1147,6 +1162,9 @@ assert url.startswith(base), url
 sha = url.removeprefix(base)
 if sha not in trees or os.environ.get("UNAVAILABLE_TREE") == sha:
     sys.exit(22)
+if os.environ.get("OVERRIDE_TREE") == sha:
+    print(os.environ["TREE_RESPONSE"])
+    sys.exit(0)
 print(json.dumps({{"sha": sha, "truncated": os.environ.get("TRUNCATED_TREE") == sha,
                   "tree": [{{"path": path, "type": kind, "sha": digest}} for path, kind, digest in trees[sha]]}}))
 """)
@@ -1242,6 +1260,21 @@ fi
     assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
     assert recipe_requirements(selected, UNAVAILABLE_TREE=docker) is None
+    valid_postgres = {"path": "postgres", "type": "tree", "sha": postgres_tree}
+    for tree, entries in (
+        (selected, [{}]),
+        (images, [valid_postgres, {}]),
+        (images, [valid_postgres, {"path": "other", "type": "invalid", "sha": blob}]),
+        (images, [valid_postgres, {"path": "other", "type": "blob", "sha": blob + "\n"}]),
+    ):
+        response = json.dumps({"sha": tree, "truncated": False, "tree": entries})
+        actual = recipe_requirements(selected, OVERRIDE_TREE=tree, TREE_RESPONSE=response)
+        assert actual is None, (response, actual)
+    valid_dist = {"path": "legion-dist", "type": "tree", "sha": dist_tree}
+    response = json.dumps({"sha": images, "truncated": False, "tree": [valid_postgres, valid_dist]})
+    assert recipe_requirements(selected, OVERRIDE_TREE=images, TREE_RESPONSE=response) == required
+    actual = recipe_requirements(selected, OVERRIDE_TREE=images, TREE_RESPONSE=f"{response}\n{response}")
+    assert actual is None, actual
 
     def assert_published(images, commit=selected, requirements=required):
         calls.unlink(missing_ok=True)
@@ -1684,23 +1717,23 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         skip = [family for family in FAMILIES if family != "pi_envoy"]
         stages = ("plan_and_reserve/plan_releases", "plan_and_reserve/reserve_releases", "publish")
         shas = self.fixtures.shas
-        for version, previous, source, arrivals, released in (
-            ("1.0.1", "1.0.0", shas[1], shas[2:5], shas[1:2]),
-            ("1.0.2", "1.0.1", shas[4], shas[5:8], shas[2:5]),
-            ("1.0.3", "1.0.2", shas[7], [], shas[5:8]),
+        waiting = [shas[1]]
+        for version, previous, arrivals, released in (
+            ("1.0.1", "1.0.0", 3, shas[1:2]),
+            ("1.0.2", "1.0.1", 3, shas[2:5]),
+            ("1.0.3", "1.0.2", 0, shas[5:8]),
         ):
-            with self.subTest(version=version):
-                pushed = []
-                run = WorkflowRun(version, world, sha=source, real_plan=True, skipped=skip, on_before_job={
-                    stage: lambda _run: pushed.append(world.commit()) for stage in stages[:len(arrivals)]})
-                self.assertEqual(pushed, arrivals)
-                self.assertEqual(run.ledger("release"), [("release", f"pi-envoy-v{version}")], run.ledger("failure"))
-                self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])["pi_envoy"]["previous"], previous)
-                before, after = (world.tag_commit(f"pi-envoy-v{name}") for name in (previous, version))
-                self.assertEqual(self.fixtures.git("rev-list", "--reverse", f"{before}..{after}").split(), released)
-                if arrivals:
-                    self.assertEqual(release_runs((sha, "push") for sha in (source, *arrivals)),
-                                     {"release-packages-main": ([source, arrivals[-1]], arrivals[:-1])})
+            source, pushed = waiting[0], []
+            run = WorkflowRun(version, world, sha=source, real_plan=True, skipped=skip, on_before_job={
+                stage: lambda _run: pushed.append(world.commit()) for stage in stages[:arrivals]})
+            self.assertEqual(run.ledger("unanswered"), [], version)
+            self.assertEqual(run.ledger("release"), [("release", f"pi-envoy-v{version}")], run.ledger("failure"))
+            self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])["pi_envoy"]["previous"], previous)
+            before, after = (world.tag_commit(f"pi-envoy-v{name}") for name in (previous, version))
+            self.assertEqual(self.fixtures.git("rev-list", "--reverse", f"{before}..{after}").split(), released, version)
+            (running, *waiting), _ = release_runs([(sha, "push") for sha in (source, *pushed)])["release-packages-main"]
+            self.assertEqual(running, source, version)
+        self.assertEqual(waiting, [])
 
 
 class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
@@ -1708,18 +1741,13 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         # Planning and reservation share one queue. Each signer queues its own versioned writes
         # (npm latest, Listener latest, the release pin, the exact-tag guard before a release) in a
         # queue of its own, and pushes content-addressed images outside those queues.
-        groups = {}
-        for filename in ("release.yaml", "release-plan-reserve.yaml", "worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml", "aws-provider.yaml"):
-            document = load_workflow(filename)
-            for scope, item in [(filename, document), *((f"{filename}/{name}", job) for name, job in document["jobs"].items())]:
-                config = item.get("concurrency") or {}
-                if scope != "release.yaml" and str(config.get("group", "")).startswith("release-"):
-                    groups[scope] = config["group"]
-                    self.assertEqual(config, {"group": config["group"], "cancel-in-progress": False, "queue": "max"}, scope)
-        self.assertEqual(groups, {
-            "release-plan-reserve.yaml": "release-production", "aws-provider.yaml/reserve": "release-production",
-            "worker-image.yaml/publish": "release-publish-worker", "release-envoy-listener.yaml/publish": "release-publish-listener",
-            "release-envoy-infra.yaml/publish": "release-publish-infra",
+        queued = {"cancel-in-progress": False, "queue": "max"}
+        self.assertEqual(inner_queues(), {
+            "release-plan-reserve.yaml": {"group": "release-production", **queued},
+            "aws-provider.yaml/reserve": {"group": "release-production", **queued},
+            "worker-image.yaml/publish": {"group": "release-publish-worker", **queued},
+            "release-envoy-listener.yaml/publish": {"group": "release-publish-listener", **queued},
+            "release-envoy-infra.yaml/publish": {"group": "release-publish-infra", **queued},
         })
         placed = {
             "worker-image.yaml": {
@@ -1802,20 +1830,11 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 self.assertNotIn(("attest", WORKER_IMAGE), run.ledger("attest"))
 
     def test_atomic_queue_distinct_versions_newer_finishes_first_and_failed_reservation_recovery(self):
-        sites = []
-        for filename in ("release.yaml", "release-plan-reserve.yaml", "worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml", "aws-provider.yaml"):
-            document = load_workflow(filename)
-            for scope, item in [(filename, document), *((f"{filename}/{name}", job) for name, job in document["jobs"].items())]:
-                config = item.get("concurrency", {})
-                if scope != "release.yaml" and str(config.get("group", "")).startswith("release-"):
-                    if config["group"] == "release-production":
-                        sites.append(scope)
-                    self.assertFalse(config["cancel-in-progress"])
-                    self.assertEqual(config["queue"], "max")
-                    self.assertEqual(simulate_queue(config, ["active", "wait-1", "wait-2", "wait-3"]), (["active", "wait-1", "wait-2", "wait-3"], []))
-                    for control in ({"group": config["group"]}, config | {"queue": "single"}):
-                        self.assertEqual(simulate_queue(control, ["active", "wait-1", "wait-2", "wait-3"]), (["active", "wait-3"], ["wait-1", "wait-2"]))
-        self.assertEqual(set(sites), {"release-plan-reserve.yaml", "aws-provider.yaml/reserve"})
+        arrivals = ["active", "wait-1", "wait-2", "wait-3"]
+        for scope, config in inner_queues().items():
+            self.assertEqual(simulate_queue(config, arrivals), (arrivals, []), scope)
+            for control in ({"group": config["group"]}, config | {"queue": "single"}):
+                self.assertEqual(simulate_queue(control, arrivals), (["active", "wait-3"], ["wait-1", "wait-2"]), scope)
         world = self.world("race")
         world.tag("pi-envoy-v1.0.0", world.base_sha)
         world.set_release("pi-envoy-v1.0.0")
