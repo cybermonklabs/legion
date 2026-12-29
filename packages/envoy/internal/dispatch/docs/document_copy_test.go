@@ -264,6 +264,7 @@ func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 		t.Fatalf("render the browser's document: %v", err)
 	}
 
+	integrated := crdt.EncodeStateAsUpdateV1(room, nil)
 	if err := crdt.ApplyUpdateV1(room, parking, "peer"); err != nil {
 		t.Fatalf("apply the browser's second edit to the room: %v", err)
 	}
@@ -277,12 +278,22 @@ func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	if got := renderedWith(t, parkedState, filler); got != want {
 		t.Errorf("a read point taken while the edit was parked, caught up, renders %q, want %q", got, want)
 	}
-	parkedFork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
-	if err != nil {
-		t.Fatalf("forkPoint while the edit is parked: %v", err)
+	parkedWrite := openReadPoint(t, service, artifactID, room, crdt.NewClientID())
+	parkedRead := readInSpeculation(t, service, parkedWrite, room)
+	if len(parkedWrite.parked) == 0 {
+		t.Fatal("the write's read point holds nothing of what the browser's second edit parked")
 	}
-	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(parkedFork, nil), filler); got != want {
-		t.Errorf("a fork taken while the edit was parked, caught up, renders %q, want %q", got, want)
+	if got, want := parkedRead.vector, room.StateVector(); !maps.Equal(got, want) {
+		t.Errorf("the write's read while the edit was parked stands at %v, want the room's %v", got, want)
+	}
+	pointState := newDocumentCopy()
+	for _, update := range [][]byte{integrated, parkedWrite.parked} {
+		if err := crdt.ApplyUpdateV1(pointState, update, nil); err != nil {
+			t.Fatalf("apply the room's integrated state and the write's parked work: %v", err)
+		}
+	}
+	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(pointState, nil), filler); got != want {
+		t.Errorf("a write's read point taken while the edit was parked, with the work it holds parked, caught up, renders %q, want %q", got, want)
 	}
 	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(room, nil), filler); got != want {
 		t.Errorf("a copy of the room taken while the edit was parked, caught up, renders %q, want %q", got, want)
@@ -294,18 +305,22 @@ func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	if got, err := renderDocument(room); err != nil || got != want {
 		t.Fatalf("the room renders %q (%v), want the browser's %q", got, err, want)
 	}
-	fork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
-	if err != nil {
-		t.Fatalf("forkPoint after filler: %v", err)
+	write := openReadPoint(t, service, artifactID, room, crdt.NewClientID())
+	read := readInSpeculation(t, service, write, room)
+	if len(write.parked) != 0 {
+		t.Errorf("the write's read point holds %d bytes of parked work once the room integrated it, want none", len(write.parked))
 	}
-	if got, err := renderDocument(fork); err != nil || got != want {
-		t.Errorf("the fork renders %q (%v), want the room's %q", got, err, want)
+	if read.err != nil {
+		t.Fatalf("read the write's tree after filler: %v", read.err)
 	}
-	if got, want := fork.StateVector(), room.StateVector(); !maps.Equal(got, want) {
-		t.Errorf("the fork's state vector = %v, want the room's %v", got, want)
+	if got, err := documentMarkdownValid(read.tree); err != nil || got != want {
+		t.Errorf("the write's read renders %q (%v), want the room's %q", got, err, want)
 	}
-	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(fork, nil), nil); got != want {
-		t.Errorf("a copy of the fork renders %q, want the room's %q", got, want)
+	if got, want := read.vector, room.StateVector(); !maps.Equal(got, want) {
+		t.Errorf("the write's read stands at %v, want the room's %v", got, want)
+	}
+	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(room, nil), write.parked); got != want {
+		t.Errorf("the room's state with the write's parked work renders %q, want the room's %q", got, want)
 	}
 }
 

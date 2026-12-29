@@ -47,16 +47,16 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 					t.Error("the write loaded the document's room before it committed")
 				}
 				write, ledger = joinedLiveWrite(ctx, artifactID), ledgerFrom(ctx)
-				if write == nil || write.fork == nil || !write.cold {
-					t.Errorf("the write's fork is not the stored document's: %+v", write)
+				if write == nil || write.private == nil || !write.cold {
+					t.Errorf("the write's document is not the stored document's: %+v", write)
 				}
 				return nil
 			})
 			if err != nil {
 				t.Fatalf("apply the edit: %v", err)
 			}
-			if write.fork != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.forkMarkdown != nil {
-				t.Error("the committed write kept its fork, its rendering, its updates or the renderings beside them")
+			if write.private != nil || write.storedState != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.pointRendering != nil {
+				t.Error("the committed write kept its document, its rendering, its updates or the renderings beside them")
 			}
 			if service.roomHeld(artifactID) {
 				t.Fatal("the published write loaded a room of the document")
@@ -116,12 +116,23 @@ type insideFirstLoadStore struct {
 	during func()
 }
 
-func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom is the room's own load and the cold read behind a socket's admission, which is where
+// the window this store holds opens; Load, ygo's, runs through it so a cold write's read lands in
+// the same window.
+func (s *insideFirstLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil && room == s.room && s.armed.CompareAndSwap(true, false) {
 		s.during()
 	}
 	return result, err
+}
+
+func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {

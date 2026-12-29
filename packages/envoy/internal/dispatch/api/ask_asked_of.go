@@ -32,7 +32,7 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(answer, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedAsk(r.Context(), answer, wantsDisplayTrees(r)))
 }
 
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {

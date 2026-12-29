@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -935,9 +936,8 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 			return err
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
-			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-				_, err := rewriteLive(doc, nil, func(*pmdoc.Node) bool { return false })
-				return err
+			return service.applyLive(ctx, artifactID, closer, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
+				return rewriteInTransaction(txn, func(*pmdoc.Node) bool { return false })
 			})
 		}},
 	} {
@@ -952,8 +952,8 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 				if answered = unchanged.write(ctx); answered != nil && !errors.Is(answered, ygws.ErrNoChanges) {
 					return answered
 				}
-				if write := joinedLiveWrite(ctx, artifactID); write == nil || write.fork == nil {
-					return errors.New("the write let the transaction's fork go")
+				if write := joinedLiveWrite(ctx, artifactID); write == nil || !write.opened || write.finished || write.released {
+					return errors.New("the write let the transaction's read point go")
 				}
 				return nil
 			}); err != nil {
@@ -1246,7 +1246,10 @@ func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testi
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		ledger := ledgerFrom(ctx)
 		for range 2 {
-			if _, err := ledger.QueueVersion(ctx, artifactID, plan, []model.Actor{alice}, nil, pmdoc.DocumentSince(tree)); err != nil {
+			if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: plan, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree, pmdoc.ServedSchema())}, tree); err != nil {
+				return err
+			}
+			if _, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: plan, Tree: tree}, []model.Actor{alice}, nil); err != nil {
 				return err
 			}
 		}
@@ -1264,4 +1267,38 @@ func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testi
 	if want := `{"2": true, "3": true}`; stored != want {
 		t.Errorf("task run starts by version = %s, want %s: a version after one with no stored starts stores none, also when the same write queued that version", stored, want)
 	}
+}
+
+func TestPlanTaskMarkdownRefusalNamesConstructAndLine(t *testing.T) {
+	t.Parallel()
+
+	const qualified = "dispatch://EXAMPLE-1/spec#b-r-read"
+	markdown := func(reference, command string) string {
+		return "# Read the result\n\n:::plan_task{#read role=\"implementer\" serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
+	}
+	for _, test := range []struct {
+		name     string
+		markdown string
+		want     []string
+	}{
+		{"bare reference", markdown("r-read", "    printf 'result'"), []string{"line 3:", `attribute "serves"`, `"r-read"`}},
+		{"indented code", markdown(qualified, "    printf 'result'"), []string{"line 6:", "indented code block", `typed block "plan_task"`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := SeedRendering(test.markdown)
+			if !errors.Is(err, ErrInvalidMarkdown) {
+				t.Fatalf("seed rendering error = %v, want invalid Markdown", err)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("seed rendering error = %q, missing %q", err, want)
+				}
+			}
+		})
+	}
+	t.Run("qualified reference and inline code", func(t *testing.T) {
+		if _, err := SeedRendering(markdown(qualified, "Run `printf 'result'`.")); err != nil {
+			t.Fatalf("seed rendering of the valid task: %v", err)
+		}
+	})
 }

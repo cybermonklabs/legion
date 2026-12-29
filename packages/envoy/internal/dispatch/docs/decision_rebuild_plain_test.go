@@ -138,7 +138,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 
 	loaded = loadDocument(t, versioned, issue.spec)
-	if refusal := refuseUndecodable(loaded.Doc); refusal != nil {
+	if refusal := refuseWholeDocumentDecode(loaded.Doc); refusal != nil {
 		t.Fatalf("the spec's history is refused before the decisions step writes anything: %v", refusal)
 	}
 	if count := loaded.Doc.StructCount(); count < maxUpdateItems-margin || count >= maxUpdateItems {
@@ -191,13 +191,12 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 
 	t.Run("an ordinary live writer has no rebuild permission", func(t *testing.T) {
 		err := joinedWrite(service, func(ctx context.Context) error {
-			return service.applyLive(ctx, issue.spec, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+			return service.applyLive(ctx, issue.spec, DecisionStepActor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
 				next, err := pmdoc.ParseForWrite(seed+"\n"+body, current.Node())
 				if err != nil {
 					return err
 				}
-				fragment := doc.GetXmlFragment(fragmentName)
-				return doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) })
+				return pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), next)
 			})
 		})
 		if !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), "this change would leave the document's live state past the 1048576 items ygo decodes in one update") {
@@ -297,7 +296,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if storedAnchor := loadCommentAnchor(t, service, commentID); storedAnchor.Orphaned || storedAnchor.MarkID != commentID || storedAnchor.Quote != kept {
 		t.Errorf("the rebuilt spec's comment anchor is %+v, want its mark over %q", storedAnchor, kept)
 	}
-	if refusal := refuseUndecodable(loaded.Doc); refusal != nil {
+	if refusal := refuseWholeDocumentDecode(loaded.Doc); refusal != nil {
 		t.Errorf("the rebuilt spec's result is still undecodable: %v", refusal)
 	}
 	retired, err := readRetiredClients(ctx, issue.database.Pool, issue.spec)
@@ -307,6 +306,20 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if _, listed := retired[7]; !listed {
 		t.Errorf("the spec's retired clients are %v, want the replaced history's client 7 among them", retired)
 	}
+}
+
+func refuseWholeDocumentDecode(doc *crdt.Doc) error {
+	var read speculation
+	_, err := doc.Speculate(0, nil, func(txn *crdt.Transaction) error {
+		for _, clock := range txn.StateVector() {
+			read.clocks += clock
+		}
+		return nil
+	}, crdt.WithoutFormatCleanup(), crdt.WithoutPendingRetry(), crdt.WithEncodeStructCount(func(count int) { read.structs = count }))
+	if err != nil {
+		return err
+	}
+	return refuseUndecodable(read)
 }
 
 func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {

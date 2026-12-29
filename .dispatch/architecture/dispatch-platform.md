@@ -1,7 +1,7 @@
 ---
 title: Dispatch platform
 parent: dispatch-server
-depends_on: {dispatch-lib: build, clock: build, contracts: build, dispatch-web: runtime, envoy-client: runtime, envoy-listener: build, weborigin: build, dispatch-auth: build, pgmigrate: build, dispatch-versions: build, dispatch-duty: build, dispatch-events: build, dispatch-store: build}
+depends_on: {dispatch-lib: build, dispatch-text: build, clock: build, contracts: build, dispatch-web: runtime, envoy-client: runtime, envoy-listener: build, weborigin: build, dispatch-auth: build, pgmigrate: build, dispatch-versions: build, dispatch-duty: build, dispatch-events: build, dispatch-store: build}
 paths:
   - packages/envoy/internal/dispatch/accesslog
   - packages/envoy/internal/dispatch/processes
@@ -11,6 +11,7 @@ paths:
   - packages/envoy/internal/dispatch/config
   - packages/envoy/internal/dispatch/githuboauth
   - packages/envoy/internal/dispatch/platform/routing
+  - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
@@ -25,4 +26,6 @@ paths:
   - packages/envoy/internal/dispatch/routefile
   - packages/envoy/cmd/dispatch-grant
   - packages/envoy/internal/tests3
+  - packages/envoy/internal/dispatch/api/server_events_state.go
+  - packages/envoy/internal/dispatch/api/server_source_maps_state.go
 ---

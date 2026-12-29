@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -91,7 +92,7 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 	target := commentListOf(issue)
 	for _, variant := range commentListVariants {
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.trees, variant.gzip, write)
-		key := commentListKey{owner: issue, trees: variant.trees}
+		key := commentListKey{owner: issue, trees: variant.trees, schema: pmdoc.ServedSchema().Digest()}
 		before := served.commentLists.get(key)
 		kept := commentListBody(t, listRead(t, handler, target, variant), what)
 		if variant.gzip {
@@ -112,7 +113,7 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(world.issue)
-	key := commentListKey{owner: world.issue, trees: true}
+	key := commentListKey{owner: world.issue, trees: true, schema: pmdoc.ServedSchema().Digest()}
 	before := world.served.commentLists.get(key)
 	read := commentListBody(t, listRead(t, world.handler, target, browserListRead), "GET "+target+" "+what)
 	switch shared := sharesRows(before, world.served.commentLists.get(key)); {
@@ -294,7 +295,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	world.settle(t)
 
 	target := commentListOf(world.issue)
-	key := commentListKey{owner: world.issue, trees: true}
+	key := commentListKey{owner: world.issue, trees: true, schema: pmdoc.ServedSchema().Digest()}
 	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
 	onIssueNames := ""
 	read := func(login, want, when string) *commentList {
@@ -809,7 +810,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 			}
 			requireListAsReadWhole(t, world, list, "in that state")
 			commentListBody(t, listRead(t, world.handler, list.target, listReadOptions{trees: true}), "GET "+list.target+" plain")
-			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true}) != nil {
+			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true, schema: pmdoc.ServedSchema().Digest()}) != nil {
 				t.Fatalf("the server kept the list of %s, read in that state", list.target)
 			}
 			if held := world.served.listAnswers.Held(); held != 0 {

@@ -140,8 +140,21 @@ func validateWithin(doc *Node, parent string) error {
 }
 
 func validateNode(n *Node, depth int) error {
+	return validateNodeWithLayout(n, depth, nil)
+}
+
+func validateNodeWithLayout(n *Node, depth int, layout *Layout) error {
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
+	}
+	if n.unfilled() {
+		if layout != nil {
+			if depth == 1 {
+				return layout.validateStandIn(n)
+			}
+			return fmt.Errorf("%w: a stand-in stands only for a document's own top-level block", ErrSchema)
+		}
+		return fmt.Errorf("%w: an unread stand-in requires its top-level layout", ErrStandIn)
 	}
 	if err := treeDepthError(depth); err != nil {
 		return err
@@ -182,14 +195,14 @@ func validateNode(n *Node, depth int) error {
 		return err
 	}
 	for _, child := range n.Children {
-		if err := validateNode(child, depth+1); err != nil {
+		if err := validateNodeWithLayout(child, depth+1, layout); err != nil {
 			return err
 		}
 	}
 
 	switch n.Type {
 	case "doc", "blockquote", "footnote_definition":
-		if contentBreak(BlockContentBlocks, n.Children) != "" {
+		if contentBreakWithStandIns(BlockContentBlocks, n.Children, n.Type == "doc" && layout != nil) != "" {
 			if err := misplacedBlock(n.Children); err != nil {
 				return err
 			}
@@ -300,6 +313,14 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 		if err := validateAttributeValue(n.Type, name, definition, value); err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
+		if planNeedAttribute(n.Type, name, definition) && !rolePlanTask(n) {
+			values, _ := stringSlice(value)
+			for _, need := range values {
+				if _, issue := issuePlanNeedTarget(need); issue {
+					return fmt.Errorf("%w: %w: plan_task needs %q require a task that declares a role without steps or an owner", ErrSchema, ErrBlockPointer, need)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -311,6 +332,14 @@ func keepsAnyOrder(name string) bool {
 func admitsBlocksAfterContent(name string) bool {
 	return len(active.Load().admitted[name]) > 0
 }
+
+type typedParagraphsError struct {
+	block *Node
+	err   error
+}
+
+func (e *typedParagraphsError) Error() string { return e.err.Error() }
+func (e *typedParagraphsError) Unwrap() error { return e.err }
 
 func typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
@@ -331,7 +360,11 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	if err := misplacedBlock(content); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	err := fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	if typ.Content == BlockContentParagraphs {
+		return &typedParagraphsError{block: n, err: err}
+	}
+	return err
 }
 
 func writtenContentError(doc *Node) error {
@@ -507,6 +540,10 @@ func (b RuleBreak) Clause() string {
 }
 
 func contentBreak(rule BlockContentRule, children []*Node) string {
+	return contentBreakWithStandIns(rule, children, false)
+}
+
+func contentBreakWithStandIns(rule BlockContentRule, children []*Node, standIns bool) string {
 	if rule == BlockContentParagraphsOptionalBulletList {
 		return askContentBreak(children)
 	}
@@ -519,7 +556,7 @@ func contentBreak(rule BlockContentRule, children []*Node) string {
 			return "a missing block"
 		case rule == listItemContentRule && index == 0 && child.Type != "paragraph":
 			return blockName(child.Type) + " before its text"
-		case rule == BlockContentParagraphs && child.Type != "paragraph", !isBlockNodeType(child.Type):
+		case rule == BlockContentParagraphs && child.Type != "paragraph", !isBlockNodeType(child.Type) && !(standIns && child.unfilled()):
 			return blockName(child.Type)
 		}
 	}

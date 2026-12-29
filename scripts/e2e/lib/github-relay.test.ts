@@ -7,10 +7,58 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 const scratch = temporaryDirectories("github-relay");
 const executableDirectories = temporaryDirectories("github-relay-gh", { root: bunModuleRoot() });
 
-test("the relay delivers a new failure after all earlier checks at the same head completed", async () => {
-  const dir = scratch("late-failure");
-  const bin = executableDirectories("late-failure");
+async function startRelay(label: string, server: { url: URL }, repo: string) {
+  const dir = scratch(label);
+  const bin = executableDirectories(label);
   const log = join(dir, "deliveries.jsonl");
+  const gh = join(bin, "gh");
+  const key = join(dir, "webhook-secret");
+  await writeFile(key, "local fixture key\n", { mode: 0o600 });
+  await writeFile(
+    gh,
+    `#!${process.execPath}
+const i = process.argv.indexOf("-H");
+const headers = i < 0 ? {} : Object.fromEntries([process.argv[i + 1].split(": ", 2)]);
+const result = await fetch(new URL(process.argv.at(-1), process.env.RELAY_FIXTURE_URL), { headers });
+const etag = result.headers.get("etag");
+process.stdout.write(
+  "HTTP/2.0 " + result.status + " " + result.statusText + "\\r\\nx-ratelimit-remaining: 10000\\r\\n" +
+  (etag ? "Etag: " + etag + "\\r\\n" : "") + "\\r\\n" + await result.text()
+);
+if (!result.ok) process.exitCode = 1;
+`,
+    { mode: 0o700 }
+  );
+  const relay = Bun.spawn(
+    [
+      process.execPath,
+      join(import.meta.dir, "github-relay.ts"),
+      "--repo",
+      repo,
+      "--prefix",
+      "legion/RELAY-",
+      "--listener",
+      server.url.origin,
+      "--secret-file",
+      key,
+      "--log",
+      log,
+      "--interval",
+      "0.05",
+    ],
+    {
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        RELAY_FIXTURE_URL: server.url.href,
+      },
+      stdio: ["ignore", "ignore", "inherit"],
+    }
+  );
+  return { relay, log };
+}
+
+test("the relay delivers a new failure after all earlier checks at the same head completed", async () => {
   const repo = "example/fixture";
   const pull = {
     number: 7,
@@ -62,53 +110,14 @@ test("the relay delivers a new failure after all earlier checks at the same head
           { headers: { etag } }
         );
       }
+      if (pathname === `/repos/${repo}/commits/${pull.head.sha}/check-suites`)
+        return Response.json({ check_suites: [] });
+      if (pathname === `/repos/${repo}/actions/runs`)
+        return Response.json({ workflow_runs: [] });
       return new Response("unexpected GitHub read", { status: 404 });
     },
   });
-  const gh = join(bin, "gh");
-  const key = join(dir, "webhook-secret");
-  await writeFile(key, "local fixture key\n", { mode: 0o600 });
-  await writeFile(
-    gh,
-    `#!${process.execPath}
-const i = process.argv.indexOf("-H");
-const headers = i < 0 ? {} : Object.fromEntries([process.argv[i + 1].split(": ", 2)]);
-const result = await fetch(new URL(process.argv.at(-1), process.env.RELAY_FIXTURE_URL), { headers });
-const etag = result.headers.get("etag");
-process.stdout.write(
-  "HTTP/2.0 " + result.status + " " + result.statusText + "\\r\\nx-ratelimit-remaining: 10000\\r\\n" +
-  (etag ? "Etag: " + etag + "\\r\\n" : "") + "\\r\\n" + await result.text()
-);
-if (!result.ok) process.exitCode = 1;
-`,
-    { mode: 0o700 }
-  );
-  const relay = Bun.spawn(
-    [
-      process.execPath,
-      join(import.meta.dir, "github-relay.ts"),
-      "--repo",
-      repo,
-      "--prefix",
-      "legion/RELAY-",
-      "--listener",
-      server.url.origin,
-      "--secret-file",
-      key,
-      "--log",
-      log,
-      "--interval",
-      "0.05",
-    ],
-    {
-      env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        RELAY_FIXTURE_URL: server.url.href,
-      },
-      stdio: ["ignore", "ignore", "inherit"],
-    }
-  );
+  const { relay, log } = await startRelay("late-failure", server, repo);
   try {
     await Promise.race([polled.promise, relay.exited]);
     expect(received[0]).toEqual({
@@ -129,6 +138,102 @@ if (!result.ok) process.exitCode = 1;
       { ifNoneMatch: priorTag, status: 200 },
       { ifNoneMatch: lateTag, status: 304 },
     ]);
+    expect(await Bun.file(log).text()).not.toContain('"error":');
+  } finally {
+    relay.kill("SIGTERM");
+    await relay.exited;
+    server.stop(true);
+  }
+}, 12_000);
+
+test("the relay delivers the original suite and workflow completion after unchanged check runs", async () => {
+  const repository = { full_name: "example/fixture", id: 1234 };
+  const repo = repository.full_name;
+  const head = { ref: "legion/RELAY-1", sha: "a".repeat(40), repo: repository };
+  const pull = { number: 7, state: "open", head, user: { login: "fixture-operator" } };
+  const suite = {
+    id: 139736878079,
+    head_sha: head.sha,
+    head_branch: head.ref,
+    status: "completed",
+    conclusion: "success",
+    pull_requests: [],
+    app: { id: 15368, slug: "github-actions" },
+  };
+  const workflow = {
+    id: 51705796747,
+    run_attempt: 2,
+    workflow_id: 341091152,
+    check_suite_id: 139736878079,
+    head_sha: head.sha,
+    head_branch: head.ref,
+    path: ".github/workflows/ci.yml",
+    event: "pull_request",
+    status: "completed",
+    conclusion: "success",
+    pull_requests: [],
+    run_started_at: "2026-12-25T01:59:38Z",
+  };
+  const check = {
+    id: 99400321,
+    name: "gate",
+    head_sha: head.sha,
+    status: "completed",
+    conclusion: "success",
+    check_suite: { id: 139736878079 },
+    output: { title: "Required gate", summary: "GitHub's raw check output" },
+  };
+  const received: { event: string; body: Record<string, unknown> }[] = [];
+  const polled = Promise.withResolvers<void>();
+  let passes = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const path = `/repos/${repo}`;
+      if (url.pathname === "/webhook/github") {
+        const event = request.headers.get("X-GitHub-Event") ?? "";
+        const body = (await request.json()) as Record<string, unknown>;
+        received.push({ event, body });
+        return new Response(null, { status: 200 });
+      }
+      if (url.pathname === path) return Response.json(repository);
+      if (url.pathname === `${path}/pulls`) {
+        if (++passes < 4) return Response.json([pull]);
+        polled.resolve();
+        return Response.json([]);
+      }
+      if (url.pathname === `${path}/pulls/7`) return Response.json(pull);
+      if (url.pathname === `${path}/commits/${head.sha}/check-runs`) {
+        const etag = '"runs"';
+        if (request.headers.get("If-None-Match") === etag)
+          return new Response(null, { status: 304 });
+        return Response.json({ check_runs: [check] }, { headers: { etag } });
+      }
+      if (url.pathname === `${path}/commits/${head.sha}/check-suites`)
+        return Response.json({
+          check_suites: passes === 1 ? [] : [suite, { ...suite, id: 8, head_sha: "b".repeat(40) }],
+        });
+      if (url.pathname === `${path}/actions/runs` && url.searchParams.get("head_sha") === head.sha)
+        return Response.json({
+          workflow_runs:
+            passes === 1 ? [] : [workflow, { ...workflow, id: 9, head_sha: "b".repeat(40) }],
+        });
+      return new Response("unexpected GitHub read", { status: 404 });
+    },
+  });
+  const { relay, log } = await startRelay("suite-and-workflow", server, repo);
+  try {
+    await Promise.race([polled.promise, relay.exited]);
+    for (const [event, object] of [
+      ["check_suite", suite],
+      ["workflow_run", workflow],
+      ["check_run", check],
+    ] as const) {
+      expect(received.filter((item) => item.event === event).map((item) => item.body))
+        .toEqual([expect.objectContaining({ action: "completed", repository, [event]: object })]);
+    }
     expect(await Bun.file(log).text()).not.toContain('"error":');
   } finally {
     relay.kill("SIGTERM");

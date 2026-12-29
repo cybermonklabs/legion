@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,19 +24,20 @@ import (
 )
 
 type renderingChecks struct {
+	service  *Service
 	mu       sync.Mutex
 	calls    map[string]int
 	failures []string
 }
 
 func checkRenderings(service *Service) *renderingChecks {
-	checks := &renderingChecks{calls: map[string]int{}}
+	checks := &renderingChecks{service: service, calls: map[string]int{}}
 	service.checkRendering = checks.check
 	return checks
 }
 
 func (c *renderingChecks) check(at string, write *liveWrite) {
-	problem := renderingProblem(write)
+	problem := renderingProblem(c.service, write)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls[at]++
@@ -60,19 +62,19 @@ func (c *renderingChecks) requireNoRenderingFailures(t *testing.T) {
 	}
 }
 
-func renderingProblem(write *liveWrite) string {
+func renderingProblem(service *Service, write *liveWrite) string {
 	if write.tree == nil {
 		return ""
 	}
-	if write.fork == nil {
-		return "the write holds a rendering but no fork"
-	}
-	fresh, err := treeOf(write.fork)
+	fresh, err := writeStateTreeForCheck(service, write)
 	if err != nil {
-		return fmt.Sprintf("read the fork: %v", err)
+		return fmt.Sprintf("read the write's state: %v", err)
+	}
+	if fresh == nil {
+		return ""
 	}
 	if !write.tree.EqualWithBlockIDs(fresh) {
-		return "the write's tree is not the fork's"
+		return "the write's tree is not its state's"
 	}
 	held, err := json.Marshal(write.tree)
 	if err != nil {
@@ -80,22 +82,47 @@ func renderingProblem(write *liveWrite) string {
 	}
 	read, err := json.Marshal(fresh)
 	if err != nil {
-		return fmt.Sprintf("encode the fork's tree: %v", err)
+		return fmt.Sprintf("encode the state's tree: %v", err)
 	}
 	if !bytes.Equal(held, read) {
-		return "the write's tree encodes otherwise than the fork's"
+		return "the write's tree encodes otherwise than its state's"
 	}
 	markdown, offsets, err := documentMarkdownWithOffsets(fresh)
 	if err != nil {
-		return fmt.Sprintf("render the fork: %v", err)
+		return fmt.Sprintf("render the write's state: %v", err)
 	}
 	if write.markdown != markdown {
-		return fmt.Sprintf("the write's markdown (%d bytes) is not the fork's (%d bytes)", len(write.markdown), len(markdown))
+		return fmt.Sprintf("the write's markdown (%d bytes) is not its state's (%d bytes)", len(write.markdown), len(markdown))
 	}
 	if !slices.EqualFunc(write.offsets, offsets, sameBlockOffset) {
-		return fmt.Sprintf("the write's %d block offsets are not the fork's %d", len(write.offsets), len(offsets))
+		return fmt.Sprintf("the write's %d block offsets are not its state's %d", len(write.offsets), len(offsets))
 	}
 	return ""
+}
+
+func writeStateTreeForCheck(service *Service, write *liveWrite) (*pmdoc.Node, error) {
+	doc, err := service.speculationDocument(write)
+	if err != nil {
+		return nil, err
+	}
+	if service.releasedSinceReadPoint(write, doc) != nil {
+		return nil, nil
+	}
+	var tree *pmdoc.Node
+	pointRead := write.pointRead
+	_, _, err = service.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
+		var readErr error
+		tree, readErr = treeOfTransaction(txn, txn.GetXmlFragment(fragmentName))
+		return readErr
+	})
+	write.pointRead = pointRead
+	if errors.Is(err, errMovedPastReadPoint) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tree, nil
 }
 
 func sameBlockOffset(held, read pmdoc.BlockOffset) bool {
@@ -176,7 +203,7 @@ func (m forkReadsMode) requireForkedAs(t *testing.T, ctx context.Context, artifa
 	if write == nil {
 		t.Fatal("the transaction holds no write")
 	}
-	if write.cold != m.cold && write.fork != nil {
+	if write.cold != m.cold && write.opened {
 		t.Fatalf("the write forked cold = %t, want %t", write.cold, m.cold)
 	}
 	return write
@@ -256,7 +283,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						return err
 					}
 					requireForkReads(t, "MarkQuote", readForkReads(service).minus(base), forkReads{read: 2})
-					if problem := renderingProblem(mode.requireForkedAs(t, ctx, artifactID)); problem != "" {
+					if problem := renderingProblem(service, mode.requireForkedAs(t, ctx, artifactID)); problem != "" {
 						t.Errorf("after MarkQuote: %s", problem)
 					}
 					base = readForkReads(service)
@@ -292,12 +319,11 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 	heavy := model.Actor{Kind: "user", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 	for _, mode := range forkReadsModes {
 		for index, refusal := range []struct {
-			name      string
-			mark      MarkSpec
-			same      bool
-			refused   func(t *testing.T, err error)
-			reads     forkReads
-			abandoned bool
+			name    string
+			mark    MarkSpec
+			same    bool
+			refused func(t *testing.T, err error)
+			reads   forkReads
 		}{
 			{
 				name: "a mark the growth weigh refuses",
@@ -307,8 +333,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						t.Errorf("got %v, want the growth refusal (ErrDocumentTooLarge)", err)
 					}
 				},
-				reads:     forkReads{read: 2},
-				abandoned: true,
+				reads: forkReads{read: 2},
 			},
 			{
 				name: "a mark already written",
@@ -352,11 +377,11 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						t.Errorf("a refused MarkQuote answered %+v, want nothing", anchored)
 					}
 					requireForkReads(t, "the refused MarkQuote", readForkReads(service).minus(base), refusal.reads)
-					if problem := renderingProblem(write); problem != "" {
+					if problem := renderingProblem(service, write); problem != "" {
 						t.Errorf("after the refusal: %s", problem)
 					}
-					if refusal.abandoned != (write.fork == nil) || refusal.abandoned != (write.tree == nil) {
-						t.Errorf("after the refusal the write holds a fork = %t and a rendering = %t, want both %t", write.fork != nil, write.tree != nil, !refusal.abandoned)
+					if write.tree == nil {
+						t.Error("after the refusal the write holds no rendering, want the one its earlier operation recorded")
 					}
 					base = readForkReads(service)
 					snapshot, err := service.SnapshotVersion(ctx, artifactID, reuseAlice)
@@ -364,11 +389,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						return err
 					}
 					version = snapshot.Version.Number
-					want := forkReads{renderingReused: 1}
-					if refusal.abandoned {
-						want = forkReads{read: 1}
-					}
-					requireForkReads(t, "SnapshotVersion after the refusal", readForkReads(service).minus(base), want)
+					requireForkReads(t, "SnapshotVersion after the refusal", readForkReads(service).minus(base), forkReads{renderingReused: 1})
 					return nil
 				}); err != nil {
 					t.Fatalf("commit the transaction: %v", err)
@@ -400,13 +421,12 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 	mark := MarkSpec{Kind: MarkComment, ID: "c-outside", By: reuseAlice}
 	for _, mode := range forkReadsModes {
 		for _, outside := range []struct {
-			name      string
-			document  func(t *testing.T) (string, string)
-			reads     forkReads
-			abandoned bool
+			name     string
+			document func(t *testing.T) (string, string)
+			reads    forkReads
 		}{
-			{"the reader refuses it", readerRefused, forkReads{read: 1}, false},
-			{"only the renderer refuses it", rendererRefused, forkReads{read: 2}, true},
+			{"the reader refuses it", readerRefused, forkReads{read: 1}},
+			{"only the renderer refuses it", rendererRefused, forkReads{read: 2}},
 		} {
 			t.Run(mode.name+"/outside the schema/"+outside.name, func(t *testing.T) {
 				document, quote := outside.document(t)
@@ -421,11 +441,11 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 					_, err := service.MarkQuote(ctx, document, mark, quote, nil)
 					requireForkReads(t, "MarkQuote", readForkReads(service).minus(base), outside.reads)
 					write := mode.requireForkedAs(t, ctx, document)
-					if problem := renderingProblem(write); problem != "" {
+					if problem := renderingProblem(service, write); problem != "" {
 						t.Errorf("after the refusal: %s", problem)
 					}
-					if write.tree != nil || outside.abandoned != (write.fork == nil) {
-						t.Errorf("after the refusal the write holds a rendering = %t and a fork = %t, want no rendering and a fork = %t", write.tree != nil, write.fork != nil, !outside.abandoned)
+					if write.tree != nil {
+						t.Error("after the refusal the write holds a rendering, want none")
 					}
 					return err
 				})
@@ -581,7 +601,7 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 				forkStep{
 					name:  "ApplyOps",
 					run:   applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: find, With: find + " and again"}),
-					reads: forkReads{read: 2},
+					reads: forkReads{read: 1},
 					sites: map[string]int{"fork": 1},
 				},
 				version(&number, false, true),
@@ -697,7 +717,27 @@ func shadowHolds(service *Service, artifactID, text string) error {
 	}
 	shadow.mu.Lock()
 	defer shadow.mu.Unlock()
-	if shadow.markdown == nil || !strings.Contains(*shadow.markdown, text) {
+	if shadow.released {
+		return fmt.Errorf("the room's shadow was released before the commit holding %q was measured", text)
+	}
+	doc, err := shadow.rebuilt(prefixRead{ctx: context.Background()}, artifactID)
+	if err != nil {
+		return fmt.Errorf("rebuild the room's shadow: %w", err)
+	}
+	repairAt := 0
+	for _, measured := range shadow.measured {
+		for repairAt < len(shadow.repairs) && shadow.repairs[repairAt].seq < measured.seq {
+			if !applyToShadow(service.logger, artifactID, doc, shadow.repairs[repairAt].update) {
+				return errors.New("apply a repair to the room's shadow")
+			}
+			repairAt++
+		}
+		if !applyToShadow(service.logger, artifactID, doc, measured.update) {
+			return errors.New("apply a measured class to the room's shadow")
+		}
+	}
+	markdown := shadow.markdown(doc, true, pmdoc.ServedSchema())
+	if markdown == nil || !strings.Contains(*markdown, text) {
 		return fmt.Errorf("the room's shadow does not hold %q", text)
 	}
 	return nil

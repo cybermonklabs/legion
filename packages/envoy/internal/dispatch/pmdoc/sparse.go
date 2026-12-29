@@ -145,6 +145,15 @@ func standInWithin(doc *Node, r Range) error {
 	return nil
 }
 
+func standInAmong(blocks []*Node, writer string) error {
+	for _, block := range blocks {
+		if block.unfilled() {
+			return fmt.Errorf("%w: %s writes block %d, which this edit did not read", ErrStandIn, writer, block.standInIndex())
+		}
+	}
+	return nil
+}
+
 func sparseRuns(d *SparseDocument, liveBlocks int) (runs []BlockRun, blocks []*Node) {
 	if d.node() == nil || liveBlocks < 0 {
 		return nil, nil

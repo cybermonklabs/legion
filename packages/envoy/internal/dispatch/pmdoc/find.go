@@ -1300,7 +1300,7 @@ type textLocation struct {
 func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	var texts []yTextNode
 	var locations []textLocation
-	if _, err := yFragmentLocations(frag, "", 1, 0, &texts, &locations); err != nil {
+	if _, err := yFragmentLocations(frag, "", 1, 0, &texts, &locations, newStrictTexts()); err != nil {
 		return nil, err
 	}
 
@@ -1339,7 +1339,7 @@ func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	return ranges, nil
 }
 
-func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos int, texts *[]yTextNode, locations *[]textLocation) (int, error) {
+func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos int, texts *[]yTextNode, locations *[]textLocation, strict *strictTexts) (int, error) {
 	start := pos
 	for _, child := range frag.Children() {
 		switch current := child.(type) {
@@ -1350,7 +1350,7 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 				}
 			}
 			*texts = append(*texts, yTextNode{text: current, textblock: textblock})
-			delta, err := yTextDeltaInTransaction(current)
+			delta, err := strict.deltaOf(current)
 			if err != nil {
 				return 0, err
 			}
@@ -1383,7 +1383,7 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 			if opaque {
 				innerLocations = nil
 			}
-			size, err := yFragmentLocations(&current.YXmlFragment, innerBlock, depth+1, pos+boundaryTokens(name)/2, texts, innerLocations)
+			size, err := yFragmentLocations(&current.YXmlFragment, innerBlock, depth+1, pos+boundaryTokens(name)/2, texts, innerLocations, strict)
 			if err != nil {
 				return 0, err
 			}
@@ -1412,8 +1412,9 @@ func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string)
 		return err
 	}
 	found := false
+	strict := newStrictTexts()
 	for _, span := range spans {
-		operations, err := yTextDeltaInTransaction(span.text)
+		operations, err := strict.deltaOf(span.text)
 		if err != nil {
 			return err
 		}

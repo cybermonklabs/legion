@@ -74,12 +74,22 @@ type failRoomDuringLoadStore struct {
 	loading, hold chan struct{}
 }
 
-func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom is the load a room makes (servicePersistenceAdapter.LoadDoc); Load, ygo's own, runs
+// through it, so a cold write's read arms the same failure.
+func (s *failRoomDuringLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil {
 		s.failDuringLoad(room)
 	}
 	return result, err
+}
+
+func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s *failRoomDuringLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -577,19 +587,10 @@ func TestARoomFailingDuringAJoinedWriteFailsTheWrite(t *testing.T) {
 	defer ledger.Discard()
 
 	failsFast(t, "a joined write whose room fails under it", func() error {
-		return service.applyLive(joined, artifactID, model.Actor{Kind: "user", ID: "alice"}, func(doc *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+		return service.applyLive(joined, artifactID, model.Actor{Kind: "user", ID: "alice"}, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
 			service.failRoom(artifactID, errors.New("injected room failure"))
-			tree, err := treeOf(doc)
-			if err != nil {
-				return err
-			}
-			fragment := doc.GetXmlFragment(fragmentName)
-			next := replaceRun("before", "after")(tree)
-			var updateErr error
-			transact(func(txn *crdt.Transaction) {
-				updateErr = pmdoc.Update(txn, fragment, next)
-			})
-			return updateErr
+			next := replaceRun("before", "after")(current.Node())
+			return pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), next)
 		})
 	})
 	if err := tx.Rollback(ctx); err != nil {

@@ -9,9 +9,8 @@ body: |-
     waits at most 3 seconds for the answer, and reminds the worker exactly when the claim owes work,
     naming that work in the daemon's words. A handoff_complete or a backward move no longer changes
     the reminder's state. When the answer cannot be read, the reminder still nudges the worker, in
-    words that name no phase and no operation. The reminder's notice and the stall watchdog's
-    notice go to the architect the daemon's answer names as the claim's owner, else to the tree's
-    architect.
+    words that name no phase and no operation. The reminder's notice goes to the architect the
+    daemon names as the claim's owner, else to the tree's architect.
 time: 2026-11-12T04:36:31.788230567Z
 custom:
     Issue: pr3712
