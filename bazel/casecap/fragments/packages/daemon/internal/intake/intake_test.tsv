@@ -223,7 +223,6 @@
 ["TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted"]	300
 ["TestEachFreshNameIsReachedOnAConnectionOfItsOwn"]	300
 ["TestEachKeptKindsFactRoundTripsThroughItsKeptRow"]	300
-["TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn"]	300
 ["TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer"]	300
 ["TestEveryDispatchFactIsReadBackBeforeItApplies"]	300
 ["TestEveryDispatchReadDecodesEachPriorityField"]	300
@@ -258,6 +257,7 @@
 ["TestRankCuesAreReadBackBeforeTheyApply"]	300
 ["TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition"]	300
 ["TestRankRevisionIsReadFromAnIssueEvent"]	300
+["TestReadsOfTheStreamsInfoAndALagReadDoNotDisturbEachOther"]	300
 ["TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears"]	300
 ["TestStaleEntryRefusalsNameARecordedCountZeroRun"]	300
 ["TestStaleEntryRefusalsNameAZeroEntryAsNoRun"]	300
