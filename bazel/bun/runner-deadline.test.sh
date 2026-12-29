@@ -26,20 +26,29 @@ fail() {
 
 got=$(run zero env TEST_TIMEOUT=0 bash "$runner" env-bun - pkg -- bun) ||
   fail "the runner refused TEST_TIMEOUT 0, which rules_itest passes once service startup took the whole budget"
-read -r end budget _ <<<"$got"
-if [ "$end" != unset ]; then
-  if ! [[ $end =~ ^[0-9]+$ ]] || ((end > $(date +%s) + 1)); then
-    fail "with TEST_TIMEOUT 0 the runner exported LEGION_DEADLINE_END $end, later than 1 s from now"
-  fi
-  [ "$budget" = 0 ] || fail "with TEST_TIMEOUT 0 the runner exported LEGION_DEADLINE_BUDGET $budget, not 0"
-fi
+read -r end budget from <<<"$got"
+[[ $end =~ ^[0-9]+$ ]] ||
+  fail "with TEST_TIMEOUT 0 the runner exported LEGION_DEADLINE_END $end, not whole epoch seconds"
+((end <= $(date +%s) + 1)) ||
+  fail "with TEST_TIMEOUT 0 the runner exported LEGION_DEADLINE_END $end, later than 1 s from now"
+[ "$budget" = 0 ] || fail "with TEST_TIMEOUT 0 the runner exported LEGION_DEADLINE_BUDGET $budget, not 0"
+case $from in
+  wrapper | short | parent | oldest | now | own) ;;
+  *) fail "with TEST_TIMEOUT 0 the runner exported LEGION_DEADLINE_FROM $from, not a start it names" ;;
+esac
 echo "runner-deadline.test.sh: ok, TEST_TIMEOUT 0 runs the command"
 
 got=$(run negative env TEST_TIMEOUT=-3 bash "$runner" env-bun - pkg -- bun) ||
   fail "the runner refused TEST_TIMEOUT -3, which rules_itest passes once service startup took more than the whole budget"
-read -r end budget _ <<<"$got"
+read -r end budget from <<<"$got"
+[[ $end =~ ^[0-9]+$ ]] ||
+  fail "with TEST_TIMEOUT -3 the runner exported LEGION_DEADLINE_END $end, not whole epoch seconds"
 ((end <= $(date +%s) + 1)) || fail "with TEST_TIMEOUT -3 the runner exported LEGION_DEADLINE_END $end, later than 1 s from now"
 [ "$budget" = 0 ] || fail "with TEST_TIMEOUT -3 the runner exported LEGION_DEADLINE_BUDGET $budget, not 0"
+case $from in
+  wrapper | short | parent | oldest | now | own) ;;
+  *) fail "with TEST_TIMEOUT -3 the runner exported LEGION_DEADLINE_FROM $from, not a start it names" ;;
+esac
 echo "runner-deadline.test.sh: ok, a TEST_TIMEOUT below 0 runs the command with no time left"
 
 ln -s "$(command -v bash)" "$scratch/process-wrapper"

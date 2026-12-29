@@ -256,6 +256,29 @@ const endFromText = new Map([
   ["now", ", counted from when it was set, not from Bazel's start, so it can come after the TERM"],
 ]);
 
+export interface BudgetLeft {
+  /** the milliseconds left before the end, on the clock a row's marks and waits are read on */
+  readonly leftMs: number;
+  /** the end, named as a wait's failure names it */
+  readonly source: string;
+}
+
+/**
+ * The time left before the target's budget ends (LEGION_DEADLINE_END), counted from `start` on
+ * `performance.now()`'s scale, or undefined where the target set no end. A child a row starts is
+ * bounded by this too, so a child that outlives the budget is named by the row instead of reaching
+ * Bazel's TERM unnamed (row-clock.ts).
+ */
+export function bazelBudgetLeft(start: number, caller: string): BudgetLeft | undefined {
+  const end = bazelDeadlineEndMs(caller);
+  if (end === undefined) return undefined;
+  const from = endFromText.get(process.env["LEGION_DEADLINE_FROM"] ?? "") ?? "";
+  return {
+    leftMs: end - (start + monotonicNow() - performance.now()),
+    source: `the target's budget (LEGION_DEADLINE_END)${from}`,
+  };
+}
+
 function rowDeadline(start: number, caller: string): Deadline {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   const end = bazelDeadlineEndMs(caller);
