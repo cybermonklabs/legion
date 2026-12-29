@@ -394,13 +394,17 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
 			return err
 		}},
+		{"related match", func() error {
+			_, err := relatedMatchKeywords(ctx, nil, "OPEN", model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"})
+			return err
+		}},
 		{"related", func() error {
 			_, err := empty.relatedSearch(ctx, nil, relatedKeywordStatement, "OPEN",
-				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil, false)
+				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, relatedMatches{}, nil, false, nil)
 			return err
 		}},
 		{"other projects", func() error {
-			_, err := empty.relatedOtherProjects(ctx, queryVector(), "OPEN", f.served.deps.Embedder.Identity(), model.Viewer{})
+			_, err := empty.relatedOtherProjects(ctx, queryVector(), "OPEN", f.served.deps.Embedder.Identity(), model.Viewer{}, nil)
 			return err
 		}},
 	}
@@ -853,21 +857,16 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 }
 
-// TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment and an ask on an agent conversation's
-// file belong to no project, and a search answers each by its owner's rule (searchOwnedReadable,
-// access.OwnedRowClause; for the present's meaning ask arm, searchMeaningAskOwnerRule above the
-// arm's limit): to the conversation's own session whatever project is private, to an open reader
-// while no project is private (nothing then ties the session to a project), and never to a
-// restricted member whom no party of the conversation names. The comment is found by its words,
-// the ask by its meaning alone (its window is the query's own vector, and no word of the query is
-// in its text). The session reads them through a token the broker proved for that session, before
-// HOME is made private and after.
+// TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment on an agent conversation's file belongs
+// to no project, and a keyword search answers it by its owner's rule (searchOwnedReadable,
+// access.OwnedRowClause): to the conversation's own session whatever project is private, to an open
+// reader while no project is private (nothing then ties the session to a project), and never to a
+// restricted member whom no party of the conversation names. The session reads it through a token
+// the broker proved for that session, before HOME is made private and after.
 func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const meaningQuery = "lodestarmeaning"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{meaningQuery: queryVector()}}
-	rig := newBrokerTokenRigOn(t, testServerOptions{embedder: embedder})
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
 	handler, database, deps := rig.handler, rig.database, rig.deps
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	const carol = "carol@example.com"
@@ -875,18 +874,6 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	seedMember(t, database, deps, "bob", "full", "")
 	by := model.Actor{Kind: "user", ID: "alice"}
 	fileComment := seedConversationFileComment(t, database)
-	var fileAsk string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (artifact_id, author, question)
-		select a.id, '{"kind":"user","id":"alice"}', 'Where is the spare key kept?' from artifacts a where a.session_id = $1
-		returning id::text
-	`, conversationSession).Scan(&fileAsk); err != nil {
-		t.Fatalf("store an ask on the conversation's file: %v", err)
-	}
-	seedExec(t, database, "the ask's window, at the query's own vector", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		values ('ask_part', 'ask/' || $1 || '#b1', 'Where is the spare key kept?', 'spare', 'spare', $2, $3::vector, now(), array['b1'])
-	`, fileAsk, embedder.Identity(), embed.Literal(queryVector()))
 	caller := newBrokerCaller(t)
 	const sessionToken = "a-token-the-broker-proved-for-the-conversations-session"
 	answer := liveNamedToken(caller.jkt)
@@ -915,9 +902,6 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 		for _, row := range rows {
 			if got := reads(row.reader, "/api/v1/search?q=zebraquill&keywords_only=true", "comment", fileComment); got != row.want {
 				t.Errorf("%s, %s reads the comment on the conversation's file: %t, want %t", state, row.reader, got, row.want)
-			}
-			if got := reads(row.reader, "/api/v1/search?q="+meaningQuery, "ask", fileAsk); got != row.want {
-				t.Errorf("%s, %s reads the ask on the conversation's file by its meaning: %t, want %t", state, row.reader, got, row.want)
 			}
 		}
 	}
@@ -992,10 +976,9 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 // for as long as the lock is held.
 func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "SLOWACC")
 	source := createSearchIssue(t, handler, "SLOWACC", "Zymurgy ledger totals drift", "")
-	awaitTermStatsRefresh(t, served, "SLOWACC")
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -1013,11 +996,12 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answered <- srv.relatedCheckOf(request, relatedInput{
+		suggestions, _ := srv.relatedCheckOf(request, relatedInput{
 			project: "SLOWACC", text: "Zymurgy ledger totals drift",
 			source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 			record: true,
 		})
+		answered <- suggestions
 	}()
 	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)

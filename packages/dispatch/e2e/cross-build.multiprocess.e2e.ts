@@ -94,6 +94,7 @@ import {
   expect,
   type Locator,
   type Page,
+  type Request,
   test,
   type WebSocket,
 } from "./test";
@@ -460,7 +461,12 @@ for (const pageProcess of dispatchProcesses) {
     try {
       const page = await context.newPage();
       const assets = new Map<string, number>();
+      const pendingAssets = new Set<Request>();
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname.startsWith("/assets/")) pendingAssets.add(request);
+      });
       page.on("response", (response) => {
+        pendingAssets.delete(response.request());
         const { pathname } = new URL(response.url());
         if (pathname.startsWith("/assets/")) assets.set(pathname, response.status());
       });
@@ -469,11 +475,11 @@ for (const pageProcess of dispatchProcesses) {
       await expect(settings).toBeVisible();
       const entry = entryChunkOf(webDistOf(pageProcess));
       expect(assets.get(entry), "the original document loaded its own entry chunk").toBe(200);
-      const alreadyLoaded = new Set(assets.keys());
-      const previousRequests = await proxiedRequests();
-
       await context.addCookies([{ name: pagePinCookie, url: baseUrl, value: peer }]);
       const document = await page.evaluateHandle(() => window.document);
+      await Promise.all([...pendingAssets].map((request) => request.response()));
+      const alreadyLoaded = new Set(assets.keys());
+      const previousRequests = await proxiedRequests();
       await settings.click();
       await expect(
         page.getByRole("heading", { exact: true, level: 1, name: "Settings" })
