@@ -2,7 +2,7 @@
 # Check the title rule and all four rules in check-private-names.sh for edits admitted by the
 # trusted Private names workflow. The deployment's term list is required.
 #
-# GITHUB_EVENT_PATH supplies the pull request number and the head to use for commit messages.
+# GITHUB_EVENT_PATH supplies the pull request number, its head and the repository's default branch.
 # GitHub supplies the current title, body and branch. The check also reads issue comments, reviews
 # and review comments from trusted authors (see "Who counts" below). The checks report locations,
 # never the matched text. For a pull request into another branch, or if GitHub's commit list is
@@ -33,6 +33,22 @@ fi
 number=$(jq -er '.number' "$pull")
 head=$(jq -er '.head.sha' "$pull")
 
+commits_unknown() {
+  echo "::error::UNKNOWN: $1, so the pull request's commits cannot all be checked" >&2
+  exit 2
+}
+
+read_branch() {
+  local branch
+  branch=$(jq -er "$1"' | strings | select((contains("\u0000") or endswith("\n")) | not)' \
+    "$2" 2> /dev/null) &&
+    git check-ref-format "refs/heads/$branch" &&
+    printf '%s\n' "$branch"
+}
+if ! default_branch=$(read_branch '.repository.default_branch' "$event"); then
+  commits_unknown "the GitHub event has no valid repository default branch"
+fi
+
 # THE READ. One GraphQL query, PrText, asks for the pull request's title, body and branch names;
 # the message of each commit of GitHub's comparison of its base branch with the event's head; and
 # its issue comments, reviews and review threads, each thread with its review comments. Every list
@@ -55,8 +71,8 @@ head=$(jq -er '.head.sha' "$pull")
 # 2026-11-22: 1000 listed of its 1872). So a comparison listed short of its total is read from git
 # instead (THE COMMITS below), which lists every commit from the base branch to the event's head;
 # one whose total is above 1000 is read no further than its first page. For other target branches,
-# git reads commits outside both that branch and main. A comparison GitHub cannot make is an
-# error in its answer, which gh fails on, so it is refused as the read is.
+# git reads commits outside both that branch and the repository's default branch. If GitHub
+# returns an error for the comparison, gh fails and the scan refuses the read.
 read -r -d '' pr_query << 'GRAPHQL' || true
 query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $full: Boolean!,
   $commits: Boolean!, $commitsAfter: String, $comments: Boolean!, $commentsAfter: String,
@@ -176,10 +192,10 @@ read_lists() {
     jq --slurpfile answer "$work/answer" --argjson asked "$asked" "$fold_round" "$reads" \
       > "$reads.next"
     mv "$reads.next" "$reads"
-    asked=$(jq -c --slurpfile live "$live" '. as $read
+    asked=$(jq -c --slurpfile live "$live" --arg default_branch "$default_branch" '. as $read
       | {full: false} + ({commits, comments, reviews, threads} | map_values(.more == true))
       | .commits = (.commits and $read.commits.total <= 1000
-        and (($live[0].baseRefName // "main") == "main"))' "$reads")
+        and ($live[0].baseRefName == $default_branch))' "$reads")
     [ "$(jq '[.[]] | any' <<< "$asked")" = true ] || break
   done
 }
@@ -231,7 +247,9 @@ fi
 jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
-base_ref=$(jq -r '.baseRefName // "main"' "$live")
+if ! base_ref=$(read_branch '.baseRefName' "$live"); then
+  commits_unknown "GitHub returned no valid target branch for #$number"
+fi
 # The receipt names the answer the text was read from; it is printed once the check has run.
 updated_at=$(jq -c '.updatedAt // null' "$live")
 title_status=0
@@ -239,16 +257,14 @@ bash "$script_dir/check-pr-title.sh" "$text/title" || title_status=1
 
 # git_unknown <what>: a git read the commit list needs did not come back whole.
 git_unknown() {
-  echo "::error::UNKNOWN: git could not read $1 ($(head -n 1 "$work/git-error")), so the pull" \
-    "request's commits cannot all be checked; it is refused, not passed" >&2
-  exit 2
+  commits_unknown "git could not read $1 ($(head -n 1 "$work/git-error"))"
 }
 
-# The commit messages, as one JSON list from GitHub's comparison for main when it is whole,
-# or from git for other target branches and incomplete lists.
+# Use GitHub's comparison for a pull request into the default branch when the comparison is whole.
+# Read from git for other target branches and incomplete lists.
 commits_json="$work/commits.json"
 compare_read=
-if [ "$base_ref" = main ]; then
+if [ "$base_ref" = "$default_branch" ]; then
   broken=$(jq -r '.commits.broken // empty' "$reads")
   if [ -n "$broken" ]; then
     echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $base_ref to $head," \
@@ -261,25 +277,25 @@ fi
 if [ "$compare_read" = whole ]; then
   jq '[.commits.nodes[].message]' "$reads" > "$commits_json"
 else
-  # THE COMMITS. Git lists the event head's commits outside the target branch and main, oldest
-  # first. It clones the target branch's commits anonymously from GITHUB_SERVER_URL, as the
-  # repository is public, and fetches the pull request's head (refs/pull/<number>/head), then the
-  # event's head by its id when that ref has moved. For a different target branch it also fetches
-  # the repository's own main. The clone and each fetch ask for no tree and no file (--filter=tree:0).
+  # THE COMMITS. Git lists the event head's commits outside the target and default branches,
+  # oldest first. It clones the target branch from GITHUB_SERVER_URL and fetches the pull request's
+  # head (refs/pull/<number>/head), then the event's head by its id when that ref has moved.
+  # For a different target branch, it also fetches the default branch from the same repository.
+  # The clone and each fetch ask for no tree and no file (--filter=tree:0).
   # The reads need commits alone: `git log --no-mailmap` reads no .mailmap, which in a bare clone
   # it would take from HEAD's tree. They run with GIT_NO_LAZY_FETCH=1: the clone is partial, so a
   # read that met a missing object would fetch it by itself, the event's head with every tree of
   # its history, and the fetch by id would never run. The clone runs no automatic maintenance
   # (maintenance.auto=false): a fetch can start it in the background, where it writes into the
   # clone (a commit-graph, say) after the fetch returns, and a write that overlaps the EXIT trap's
-  # removal can make the removal fail, which would replace the run's exit code. A read that fails,
-  # or a list whose records do not all parse or do not add up to `git rev-list --count`, is
-  # UNKNOWN: refused with exit 2, never passed.
-  if [ "$base_ref" = main ]; then
+  # removal can fail and replace the run's exit code. A shallow clone
+  # can produce matching counts from an incomplete history. Check that the commit history is
+  # complete and has a merge base with the target before counting and reading its messages.
+  if [ "$base_ref" = "$default_branch" ]; then
     echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
       "commits, so git reads them instead"
   else
-    echo "check-pr-text: git reads commits outside the target branch and main"
+    echo "check-pr-text: git reads commits outside the target branch and $default_branch"
   fi
   clone="$work/clone.git"
   if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
@@ -294,12 +310,21 @@ else
     git_unknown "#$number's head $head"
   fi
   range=("refs/heads/$base_ref..$head")
-  if [ "$base_ref" != main ]; then
+  if [ "$base_ref" != "$default_branch" ]; then
+    default_ref="refs/remotes/origin/$default_branch"
     if ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
-      refs/heads/main:refs/remotes/origin/main 2> "$work/git-error"; then
-      git_unknown "main's history"
+      "refs/heads/$default_branch:$default_ref" 2> "$work/git-error"; then
+      git_unknown "$default_branch's history"
     fi
-    range+=("^refs/remotes/origin/main")
+    range+=("^$default_ref")
+  fi
+  if ! shallow=$(git -C "$clone" rev-parse --is-shallow-repository 2> "$work/git-error") ||
+    [ "$shallow" != false ]; then
+    commits_unknown "the Git history is shallow or its depth could not be verified"
+  fi
+  if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" merge-base "$head" "refs/heads/$base_ref" \
+    > /dev/null 2> "$work/git-error"; then
+    commits_unknown "Git could not find a merge base for the event head and the target branch"
   fi
   if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" log -z --reverse --date-order --no-show-signature \
     --no-mailmap --format='%H%n%B' "${range[@]}" -- > "$work/git-commits" 2> "$work/git-error" ||

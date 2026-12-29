@@ -854,7 +854,8 @@ title_and_body_edit='{"title":{"from":"fix: old title"},"body":{"from":"Previous
 run_edit() {
   local changes=$1 title=$2 body=$3 terms=$4
   jq -n --arg head "$edit_head" --argjson changes "$changes" '
-    {action: "edited", changes: $changes, pull_request: {number: 7, head: {sha: $head}}}
+    {action: "edited", changes: $changes, repository: {default_branch: "main"},
+     pull_request: {number: 7, head: {sha: $head}}}
   ' > "$edit_dir/event.json"
   jq -n --arg title "$title" --arg body "$body" --arg at "$edit_updated_at" '
     def page($nodes): {nodes: $nodes, totalCount: ($nodes | length),

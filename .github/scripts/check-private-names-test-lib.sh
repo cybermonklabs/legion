@@ -206,10 +206,9 @@ GIT
 # (uploadpack.allowFilter) and a commit fetched by its id (uploadpack.allowAnySHA1InWant). A case
 # builds commits with git itself in the work tree pr_src, on the branch `pr`, which pr_start puts
 # back on main (made, with docs/notes.md of three lines, the first time): pr_git_commit commits,
-# pr_many adds many commits at once, and pr_push pushes main and the head, names the head in the
-# event and in the pull request as GitHub has it now, and writes the comparison GraphQL answers
-# (`$work/compare`, a page of 100 a JSON object, and `$work/pr-commits`) from git's own list of
-# main..head.
+# pr_many adds many commits at once, and pr_push pushes main, the target branch and the head.
+# It names the target and head in the event and the current pull request, and writes the GraphQL
+# comparison from git's list of commits reachable from the head and outside the target branch.
 pr_src="$work/pr-src"
 pr_remote="$work/remote/example/repo"
 pr_git() {
@@ -513,10 +512,11 @@ write_pr_event() {
   local title=$1 body=$2 branch=${3:-fix/keep-the-order}
   printf '%s' "$body" > "$work/pr-body"
   jq -n --arg title "$title" --arg branch "$branch" --rawfile body "$work/pr-body" \
-    '{pull_request: {number: 7, title: $title, commits: 1,
-                      head: {ref: $branch, sha: "event-head-sha"}, base: {sha: "base-sha"},
-                      body: (if $body == "" then null else $body end),
-                      updated_at: "2026-12-18T09:30:00Z"}}' \
+    '{repository: {default_branch: "main"},
+      pull_request: {number: 7, title: $title, commits: 1,
+                     head: {ref: $branch, sha: "event-head-sha"}, base: {sha: "base-sha"},
+                     body: (if $body == "" then null else $body end),
+                     updated_at: "2026-12-18T09:30:00Z"}}' \
     > "$work/event.json"
   jq '.pull_request' "$work/event.json" > "$work/pull"
   rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* \

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for check-pr-text.sh, part one of three: which text of a pull request it reads (its title,
 # body, branch name and commits, its text as it is now after an edit, the commits of the event's
-# head), its receipt, a commit list read from git past GraphQL's 1000, the issue comments, reviews
-# and review comments, and the bare internal-host reading of a pull request's own text. The other
+# head), its receipt, Git reads for short comparisons and other target branches, incomplete
+# histories, issue comments, reviews, review comments and bare internal hosts. The other
 # parts are check-private-names-pr-lists.test.sh and check-private-names-pr-reads.test.sh; the
 # fixtures, the name pieces and the stand-in GitHub API are check-private-names-test-lib.sh's.
 #
@@ -304,6 +304,7 @@ pr_start
 pr_git branch prototype HEAD
 same_message="fix: refer to $planted"
 pr_git_commit "$same_message"
+pr_many 100 "fix: keep a published change"
 pr_git_commit "fix: keep the order"
 pr_git branch -f main HEAD
 pr_git checkout -q prototype
@@ -314,19 +315,90 @@ pr_push prototype
 run_pr_text
 check "a name in an ancestor of main does not fail the text scan" "$(is "$status" 0)"
 check "the complete scan produces a receipt" "$(is "$(receipts "$out")" 1)"
+check "the scan reads the published comparison's first page only" \
+  "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 1)"
 
+pr_git checkout -q -B pr prototype
 pr_git_commit "$same_message"
+early_commit=$(pr_git rev-parse HEAD)
+pr_git merge -q --no-ff main -m "Merge the changes for $company_proper"
+pr_git_commit "fix: document $planted_dotted"
+check "the third commit has the same tree as main and a different message" \
+  "$(is "$(pr_git rev-parse 'HEAD^{tree}'):$(pr_git show -s --format=%B HEAD)" \
+    "$(pr_git rev-parse 'main^{tree}'):fix: document $planted_dotted")"
+check "the early commit precedes the merge of main" \
+  "$(is "$(pr_git rev-parse 'HEAD~1^1'):$(pr_git rev-parse 'HEAD~1^2')" "$early_commit:$(pr_git rev-parse main)")"
+pr_git_commit "fix: keep the final change"
 pr_push prototype
 run_pr_text
-check "the same text in a new commit still fails" "$(is "$status" 1)"
-check "only the new commit message is reported" "$(contains "$out" '::commits:2:.*PRIVATE_NAME_TERMS')"
-check "there is one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
-check "the report keeps the term masked" "$(is "$(names_planted "$out")" false)"
+check "the new messages fail" "$(is "$status" 1)"
+check "names the new commit before the incoming main commits" "$(contains "$out" '::commits:1:.*PRIVATE_NAME_TERMS')"
+check "names the message of the merge commit" "$(contains "$out" '::commits:2: names the company')"
+check "names the different message on the same tree" "$(contains "$out" '::commits:3:.*PRIVATE_NAME_TERMS')"
+check "only the three new messages are reported" "$(contains "$out" '^check-private-names: 3 finding(s)')"
+check "the report keeps the terms masked" "$(is "$(names_planted "$out")" false)"
 
-git -C "$pr_remote" update-ref -d refs/heads/main
-run_pr_text
+echo "case: a successful Git transport reports only shallow history"
+mkdir -p "$work/shallow-git"
+{
+  printf '#!/usr/bin/env bash\nREAL_GIT=%q\n' "$(command -v git)"
+  cat <<'GIT'
+if [[ $1 = clone ]]; then
+  exec "$REAL_GIT" clone --depth=1 "${@:2}"
+fi
+if [[ $1 = -C && $3 = fetch ]]; then
+  exec "$REAL_GIT" -C "$2" fetch --depth=1 "${@:4}"
+fi
+exec "$REAL_GIT" "$@"
+GIT
+} > "$work/shallow-git/git"
+chmod +x "$work/shallow-git/git"
+PATH="$work/shallow-git:$PATH" run_pr_text
+check "a shallow graph refuses the scan" "$(is "$status" 2)"
+check "reports that the Git history was shallow" "$(contains "$out" '^::error::UNKNOWN: .*shallow')"
+check "a shallow scan produces no receipt" "$(is "$(receipts "$out")" 0)"
+
+failing_git "$work/git-fetch-main-fails" fetch refs/heads/main:refs/remotes/origin/main
+PATH="$work/git-fetch-main-fails:$PATH" run_pr_text
 check "an unreadable main history refuses the scan" "$(is "$status" 2)"
+check "reports that main could not be fetched" "$(contains "$out" "^::error::UNKNOWN: git could not read main's history (")"
 check "an incomplete scan produces no receipt" "$(is "$(receipts "$out")" 0)"
+
+echo "case: a repository's default branch is trunk and main holds a new message for this pull request"
+clean_pr
+pr_start
+pr_git branch trunk HEAD
+pr_git_commit "fix: add a note about $planted_owner"
+pr_git branch -f main HEAD
+pr_git merge -q --no-ff prototype -m "Merge the prototype"
+pr_push prototype
+pr_git push -q "$pr_remote" trunk
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$pr_remote" symbolic-ref HEAD refs/heads/trunk
+jq '.repository.default_branch = "trunk"' "$work/event.json" > "$work/event.next"
+mv "$work/event.next" "$work/event.json"
+run_pr_text
+check "a term on the non-default main branch still fails" "$(is "$status" 1)"
+check "only the message outside the target and trunk is reported" \
+  "$(contains "$out" '::commits:1:.*PRIVATE_NAME_TERMS')"
+check "the message inherited from trunk is excluded" \
+  "$(contains "$out" '^check-private-names: 1 finding(s)')"
+
+jq 'del(.repository.default_branch)' "$work/event.json" > "$work/event.next"
+mv "$work/event.next" "$work/event.json"
+run_pr_text
+check "a missing default branch refuses the scan" "$(is "$status" 2)"
+check "an unreadable default branch produces no receipt" "$(is "$(receipts "$out")" 0)"
+
+echo "case: the event head and the target branch have no merge base"
+clean_pr
+pr_start
+orphan_head=$(printf 'fix: publish an unrelated tree\n' | pr_git commit-tree 'HEAD^{tree}')
+pr_git reset -q --hard "$orphan_head"
+pr_push prototype
+run_pr_text
+check "an unrelated event head refuses the scan" "$(is "$status" 2)"
+check "names the missing merge base" "$(contains "$out" '^::error::UNKNOWN: .*merge base')"
+check "an unrelated history produces no receipt" "$(is "$(receipts "$out")" 0)"
 
 echo "case: a pull request's issue comments, reviews and review comments, public on its page"
 clean_pr
