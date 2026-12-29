@@ -164,12 +164,21 @@ func (repair *meaningVectorOwnerRepair) batch(ctx context.Context, pool *Pool, h
 	return done, nil
 }
 
+// copyUntil deletes copies by the owner's bare id, so a queued owner that is not the key of an item of
+// its kind must yield an id that no copy has: such an owner has no item, and what has none loses its
+// copies.
 func (repair *meaningVectorOwnerRepair) copyUntil(ctx context.Context, tx pgx.Tx, until time.Time) (after string, done bool, err error) {
 	after = repair.after
 	probe, column := repair.owner+"#", repair.owner
-	if repair.kind == "issue" {
+	switch repair.kind {
+	case "issue":
 		probe = repair.owner
-	} else if _, item, found := strings.Cut(repair.owner, "/"); found {
+	case "comment_block", "message_block", "ask_part":
+		noun, _, _ := strings.Cut(repair.kind, "_")
+		item, named := strings.CutPrefix(repair.owner, noun+"/")
+		if !named {
+			item = ""
+		}
 		column = item
 	}
 	stale, err := tx.Exec(ctx, `with stale as materialized (

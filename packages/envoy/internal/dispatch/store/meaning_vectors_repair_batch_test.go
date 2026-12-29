@@ -139,6 +139,37 @@ func TestMeaningVectorRepairKeepsRepeatQueueAndDerivedColumns(t *testing.T) {
 	}
 }
 
+func TestMeaningVectorRepairOfAnOwnerThatNamesNoItemDeletesNoCopy(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+	finishRepairs(t, ctx, db)
+	withoutTriggers(t, ctx, db, `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+		select v.project_key, k.kind, k.noun || '/' || v.owner_id || '#b1', v.owner_id, v.author_kind, v.model, v.embedding
+		from meaning_vectors v cross join (values ('comment_block', 'comment'), ('message_block', 'message'), ('ask_part', 'ask')) k (kind, noun)
+		where v.kind = 'document_block'`)
+	for _, owner := range []struct{ kind, queued string }{
+		{"document_block", "document/" + repairedDocument},
+		{"document_block", repairedDocument + "/x"},
+		{"comment_block", repairedDocument},
+		{"comment_block", "document/" + repairedDocument},
+		{"comment_block", "comment/" + repairedDocument + "/x"},
+		{"message_block", repairedDocument},
+		{"message_block", "comment/" + repairedDocument},
+		{"message_block", "message/" + repairedDocument + "/x"},
+		{"ask_part", repairedDocument},
+		{"ask_part", "comment/" + repairedDocument},
+		{"ask_part", "ask/" + repairedDocument + "/x"},
+	} {
+		execFixture(t, ctx, db, "queue an owner that names no item", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ($1, $2)`, owner.kind, owner.queued)
+		finishRepairs(t, ctx, db)
+		if n := repairCount(t, db, `select count(*) from meaning_vectors where kind = $1 and owner_id = $2`, owner.kind, repairedDocument); n != 1 {
+			t.Fatalf("the repair of the %s owner %q left %d copies of %s, want 1", owner.kind, owner.queued, n, repairedDocument)
+		}
+	}
+}
+
 func TestMeaningVectorRepairWithNoRequestedOwnersDoesNoWork(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []int{0, -1} {
