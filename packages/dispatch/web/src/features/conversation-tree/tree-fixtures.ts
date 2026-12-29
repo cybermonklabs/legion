@@ -1,4 +1,4 @@
-import type { Actor } from "../../api/types";
+import type { Actor, IssueAskRow } from "../../api/types";
 import type { ConversationNode, ConversationPage, NodeAnswer } from "./conversation-wire";
 
 export const KEY = "CORE-1";
@@ -219,4 +219,43 @@ export function sampleNodes(): ConversationNode[] {
 
 export function samplePage(partial: Partial<ConversationPage> = {}): ConversationPage {
   return conversationPage(sampleNodes(), partial);
+}
+
+const ASK_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  [IDS.q1]: ["Under the answer", "In a list of its own"],
+  [IDS.q2]: ["A narrow column", "A quarter of the screen"],
+};
+
+function askRowOf(node: ConversationNode, options: readonly string[] = []): IssueAskRow {
+  const { answer } = node;
+  return {
+    anchor: null,
+    answer:
+      answer === undefined
+        ? null
+        : { at: answer.at, selected: [...answer.selected], text: answer.text, user: answer.by.id },
+    artifact_id: null,
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: node.author[0] ?? AGENT,
+    block_id: null,
+    created_at: node.made_at ?? "2026-12-20T10:00:00Z",
+    edited_at: null,
+    id: node.id,
+    issue_key: KEY,
+    kind: "question",
+    last_reply: null,
+    multiple: false,
+    options: options.map((label) => ({ label })),
+    question: node.text,
+    state: answer === undefined ? "open" : "answered",
+    urgency: "med",
+  };
+}
+
+export function sampleAsks(nodes: readonly ConversationNode[] = sampleNodes()): IssueAskRow[] {
+  return nodes.flatMap((node) =>
+    node.kind === "ask" ? [askRowOf(node, ASK_OPTIONS[node.id])] : []
+  );
 }

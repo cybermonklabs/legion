@@ -1,8 +1,10 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -10,14 +12,18 @@ import ConversationTreeTab, { SAVE_PAUSE_MS } from "./ConversationTreeTab";
 import type {
   ConversationPage,
   NodeOperation,
+  NodeOperationResult,
   NodeOperationsAnswer,
-  NodeState,
 } from "./conversation-wire";
-import { IDS, KEY, samplePage } from "./tree-fixtures";
+import { IDS, KEY, READER, sampleAsks, samplePage } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+afterEach(() => {
+  window.localStorage.clear();
 });
 
 const R1 = `requirement/${IDS.r1}`;
@@ -26,13 +32,15 @@ const R3 = `requirement/${IDS.r3}`;
 const R1_ADDRESS = `dispatch://requirement/${IDS.r1}`;
 const C1_ADDRESS = `dispatch://check/${IDS.c1}`;
 
-const STATE_AFTER: Record<NodeOperation["op"], NodeState> = {
+const ANSWER_STATE: Record<NodeOperation["op"], NodeOperationResult["state"]> = {
   delete: "gone",
   restore: "proposed",
   settle: "settled",
   text: "proposed",
   unsettle: "proposed",
 };
+
+const REJECTED_AT = "2026-12-22T09:00:00Z";
 
 interface Server {
   page: ConversationPage;
@@ -50,7 +58,7 @@ function applyOps(given: Server, ops: readonly NodeOperation[]): NodeOperationsA
   const results = ops.map((op, index) => ({
     address: op.node,
     revision: String(1000 + at * 10 + index),
-    state: STATE_AFTER[op.op],
+    state: ANSWER_STATE[op.op],
   }));
   given.page = {
     ...given.page,
@@ -59,8 +67,18 @@ function applyOps(given: Server, ops: readonly NodeOperation[]): NodeOperationsA
       const op = ops[index];
       const result = results[index];
       if (op === undefined || result === undefined) return node;
+      if (op.op === "delete") {
+        return {
+          ...node,
+          rejected_at: REJECTED_AT,
+          rejected_by: READER,
+          revision: result.revision,
+          state: "rejected",
+        };
+      }
+      const { rejected_at: _at, rejected_by: _by, ...standing } = node;
       return {
-        ...node,
+        ...standing,
         revision: result.revision,
         state: result.state,
         ...(op.op === "text" ? { text: op.text } : {}),
@@ -68,10 +86,6 @@ function applyOps(given: Server, ops: readonly NodeOperation[]): NodeOperationsA
     }),
   };
   return { nodes: results };
-}
-
-function readOf(page: ConversationPage): ConversationPage {
-  return { ...page, nodes: page.nodes.filter((node) => node.state !== "gone") };
 }
 
 async function withTree(
@@ -86,11 +100,14 @@ async function withTree(
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  answerRequests(
+    http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(given.page.nodes)))
+  );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     given.reads += 1;
-    return readOf(given.page);
+    return given.page;
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: { body: unknown }) => {
     const { ops } = request.body as { ops: NodeOperation[] };
@@ -124,8 +141,13 @@ async function withTree(
 
 const stateOf = (row: HTMLElement) =>
   row.querySelector("[data-tree-state]")?.getAttribute("data-tree-state");
+const statusOf = (row: HTMLElement) => row.querySelector("[data-tree-state]")?.textContent ?? "";
 const noteOf = (row: HTMLElement) => row.querySelector("[data-tree-note]")?.textContent ?? "";
 const button = (row: HTMLElement, name: string) => within(row).getByRole("button", { name });
+const drawnRows = () =>
+  [...document.querySelectorAll("[data-tree-row]")].map((each) =>
+    each.getAttribute("data-tree-row")
+  );
 
 test("Accept settles the proposal at its revision, leaves the focus on its row, and Ctrl+Z sends one unsettle", async () => {
   const given = server();
@@ -143,6 +165,7 @@ test("Accept settles the proposal at its revision, leaves the focus on its row, 
 test("Reject of a requirement is one batch with the check that serves only it, both rows stay drawn rejected, and Ctrl+Z restores both in one batch", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
+    const before = drawnRows();
     await user.click(button(row(R1), TREE_WORDS.acts.reject));
     await waitFor(() => expect(given.sent).toHaveLength(1));
     expect(given.sent[0]).toEqual([
@@ -150,7 +173,20 @@ test("Reject of a requirement is one batch with the check that serves only it, b
       { node: C1_ADDRESS, op: "delete", revision: "44" },
     ]);
     await waitFor(() => expect(given.reads).toBeGreaterThan(1));
-    await waitFor(() => expect([stateOf(row(R1)), stateOf(row(C1))]).toEqual(["gone", "gone"]));
+    const rejectedBy = new RegExp(`^${TREE_WORDS.removedBy.rejected} ${READER.id} · `);
+    await waitFor(() =>
+      expect([statusOf(row(R1)), statusOf(row(C1))]).toEqual([
+        expect.stringMatching(rejectedBy),
+        expect.stringMatching(rejectedBy),
+      ])
+    );
+    expect([stateOf(row(R1)), stateOf(row(C1))]).toEqual(["rejected", "rejected"]);
+    expect(drawnRows()).toEqual(before);
+    for (const id of [R1, C1]) {
+      for (const act of Object.values(TREE_WORDS.acts)) {
+        expect(within(row(id)).queryByRole("button", { name: act })).toBeNull();
+      }
+    }
     expect(document.activeElement).toBe(row(R1));
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() => expect(given.sent).toHaveLength(2));
@@ -158,6 +194,9 @@ test("Reject of a requirement is one batch with the check that serves only it, b
       [R1_ADDRESS, "restore"],
       [C1_ADDRESS, "restore"],
     ]);
+    await waitFor(() =>
+      expect([stateOf(row(R1)), stateOf(row(C1))]).toEqual(["proposed", "proposed"])
+    );
   });
 });
 
@@ -292,6 +331,42 @@ test("j and k move the selection, a accepts and r rejects the selected proposal"
   });
 });
 
+test("on a narrow touch screen the first tap on a row only selects it and moves no row, and a second tap opens a line under it", async () => {
+  const testWindow = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = testWindow.innerWidth;
+  testWindow.happyDOM.setViewport({ width: 800 });
+  try {
+    const given = server();
+    await withTree(given, async ({ row, user }) => {
+      const before = drawnRows();
+      const words = row(R1).querySelector<HTMLElement>(":scope > div") ?? row(R1);
+      await user.pointer({ keys: "[TouchA]", target: words });
+      expect(row(R1).getAttribute("aria-selected")).toBe("true");
+      expect(drawnRows()).toEqual(before);
+      await user.pointer({ keys: "[TouchA]", target: words });
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(
+          `[data-tree-line][data-tree-parent="${R1}"]`
+        );
+        if (found === null) throw new Error(`the tree draws no line under ${R1}`);
+        return found;
+      });
+      expect(document.activeElement).toBe(
+        within(line).getByRole("textbox", { name: TREE_WORDS.fieldLabel })
+      );
+      expect(line.getAttribute("aria-level")).toBe(
+        String(Number(row(R1).getAttribute("aria-level")) + 1)
+      );
+      expect(drawnRows().filter((id) => id !== line.getAttribute("data-tree-row"))).toEqual(before);
+    });
+  } finally {
+    testWindow.happyDOM.setViewport({ width: was });
+  }
+});
+
 test("a reader who may not settle sees the proposals and their state, and no action", async () => {
   const given = server(samplePage({ may_settle: false, may_write: false }));
   await withTree(given, async ({ row }) => {
@@ -300,24 +375,22 @@ test("a reader who may not settle sees the proposals and their state, and no act
   });
 });
 
-test("an issue with no question or post shows the empty state", async () => {
+test("an issue with no question or post opens one empty row at the root, with the caret in it", async () => {
   const given = server(samplePage({ nodes: [] }));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const get = spyOn(api, "get").mockImplementation((async () => given.page) as never);
-  const view = render(
-    <QueryClientProvider client={client}>
-      <KeymapProvider>
-        <ConversationTreeTab isClosed={false} issueKey={KEY} />
-      </KeymapProvider>
-    </QueryClientProvider>
-  );
-  try {
-    await waitFor(() => expect(view.getByText(TREE_WORDS.empty)).toBeTruthy());
-    expect(view.container.querySelector("[role=tree]")).toBeNull();
-  } finally {
-    view.unmount();
-    get.mockRestore();
-  }
+  await withTree(given, async () => {
+    const tree = screen.getByRole("tree", { name: TREE_WORDS.treeLabel });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(tree).getByRole("textbox", { name: TREE_WORDS.fieldLabel })
+      )
+    );
+    const rows = tree.querySelectorAll("[data-tree-row]");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.hasAttribute("data-tree-line")).toBe(true);
+    expect(rows[0]?.getAttribute("aria-level")).toBe("1");
+    expect(within(tree).queryAllByRole("button")).toHaveLength(0);
+    expect(given.reads).toBe(1);
+  });
 });
 
 test("a comment on a document's text shows the quoted words on one line above its own, with a link to the document", async () => {
