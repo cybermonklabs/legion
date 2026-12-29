@@ -2,6 +2,7 @@ kind: Changed
 body: |-
     The webhook listener publishes a separate notification with the exact branch after a push or the repository ID after a rename, transfer or default branch edit.
     The daemon subscribes to that notification to refresh GitHub reads on demand.
+    The raw event store keeps the notification. The GitHub delivery table keeps only the underlying delivery.
 time: 2026-12-29T16:55:52Z
 custom:
     Issue: INFRA-3663

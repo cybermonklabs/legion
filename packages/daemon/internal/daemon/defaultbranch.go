@@ -28,7 +28,6 @@ type defaultBranches struct {
 	mu      sync.Mutex
 	read    map[string]defaultBranchRead
 	pending map[string]*pendingDefaultBranch
-	version uint64
 }
 
 type defaultBranchRead struct {
@@ -38,9 +37,10 @@ type defaultBranchRead struct {
 }
 
 type pendingDefaultBranch struct {
-	done       chan struct{}
-	repository ghbranch.Repository
-	err        error
+	done           chan struct{}
+	repository     ghbranch.Repository
+	err            error
+	invalidatedIDs map[uint64]bool
 }
 
 func newDefaultBranches(tokens appauth.Tokens, repos *repositories, githubAPI string, ttl time.Duration, now func() time.Time) *defaultBranches {
@@ -58,7 +58,7 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 		d.mu.Unlock()
 		return kept.repository, nil
 	}
-	if waiting, ok := d.pending[key]; ok {
+	if waiting := d.pending[key]; waiting != nil && waiting.done != nil {
 		d.mu.Unlock()
 		select {
 		case <-waiting.done:
@@ -69,26 +69,27 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 	}
 	waiting := &pendingDefaultBranch{done: make(chan struct{})}
 	d.pending[key] = waiting
-	version := d.version
 	d.mu.Unlock()
 
 	repository, err := d.fetch(ctx, repo)
 
 	d.mu.Lock()
-	var held *limitedRead
+	kept, hasKept := d.read[key]
 	if d.pending[key] == waiting {
 		delete(d.pending, key)
-		switch kept, ok := d.read[key]; {
-		case err == nil && version == d.version:
-			d.read[key] = defaultBranchRead{repository: repository, at: d.now()}
-		case err != nil && ok:
-			if answer, wait, limited := defaultBranchLimit(err); limited {
-				until := d.now().Add(wait)
-				d.read[key] = defaultBranchRead{repository: kept.repository, holdUntil: until}
-				held = &limitedRead{repo: repo, answer: answer, err: err, wait: wait, until: until}
-				repository, err = kept.repository, nil
-			}
+		if err == nil && !waiting.invalidatedIDs[repository.ID] {
+			d.read[key] = defaultBranchRead{repository: repository, at: d.now(), holdUntil: kept.holdUntil}
 		}
+	}
+	var held *limitedRead
+	if answer, wait, limited := defaultBranchLimit(err); limited && hasKept {
+		until := d.now().Add(wait)
+		if until.After(kept.holdUntil) {
+			kept.holdUntil = until
+			d.read[key] = kept
+			held = &limitedRead{repo: repo, answer: answer, err: err, wait: wait, until: until}
+		}
+		repository, err = kept.repository, nil
 	}
 	waiting.repository, waiting.err = repository, err
 	close(waiting.done)
@@ -108,22 +109,22 @@ func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 
 func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
 	key := strings.ToLower(repo.String())
+	waiting := &pendingDefaultBranch{}
 	d.mu.Lock()
-	d.version++
-	version := d.version
-	delete(d.pending, key)
+	d.pending[key] = waiting
 	d.mu.Unlock()
 
 	repository, err := d.fetch(ctx, repo)
-	if err != nil {
-		return ghbranch.Repository{}, err
-	}
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if version == d.version {
-		d.read[key] = defaultBranchRead{repository: repository, at: d.now()}
+	if d.pending[key] == waiting {
+		delete(d.pending, key)
+		if err == nil && !waiting.invalidatedIDs[repository.ID] {
+			d.read[key] = defaultBranchRead{repository: repository, at: d.now(), holdUntil: d.read[key].holdUntil}
+		}
 	}
-	return repository, nil
+	return repository, err
 }
 
 func (d *defaultBranches) hold(repo ghrepo.Repository, answer ghbranch.Repository, until time.Time) {
@@ -136,13 +137,20 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64) {
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.version++
 	delete(d.pending, key)
 	for name, kept := range d.read {
 		if name == key || strings.EqualFold(kept.repository.Name.String(), key) || id != 0 && kept.repository.ID == id {
 			kept.at = time.Time{}
 			d.read[name] = kept
 			delete(d.pending, name)
+		}
+	}
+	if id != 0 {
+		for _, waiting := range d.pending {
+			if waiting.invalidatedIDs == nil {
+				waiting.invalidatedIDs = map[uint64]bool{}
+			}
+			waiting.invalidatedIDs[id] = true
 		}
 	}
 }

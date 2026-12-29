@@ -27,6 +27,7 @@ import (
 
 const repositoryRolesDir = ".legion/roles"
 const repositoryRoleHeadMaxAge = 30 * time.Minute
+const repositoryRolePushWindow = 30 * time.Second
 
 func repositoryRolePath(role claim.Role) string {
 	return repositoryRolesDir + "/" + string(role) + ".md"
@@ -55,10 +56,12 @@ type repositoryRoleBranch struct {
 }
 
 type repositoryRoleHead struct {
-	done   chan struct{}
-	commit string
-	at     time.Time
-	err    error
+	done           chan struct{}
+	commit         string
+	expires        time.Time
+	err            error
+	previousCommit string
+	recheckUntil   time.Time
 }
 
 type roleListing struct {
@@ -100,8 +103,9 @@ func (b repositoryRoleBranch) fileKey(role claim.Role) string {
 
 func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key repositoryRoleBranch) (string, error) {
 	r.mu.Lock()
-	if kept := r.heads[key]; kept != nil {
-		if kept.at.IsZero() {
+	kept := r.heads[key]
+	if kept != nil {
+		if kept.done != nil && kept.expires.IsZero() {
 			r.mu.Unlock()
 			select {
 			case <-kept.done:
@@ -110,12 +114,16 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 				return "", ctx.Err()
 			}
 		}
-		if r.now().Before(kept.at.Add(repositoryRoleHeadMaxAge)) {
+		if r.now().Before(kept.expires) {
 			r.mu.Unlock()
 			return kept.commit, nil
 		}
 	}
 	loading := &repositoryRoleHead{done: make(chan struct{})}
+	if kept != nil {
+		loading.previousCommit = kept.previousCommit
+		loading.recheckUntil = kept.recheckUntil
+	}
 	r.heads[key] = loading
 	r.mu.Unlock()
 
@@ -125,9 +133,22 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 		commit, err = readHead(ctx, github, repo, key.branch)
 	}
 	r.mu.Lock()
-	loading.commit, loading.at, loading.err = commit, r.now(), err
+	now := r.now()
+	recheck := now.Before(loading.recheckUntil) && (err != nil || loading.previousCommit == "" || commit == loading.previousCommit)
+	loading.commit, loading.err = commit, err
+	loading.expires = now.Add(repositoryRoleHeadMaxAge)
+	if recheck {
+		loading.expires = now.Add(roleFileRecheckWait)
+	} else {
+		loading.previousCommit = ""
+		loading.recheckUntil = time.Time{}
+	}
 	if err != nil && r.heads[key] == loading {
-		delete(r.heads, key)
+		if recheck {
+			r.heads[key] = &repositoryRoleHead{previousCommit: loading.previousCommit, recheckUntil: loading.recheckUntil}
+		} else {
+			delete(r.heads, key)
+		}
 	}
 	close(loading.done)
 	r.mu.Unlock()
@@ -137,7 +158,13 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 func (r *repositoryRoles) invalidateHead(repo ghrepo.Repository, branch string) {
 	key := repositoryRoleBranch{repo: strings.ToLower(repo.String()), branch: branch}
 	r.mu.Lock()
-	delete(r.heads, key)
+	if kept := r.heads[key]; kept != nil {
+		invalidated := &repositoryRoleHead{recheckUntil: r.now().Add(repositoryRolePushWindow)}
+		if kept.done != nil && !kept.expires.IsZero() && kept.recheckUntil.IsZero() {
+			invalidated.previousCommit = kept.commit
+		}
+		r.heads[key] = invalidated
+	}
 	r.mu.Unlock()
 }
 
