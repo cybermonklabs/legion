@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const deploymentRolesWayBackSource = "../../../../docs/rollbacks/20261130141605_deployment_roles.md"
+const deploymentRolesWayBackSource = "deployment_roles_way_back.sql"
 
 func deploymentRolesWayBack(t *testing.T) string {
 	t.Helper()
@@ -28,15 +28,10 @@ func deploymentRolesWayBack(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("read the outbox's way back of the release whose deployment defines roles: %v", err)
 	}
-	_, fenced, found := strings.Cut(string(text), "```sql\n")
-	if !found {
-		t.Fatalf("%s carries no SQL block", deploymentRolesWayBackSource)
+	if strings.TrimSpace(string(text)) == "" {
+		t.Fatalf("%s carries no SQL", deploymentRolesWayBackSource)
 	}
-	body, _, closed := strings.Cut(fenced, "\n```")
-	if !closed || strings.TrimSpace(body) == "" {
-		t.Fatalf("%s carries no complete nonempty SQL block", deploymentRolesWayBackSource)
-	}
-	return body
+	return string(text)
 }
 
 func deploymentRolesWayBackFor(t *testing.T, project string) string {
