@@ -190,7 +190,8 @@ type present struct {
 	gapsKnown []uint64
 
 	back, taken, carried, onWay int
-	putOff, gapOff              *hostCall
+	putOff                      *hostCall
+	gapsOff                     []*hostCall
 	lastOff                     time.Time
 
 	heard, goes   uint64
@@ -236,6 +237,7 @@ type present struct {
 	holdOpen, mailOpen *sent
 	unanswered, owed   map[string]time.Time
 	began              map[string]time.Time
+	besideFrom         time.Time
 	steppedAt          time.Time
 	newerTold          int
 	pushedAt           time.Time
@@ -249,7 +251,7 @@ type known struct {
 	beatNot               time.Time
 	waits, untaken, ready map[string]bool
 	given                 map[string]bool
-	takenAt               map[string]time.Time
+	takenAt, notGivenAt   map[string]time.Time
 	decidedAt             map[string]time.Time
 	pages                 int
 	firstPages            map[string]int
@@ -671,7 +673,7 @@ func (w *world) forget() {
 		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
-		waits: map[string]bool{}, untaken: map[string]bool{}, given: map[string]bool{}, takenAt: map[string]time.Time{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, paged: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
+		waits: map[string]bool{}, untaken: map[string]bool{}, given: map[string]bool{}, takenAt: map[string]time.Time{}, notGivenAt: map[string]time.Time{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, paged: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
 		sentAt: map[string]going{}, lastSent: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
 	}
 }

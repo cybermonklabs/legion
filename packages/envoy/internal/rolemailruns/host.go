@@ -122,14 +122,15 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 	switch {
 	case w.meets(c.at, "host_not_given"):
 		w.say("the host does not get %s", c.what)
+		w.notGivenAt[c.what] = time.Now()
 		c.begun, w.untaken[c.what] = w.of[l].begun, true
-		delete(w.given, c.what)
 		w.judgeTaken(l, c, NotNow)
 		return false
 	case w.asked[c.what] >= c.mood.off && !w.recorded(l, c):
 		w.mayFail(o, l, c)
 	}
 	w.of[l].open = append(w.of[l].open, c)
+	w.given[c.what] = true
 	w.later(w.data.World.ArrivesAfter[l].d(), func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -280,8 +281,8 @@ func (w *world) answers(o *Outside, l string, calls []*hostCall) {
 		a := NotNow
 		if !c.off {
 			a = c.decide()
-		} else if w.record[c.what] == "" && c.gap == 0 {
-			w.waits[c.what] = true
+		} else if w.record[c.what] == "" {
+			w.waits[c.what] = c.gap == 0
 			w.untaken[c.what] = true
 		}
 		w.say("host answers %s: %s", c.what, a)

@@ -200,7 +200,7 @@ func (w *world) step(s Step) {
 		after = func() { client.HandBack(w.Named(l)); w.gaveUp(l) }
 	case "stop":
 		w.stopping, w.stoppedOn, w.stoppedAt, w.within = true, -1, now, s.Within.d()
-		if w.up && w.beaten {
+		if w.up {
 			w.stoppedOn = w.conn
 		}
 		for l := range w.of {

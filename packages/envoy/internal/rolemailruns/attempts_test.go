@@ -108,7 +108,10 @@ func (c *scripted) counts(a rolemailruns.Answer) int {
 func (c *scripted) knows() (first native.RoleMailCopy, gap uint64, offs int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.copies[0], c.gap, c.offs
+	if len(c.copies) > 0 {
+		first = c.copies[0]
+	}
+	return first, c.gap, c.offs
 }
 
 func gives(c *scripted) {
@@ -125,6 +128,8 @@ func tellsTheOlderGap(c *scripted) {
 	_, _, offs := c.knows()
 	c.w.Gap(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, c.older, offs, c.counts)
 }
+
+func ends(c *scripted) { c.w.Heartbeat(true, func(rolemailruns.Beat, time.Duration) {}) }
 
 func confirms(c *scripted) {
 	first, _, _ := c.knows()
@@ -207,14 +212,6 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			"the next page of b's mail is read", true,
 		},
 		{
-			"a message could not be handed over, and the next page is read",
-			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}]}`,
-			[]rolemailruns.At{fault("host b 1", "host_not_given")},
-			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {8400 * time.Millisecond, readsMail}},
-			[]string{"catchup b: page", "the host does not get b1", "catchup b epoch"},
-			"the next page of b's mail is read", true,
-		},
-		{
 			"a put-off gap comes behind its message on a new connection",
 			`{"steps": [{"do": "start"}, {"at": 0.5, "do": "gap", "role": "b"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}, {"at": 6, "do": "break"}]}`, nil,
 			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2500 * time.Millisecond, gives}, {8200 * time.Millisecond, soft.do}, {8400 * time.Millisecond, readsAnew}, {15 * time.Second, gives}},
@@ -228,6 +225,86 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2800 * time.Millisecond, readsAnew}, {3 * time.Second, tellsTheGap}, {11 * time.Second, tellsTheOlderGap}, {11200 * time.Millisecond, tellsTheGap}, {20 * time.Second, tellsTheOlderGap}, {20200 * time.Millisecond, tellsTheGap}},
 			[]string{"fault: host_fails", "fault: host_fails", "handled"},
 			"the host has not saved each gap of role b that this session knows", true,
+		},
+		{
+			"a message was given in the hold before, and the next page is read without it",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}, {"at": 6, "do": "host_release", "role": "b"}, {"at": 7, "do": "host_claim", "role": "b"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {6100 * time.Millisecond, releases}, {7100 * time.Millisecond, soft.do}, {7400 * time.Millisecond, readsAnew}, {7700 * time.Millisecond, readsMail}},
+			[]string{"host answers b1: not now", "release b: done", "claim b: held", "catchup b: page", "catchup b epoch"},
+			"the next page of b's mail is read", true,
+		},
+		{
+			"a message is put off while a read is out, and the page after that one is read without it",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {3650 * time.Millisecond, readsAnew}, {3900 * time.Millisecond, readsMail}},
+			[]string{"catchup b epoch", "host answers b1: not now", "catchup b: page", "catchup b epoch"},
+			"the next page of b's mail is read", false,
+		},
+		{
+			"a message could not be handed over, and the next page is read",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}]}`,
+			[]rolemailruns.At{fault("host b 1", "host_not_given")},
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {8400 * time.Millisecond, readsMail}},
+			[]string{"catchup b: page", "the host does not get b1", "catchup b epoch"},
+			"the next page of b's mail is read", true,
+		},
+		{
+			"a message could not be handed over, and the next page is read in the same moment",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}]}`,
+			[]rolemailruns.At{fault("host b 1", "host_not_given")},
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {2400 * time.Millisecond, readsMail}},
+			[]string{"catchup b: page", "the host does not get b1"},
+			"the next page of b's mail is read", false,
+		},
+		{
+			"the answer to a message comes in while a read is out, and the page after that one is read without it",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {5150 * time.Millisecond, readsAnew}, {5400 * time.Millisecond, readsMail}},
+			[]string{"host answers b1: not now", "catchup b epoch", "catchup b: page", "catchup b epoch"},
+			"the next page of b's mail is read", false,
+		},
+		{
+			"a message was given, and only a later try to give it again fails",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}]}`,
+			[]rolemailruns.At{fault("host b 2", "host_not_given")},
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {10 * time.Second, gives}, {16 * time.Second, readsMail}},
+			[]string{"host answers b1: not now", "the host does not get b1", "catchup b epoch"},
+			"the next page of b's mail is read", false,
+		},
+		{
+			"one of two put-off gaps has come again, and a message behind the other one comes",
+			`{"steps": [{"do": "start"}, {"at": 0.5, "do": "gap", "role": "b"}, {"at": 2.5, "do": "store", "role": "b", "messages": ["put_off"]}, {"at": 2.6, "do": "gap", "role": "b"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2800 * time.Millisecond, readsAnew}, {3 * time.Second, tellsTheGap}, {3100 * time.Millisecond, gives}, {10 * time.Second, tellsTheOlderGap}, {10200 * time.Millisecond, gives}},
+			[]string{"host answers b1: not now", "host gets a gap of b", "host gets b1"},
+			"a gap that it put off before has not come again", true,
+		},
+		{
+			"a new look goes beside a release that goes again, long after a look of its own",
+			`{"slow": {"read b": 200, "release b": 200}, "steps": [{"do": "start"}]}`, nil,
+			[]act{soft, {time.Second, releases}, {3 * time.Second, looks}, {63 * time.Second, releases}, {63200 * time.Millisecond, looks}, {63600 * time.Millisecond, releases}},
+			[]string{"release b epoch", "read b", "release b epoch", "read b", "release b epoch"},
+			"a release of b goes out while a read has no answer", true,
+		},
+		{
+			"the end is lost before the first heartbeat, and goes no second time",
+			`{"steps": [{"do": "start"}, {"at": 0.05, "do": "stop"}]}`,
+			[]rolemailruns.At{fault("end 1", "request_lost")},
+			[]act{{60 * time.Millisecond, ends}}, []string{"== stop", "end", "fault: request_lost"},
+			"the end without an answer has not gone again", true,
+		},
+		{
+			"a newer gap comes while the answer to the older one is on its way",
+			`{"steps": [{"do": "start"}, {"at": 0.5, "do": "gap", "role": "b"}, {"at": 2.6, "do": "gap", "role": "b"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2800 * time.Millisecond, readsAnew}, {4 * time.Second, tellsTheGap}},
+			[]string{"host answers gap b", "host gets a gap of b"},
+			"and not an older one that this session knows", false,
+		},
+		{
+			"a newer gap comes once the answer to the older one has arrived",
+			`{"steps": [{"do": "start"}, {"at": 0.5, "do": "gap", "role": "b"}, {"at": 2.6, "do": "gap", "role": "b"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2800 * time.Millisecond, readsAnew}, {5500 * time.Millisecond, tellsTheGap}},
+			[]string{"host answers gap b", "host gets a gap of b"},
+			"and not an older one that this session knows", true,
 		},
 		{
 			"the program ends before its first heartbeat",

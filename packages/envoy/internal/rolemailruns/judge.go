@@ -65,8 +65,9 @@ func (w *world) judgeCall(c call, rights string) {
 		beside, o := w.goesBeside(l, verb), r.holdOpen
 		over := o != nil && w.placeIsOver(l, verb)
 		read, release := key(native.RoleCallVerbRead, l, ""), key(native.RoleCallVerbRelease, l, "")
-		if verb == native.RoleCallVerbRead && (beside || over) && o.body == native.RoleCallVerbRelease && r.began[read].Before(r.began[release]) {
+		if verb == native.RoleCallVerbRead && (beside || over) && o.body == native.RoleCallVerbRelease && !r.besideFrom.Equal(r.began[release]) {
 			delete(r.began, read)
+			r.besideFrom = r.began[release]
 		}
 		if o != nil && now.Sub(o.at) < firstWait && !beside && !over {
 			w.fail("one at a time", "a %s of %s goes out while a %s has no answer", verb, l, o.body)
@@ -224,7 +225,7 @@ func (w *world) judgeCatchup(c call) {
 			return
 		}
 		for _, m := range w.of[c.l].mail {
-			if m.copy.Seq <= c.after && w.paged[m.copy.Copy] && gives(m) && w.sees(w.rights, c.l, m) && !m.ended && w.record[m.name] == "" && !w.given[m.name] {
+			if m.copy.Seq <= c.after && w.paged[m.copy.Copy] && gives(m) && w.sees(w.rights, c.l, m) && !m.ended && w.record[m.name] == "" && !w.given[m.name] && !w.notGivenAt[m.name].Equal(now) {
 				w.fail("the limits", "the next page of %s's mail is read, and the host has not had %s of the page before", c.l, m.name)
 				return
 			}
@@ -648,6 +649,11 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 				w.ready[m.Copy] = w.ready[m.Copy] || counts
 			}
 			if counts {
+				for _, m := range r.mail {
+					if !w.isOpen(l, m.name) && !w.untaken[m.name] && !w.takenAt[m.name].After(c.at) && slices.ContainsFunc(a.page.Copies, func(x native.RoleMailCopy) bool { return x.Copy == m.copy.Copy }) {
+						delete(w.given, m.name)
+					}
+				}
 				w.judgeSoon(l)
 			}
 		}
@@ -860,7 +866,6 @@ func (w *world) judgeHandle(l string, m *stored, c native.RoleMailCopy) {
 	if w.isOpen(l, m.name) {
 		w.fail("order", "the host gets message %s beside its open call", m.name)
 	}
-	w.given[m.name] = true
 	for _, e := range w.of[l].mail {
 		if e == m {
 			return
@@ -914,10 +919,6 @@ func (w *world) firstPage(l string, page native.RoleCatchupAnswer) {
 	}
 }
 
-func (w *world) knowsAfter(l string, g *hostCall) bool {
-	return slices.ContainsFunc(w.of[l].gapsGiven, func(at uint64) bool { return at > g.gap })
-}
-
 func (w *world) judgeStart(l string, c *hostCall) {
 	if since := time.Since(w.stoppedAt); w.stopping && since >= pause {
 		w.fail("the end", "the host gets %s %v after the program was told to end", c.what, since)
@@ -928,9 +929,10 @@ func (w *world) judgeStart(l string, c *hostCall) {
 	if c.number != w.of[l].taken {
 		w.fail("the number", "%s carries %d, and the library has taken in %d", c.what, c.number, w.of[l].taken)
 	}
-	if g := w.of[l].gapOff; c.gap != 0 {
-		w.of[l].gapOff = nil
-	} else if g != nil && (c.begun == g.begun || !w.knowsAfter(l, g)) && c.laterThan(g) && w.firstPages[c.what] >= w.firstPages[g.what] {
+	w.of[l].gapsOff = slices.DeleteFunc(w.of[l].gapsOff, func(g *hostCall) bool { return g.gap == c.gap })
+	if c.gap == 0 && slices.ContainsFunc(w.of[l].gapsOff, func(g *hostCall) bool {
+		return c.laterThan(g) && w.firstPages[c.what] >= w.firstPages[g.what]
+	}) {
 		w.fail("order", "the host gets %s, and a gap that it put off before has not come again", c.what)
 	}
 	if w.of[l].taken == w.of[l].carried {
@@ -955,7 +957,7 @@ func (w *world) judgeTaken(l string, c *hostCall, a Answer) {
 			w.of[l].putOff = c
 		}
 		if c.gap != 0 {
-			w.of[l].gapOff = c
+			w.of[l].gapsOff = append(w.of[l].gapsOff, c)
 		}
 		for _, m := range w.of[l].mail {
 			if m.name == c.what && c.begun != w.of[l].begun {
@@ -1006,7 +1008,8 @@ func (w *world) judgeGap(l, key string, at uint64) {
 		w.fail("order", "the host gets a gap of %s beside its open call", l)
 	}
 	if slices.ContainsFunc(w.of[l].gapsKnown, func(x uint64) bool {
-		return x < at && !slices.Contains(w.of[l].gapsSaved, x) && !w.isOpen(l, gapName(l, x))
+		older := gapName(l, x)
+		return x < at && !slices.Contains(w.of[l].gapsSaved, x) && !w.isOpen(l, older) && !w.untaken[older]
 	}) {
 		w.fail("order", "the host gets a gap of %s, and not an older one that this session knows and the host has not saved", l)
 	}

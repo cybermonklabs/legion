@@ -101,6 +101,7 @@ type held struct {
 	waits   map[string]time.Time
 	gap     uint64
 	gaps    []uint64
+	gapsOff map[uint64]bool
 	gapPage uint64
 }
 
@@ -151,7 +152,7 @@ func (c *sample) breaks(how string) bool { return c.broken == how }
 func (c *sample) role(r rolemailruns.Role) *held {
 	h := c.roles[r]
 	if h == nil {
-		h = &held{c: c, role: r, inWork: map[string]bool{}, open: map[uint64]bool{}, ends: map[string]*call{}, newer: map[string]bool{}, waits: map[string]time.Time{}}
+		h = &held{c: c, role: r, gapsOff: map[uint64]bool{}, inWork: map[string]bool{}, open: map[uint64]bool{}, ends: map[string]*call{}, newer: map[string]bool{}, waits: map[string]time.Time{}}
 		c.roles[r] = h
 		c.order = append(c.order, h)
 	}
@@ -1035,7 +1036,7 @@ func (h *held) give() {
 			h.start(x)
 			continue
 		}
-		if gap && !h.gapOpen && !((c.broken == slow || c.breaks("forgets a put-off gap when a newer one comes")) && len(h.page) > 0) {
+		if gap && !h.gapOpen && !((c.broken == slow || c.breaks("forgets a put-off gap when a newer one comes")) && len(h.page) > 0 && !(len(h.gaps) > 0 && h.gapsOff[h.gaps[0]])) {
 			if c.breaks("gives a gap beside its open call") {
 				c.w.Gap(h.role, h.gap, h.offs, func(rolemailruns.Answer) int { return h.offs })
 			}
@@ -1180,6 +1181,9 @@ func (h *held) answered(x item, a rolemailruns.Answer, done func()) int {
 	}
 	if a == rolemailruns.NotNow {
 		h.offs++
+		if x.gap != 0 {
+			h.gapsOff[x.gap] = true
+		}
 		if c.breaks("drops what was put off") && x.gap == 0 {
 			delete(h.inWork, x.copy.Copy)
 			h.step()
