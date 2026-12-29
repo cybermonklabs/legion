@@ -2,10 +2,14 @@ package cireconcile
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -17,6 +21,7 @@ import (
 type slowHeadWriter struct {
 	Writer
 	wait     func(ctx context.Context, write int) error
+	refuse   error
 	writes   int
 	statuses int
 }
@@ -27,6 +32,14 @@ func (w *slowHeadWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHe
 		return false, err
 	}
 	return w.Writer.RecordHeadRuns(ctx, head, listing)
+}
+
+func (w *slowHeadWriter) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, suites []contracts.CIObservation, statuses []contracts.StatusObservation) (bool, error) {
+	w.statuses++
+	if w.refuse != nil {
+		return false, w.refuse
+	}
+	return w.Writer.RecordHeadEvidence(ctx, head, suites, statuses)
 }
 
 func (w *slowHeadWriter) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
@@ -144,5 +157,118 @@ func TestAWriteThatItsLimitEndsLeavesAVerifyRequestToTheNextRead(t *testing.T) {
 	h.requireBothSuites()
 	if state, _, _ := h.record(); state.VerifiedRev < request.Revision {
 		t.Fatalf("the next read left the record verified at %d, want the request at %d answered", state.VerifiedRev, request.Revision)
+	}
+}
+
+func TestAStatusWriteThatFailsAfterTheRunsLandedLeavesAVerifyRequestToTheNextRead(t *testing.T) {
+	t.Parallel()
+	for name, refuse := range map[string]error{"cut off": context.DeadlineExceeded, "failed": nats.ErrPermissionViolation} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newVerifyHarness(t, verdictAppID)
+			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
+			h.listHead()
+			advance := h.clockAt(h.ciClock.Now())
+			settlements := h.subscribe()
+			posted := checkRun(3, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")
+			posted["check_suite"] = object{"id": 899}
+			build := inActionsSuite(900, checkRun(1, "build", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+			lint := inActionsSuite(902, checkRun(2, "lint", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+			h.github.setStatuses(gitHubRepository, headSHA, object{"id": 1, "context": "ci", "state": "failure", "created_at": "2026-11-05T03:01:00Z"})
+			h.post("check_run", webhookBody("check_run", posted), "run")
+			request := h.waitForRequest(0)
+			slow := h.slowHeads(func(context.Context, int) error { return nil })
+			slow.refuse = refuse
+			h.github.setCheckRuns(gitHubRepository, headSHA, posted, build, lint)
+
+			h.verifyPass()
+
+			state, _, _ := h.record()
+			if slow.writes != 1 || slow.statuses != 1 || len(state.Suites) != 2 || len(state.Statuses) != 0 || state.VerifiedRev != 0 {
+				t.Fatalf("after %d writes of runs and %d of statuses the record holds %d suites and statuses %v and is verified at %d, want one of each, both suites, no status and no verification",
+					slow.writes, slow.statuses, len(state.Suites), state.Statuses, state.VerifiedRev)
+			}
+			if _, err := h.ci.Get(verifyRequestKey(request.Head)); err != nil {
+				t.Fatalf("the verify request reads %v, want it held for the next read", err)
+			}
+			h.noSettlement(settlements, "while the head's failed status is not written")
+
+			slow.refuse = nil
+			advance(verifyRetryAfter(1))
+			settled := h.settleThroughVerify(settlements)
+			if len(settled.Statuses) != 1 || settled.Statuses[0].State != "failure" || settled.Passed.Count != 3 {
+				t.Fatalf("the head settled with %+v, want its three passed runs and its failed status", settled)
+			}
+		})
+	}
+}
+
+type cutOffHeadWriter struct {
+	Writer
+	number  string
+	cutting *atomic.Bool
+	others  *sync.WaitGroup
+}
+
+func (w cutOffHeadWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cistore.HeadListing) (bool, error) {
+	if !w.cutting.Load() {
+		return w.Writer.RecordHeadRuns(ctx, head, listing)
+	}
+	if head.Number == w.number {
+		w.others.Wait()
+		return false, context.DeadlineExceeded
+	}
+	defer w.others.Done()
+	return w.Writer.RecordHeadRuns(ctx, head, listing)
+}
+
+func TestAWriteCutOffInABatchLeavesOnlyItsOwnHeadToTheNextRead(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	pulls := make([]fakePull, verifyAnswerConcurrency)
+	for i := range pulls {
+		pulls[i] = head(int64(1301 + i))
+		h.seedHead(gitHubRepository, pulls[i].number, pulls[i].sha, "open", longAgo)
+	}
+	revisions := h.askVerify(h.ciBucket(), pulls...)
+	cut := len(pulls) / 2
+	cutting, others := &atomic.Bool{}, &sync.WaitGroup{}
+	cutting.Store(true)
+	others.Add(len(pulls) - 1)
+	opened := h.reconciler.Open
+	h.reconciler.Open = func() (Writer, error) {
+		writer, err := opened()
+		if err != nil {
+			return nil, err
+		}
+		return cutOffHeadWriter{Writer: writer, number: ciHeadOf(pulls[cut]).Number, cutting: cutting, others: others}, nil
+	}
+
+	h.verifyPass()
+
+	for i, pull := range pulls {
+		var verified uint64
+		if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state != nil {
+			verified = state.VerifiedRev
+		}
+		_, asked := h.ci.Get(verifyRequestKey(ciHeadOf(pull)))
+		_, failed := h.reconciler.heldFailure(&h.reconciler.verifyFailed, verifyHeadKey(ciHeadOf(pull)))
+		if i == cut {
+			if verified != 0 || asked != nil || !failed {
+				t.Errorf("the head whose write was cut off is verified at %d, its request reads %v and its failure is remembered %v, want no verification, the request held and one failure", verified, asked, failed)
+			}
+			continue
+		}
+		if verified != revisions[i] || !errors.Is(asked, nats.ErrKeyNotFound) || failed {
+			t.Errorf("#%d beside the cut-off head is verified at %d, its request reads %v and its failure is remembered %v, want its request at %d answered and no failure", pull.number, verified, asked, failed, revisions[i])
+		}
+	}
+
+	cutting.Store(false)
+	advance(verifyRetryAfter(1))
+	h.verifyPass()
+	if state := h.stateAt(gitHubRepository, pulls[cut].number, pulls[cut].sha); state == nil || state.VerifiedRev != revisions[cut] {
+		t.Fatalf("the next read left the cut-off head's record at %+v, want its request at %d answered", state, revisions[cut])
 	}
 }
