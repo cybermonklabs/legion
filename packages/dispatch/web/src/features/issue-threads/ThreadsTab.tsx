@@ -457,7 +457,11 @@ export default function ThreadsTab({
   const listBody = list.pending ? (
     <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
   ) : list.error ? (
-    <QueryError message="Couldn't load this issue's threads." onRetry={list.retry} />
+    <QueryError
+      message="Couldn't load this issue's threads."
+      onRetry={list.retry}
+      retrying={list.retrying}
+    />
   ) : (
     <>
       {list.partFailed || list.detailFailed ? (
@@ -469,6 +473,7 @@ export default function ThreadsTab({
                 : "Couldn't load the state of some threads."
             }
             onRetry={list.retry}
+            retrying={list.retrying}
           />
         </div>
       ) : null}

@@ -125,6 +125,7 @@ export interface IssueThreadList {
   readonly more: (() => void) | undefined;
   readonly pending: boolean;
   readonly retry: () => void;
+  readonly retrying: boolean;
   readonly rows: readonly IssueThreadsEntry[];
   readonly waiting: number | undefined;
 }
@@ -258,7 +259,7 @@ export function useIssueThreads(
       ),
     [comments.data, project]
   );
-  const waitingOn = reads.some((read) => read.data === undefined && !read.isError);
+  const waitingOn = reads.some(unanswered);
   const streamed = useMemo(():
     | {
         readonly from: readonly PostReadName[];
@@ -337,8 +338,8 @@ export function useIssueThreads(
     [askRoots, inboxRows, issue, replyRows, viewer]
   );
   const handoffRows = handoffs.data;
-  const handoffsLost = section === "agents" && handoffs.isError && handoffRows === undefined;
-  const handoffsWaiting = section === "agents" && handoffRows === undefined && !handoffs.isError;
+  const handoffsLost = section === "agents" && lostRead(handoffs);
+  const handoffsWaiting = section === "agents" && unanswered(handoffs);
   const streams = streamed?.streams;
   const merged = useMemo(():
     | {
@@ -384,8 +385,10 @@ export function useIssueThreads(
   const next = merged?.next ?? [];
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
-  const lost =
-    reads.filter((read) => read.isError && read.data === undefined).length + (handoffsLost ? 1 : 0);
+  const lost = reads.filter(lostRead).length + (handoffsLost ? 1 : 0);
+  const retrying =
+    reads.some((read) => lostRead(read) && read.isFetching) ||
+    (handoffsLost && handoffs.isFetching);
   const asked = reads.length + (section === "agents" ? 1 : 0);
   const failed =
     section === "waiting"
@@ -395,13 +398,22 @@ export function useIssueThreads(
   const fetchNext = () => {
     for (const index of next) void streamReads[index]?.fetchNextPage();
   };
-  useRefill(
+  const reach =
+    merged === undefined || section === "waiting"
+      ? undefined
+      : streamReads.reduce<string | null>((latest, read) => {
+          const before = read.hasNextPage ? (read.data?.pages.at(-1)?.before ?? null) : null;
+          return before !== null && (latest === null || comparePositions(before, latest) > 0)
+            ? before
+            : latest;
+        }, null);
+  const holding = useRefill(
     `${key} ${section} ${mine ?? ""}`,
-    merged === undefined || section === "waiting" ? undefined : (merged.boundary ?? null),
+    reach,
     loadingMore || moreFailed || reads.some((read) => read.isFetching),
     fetchNext
   );
-  const rows = useSteadyEntries(merged?.rows);
+  const rows = useSteadyEntries(merged?.rows, holding);
   return {
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
@@ -420,6 +432,7 @@ export function useIssueThreads(
       for (const read of reads) if (read.isError) void read.refetch();
       if (section === "agents" && handoffs.isError) void handoffs.refetch();
     },
+    retrying,
     rows,
     waiting: waiting?.length,
   };
@@ -427,12 +440,31 @@ export function useIssueThreads(
 
 const NO_ENTRIES: readonly IssueThreadsEntry[] = [];
 
+function unanswered(read: { readonly data: unknown; readonly errorUpdateCount: number }): boolean {
+  return read.data === undefined && read.errorUpdateCount === 0;
+}
+
+function lostRead(read: { readonly data: unknown; readonly errorUpdateCount: number }): boolean {
+  return read.data === undefined && read.errorUpdateCount > 0;
+}
+
+function comparePositions(one: string, two: string): number {
+  const [oneAt = "", oneId = ""] = one.split(",", 2);
+  const [twoAt = "", twoId = ""] = two.split(",", 2);
+  return compareTimestamps(oneAt, twoAt) || (oneId < twoId ? -1 : oneId > twoId ? 1 : 0);
+}
+
 function useSteadyEntries(
-  rows: readonly IssueThreadsEntry[] | undefined
+  rows: readonly IssueThreadsEntry[] | undefined,
+  holding: boolean
 ): readonly IssueThreadsEntry[] {
   const held = useRef(new Map<string, IssueThreadsEntry>());
+  const drawn = useRef<readonly IssueThreadsEntry[]>(NO_ENTRIES);
   return useMemo(() => {
-    if (rows === undefined) return NO_ENTRIES;
+    if (rows === undefined) {
+      drawn.current = NO_ENTRIES;
+      return NO_ENTRIES;
+    }
     const kept = new Map<string, IssueThreadsEntry>();
     const steady = rows.map((entry) => {
       const id = `${entry.row.kind} ${entryRecord(entry)}`;
@@ -440,9 +472,18 @@ function useSteadyEntries(
       kept.set(id, same);
       return same;
     });
+    if (holding) {
+      for (const entry of drawn.current) {
+        const id = `${entry.row.kind} ${entryRecord(entry)}`;
+        if (kept.has(id)) continue;
+        kept.set(id, entry);
+        steady.push(entry);
+      }
+    }
     held.current = kept;
+    drawn.current = steady;
     return steady;
-  }, [rows]);
+  }, [holding, rows]);
 }
 
 function useRefill(
@@ -450,24 +491,29 @@ function useRefill(
   reach: string | null | undefined,
   busy: boolean,
   fetchNext: () => void
-): void {
+): boolean {
   const reached = useRef<{ readonly at: string | null; readonly view: string } | undefined>(
     undefined
   );
+  const pushedPast = (held: { readonly at: string | null } | undefined) =>
+    held !== undefined &&
+    reach !== undefined &&
+    reach !== null &&
+    (held.at === null || comparePositions(reach, held.at) > 0);
   useEffect(() => {
     if (reach === undefined) return;
     const held = reached.current?.view === view ? reached.current : undefined;
     const older =
       held !== undefined &&
       held.at !== null &&
-      (reach === null || compareTimestamps(reach, held.at) < 0);
+      (reach === null || comparePositions(reach, held.at) < 0);
     if (held === undefined || older) {
       reached.current = { at: reach, view };
       return;
     }
-    const pushed = reach !== null && (held.at === null || compareTimestamps(reach, held.at) > 0);
-    if (pushed && !busy) fetchNext();
+    if (pushedPast(held) && !busy) fetchNext();
   });
+  return pushedPast(reached.current?.view === view ? reached.current : undefined);
 }
 
 function newestAt(turns: readonly { readonly created_at: string }[]): string | undefined {
