@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -105,6 +106,8 @@ const tourAccessAccount = "system:serviceaccount:agent-secrets:broker"
 
 const tourContentWriteInstructions = "Shorten the route probe question."
 
+const tourOAuthClient = "Iv1.tour"
+
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	return newRouteTourTracing(t, nil)
@@ -116,7 +119,7 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 	moveRegistrations := &sync.Map{}
 	listenerURL := tourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
-	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
+	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.counted(github.serve)})
 	secrets := newTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	pemText := fixtureAppPEM(t)
@@ -144,8 +147,9 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:                routeTourTestHooks,
 		envoyURL:                 listenerURL,
-		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		app:                      &auth.AppConfig{ClientID: tourOAuthClient, PEM: pemText},
 		githubAPIBase:            githubURL,
+		githubOAuth:              githuboauth.New(tourOAuthClient, "tour-oauth-secret", githubURL, githubURL),
 		agentSecretsURL:          secrets.server.URL,
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
@@ -368,8 +372,27 @@ func tourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 }
 
 type tourGitHub struct {
-	mu      sync.Mutex
-	answers map[string]http.HandlerFunc
+	mu           sync.Mutex
+	answers      map[string]http.HandlerFunc
+	repositories map[string]http.Handler
+	written      int
+}
+
+func (g *tourGitHub) counted(serve http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.URL.Path != "/graphql" && !strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			g.mu.Lock()
+			g.written++
+			g.mu.Unlock()
+		}
+		serve(w, r)
+	}
+}
+
+func (g *tourGitHub) writes() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.written
 }
 
 func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
@@ -378,9 +401,24 @@ func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
 	g.answers[method+" "+path] = handler
 }
 
+func (g *tourGitHub) answerRepository(repo string, handler http.Handler) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.repositories == nil {
+		g.repositories = map[string]http.Handler{}
+	}
+	g.repositories[repo] = handler
+}
+
 func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	handler, ok := g.answers[r.Method+" "+r.URL.Path]
+	if parts := strings.SplitN(r.URL.Path, "/", 5); !ok && len(parts) > 3 && parts[1] == "repos" {
+		var repository http.Handler
+		if repository, ok = g.repositories[parts[2]+"/"+parts[3]]; ok {
+			handler = repository.ServeHTTP
+		}
+	}
 	g.mu.Unlock()
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
@@ -462,6 +500,18 @@ func (b *tourSecretsBroker) callsTo(method, path string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.calls[method+" "+path]
+}
+
+func (b *tourSecretsBroker) writes() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	written := 0
+	for route, calls := range b.calls {
+		if !strings.HasPrefix(route, http.MethodGet+" ") {
+			written += calls
+		}
+	}
+	return written
 }
 
 const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"

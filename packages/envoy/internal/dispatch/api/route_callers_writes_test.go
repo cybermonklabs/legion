@@ -270,17 +270,29 @@ func callerWrites() map[string]callerRequest {
 	add("PUT /api/v1/me/threads/{id}/read", func(t *testing.T, tour *routeTour) callerSend {
 		return callerSend{target: "/api/v1/me/threads/" + comment(t, tour) + "/read", body: map[string]any{"read_through": now()}}
 	})
+	replied := func(t *testing.T, tour *routeTour) string {
+		t.Helper()
+		made := tour.issue(t)
+		answered := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+made.Key+"/comments", map[string]any{
+			"body": "The tour answers.", "reply_to": tour.comment(t, made), "actor": map[string]any{"kind": "session", "id": tourSession},
+		})
+		if answered.Code != http.StatusCreated {
+			t.Fatalf("answer alice's thread on %s: status=%d body=%s", made.Key, answered.Code, cutBody(answered.Body.String()))
+		}
+		return tour.projectOf(t, made)
+	}
 	inbox := func(path, through string) callerWrite {
 		return func(t *testing.T, tour *routeTour) callerSend {
-			project := tour.projectOf(t, tour.issue(t))
+			project := replied(t, tour)
 			return callerSend{target: path, body: map[string]any{"project": []string{project}, through: now()}}
 		}
 	}
 	add("POST /api/v1/me/inbox/dismiss", inbox("/api/v1/me/inbox/dismiss", "dismiss_through"))
 	add("POST /api/v1/me/inbox/read", inbox("/api/v1/me/inbox/read", "read_through"))
 	byType := func(path, through string) callerWrite {
-		return func(*testing.T, *routeTour) callerSend {
-			return callerSend{target: path, body: map[string]any{"type": []string{"decision"}, through: now()}}
+		return func(t *testing.T, tour *routeTour) callerSend {
+			replied(t, tour)
+			return callerSend{target: path, body: map[string]any{"type": []string{"comment"}, through: now()}}
 		}
 	}
 	add("POST /api/v1/me/inbox/dismiss-by-type", byType("/api/v1/me/inbox/dismiss-by-type", "dismiss_through"))
@@ -308,21 +320,19 @@ func callerWrites() map[string]callerRequest {
 		}
 		return nil
 	}))
-	add("POST /api/v1/projects/{key}/architecture-source/sync", func(t *testing.T, tour *routeTour) callerSend {
-		key, _ := tour.architectureSource(t)
-		return callerSend{target: "/api/v1/projects/" + key + "/architecture-source/sync"}
-	})
-	add("POST /api/v1/projects/{key}/architecture-sources/sync", func(t *testing.T, tour *routeTour) callerSend {
-		key, _ := tour.architectureSource(t)
-		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/sync"}
-	})
-	add("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", func(t *testing.T, tour *routeTour) callerSend {
+	imported := func(t *testing.T, tour *routeTour) string {
+		t.Helper()
 		key := tour.project(t)
-		if saved := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+key+"/architecture-sources/"+callerArchRepo,
-			map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
-			t.Fatalf("save the architecture source %s of %s: status=%d body=%s", callerArchRepo, key, saved.Code, cutBody(saved.Body.String()))
-		}
-		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/" + callerArchRepo + "/sync"}
+		tour.saveSource(t, key, callerArchRepo)
+		return key
+	}
+	for _, sync := range []string{"/architecture-source/sync", "/architecture-sources/sync"} {
+		add("POST /api/v1/projects/{key}"+sync, func(t *testing.T, tour *routeTour) callerSend {
+			return callerSend{target: "/api/v1/projects/" + imported(t, tour) + sync}
+		})
+	}
+	add("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", func(t *testing.T, tour *routeTour) callerSend {
+		return callerSend{target: "/api/v1/projects/" + imported(t, tour) + "/architecture-sources/" + callerArchRepo + "/sync"}
 	})
 	add("PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T, tour *routeTour) callerSend {
 		key := tour.projectOf(t, tour.issue(t))
