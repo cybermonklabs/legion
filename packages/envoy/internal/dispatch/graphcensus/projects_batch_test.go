@@ -71,6 +71,7 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 
 func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T) {
 	database := storetest.Open(t)
+	storetest.StandInLineAtOnce(database)
 	ctx := context.Background()
 	created := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -104,7 +105,7 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		written, err := writeObjectBatch(ctx, database, kind, nodes)
+		written, _, err := writeObjectBatch(ctx, database, kind, nodes)
 		answered <- answer{written, err}
 	}()
 	if queued := storetest.WaitForLockWaiters(t, removal, 1); queued < 1 {

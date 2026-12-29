@@ -182,6 +182,8 @@ type issueWriteCall struct {
 	close          *issueCloseRequest
 	writeID        string
 	rankVisibility []byte
+	// tx is a transaction that holds the locks of this write already. With none, the write opens its own.
+	tx pgx.Tx
 }
 
 type issueWriteCallStep struct {
@@ -462,7 +464,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	var tx pgx.Tx
 	exact := verifiedRead.readsExactBranches()
-	if exact {
+	if call.tx != nil {
+		tx = call.tx
+	} else if exact {
 		if err := s.confirmVerifiedCloseExactBranches(ctx, verifiedRead); err != nil {
 			return issueWriteResult{}, err
 		}

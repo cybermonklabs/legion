@@ -242,18 +242,6 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if s.afterEditNoticeRead != nil {
 		s.afterEditNoticeRead(artifactID)
 	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin edit notice transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
 	claimed := func(row pgx.Row) error {
 		var from, to int
 		err := row.Scan(&from, &to)
@@ -268,29 +256,27 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		}
 		return nil
 	}
-	if !open || notice.serverStateOnly {
-		if err := claimed(tx.QueryRow(ctx, claimEditNotice, artifactID)); err != nil {
-			return false, ignoreUnclaimed(err)
-		}
-		return false, tx.Commit(ctx)
-	}
-	notice.payload.Name = owner.Name
-	event := model.Event{IssueKey: owner.IssueKey, Type: "artifact.human_edited", Actor: notice.actor, Payload: notice.payload}
-	if owner.IssueKey == nil {
-		event.ArtifactID = &artifactID
-	}
+	var sent bool
 	var appended model.Event
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("", claimEditNotice, artifactID).QueryRow(claimed)
-		if err := s.events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
-			return fmt.Errorf("append edit notice: %w", err)
+	if err := s.underDocumentLock(ctx, "edit-notice", artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, open bool) (bool, error) {
+		if !open || notice.serverStateOnly {
+			return true, claimed(tx.QueryRow(ctx, claimEditNotice, artifactID))
 		}
-		return nil
-	}); err != nil {
+		notice.payload.Name = owner.Name
+		event := model.Event{IssueKey: owner.IssueKey, Type: "artifact.human_edited", Actor: notice.actor, Payload: notice.payload}
+		if owner.IssueKey == nil {
+			event.ArtifactID = &artifactID
+		}
+		sent = true
+		return true, store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			b.Queue("", claimEditNotice, artifactID).QueryRow(claimed)
+			if err := s.events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
+				return fmt.Errorf("append edit notice: %w", err)
+			}
+			return nil
+		})
+	}); err != nil || !sent {
 		return false, ignoreUnclaimed(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit edit notice: %w", err)
 	}
 	s.events.Publish(appended)
 	return true, nil
