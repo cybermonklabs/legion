@@ -30,17 +30,18 @@ It publishes each status change to `ENVOY_NOTIFICATIONS` after recording it at t
 The driver's backlog events name either a person or the verified session of the child's managing architect.
 
 The driver reads the issue's phase, generation, slot and architect in `GET /legion/v1/state`.
+If the API reports that state changed during the read, the driver reads it again within the proof deadline.
 It checks session files and budgets through the operator claim listing, notice routing through the listener stand-in, and launches through the fake runtime.
 It reads the daemon's record to check a grandchild's parent.
 Each new child that starts holds a slot and its own architect in the `admitted` phase with Dispatch status `in_progress`.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `release` | T's architect moves C and S from triage to todo. The driver registers and readies C's architect. | Both children get their own slots and architects. C's `catch-up` names only C, its current generation and the architect's launch on its own topic. The publication log matches the notice, and T's architect receives C's admission notice with the ownership text. |
+| `release` | T's architect moves C and S from triage to todo. The driver waits for the daemon's receipt of each event, then registers and readies C's architect. | Both children get their own slots and architects. C's `catch-up` names only C, its current generation and the architect's launch on its own topic. The publication log matches the notice, and T's architect receives C's admission notice with the ownership text. |
 | `grandchild` | C's architect moves G from triage to todo. | G starts with its own architect and is recorded under C in T's tree. Only C's architect receives G's admission notice, and the daemon logs that recipient. |
 | `ownership` | A person parks S in backlog. C's managing architect parks G in backlog. | Both issues leave the workflow at phase `done`, status `backlog`, with no slot. The daemon sends no status write back. |
 | `todo` | A person moves D to todo under T. The driver registers and readies D's architect. | D starts with its own architect. Its `catch-up` names only D and its current generation and launch. |
-| `blocker` | A person moves E to todo with an open `blocked_by` link to B. The person closes B, and Dispatch sends a dependency wake for E. | Dispatch names B as the blocker. E stays at todo for three seconds without a slot, architect entry or launch. After B closes, E is eligible and starts with its own architect. T's architect receives E's admission notice. |
+| `blocker` | A person moves E to todo with an open `blocked_by` link to B. The person closes B, and Dispatch sends a dependency wake for E. | Dispatch names B as the blocker. The daemon lists E as waiting for three seconds with no slot, architect entry or launch. After B closes, E starts with its own architect and leaves the waiting line. T's architect receives E's admission notice. |
 | `failure` | C's planner receives its selected task. The runtime refuses C's architect's relaunches and then cannot find the planner's saved transcript. The replacement planner receives the same task. The operator retries C's architect after the driver advances the clock past the hourly failure window. | The architect keeps its session and file on failure. T's architect alone receives `worker-died` and the planner's `session-lost`. The planner starts a fresh session. The failed architect launches only after the retry, once, with its original session and file and fresh budgets. Its new `catch-up` names C and G on C's topic alone. |
 | `rerun` | T's architect parks D in backlog, then returns it to todo from the same session. The driver registers and readies the resumed architect. | D leaves the workflow and releases its slot. Its architect stops once, keeps its session and file, and resumes them once after D is admitted in a later generation. Its `catch-up` names D and the new generation and launch. |
 

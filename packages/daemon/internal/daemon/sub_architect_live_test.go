@@ -106,7 +106,6 @@ func (r *subArchitectLive) seed() {
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(r.tree, "in_progress")
-	r.board.listing()
 	r.board.sequence(r.tree, "A", 1)
 	r.board.feed(r.tree, 1)
 	r.dispatch.selectPlan(r.tree, r.child, r.sibling, r.todoChild, r.heldChild)
@@ -150,7 +149,8 @@ func (r *subArchitectLive) releaseStep() {
 	r.placeChild(s, r.tree, nil)
 	r.note("the Dispatch stand-in shows %s and %s in triage under %s; the daemon records neither", c, s, r.tree)
 	for _, key := range []string{c, s} {
-		r.sessionWrite(r.root, key, "todo")
+		id := r.sessionWrite(r.root, key, "todo")
+		r.waitProcessedEvent(fmt.Sprintf("dispatch-%d", id))
 		r.startsWithItsArchitect(key)
 	}
 	r.childArchitect = r.register(c, claim.RoleArchitect, "ses_c_architect", 0)
@@ -177,7 +177,8 @@ func (r *subArchitectLive) grandchildStep() {
 	c, g := r.child, r.grandchild
 	r.placeChild(g, c, nil)
 	r.note("C's architect files %s: the Dispatch stand-in shows it in triage under %s", g, c)
-	r.sessionWrite(r.childArchitect, g, "todo")
+	id := r.sessionWrite(r.childArchitect, g, "todo")
+	r.waitProcessedEvent(fmt.Sprintf("dispatch-%d", id))
 	r.startsWithItsArchitect(g)
 	if recorded := r.recorded(g); recorded == nil || recorded.Parent == nil || *recorded.Parent != c || recorded.Tree != r.tree {
 		t.Fatalf("the daemon records %s as %+v, want it under %s in the tree of %s", g, recorded, c, r.tree)
@@ -242,11 +243,16 @@ func (r *subArchitectLive) blockerStep() {
 	if snapshot := r.workflowOf(e); snapshot.Admission.Eligible || !slices.Equal(snapshot.Admission.BlockedBy, []string{b}) {
 		t.Fatalf("the workflow of %s shows admission %+v, want it ineligible and waiting on %s", e, snapshot.Admission, b)
 	}
+	testwait.Eventually(t, "the daemon's admission line to hold "+e, func() bool {
+		return slices.Contains(r.state().Admission.Waiting, e)
+	})
 	architect := r.token(e, claim.RoleArchitect)
 	var got api.Issue
 	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
-		got = r.issue(e)
-		return got.Phase != phase.Admitted || got.Slot != nil || got.Architect != nil || r.launched(architect)
+		state := r.state()
+		got = state.Issues[e]
+		return !slices.Contains(state.Admission.Waiting, e) || got.Phase != phase.Admitted ||
+			got.Slot != nil || got.Architect != nil || r.launched(architect)
 	}) {
 		t.Fatalf("while %s works, %s is %s with slot %+v and architect %+v (launched %v); want it waiting without a slot or architect",
 			b, e, got.Phase, got.Slot, got.Architect, r.launched(architect))
@@ -258,6 +264,9 @@ func (r *subArchitectLive) blockerStep() {
 	r.publishBlockerWake(e, closeID)
 	r.note("drove a person's close of %s: an issue.closed envelope", b)
 	r.startsWithItsArchitect(e)
+	if slices.Contains(r.state().Admission.Waiting, e) {
+		t.Fatalf("the daemon still lists %s as waiting after admitting it", e)
+	}
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
 		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" was admitted under "+r.tree)
 	})
@@ -349,8 +358,16 @@ func (r *subArchitectLive) failureStep() {
 	release()
 	r.note("advanced the daemon's clock by one hour to wall time, taking the failed launches outside the hourly window")
 	mark = len(r.rt.Calls())
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(architect)+"/retry", nil, true); status != http.StatusAccepted && status != http.StatusOK {
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(architect)+"/retry", nil, true)
+	if status != http.StatusAccepted && status != http.StatusOK {
 		t.Fatalf("retry %s = %d %s, want 202 or 200", architect, status, body)
+	}
+	var answer api.AgentActionResponse
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode the retry response for %s: %v", architect, err)
+	}
+	if answer.PhaseNotRestarted != "" {
+		t.Fatalf("retry %s left its start waiting: %s", architect, answer.PhaseNotRestarted)
 	}
 	r.note("drove the operator's retry of %s", architect)
 	relaunch := r.launchSince(architect, mark)
@@ -466,6 +483,33 @@ func (r *subArchitectLive) recorded(key string) *record.Issue {
 	return issue
 }
 
+func (r *subArchitectLive) state() api.State {
+	r.t.Helper()
+	return testwait.Until(r.t, "a read of the state that no change cut short", func() (api.State, bool) {
+		status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
+			return api.State{}, false
+		}
+		if status != http.StatusOK {
+			r.t.Fatalf("GET the state = %d; body %s", status, body)
+		}
+		var state api.State
+		if err := json.Unmarshal(body, &state); err != nil {
+			r.t.Fatalf("decode the state: %v", err)
+		}
+		return state, true
+	})
+}
+
+func (r *subArchitectLive) issue(key string) api.Issue {
+	r.t.Helper()
+	issue, ok := r.state().Issues[key]
+	if !ok {
+		r.t.Fatalf("the state records no issue %s", key)
+	}
+	return issue
+}
+
 func (r *subArchitectLive) waitFor(what, key string, want func(api.Issue) bool) api.Issue {
 	r.t.Helper()
 	var last api.State
@@ -477,7 +521,7 @@ func (r *subArchitectLive) waitFor(what, key string, want func(api.Issue) bool) 
 		}
 	}()
 	testwait.Eventually(r.t, what, func() bool {
-		last = r.d.state()
+		last = r.state()
 		issue, ok := last.Issues[key]
 		return ok && want(issue)
 	})
