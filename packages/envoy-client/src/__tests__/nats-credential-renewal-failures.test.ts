@@ -400,4 +400,89 @@ describe("keepNatsCredential's renewal failures", () => {
       keeper.stop();
     }
   });
+
+  // If this test fails because it is brittle, delete it.
+  test("a renewal that takes 25 seconds succeeds within RENEWAL_DEADLINE_MS, warns nothing, logs nothing, and the credential stays usable", async () => {
+    const TOKEN_LIFE_MS = 60_000;
+    const DELAY_MS = 25_000;
+    const start = Date.now();
+    let expiresAt = start + TOKEN_LIFE_MS;
+    let generation = 0;
+    let stale = false;
+    let renewalInFlight = false;
+    const credential = standIn({
+      ready: async () => {},
+      renew: (signal) => {
+        renewalInFlight = true;
+        const { promise, resolve, reject } = Promise.withResolvers<void>();
+        const landed = setTimeout(() => {
+          renewalInFlight = false;
+          expiresAt = Date.now() + 900_000;
+          generation += 1;
+          stale = true;
+          resolve();
+        }, DELAY_MS);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            renewalInFlight = false;
+            clearTimeout(landed);
+            reject(signal.reason);
+          },
+          { once: true }
+        );
+        return promise;
+      },
+      authenticator: () => ({ auth_token: `token_${generation}` }),
+      expiresAt: () => new Date(expiresAt),
+      needsReconnect: () => stale,
+      drop: () => {},
+      tokenGeneration: () => generation,
+      tokenSession: () => "ses_stand_in",
+    });
+    const renewalDue = Math.round((expiresAt - start) / 2);
+    const fake = fakeConnection(() => {
+      stale = false;
+    });
+    const warnings: string[] = [];
+    const logged: string[] = [];
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      (text) => warnings.push(text),
+      (text) => logged.push(text)
+    );
+    try {
+      jest.advanceTimersByTime(renewalDue - 1);
+      await turn();
+      expect(generation).toBe(0);
+      expect(renewalInFlight).toBe(false);
+      expect(warnings).toEqual([]);
+
+      jest.advanceTimersByTime(1);
+      await turn();
+      expect(renewalInFlight).toBe(true);
+      expect(generation).toBe(0);
+      expect(warnings).toEqual([]);
+
+      jest.advanceTimersByTime(DELAY_MS - 1_000);
+      await turn();
+      expect(warnings).toEqual([]);
+      expect(logged).toEqual([]);
+      expect(renewalInFlight).toBe(true);
+      expect(generation).toBe(0);
+
+      jest.advanceTimersByTime(1_000);
+      await turn();
+      expect(renewalInFlight).toBe(false);
+      expect(generation).toBe(1);
+      expect(warnings).toEqual([]);
+      expect(logged).toEqual([]);
+      expect(fake.reconnects).toHaveLength(1);
+      const auth = credential.authenticator("nonce");
+      expect(auth && typeof auth === "object" && "auth_token" in auth).toBe(true);
+    } finally {
+      stop();
+    }
+  });
 });
