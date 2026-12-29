@@ -41,7 +41,7 @@ describe("the packed @sjawhar/claude-code-cipher", () => {
     expect(
       Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode
     ).toBe(0);
-  }, 60_000);
+  });
 
   test("the tarball contains skills/agent-secrets with SKILL.md and references", () => {
     const skillDir = path.join(unpacked, "skills", "agent-secrets");
