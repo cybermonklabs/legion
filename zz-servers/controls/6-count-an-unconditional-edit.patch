@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -22,7 +22,7 @@
+ // preload. A failed question or load releases the turn and returns the error; a nil document
+ // falls back to the locked load.
+ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
+-	release, err := s.acquireEditTurn(ctx, artifactID, conditional)
++	release, err := s.acquireEditTurn(ctx, artifactID, true)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}

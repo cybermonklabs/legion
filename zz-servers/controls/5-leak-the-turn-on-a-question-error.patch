@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -28,7 +28,6 @@
+ 	}
+ 	ctx, err = s.askBeforeLock(ctx, artifactID)
+ 	if err != nil {
+-		release()
+ 		return nil, nil, err
+ 	}
+ 	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)

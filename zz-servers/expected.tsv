@@ -1,0 +1,10 @@
+step	status	expected_exit	top_level_cases	leaf_cases	selected_case_or_behavior
+compile-api	UNTESTED	0	0	0	api package with testhooks and final P0 interface
+vet	UNTESTED	0	0	0	docs and api with testhooks
+head-api	UNTESTED	0	5	8	three required server tests; document scope; canceled question
+head-docs	UNTESTED	0	6	at-least-6	three older room tests and three conditional queue tests
+control-1	UNTESTED	nonzero	1	2	TestAnEditAsksTheOtherServersBeforeItsLock; first flush is under the lock
+control-2	UNTESTED	nonzero	1	1	TestAnEditsRoomQuestionMarkAppliesOnlyToItsDocument; second write answers before sending its question
+control-3	UNTESTED	nonzero	1	2	TestAnEditStoresTheTextTheOtherServerHeld; held-before-question case cannot find page text
+control-4	UNTESTED	nonzero	1	1	TestAnEditStoresTheTextTheOtherServerHeld/taken_after_the_answer_and_before_the_lock; expected loss refusal is absent
+head-api-after-controls	UNTESTED	0	5	8	all five server cases after restoring production source
