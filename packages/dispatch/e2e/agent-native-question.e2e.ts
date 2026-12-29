@@ -107,8 +107,9 @@ test("native questions appear before disclosure and take a chat reply", async ({
   await expect(tools).toHaveCount(3);
   await expect(pending).toHaveCount(1);
   const replayed = view.locator('[data-message-id="replayed"]').getByTestId("agent-tool-call");
-  const disclosure = replayed.getByRole("button");
-  await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  const disclosure = replayed.getByTestId("agent-tool-header");
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  await expect(disclosure).toContainText("Question from the agent");
 
   const mode = view.getByRole("combobox", { name: "Delivery mode" });
   await expect(mode).toHaveValue("steer");
@@ -161,7 +162,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
     const message = view.locator(`[data-message-id="${id}"]`);
     const tool = message.getByTestId("agent-tool-call");
     const preview = tool.getByTestId("agent-native-question");
-    const button = tool.getByRole("button");
+    const button = tool.getByTestId("agent-tool-header");
     await publishAgentStreamFrame(
       sessionId,
       toolFrame(seq, id, JSON.stringify({ html: partial }), true)
@@ -174,7 +175,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
       toolFrame(seq + 1, id, JSON.stringify({ html: settled }))
     );
     await expect(preview.getByText(liveQuestion)).toBeVisible();
-    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(button).toHaveAttribute("aria-expanded", "true");
   }
   expect(imageRequests).toBe(0);
 });
