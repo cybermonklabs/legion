@@ -52,7 +52,7 @@ export type AgentStreamStatus =
   | "unavailable";
 
 export type EarlierTurns =
-  | { kind: "unavailable" }
+  | { kind: "checking" | "unavailable" }
   | { kind: "waiting"; disabled: true }
   | {
       kind: "page";
@@ -514,7 +514,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             return readPage(target.read, beforePrepend, "top");
           },
         }
-      : target;
+      : target?.kind === "waiting" && replays > 0
+        ? { kind: "checking" }
+        : target;
   const { historyMessages } = heard.conversation;
   const { replayedIds: lastReplay } = heard;
   const replayedIds = useMemo(
