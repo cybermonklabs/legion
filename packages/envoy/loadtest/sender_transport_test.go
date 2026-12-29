@@ -43,12 +43,22 @@ func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 	held := &senderHeldDialer{hold: []byte("merge.writes.held"), started: make(chan struct{}), release: make(chan struct{}), afterWrite: true}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(held.release) }) }
-	publish, publication, closePublisher, err := jetStreamPublisher(uri, nats.SetCustomDialer(held))
+	connected := make(chan *nats.Conn, 1)
+	publish, publication, closePublisher, err := jetStreamPublisher(uri, nats.SetCustomDialer(held), nats.ConnectHandler(func(nc *nats.Conn) { connected <- nc }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closePublisher()
 	defer release()
+	var publisher *nats.Conn
+	select {
+	case publisher = <-connected:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the publisher did not report its connection")
+	}
+	if err := publisher.FlushTimeout(30 * time.Second); err != nil {
+		t.Fatalf("read the server's INFO before the held Write keeps the connection lock its reader needs: %v", err)
+	}
 	future, err := publish(&nats.Msg{Subject: "merge.writes.held", Data: []byte("held")})
 	if err != nil {
 		t.Fatal(err)
