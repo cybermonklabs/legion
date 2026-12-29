@@ -332,7 +332,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		if brokerRead {
 			github.checkReadBoundary(t, env["DISPATCH_GITHUB_API_BASE"])
 			env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = github.startBrokerWorker(t)
-			boot := resolveWith(t, env)
+			boot := resolveWith(t, mapWithout(env, testSettingNames...))
 			for _, source := range []struct {
 				name string
 				read func(context.Context, string, string) (string, int64, time.Time, error)
