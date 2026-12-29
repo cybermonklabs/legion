@@ -1,13 +1,17 @@
 diff --git a/.dispatch/architecture/dispatch-events.md b/.dispatch/architecture/dispatch-events.md
-index c7707d8c3cfff025f91d5270e11b9268aa37fc07..ea0a46c912c7fe7b5091849b2e78f395263c5f22 100644
+index 9925cb91c1570360404f87a8669fb37c8d0beb7a..6063bbe946746c821f8f886dacbfdf54904eed62 100644
 --- a/.dispatch/architecture/dispatch-events.md
 +++ b/.dispatch/architecture/dispatch-events.md
-@@ -1,6 +1,10 @@
- ---
- title: Event log, its safe horizon and the Envoy listener client
- parent: dispatch-platform
--depends_on: {contracts: build, dispatch-model: build, dispatch-store: build, clock: build, dispatch-lib: build, envoy: build, envoy-listener: build}
-+depends_on: {contracts: build, dispatch-model: build, dispatch-store: build, clock: build, dispatch-lib: build, envoy: build, envoy-listener: build, dispatch-duty: build}
+@@ -4,6 +4,7 @@ parent: dispatch-platform
+ depends_on:
+   clock: build
+   contracts: build
++  dispatch-duty: build
+   dispatch-lib: build
+   dispatch-model: build
+   dispatch-store: build
+@@ -11,3 +12,7 @@ depends_on:
+   envoy-listener: build
  paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy]
  ---
 +
@@ -56,10 +60,10 @@ index 3f78e7e97e6712d9a09dd2475d96da964e9cebd7..4a179d2bd9db525cdab37a9552975902
  ["TestEveryAnswerAPersonsPagesShowReadsTheAsksNode"]	300
  ["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]	300
 diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
-index c6134d93c71a0204609807696c343dfec320614d..ebfcf876090ce3a74e48f9d402b9ccba26d8c404 100644
+index 9cdd32cb11e66839d2c033463198cd81c8cb6541..bd2ea77faf74f8d01b5b888d57e0e99aa95f376a 100644
 --- a/bazel/test-case-exceptions.tsv
 +++ b/bazel/test-case-exceptions.tsv
-@@ -12683,7 +12683,6 @@ public_target	runner	case_id	cap_seconds	from
+@@ -12654,7 +12654,6 @@ public_target	runner	case_id	cap_seconds	from
  //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEachPipelineInputChangesTheVersion"]	300	-
  //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEachSocketsAgeFallsInItsWindow"]	300	-
  //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEqualPipelineInputsGiveOneVersion"]	300	-
@@ -67,7 +71,7 @@ index c6134d93c71a0204609807696c343dfec320614d..ebfcf876090ce3a74e48f9d402b9ccba
  //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEventNotifyRules"]	300	-
  //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryAnswerCarriesNosniffAndAMediaType"]	300	-
  //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryArtifactSlugReadsBackAsItsArtifact"]	300	-
-@@ -13757,7 +13756,6 @@ public_target	runner	case_id	cap_seconds	from
+@@ -13728,7 +13727,6 @@ public_target	runner	case_id	cap_seconds	from
  //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayDropEndsTheSubscriptionAsDropped"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_34","go",["TestARelayDropEndsTheSubscriptionAsDropped"]]
  //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]]
  //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp"]]
@@ -75,7 +79,7 @@ index c6134d93c71a0204609807696c343dfec320614d..ebfcf876090ce3a74e48f9d402b9ccba
  //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_19","go",["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]]
  //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_22","go",["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]]
  //packages/envoy/internal/dispatch/api:api_test	go	["TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_24","go",["TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows"]]
-@@ -15425,16 +15423,6 @@ public_target	runner	case_id	cap_seconds	from
+@@ -15396,16 +15394,6 @@ public_target	runner	case_id	cap_seconds	from
  //packages/envoy/internal/dispatch/api:api_test	go	["TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_37","go",["TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes"]]
  //packages/envoy/internal/dispatch/api:api_test	go	["TestEventLogResetClearsTheRelaysHorizon"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestEventLogResetClearsTheRelaysHorizon"]]
  //packages/envoy/internal/dispatch/api:api_test	go	["TestEventPayloadsAreServedAsStoredForEveryEventKind"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestEventPayloadsAreServedAsStoredForEveryEventKind"]]
@@ -106,10 +110,10 @@ index 8b7d045b6f4a3934f4e82a126640c9807cff752a..69f2eea35fee6b35aafaaf7f059178a8
  So an event write of Dispatch's database holds the frame back only when it took its transaction id before that observation took its own, and the observation saw an id above the horizon already proven.
  A write that took its transaction id after the observation's, or one open while every id the observation saw is already proven, delays nothing.
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index 29422d50cb1ac1c4e0fa542c20cdf32a614efc66..47d0f0c5c311125bfa52a3014c75e037d425723f 100644
+index 69fffffa53605576a93607733a1b0fc6b5e0c8de..21031527b4432c040f6acd4dfc6f9dead598dbe9 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
-@@ -303,6 +303,11 @@ The three share one module, which pins their dependency versions, and one image;
+@@ -312,6 +312,11 @@ The three share one module, which pins their dependency versions, and one image;
    The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
    A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
  
@@ -204,10 +208,10 @@ index c56177883ccf74d607813e5a9f7a1d608997eb28..1cda29e5e3f631580b910190f2d17743
  	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
  	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
-index b5b5d643231184d769f1e842cc51f82aa88efa9c..8353997327d4a6686e2fc8a7c5012da21292c024 100644
+index b8a534023b02f0b35ab118ef24cc0f2f1206ed82..f67cf252e7ef00a10c091e0b67e1797a9ce01bc3 100644
 --- a/packages/envoy/internal/dispatch/api/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
-@@ -438,6 +438,7 @@ go_test(
+@@ -441,6 +441,7 @@ go_test(
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/eventidtest",
          "//packages/envoy/internal/dispatch/events",
@@ -1626,10 +1630,10 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..3fdd2a824230bbd9ecc44bd52ea1924f
  	if reads := begun.Load(); reads != 1 {
  		t.Fatalf("the relay began %d reads, want the one it read again after its retry", reads)
 diff --git a/packages/envoy/internal/dispatch/api/events.go b/packages/envoy/internal/dispatch/api/events.go
-index bb041f0ee5c7b7a12d9c91fd33e843ad113efc8e..9202c0025fa0b50ff1acff8aeee80719caaf5fa8 100644
+index 82ee19f43ffb07b093e5807bcfef4fdd2892a2fa..9025ab20a55a43635a07e4b80d63b42a4525931e 100644
 --- a/packages/envoy/internal/dispatch/api/events.go
 +++ b/packages/envoy/internal/dispatch/api/events.go
-@@ -398,7 +398,7 @@ var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: even
+@@ -484,7 +484,7 @@ var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: even
  var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event insert has been open since before every mark")
  
  func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
@@ -1638,7 +1642,7 @@ index bb041f0ee5c7b7a12d9c91fd33e843ad113efc8e..9202c0025fa0b50ff1acff8aeee80719
  	if err != nil || ok || floor > 0 {
  		return floor, err
  	}
-@@ -408,7 +408,7 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
+@@ -494,7 +494,7 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
  		if err := polls.Sleep(ctx, wait); err != nil {
  			return 0, err
  		}
@@ -1719,10 +1723,10 @@ index 313cad6242d46e596973dbc305f1d1ac7921781f..95cbc0d765f09174fea3b72a8fd2eb39
  				return nil, context.DeadlineExceeded
  			}
 diff --git a/packages/envoy/internal/dispatch/api/live_events.go b/packages/envoy/internal/dispatch/api/live_events.go
-index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91838b3c7b 100644
+index 97fbe1b8516deb990836199335e0755cbfd66f51..6408f4bcd1f1b0fd618abf440282750545be5060 100644
 --- a/packages/envoy/internal/dispatch/api/live_events.go
 +++ b/packages/envoy/internal/dispatch/api/live_events.go
-@@ -45,11 +45,11 @@ func (s *server) startEventsSubscription(ctx context.Context, stream liveStreame
+@@ -46,11 +46,11 @@ func (s *server) startEventsSubscription(ctx context.Context, stream liveStreame
  
  func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string, since *int64) {
  	replacedFrom := int64(-1)
@@ -1736,7 +1740,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  		}
  	}()
  	readerCtx, epoch, err := s.socketViewContext(ctx, stream)
-@@ -61,21 +61,21 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
+@@ -62,21 +62,21 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
  	var resumeHeld bool
  	behind := -1
  	for {
@@ -1762,7 +1766,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  			break
  		}
  		if since == nil && replacedFrom < 0 {
-@@ -84,26 +84,26 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
+@@ -85,26 +85,26 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
  				return
  			}
  		}
@@ -1793,7 +1797,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  	if !delivery.sendPage(ctx, replay.start, replay.events) {
  		return
  	}
-@@ -118,12 +118,12 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
+@@ -119,12 +119,12 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
  				return
  			}
  			continue
@@ -1808,7 +1812,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  					return
  				}
  				after = event.Event.ID
-@@ -131,7 +131,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
+@@ -132,7 +132,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
  			}
  		}
  		select {
@@ -1817,7 +1821,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  			endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "the event relay ended its run: the event log was reset, or the server is shutting down"})
  			return
  		default:
-@@ -140,12 +140,12 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
+@@ -141,12 +141,12 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
  		if !delivery.refresh(ctx) {
  			return
  		}
@@ -1832,7 +1836,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  		subscription = next
  		if !delivery.sendPage(ctx, after, caughtUp.events) {
  			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
-@@ -166,7 +166,7 @@ type socketEventDelivery struct {
+@@ -167,7 +167,7 @@ type socketEventDelivery struct {
  	ended  <-chan struct{}
  }
  
@@ -1841,7 +1845,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  	var viewer model.Viewer
  	var seesUnknownReplySource func() bool
  	var resolvedEpoch <-chan struct{}
-@@ -375,7 +375,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
+@@ -423,7 +423,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
  var errSocketEventLogChanged = errors.New("the event log changed while recovering socket frames")
  
  type eventReplay struct {
@@ -1850,7 +1854,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  	complete bool
  	start    int64
  	after    int64
-@@ -426,13 +426,13 @@ func (m lagMeasure) String() string {
+@@ -474,13 +474,13 @@ func (m lagMeasure) String() string {
  	return "unknown"
  }
  
@@ -1867,7 +1871,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  	}
  	if !resumeHeld {
  		return eventReplay{start: published, after: published}, nil
-@@ -441,7 +441,7 @@ func (s *server) resolveEventReplay(ctx context.Context, since *int64, subscript
+@@ -489,7 +489,7 @@ func (s *server) resolveEventReplay(ctx context.Context, since *int64, subscript
  	if resume > published {
  		return eventReplay{complete: true, start: resume, after: resume, lag: replayLag{events: lagExactly(0), bytes: lagExactly(0)}}, nil
  	}
@@ -1876,7 +1880,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  }
  
  func (s *server) replayThrough(ctx context.Context, from, published int64, publishedAt time.Time, complete bool, behind int) (eventReplay, error) {
-@@ -467,7 +467,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
+@@ -515,7 +515,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
  	if len(missed) != behind {
  		return eventReplay{lag: lag}, errSocketEventLogChanged
  	}
@@ -1885,7 +1889,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  	size := 0
  	for _, event := range missed {
  		encoded, err := encodeLiveEvent(event)
-@@ -479,27 +479,27 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
+@@ -527,27 +527,27 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
  			lag.bytes = lagAtLeast(size)
  			return eventReplay{start: published, after: published, lag: lag}, nil
  		}
@@ -1922,7 +1926,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  		end = eventsEnd{reason: "the event log was reset"}
  	default:
  		caughtUp, err := s.resolveEventReplay(ctx, &after, next, resumeHeld, -1, behind)
-@@ -517,10 +517,10 @@ func (s *server) resumeEvents(ctx context.Context, previous <-chan struct{}, aft
+@@ -565,10 +565,10 @@ func (s *server) resumeEvents(ctx context.Context, previous <-chan struct{}, aft
  			return next, caughtUp, eventsEnd{}
  		}
  	}
@@ -1936,7 +1940,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  }
  
  func eventSubscriptionCheck(ctx context.Context, q queryer, cursor int64, since *int64) (maxID int64, cursorAt *time.Time, behind int, resumeHeld bool, err error) {
-@@ -540,7 +540,7 @@ func (s *server) endEventsAfterFailure(ctx context.Context, stream liveStreamer,
+@@ -588,7 +588,7 @@ func (s *server) endEventsAfterFailure(ctx context.Context, stream liveStreamer,
  		return
  	}
  	s.log().Warn("dispatch: an events subscription "+end.reason+"; it ends, and its page subscribes again", "error", end.err)
@@ -1945,7 +1949,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  		return
  	}
  	after := int64(-1)
-@@ -578,7 +578,7 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
+@@ -626,7 +626,7 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
  	return LiveEventsStart{Type: "events_start", Sub: sub, Since: strconv.FormatInt(since, 10), ReplayComplete: replayComplete}
  }
  
@@ -1954,7 +1958,7 @@ index 593762aa5415f29791c91300b911e9da04371814..bca1fb7ddd071a7b588f68896104ea91
  	return LiveEventFrame{
  		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,
  	}
-@@ -591,7 +591,7 @@ type queuedLiveEvent struct {
+@@ -639,7 +639,7 @@ type queuedLiveEvent struct {
  	createdAt time.Time
  }
  
@@ -2239,10 +2243,10 @@ index 3b8fce2f8fb883316b43102534bfbb168e06f485..a41e79492062e8150a47f9d02fbbe60e
  	stopped := make(chan struct{})
  	go func() {
 diff --git a/packages/envoy/internal/dispatch/api/server.go b/packages/envoy/internal/dispatch/api/server.go
-index 4531bde283e717d9be1ea1638e383ec494d59577..5b7f713c9d43d977d8b22d10c75cd16b15a37ed7 100644
+index 8074c73cfe822f5e3f6a90abffa5f51cc5a5e597..b8ab765db0da42c6a2799aa7df8d152e2aa837d6 100644
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -246,7 +246,7 @@ type Deps struct {
+@@ -248,7 +248,7 @@ type Deps struct {
  	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
  	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
  	// event stream relay's waits run on the relay's own clock
@@ -2251,7 +2255,7 @@ index 4531bde283e717d9be1ea1638e383ec494d59577..5b7f713c9d43d977d8b22d10c75cd16b
  	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
  	// holds the server's clock still, as many of this package's do, still has these waits end on
  	// the wall clock.
-@@ -900,7 +900,7 @@ func (s *server) waitBackground() {
+@@ -902,7 +902,7 @@ func (s *server) waitBackground() {
  		s.log().Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
  	}
  	s.deliveryHub.wait()
@@ -2260,7 +2264,7 @@ index 4531bde283e717d9be1ea1638e383ec494d59577..5b7f713c9d43d977d8b22d10c75cd16b
  	s.horizonObserver.Wait()
  	if s.testHooks != nil {
  		s.testHooks.wait()
-@@ -1098,11 +1098,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries
+@@ -1100,11 +1100,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries
  		liveEventsView: {resumes: true, start: s.startEventsView},
  		liveAgentView:  {start: s.startAgentView},
  	}
