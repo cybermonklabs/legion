@@ -50,6 +50,7 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	if err := committed.Commit(ctx); err != nil {
 		t.Fatalf("commit the higher id: %v", err)
 	}
+	notifyChannel(t, database, events.LogChannel, "")
 	if highEvent.ID <= lowEvent.ID {
 		t.Fatalf("event ids %d (open) and %d (committed) are not out of commit order, so this test proves nothing", lowEvent.ID, highEvent.ID)
 	}
@@ -58,6 +59,7 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 		if err := open.Commit(ctx); err != nil {
 			t.Fatalf("commit the lower id: %v", err)
 		}
+		notifyChannel(t, database, events.LogChannel, "")
 	}
 }
 

@@ -2070,7 +2070,15 @@ func appendEvents(t *testing.T, database *store.Store, broker *events.Broker, wr
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit event: %v", err)
 	}
+	notifyCommittedEvents(t, database)
 	return appended
+}
+
+func notifyCommittedEvents(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `select pg_notify('dispatch_events', '')`); err != nil {
+		t.Fatalf("signal the committed events: %v", err)
+	}
 }
 
 func seedIssue(t *testing.T, database *store.Store, key string, route *string) {

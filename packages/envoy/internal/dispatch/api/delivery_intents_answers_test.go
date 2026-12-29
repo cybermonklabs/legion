@@ -17,9 +17,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -607,8 +609,9 @@ func readAsBeforeEntries(t *testing.T) map[string][]byte {
 const relaySettleNoticeChannel = "dispatch_delivery_settled"
 
 type noticeHub struct {
-	hub      *pglisten.Hub
-	database *store.Store
+	hub       *pglisten.Hub
+	database  *store.Store
+	stopWaker func()
 
 	mu        sync.Mutex
 	pid       uint32
@@ -666,6 +669,8 @@ func (n *noticeHub) run(t *testing.T) {
 
 func (n *noticeHub) runUntil(t *testing.T, atEnd func(func())) {
 	t.Helper()
+	n.stopWaker = hubtest.RunEventWaker(t, n.database, func() { n.hub.Signal(events.LogChannel) })
+	atEnd(n.stopWaker)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

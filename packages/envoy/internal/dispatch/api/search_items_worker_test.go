@@ -108,7 +108,7 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 
 func startSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
-	wake := hubtest.Wakes(t, database, events.LogChannel)[0]
+	wake := hubtest.EventWake(t, database)
 	runUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
 		RunSearchItemsWorker(ctx, database, wake)
 	})
@@ -154,53 +154,28 @@ func restAfter(t *testing.T, run *dutytest.Run, passes int64, what string) {
 	}
 }
 
-// A write of a searched item reaches search_items through the dispatch_events notification its
-// queue row's statement sends (events.LogChannel), and through no timer of the worker's. The worker's
-// loop runs as RunSearchItemsWorker runs it, on a wake on events.LogChannel of a listener hub of the
-// test's own (hubtest.Wakes), as configureWakes registers the worker's, with its gap and its
-// retries on the real clock. Its boot pass, and the one pass the hub's LISTEN gives its wake
-// (pglisten.Hub.Wake), each end, the second in a rest, a wait that holds no timer. A comment
-// written on SRCH-1, which appends no event, then wakes it: the pass after it ends in a rest, and
-// the comment's row is in search_items as the live tables give it, which only that pass can have
-// written.
-//
-// Negative controls: with the queue's trigger notifying another channel than dispatch_events, or
-// with the worker woken on another channel than the one the trigger notifies, no pass comes after
-// the comment; and a worker that drains every second arms a timer after its second pass.
-func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
+func TestAWriteReachesSearchItemsOnItsAfterCommitWake(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	wake := hubtest.Wakes(t, database, events.LogChannel)[0]
+	wake := make(chan struct{}, 1)
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return searchItemsWorker(database, wake, clock.Real())
 	})
-	restAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
+	restAfter(t, run, 1, "the worker's wait after its boot pass")
 
 	comment := searchItemKey{"comment", uuid.NewString()}
 	searchItemsCommit(t, database, "write a comment on SRCH-1", []searchItemsStatement{insertSearchComment(comment.id, "A comment about the quokka.")})
-	restAfter(t, run, 3, "the worker's wait after the comment's notification")
+	wake <- struct{}{}
+	restAfter(t, run, 2, "the worker's wait after the comment's after-commit wake")
 	const where = `where kind = $1 and id = $2`
 	live, wanted := expectedSearchItems(t, database, where, comment.kind, comment.id)[comment]
 	stored, held := storedSearchItems(t, database, where, comment.kind, comment.id)[comment]
 	if !wanted || !held || stored != live {
-		t.Fatalf("search_items holds %+v (a row: %v) for the comment after the pass its notification woke, want %+v (a row: %v)", stored, held, live, wanted)
+		t.Fatalf("search_items holds %+v (a row: %v) for the comment after its after-commit wake, want %+v (a row: %v)", stored, held, live, wanted)
 	}
 }
 
-// A write that queues a searched item and appends no event wakes the worker in its own commit,
-// through the dispatch_events notification its queue row's statement sends: the decided-wording
-// restore's update of an ask's wording (docs.Service.RestoreDecidedWordings), sent here as its
-// update statement sends it, and an insert of a document's row into document_search, whose own
-// trigger queues the item. The worker's loop runs as RunSearchItemsWorker runs it, on a wake on
-// events.LogChannel of a listener hub of the test's own (hubtest.Wakes), with its gap and its retries
-// on the real clock, and rests after its boot pass and the pass the hub's LISTEN owes it. Each write is then
-// followed by one pass that ends in a rest, after which the written item's row in search_items is
-// what the live tables give it, which only that pass can have written: before it the ask's row
-// held its other wording and the document, with no document_search row, had none.
-//
-// Negative control: a queue trigger that notifies nothing, so that only a commit that appends an
-// event sends dispatch_events, leaves the worker at rest after the restore's commit.
 func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -211,11 +186,8 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	seed = append(seed, insertSearchDocument(document.id, "", "field-notes-md", "field-notes.md", "Notes on the pelican.")...)
 	seed = append(seed, searchItemsSQL(`delete from document_search where artifact_id = $1`, document.id))
 	searchItemsCommit(t, database, "seed an ask, and a document with no document_search row", seed)
-	wake := hubtest.Wakes(t, database, events.LogChannel)[0]
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return searchItemsWorker(database, wake, clock.Real())
-	})
-	restAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
+	startSearchItemsWorker(t, database)
+	awaitSearchItem(t, database, ask)
 	const where = `where kind = $1 and id = $2`
 	if stored, held := storedSearchItems(t, database, where, ask.kind, ask.id)[ask]; !held || strings.Contains(stored.text, "capybara") {
 		t.Fatalf("before the restore search_items holds %+v (a row: %v) for the ask, want its row with the wording it was seeded with", stored, held)
@@ -227,7 +199,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	searchItemsCommit(t, database, "restore the ask's decided wording", []searchItemsStatement{searchItemsSQL(`
 		update asks set (question, options, multiple, urgency) = ('Which index holds the capybara?', options, multiple, urgency)
 		 where id = $1::uuid`, ask.id)})
-	restAfter(t, run, 3, "the worker's wait after the restore's commit")
+	awaitSearchItem(t, database, ask)
 	live, wanted := expectedSearchItems(t, database, where, ask.kind, ask.id)[ask]
 	stored, held := storedSearchItems(t, database, where, ask.kind, ask.id)[ask]
 	if !wanted || !held || stored != live || !strings.Contains(stored.text, "capybara") {
@@ -239,7 +211,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 		select artifact_id, number, created_at, search from artifact_versions where artifact_id = $1`, document.id); err != nil {
 		t.Fatalf("write the document's document_search row: %v", err)
 	}
-	restAfter(t, run, 4, "the worker's wait after the commit of the document's document_search row")
+	awaitSearchItem(t, database, document)
 	live, wanted = expectedSearchItems(t, database, where, document.kind, document.id)[document]
 	stored, held = storedSearchItems(t, database, where, document.kind, document.id)[document]
 	if !wanted || !held || stored != live {
@@ -924,14 +896,9 @@ func TestARowThatAnotherProcessMovedStartsNoPass(t *testing.T) {
 	}
 }
 
-// A statement that queues a row of search_items_queue notifies dispatch_events (events.LogChannel),
-// and one that queues no row notifies nothing. The wakes are a listener hub's of the test's own
-// (hubtest.Wakes); a notification on a marker channel sent after the insert of no row, which the
-// hub's one connection delivers in commit order, says that the insert's commit sent nothing.
-//
-// Negative controls: a statement trigger that notifies without reading its transition table fails
-// the insert of no row, and a trigger that notifies another channel fails the insert of one.
-func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
+// TestQueueInsertsDoNotNotifyTheEventLog bounds each committed queue write with a
+// marker on the same listener connection, including an insert that queues no row.
+func TestQueueInsertsDoNotNotifyTheEventLog(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	wakes := hubtest.Wakes(t, database, events.LogChannel, "search_items_queue_test_marker")
@@ -939,44 +906,25 @@ func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
 	testwait.Receive(t, "the queue's wake once its LISTEN stands", queued)
 	testwait.Receive(t, "the marker's wake once its LISTEN stands", marker)
 	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id) select 'issue', 'SRCH-404' where false`); err != nil {
-		t.Fatalf("insert no row into search_items_queue: %v", err)
+	for _, statement := range []string{
+		`insert into search_items_queue (kind, item_id) select 'issue', 'SRCH-404' where false`,
+		`insert into search_items_queue (kind, item_id) values ('issue', 'SRCH-404')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the queue: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `select pg_notify('search_items_queue_test_marker', '')`); err != nil {
+			t.Fatalf("notify the marker: %v", err)
+		}
+		testwait.Receive(t, "the marker after the queue write", marker)
+		select {
+		case <-queued:
+			t.Fatalf("%s signalled dispatch_events inside its transaction", statement)
+		default:
+		}
 	}
-	if _, err := database.Pool.Exec(ctx, `select pg_notify('search_items_queue_test_marker', '')`); err != nil {
-		t.Fatalf("notify the marker: %v", err)
-	}
-	testwait.Receive(t, "the marker after the insert of no row", marker)
-	select {
-	case <-queued:
-		t.Fatal("an insert that queued no row signalled the wake on dispatch_events, want no notification")
-	default:
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id) values ('issue', 'SRCH-404')`); err != nil {
-		t.Fatalf("queue a row: %v", err)
-	}
-	testwait.Receive(t, "the wake on dispatch_events after an insert that queued a row", queued)
 }
 
-// Every write of a searched item stays off search_items, and the worker brings the table to it:
-// for each of the five kinds, an insert, a change of its text or name, a deletion, and a change of
-// who may see it.
-//
-// Each write runs while another transaction holds the table in access exclusive mode, under a
-// 2 s lock_timeout, so a write that touched the table would fail rather than return; each but the
-// visibility write leaves a queue row for its item, and the visibility write leaves none. Then,
-// with the real worker loop running, each insert, change and deletion reaches the table as the
-// design gives the row, read from the live tables apart from the store's own read
-// (searchtest.ExpectedItemsQuery). The writes are raw SQL that appends no event, as a maintenance
-// writer or an older build writes them, so the worker reaches each through the dispatch_events
-// notification its queue row's statement sends. After the change of who may see an item its row
-// is as it was, it names the item's node, and a read that joins it to that node through
-// refs.VisibleEnd answers it to its author alone.
-//
-// Negative controls: a kind's trigger dropped (comments_search_items_queue) fails that kind's
-// rows, with no queue row and a row that never comes; a trigger function that also inserts into
-// search_items fails its kind's first write on the lock; a queue trigger that notifies nothing,
-// so that only a commit that appends an event sends dispatch_events, fails the first row; and a
-// node the row does not name (a document row naming its uuid) fails the visibility row.
 func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

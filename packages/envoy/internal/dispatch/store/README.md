@@ -355,7 +355,25 @@ It guarantees no page's free space and repacks no existing page, so an update on
 An index expression or predicate's columns count as indexed columns when deciding whether an update can be HOT, except a BRIN index's.
 
 The queue worker and a search's own drain must each take the same exclusive transaction advisory lock before they read source rows, so a write from an older read cannot overwrite a newer result.
-The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
+Each process's `events.LogWaker` signals `dispatch_events` on its listener hub after observing a committed event and while a search queue row stands. Neither the queue nor event insert sends a transaction notification.
+
+Before applying `20261229075749_drop_search_queue_notifications` and `20261229075750_drop_event_notifications`, every serving production process must run the after-commit `events.LogWaker` implementation.
+Keep the removal in draft until that deployment is confirmed and the deployed build and candidate both pass the two-build wake check on the migrated schema.
+Each forward file has its own transaction and a one-second lock acquisition timeout.
+The runner keeps its default three-minute retry budget for lock timeouts.
+Neither limit bounds a granted lock through commit.
+The held-relation lock check permits the event cleanup's `AccessExclusiveLock` on `events` only for its exact migration filename and checksum.
+The queue cleanup may already have committed when the event-table cleanup is refused.
+
+Rolling back to a build with the after-commit waker needs no SQL rollback.
+After either removal has applied, stop every process running a build carrying the removal before starting a build without `events.LogWaker`.
+Run the matching manual down script for each removal that applied, newest first, as the migration login using each script's header invocation.
+If both applied, run `20261229075750_drop_event_notifications.down.sql` before `20261229075749_drop_search_queue_notifications.down.sql`.
+If only the queue removal applied, run only `20261229075749_drop_search_queue_notifications.down.sql`; the event notification trigger is still present.
+Do not run a down script for a removal that did not apply: its function still exists, and the script uses plain `CREATE FUNCTION`.
+Start a build without the waker only after every required script succeeds and both notification triggers are present: `events_notify` on `public.events` and `search_items_queue_notify` on `public.search_items_queue`.
+The scripts delete their version rows, so a later trigger-removal build applies the removals again.
+
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
 

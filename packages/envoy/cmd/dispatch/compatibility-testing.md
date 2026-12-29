@@ -6,8 +6,22 @@ From the repository root, run the comparison against the pinned previous release
 bazel test //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 ```
 
-To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel; the commit must be on `main` and no older than the rollback floor, `legion-envoy-v51.5.9`.
+To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel; the commit must be on `main` and no older than `legion-envoy-v51.5.9`, the rollback floor for the dropped fill tables.
 Without that override, and with `TWO_BUILDS_PREVIOUS` unset in the shell, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
+
+Both builds in a comparison on the notification-removal schema must include the after-commit `events.LogWaker` implementation; `legion-envoy-v51.5.9` has none.
+For notification-removal qualification, choose a supported released previous build that contains that waker and is confirmed deployed; an older pin cannot prove live-wake compatibility on that schema.
+Do not substitute an arbitrary source commit for that release.
+
+After either `20261229075749_drop_search_queue_notifications` or `20261229075750_drop_event_notifications` has applied, stop every process running a trigger-removal build before starting any build without that waker.
+Restore only the removals that applied, using their matching manual down scripts in newest-first order.
+If both applied, run `20261229075750_drop_event_notifications.down.sql` before `20261229075749_drop_search_queue_notifications.down.sql`.
+If only the queue removal applied, run only `20261229075749_drop_search_queue_notifications.down.sql`; the event notification trigger is still present.
+Do not run a down script for a removal that did not apply: its function still exists, and the script uses plain `CREATE FUNCTION`.
+Run each required script as the migration login using its header invocation and the [store rollback guidance](../../internal/dispatch/store/README.md#migration-guardrails).
+Start a build without the waker only after every required script succeeds and both notification triggers are present: `events_notify` on `public.events` and `search_items_queue_notify` on `public.search_items_queue`.
+The scripts delete their migration version rows, so a later migration run from a trigger-removal build would remove the triggers again.
+A rollback to a build with the after-commit waker needs no notification-trigger SQL rollback; the table-removal floor and [other compatibility rules](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) still apply.
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 Except for the next-release and planted-migration builds, this tree's servers in both targets build under the tag set of their inner test, so that each package they share compiles once.

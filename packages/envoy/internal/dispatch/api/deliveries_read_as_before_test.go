@@ -390,6 +390,7 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 		Store:   rig.database,
 		Broker:  events.NewBroker(),
 		Listen:  rig.database.Pool.Listener,
+		Events:  eventWakeAfterCommits(t, rig.database, func(stop func()) { testcleanup.Add(t, stop) }),
 		Intents: rig.served.background().RelayIntent,
 		Clock:   outboxClock,
 	}

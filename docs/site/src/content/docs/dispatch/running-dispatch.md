@@ -1728,10 +1728,22 @@ scale every Deployment that runs `envoy-dispatch` to zero and wait until its pod
 release, scale each one that has an autoscaler to its minimum by hand, because Kubernetes stops an
 autoscaler whose target is at zero.
 
+After either `20261229075749_drop_search_queue_notifications` or `20261229075750_drop_event_notifications` has applied, an image-only rollback requires the after-commit `events.LogWaker` implementation.
+`legion-envoy-v51.5.9` has no such waker.
+Before starting any build without it, stop every process running a trigger-removal build.
+Restore only the removals that applied, using their matching manual down scripts in newest-first order.
+If both applied, run `20261229075750_drop_event_notifications.down.sql` before `20261229075749_drop_search_queue_notifications.down.sql`.
+If only the queue removal applied, run only `20261229075749_drop_search_queue_notifications.down.sql`; the event notification trigger is still present.
+Do not run a down script for a removal that did not apply: its function still exists, and the script uses plain `CREATE FUNCTION`.
+Run each required script as the migration login using its header invocation and the [store rollback guidance](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails).
+Start a build without the waker only after every required script succeeds and both notification triggers are present: `events_notify` on `public.events` and `search_items_queue_notify` on `public.search_items_queue`.
+The scripts delete their migration version rows, so a later migration run from a trigger-removal build would remove the triggers again.
+A rollback to a build with the after-commit waker needs no notification-trigger SQL rollback.
+
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v51.5.9`, the rollback floor: an earlier release reads tables that this version drops,
+`legion-envoy-v51.5.9`, the rollback floor for the dropped fill tables: an earlier release reads tables that this version drops,
 so it does not start or never becomes ready. Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to

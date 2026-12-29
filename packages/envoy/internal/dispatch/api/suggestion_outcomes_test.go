@@ -157,10 +157,16 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	counter := &sweepStatements{}
 	counted := storetest.Traced(t, database.Pool, counter, nil)
 	schedule := suggestionOutcomeSchedule
+	handlerWithWake := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			notifyChannel(t, database, events.LogChannel, "")
+		}
+	})
 	schedule.clock, schedule.settle = srv.clock(), settle
 	waits := recordSweepWaits(&schedule, func() int { return int(counter.pages.Load()) })
 	sweep := idleSweep{
-		handler: handler, database: database, server: srv, target: target, source: source,
+		handler: handlerWithWake, database: database, server: srv, target: target, source: source,
 		counter: counter, clock: fake, waits: waits,
 	}
 	runSweep(t, func(ctx context.Context) { runSuggestionOutcomeSweep(ctx, counted, srv.horizon(), wake, schedule) })

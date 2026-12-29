@@ -611,6 +611,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		registered.Notices = notices.hub
 	}
 	served := register(routeCounting{mux}, lifetime, registered)
+	wakeTestRelayAfterCommits(t, served, atEnd)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
@@ -639,7 +640,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		if publisher == nil {
 			publisher = &recordingOutboxPublisher{}
 		}
-		runRelayBesideUntil(served, publisher, atEnd)
+		runRelayBesideUntil(t, served, publisher, atEnd)
 	}
 	return mux, database, deps, served
 }
@@ -762,6 +763,7 @@ func waitBackgroundOf(t testing.TB, served *server) {
 func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
 	t.Helper()
 	served := register(mux, t.Context(), deps)
+	wakeTestRelayAfterCommits(t, served, func(end func()) { testcleanup.Add(t, end) })
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 }
 
@@ -2977,7 +2979,7 @@ func ensureRelayBeside(t *testing.T, database *store.Store) {
 	beside := servers[len(servers)-1]
 	beside.relaying.Store(true)
 	quietServers.Unlock()
-	runRelayBesideUntil(beside.served, &recordingOutboxPublisher{}, func(stop func()) {
+	runRelayBesideUntil(t, beside.served, &recordingOutboxPublisher{}, func(stop func()) {
 		testcleanup.Add(t, func() {
 			stop()
 			beside.relaying.Store(false)

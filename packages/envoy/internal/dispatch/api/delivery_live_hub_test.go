@@ -1093,6 +1093,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "t")
+	rig.notices.stopWaker()
 	rig.settlePastQuiet(t)
 
 	reconnect := rig.notices.drop(t)
@@ -1955,6 +1956,7 @@ func TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase(t
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 28, "")))
 	snapshot := conn.snapshot(t, "p")
+	rig.notices.stopWaker()
 	rig.settle(t)
 	held := snapshot.Body
 	clock.Advance(2 * viewQuiet)
@@ -1996,6 +1998,7 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
 	conn.snapshot(t, "p")
+	rig.notices.stopWaker()
 	rig.settlePastQuiet(t)
 	before := rig.hubAcquires()
 

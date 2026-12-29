@@ -1537,7 +1537,7 @@
 ["TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused"]	300
 ["TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction"]	300
 ["TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock"]	300
-["TestAWriteReachesSearchItemsOnItsNotify"]	300
+["TestAWriteReachesSearchItemsOnItsAfterCommitWake"]	300
 ["TestAWriteRepeatingAHeldBlockIDIsRefused"]	300
 ["TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem"]	300
 ["TestAWriteRunsOnlyAsThePersonWhoPressedIt"]	300
@@ -3252,7 +3252,6 @@
 ["TestOnlyAMeaningSearchNamesItsVectorSet"]	300
 ["TestOnlyAPersonOrTheControllerRemovesTheLegionLabel"]	300
 ["TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest"]	300
-["TestOnlyAQueueInsertThatQueuedARowNotifies"]	300
 ["TestOnlyARefusalForGoodDropsTheMarks"]	300
 ["TestOnlyAResultsTokenWritesTheRoute"]	300
 ["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300
@@ -3356,6 +3355,7 @@
 ["TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing"]	300
 ["TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories"]	300
 ["TestQuestionReferencesToABlockOfTheSameEditResolve"]	300
+["TestQueueInsertsDoNotNotifyTheEventLog"]	300
 ["TestQuoteAnchorAcrossTopLevelBlocksKeepsBlockIDNull"]	300
 ["TestQuoteAnchorCommentSpansParagraphs"]	300
 ["TestQuoteAnchorWritesServerMark"]	300

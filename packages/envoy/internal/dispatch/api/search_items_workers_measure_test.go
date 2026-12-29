@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
@@ -31,7 +30,7 @@ const searchWorkersMeasureEnv = "DISPATCH_SEARCH_WORKERS_MEASURE"
 const searchWorkersMeasureFor = time.Minute
 
 // A measurement, not a check: what two processes' search items workers cost each other. The two
-// start together, each on a wake of a listener hub of its own process (hubtest.Wakes), as two
+// start together, each on its process's after-commit log waker, as two
 // processes run them, while a writer commits a write every 5 ms for a minute (a comment of about
 // 2 KB, a document of about 20 KB, a change of an issue's title, in turn).
 //
@@ -232,7 +231,7 @@ func newMeasuredSearchWorker(t *testing.T, database *store.Store, application st
 
 func (w *measuredSearchWorker) start(t *testing.T) {
 	t.Helper()
-	wake := hubtest.Wakes(t, w.database, events.LogChannel)[0]
+	wake := hubtest.EventWake(t, w.database)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

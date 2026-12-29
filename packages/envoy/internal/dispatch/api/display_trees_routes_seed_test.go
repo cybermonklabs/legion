@@ -469,11 +469,15 @@ func (w *driveWorld) publishPersonWords(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
+	var stopWake func()
+	wake := eventWakeAfterCommits(t, w.raw, func(stop func()) { stopWake = stop })
+	defer stopWake()
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: w.raw, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
 			Listen: w.raw.Pool.Listener, RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
+			Events:  wake,
 			Intents: w.rig.served.background().RelayIntent,
 		}).Run(ctx)
 	}()

@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAWriteOfEachBuildReachesALiveReaderOfTheOther: while a release rolls, the previous release's
-// server and this build's serve one database, whose triggers still notify. An issue that either of
-// them creates reaches a live reader of each within a second of the write's answer.
+// TestAWriteOfEachBuildReachesALiveReaderOfTheOther runs both builds on the
+// migrated schema and requires the log waker in the deployed previous build.
+// Each build's write reaches both live readers within one second.
 func TestAWriteOfEachBuildReachesALiveReaderOfTheOther(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)

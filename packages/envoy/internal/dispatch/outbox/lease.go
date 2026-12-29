@@ -266,9 +266,9 @@ func (o *Outbox) Publishing() bool {
 // own NATS connection changing; a standby probing a connection that does not answer probes it
 // again holdRetry later. The events the holder writes and publishes never wake a standby, so a
 // standby sends no statement per event. A holder scans on each of its own wakes (wake) until the
-// hold is lost, NATS is lost (natsLost) or ctx ends: every insert of events (a LISTEN on
-// events.LogChannel, whose every new connection signals too, to catch up what it missed, and
-// Deps.Events, which needs no notification), this
+// hold is lost, NATS is lost (natsLost) or ctx ends: committed events observed by
+// events.LogWaker (Deps.Events), a LISTEN on events.LogChannel whose new
+// connections signal too to catch up what they missed, this
 // process's own commits (the events broker, which still reaches the outbox while the LISTEN
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due

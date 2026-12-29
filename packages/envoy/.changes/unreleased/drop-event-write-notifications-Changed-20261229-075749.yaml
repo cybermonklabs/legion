@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Event and search queue writes no longer send a PostgreSQL notification inside
+  their transaction. Each process observes committed changes through its log
+  waker. Apply the trigger removal only after every serving process has that
+  implementation; restore both triggers before rolling back to an earlier build.
+time: 2026-12-29T07:57:49Z
+custom:
+    Issue: drop-event-write-notifications

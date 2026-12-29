@@ -212,13 +212,15 @@ func runRelayBeside(t *testing.T, served *server) *recordingOutboxPublisher {
 
 func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publisher) {
 	t.Helper()
-	runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
+	runRelayBesideUntil(t, served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
-func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) {
+func runRelayBesideUntil(t testing.TB, served *server, publisher outbox.Publisher, atEnd func(func())) {
+	t.Helper()
 	deps := outbox.Deps{
 		Store: served.deps.Store, Publisher: publisher,
 		Broker:     served.deps.Events,
+		Events:     eventWakeAfterCommits(t, served.deps.Store, atEnd),
 		Listen:     served.deps.Store.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
 		Intents: served.background().RelayIntent,

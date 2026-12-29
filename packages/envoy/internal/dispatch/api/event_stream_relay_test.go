@@ -60,15 +60,11 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
+	wakeTestRelayAfterCommits(t, served, func(end func()) { testcleanup.Add(t, end) })
 	testcleanup.Add(t, served.waitBackground)
 	return mux, served.eventRelay
 }
 
-// TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed is what the live feed is for with two
-// envoy-dispatch processes on one Postgres: a page whose socket landed on process B sees an event
-// process A committed, on the subscription it already has. Nothing of A's reaches B but the row
-// itself -- B's relay hears the commit on `listen dispatch_events` (migration 0107) and reads it
-// back out of the log. The broker fan-out the feed used to read would have ended at A.
 func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 	t.Parallel()
 	first, database := newTestHandlerWithStore(t)
@@ -801,6 +797,7 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the reset: %v", err)
 	}
+	notifyChannel(t, database, events.LogChannel, "")
 	releaseHeld()
 
 	requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t, fake, database, relay, dials, subscription, issue, refill,

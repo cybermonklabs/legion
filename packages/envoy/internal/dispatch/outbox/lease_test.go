@@ -384,12 +384,6 @@ func restReading(t *testing.T, outbox *Outbox) func(what string) {
 	}
 }
 
-// An idle outbox scans nothing: no claim runs while no event is written and no retry falls due.
-// An event another process commits - which reaches this one only through the database, not its
-// broker - is claimed at once by the LISTEN on dispatch_events, and a back-off is claimed when it
-// falls due, by the one timer armed to it, with nothing else waking the outbox in between. Every
-// step is read from what the outbox and the database recorded - the waits armed, the claims made,
-// the moment the database marked the event published - and never from how long a step took.
 func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -539,6 +533,7 @@ func appendBackedOffEvent(t *testing.T, database *store.Store, wait time.Duratio
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit event: %v", err)
 	}
+	notifyCommittedEvents(t, database)
 	return event, due
 }
 

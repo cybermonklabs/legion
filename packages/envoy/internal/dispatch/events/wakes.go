@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// LogChannel is the channel on which every process's readers of the event log are woken: by the
-// notification that the insert triggers of events and search_items_queue send, and by a LogWaker.
+// LogChannel is the listener hub's signal for this process's readers of the
+// event log. LogWaker signals it after observing committed changes.
 const LogChannel = "dispatch_events"
 
 const (

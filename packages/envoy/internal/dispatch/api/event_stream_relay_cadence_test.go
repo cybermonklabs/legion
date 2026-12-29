@@ -414,6 +414,7 @@ func commitCadenceEvent(t *testing.T, database *store.Store) int64 {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the event: %v", err)
 	}
+	notifyChannel(t, database, events.LogChannel, "")
 	return id
 }
 

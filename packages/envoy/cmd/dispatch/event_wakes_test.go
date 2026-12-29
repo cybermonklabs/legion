@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const eventWakesSetupEnv = "DISPATCH_TEST_EVENT_WAKES_SETUP"
 
 const (
 	wakesWithin  = time.Second
@@ -51,15 +48,6 @@ func newWakesRig(t *testing.T, trees int, startNATS func(testing.TB) (*testnats.
 func newWakesRigOf(t *testing.T, trees int, startNATS func(testing.TB) (*testnats.Server, string), rolesOfA, rolesOfB string) *wakesRig {
 	t.Helper()
 	database := storetest.Open(t)
-	if file := os.Getenv(eventWakesSetupEnv); file != "" {
-		setup, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatalf("read the setup step: %v", err)
-		}
-		if _, err := database.Pool.Exec(t.Context(), string(setup)); err != nil {
-			t.Fatalf("run the setup step %s: %v", file, err)
-		}
-	}
 	putDeliverySettings(t, database)
 	server, url := startNATS(t)
 	provisionNATS(t, url)
@@ -182,12 +170,6 @@ func (r *wakesRig) make(t *testing.T, write wakesWrite) {
 	}
 }
 
-// TestNoWriteNotifiesTheEventLogInItsTransaction makes each write on one of two processes while a
-// connection listens on the event log's channel. The server wakes its readers with no notification
-// of its own, so one that arrives was sent inside a write's transaction, by a trigger. The tests of
-// this file take no trigger out of the schema themselves: the SQL file that
-// DISPATCH_TEST_EVENT_WAKES_SETUP names does, so without it this test fails and names each write
-// for which a trigger is left.
 func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1, testnats.Start)
@@ -301,20 +283,6 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, bef
 	}
 }
 
-// TestAHundredEventsReachEachActingReaderWithinASecond commits a hundred events, spaced so that the
-// timer of the processes' reads is met at every phase and no view changes twice in two seconds. Each
-// moves the live feed, the outbox, a delivery view and the Legion facts within a second at the 99th
-// percentile. All four times run from the commit: the feed's and the view's by this test's clock, and
-// the other two, which the readers' own records give, by the database's.
-//
-// The NATS server's store is in memory, and so is Postgres's data under Bazel where /dev/shm has room
-// (docs/testing/bazel-test-services.md), since a stall of the machine's disk holds back a write and
-// with it every reader that waits for it. So a pass proves nothing about a second on a disk that
-// stalls. This run, from packages/envoy, measures that for Postgres, where DISPATCH_TEST_DATABASE_URL
-// names a server whose data is on a disk; NATS's store stays in memory there too:
-//
-//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes -count=25 -timeout 30m \
-//		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatch
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
 	const perView, spacing = 5, 105 * time.Millisecond

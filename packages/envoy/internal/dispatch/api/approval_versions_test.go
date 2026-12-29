@@ -916,11 +916,15 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
+	var stopWake func()
+	wake := eventWakeAfterCommits(t, database, func(stop func()) { stopWake = stop })
+	defer stopWake()
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
 			Listen:     database.Pool.Listener,
+			Events:     wake,
 			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
 		}).Run(ctx)
 	}()

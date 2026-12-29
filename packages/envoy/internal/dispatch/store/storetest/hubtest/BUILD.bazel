@@ -2,16 +2,21 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "hubtest",
-    srcs = ["hub.go"],
+    srcs = [
+        "events.go",
+        "hub.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 

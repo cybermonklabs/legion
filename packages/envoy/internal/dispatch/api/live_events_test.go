@@ -167,6 +167,7 @@ func seedEvents(t *testing.T, database *store.Store, key string, count, pad int)
 	if _, err := database.Pool.Exec(ctx, `update issues set last_seq = last_seq + $2::int where key = $1`, key, count); err != nil {
 		t.Fatalf("move %s's sequence past the seeded events: %v", key, err)
 	}
+	notifyChannel(t, database, events.LogChannel, "")
 	return eventHead(t, database)
 }
 
