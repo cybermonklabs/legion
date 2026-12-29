@@ -52,8 +52,8 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit 
 			where r.author_login = $2 and chain.back < $3
 		)
 		select r.words,
-		  coalesce((select e.data->>'text' from going_run_events e
-		    where e.run_id = r.id and e.name = 'reply' order by e.sequence desc limit 1), ''),
+		  coalesce((select string_agg(e.data->>'text', E'\n\n' order by e.sequence) from going_run_events e
+		    where e.run_id = r.id and e.name = 'reply' and jsonb_typeof(e.data->'text') = 'string' and e.data->>'text' <> ''), ''),
 		  exists (select from going_plan_landings l where l.run_id = r.id and l.effect is not null and l.reversal is null
 		    and (l.effect->>'kind' = 'create' or not exists (select from going_plan_rows p
 		      where p.run_id = r.id and p.plan = l.plan and p.state in ('failed', 'approved')))),
