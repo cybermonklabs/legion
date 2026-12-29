@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -49,6 +50,9 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 			return goingplan.Words{}, err
 		}
 		body := args.text("body")
+		if err := itemblocks.Check("body", body); err != nil {
+			return goingplan.Words{}, goingplan.Refusal{Reason: err.Error()}
+		}
 		after := map[string]any{"body": body}
 		reaches, err := b.commentReaches(ctx, body)
 		if err != nil {
@@ -67,6 +71,9 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 		session, body, mode := strings.TrimSpace(args.text("session")), args.text("body"), args.text("delivery")
 		if args.text("issue") == "" && b.viewer.Restricted {
 			return goingplan.Words{}, goingplan.Refusal{Reason: "a restricted member sends a message to an agent only on an issue"}
+		}
+		if err := itemblocks.Check("body", body); err != nil {
+			return goingplan.Words{}, goingplan.Refusal{Reason: err.Error()}
 		}
 		titles, err := delivery.ResolveSessionTitles(ctx, b.q, []string{session})
 		if err != nil {

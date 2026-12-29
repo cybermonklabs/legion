@@ -188,11 +188,17 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 		if SameValue(before, raw) {
 			continue
 		}
-		if hasSymbolicIssue(args[key]) {
+		// Only an issue argument can name a new issue of the plan; a person's text, such as a
+		// comment that reads "$20", is never read as one.
+		names := slices.Contains(issueRefArguments(row.Tool), key)
+		if names && hasSymbolicIssue(args[key]) {
 			return Row{}, refusal("%q is bound to a create in this plan", key)
 		}
 		value, err := decodeArguments(append(append([]byte(`{"value":`), raw...), '}'))
-		if err != nil || hasSymbolicIssue(value["value"]) {
+		if err != nil {
+			return Row{}, refusal("%q is not a value: %v", key, err)
+		}
+		if names && hasSymbolicIssue(value["value"]) {
 			return Row{}, refusal("%q cannot set a new symbolic dependency in a review", key)
 		}
 		args[key] = value["value"]

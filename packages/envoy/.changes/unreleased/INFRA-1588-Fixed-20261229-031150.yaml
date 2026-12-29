@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A comment or a message whose words read like $20 can be approved. A text too long for its route is refused when the plan is made or reviewed, not after approval."
+time: 2026-12-29T03:11:50Z
+custom:
+  Issue: INFRA-1588
