@@ -154,7 +154,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if err != nil {
 		return fmt.Errorf("read the holder of its %s's role before %s goes out: %w", m.role, m.what, err)
 	}
-	if holder.Session != "" && !launch.HoldsSession(holder.Session) {
+	if holder.Session != "" && !launch.HoldsSession(holder.Session) && m.role != claim.RoleReviewer {
 		return wait.Errorf("%s waits for session %s of its %s's launch %d to hold the role (%s): a publish now would be handed to that session",
 			m.what, launch.Session, m.role, launch.Generation, holderNamed(holder))
 	}
