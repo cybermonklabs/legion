@@ -1,0 +1,47 @@
+name: Scratch run
+run-name: 'INFRA-8612 #14615 · last-join-compile-1 · a27a47b42a90'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-last-join-compile-1'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'a27a47b42a90e5cac1cc4a5304ec464bf6823086'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          export CGO_ENABLED=0 GOWORK=off; cd "$(git rev-parse --show-toplevel)/packages/envoy" || exit 2
+          s=0; git log -1 --format='HEAD %H'
+          echo "FMT $(gofmt -l cmd/listener internal/session internal/bus internal/testnats internal/kvwatch | wc -l) files"
+          for tags in '' testhooks; do
+            for q in internal/kvwatch internal/session internal/bus internal/testnats cmd/listener; do
+              go test -tags "$tags" -gcflags=-e -c -o /tmp/one.test ./$q > /tmp/c.log 2>&1; r=$?; [ $r = 0 ] || s=1
+              grep -E '\.go:[0-9]+' /tmp/c.log | sort -u | sed "s/^/COMPILE [$tags] /" | cut -c1-260
+              echo "BUILD [$tags] $q exit=$r tests=$([ $r = 0 ] && (cd $q && /tmp/one.test -test.list '.*' | grep -cE '^(Test|Fuzz|Example)'))"
+              [ $r = 0 ] && (cd $q && /tmp/one.test -test.list '.*' | grep -E '^(Test|Fuzz|Example)' | sort | sed "s/^/NAME [$tags] ${q//\//.} /")
+            done
+            go vet -tags "$tags" ./cmd/listener ./internal/session ./internal/bus ./internal/testnats ./internal/kvwatch > /tmp/v.log 2>&1 && echo "VET [$tags] clean" || { s=1; echo "VET [$tags] red"; grep -E '\.go:[0-9]+' /tmp/v.log | sed "s/^/VET [$tags] /" | cut -c1-240 | head -n 40; }
+          done
+          echo "END $s $(date -u +%T)"; exit $s
