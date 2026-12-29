@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -556,6 +557,14 @@ func requireTheOrderedScansAnswer(t *testing.T, name string, ctx context.Context
 			name, got.lists, got.kinds, got.ids, want.lists, want.kinds, want.ids)
 	}
 	return plan
+}
+
+func requireBM25ReadEqual(tb testing.TB, name string, got, want searchBM25Read) {
+	tb.Helper()
+	if !slices.Equal(got.lists, want.lists) || !slices.Equal(got.kinds, want.kinds) ||
+		!slices.Equal(got.ids, want.ids) || !slices.EqualFunc(got.written, want.written, func(a, b time.Time) bool { return a.Equal(b) }) {
+		tb.Errorf("%s answers %v, want today's rows and order %v", name, bm25ReadRows(got), bm25ReadRows(want))
+	}
 }
 
 func bm25ConditionCandidatesRead(tb testing.TB, plan json.RawMessage) float64 {
