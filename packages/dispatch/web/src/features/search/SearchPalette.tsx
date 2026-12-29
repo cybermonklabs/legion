@@ -53,6 +53,7 @@ import { NO_MODEL_WORDS } from "../going/answer-status";
 import { StepWords } from "../going/plan-card/DoRow";
 import { KeptRunLine, RunHead, RunView } from "../going/plan-card/PlanCard";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
+import { RunControls } from "../going/RunControls";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -1111,11 +1112,24 @@ function PaletteDialog({
         scope={scope.chip}
         value={changeBar.box?.value ?? query}
       />
-      {runOpen ? (
-        <p className={`mt-1 text-right text-xs ${textMutedOnSurface}`}>
-          <Kbd>Enter</Kbd> to send
-        </p>
-      ) : null}
+      {changeBar.controls === undefined ? (
+        runOpen ? (
+          <p className={`mt-1 text-right text-xs ${textMutedOnSurface}`}>
+            <Kbd>Enter</Kbd> to send
+          </p>
+        ) : null
+      ) : (
+        <RunControls
+          controls={changeBar.controls}
+          end={
+            runOpen ? (
+              <span className={`text-xs ${textMutedOnSurface}`}>
+                <Kbd>Enter</Kbd> to send
+              </span>
+            ) : undefined
+          }
+        />
+      )}
     </div>
   );
   return (

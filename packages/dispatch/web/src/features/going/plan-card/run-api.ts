@@ -13,6 +13,7 @@ import { ACTION_BOUND_MS } from "../../../components/focus-place";
 import { WriteBoundError } from "../../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../../writes/write-store";
 import { goingBounds } from "../going-store";
+import type { ApprovalMode, RunLevel } from "../RunControls";
 
 export interface RowSource {
   readonly field?: string;
@@ -43,7 +44,9 @@ export interface NewRun {
   readonly context: RunContext;
   readonly continues?: string;
   readonly key: string;
+  readonly level: RunLevel;
   readonly line: "ask" | "do";
+  readonly mode?: ApprovalMode;
   readonly words: string;
 }
 
@@ -67,7 +70,7 @@ export function runEnded(state: string | undefined): boolean {
 }
 
 export function startChangeRun(
-  { context, continues, key, line, words }: NewRun,
+  { context, continues, key, level, line, mode, words }: NewRun,
   login: string | undefined
 ): Promise<{ readonly id: string }> {
   return api.send(
@@ -75,7 +78,14 @@ export function startChangeRun(
       "post",
       "/api/v2/going-runs",
       {},
-      { context, line, words, ...(continues === undefined ? {} : { continues }) }
+      {
+        context,
+        level,
+        line,
+        words,
+        ...(continues === undefined ? {} : { continues }),
+        ...(mode === undefined ? {} : { mode }),
+      }
     ),
     { ...goingBounds(login), key }
   );

@@ -8,7 +8,7 @@ test("a bound reads as a pause at the run's level with what it did so far, and o
   expect(
     endWords(
       "stopped_bound",
-      "TIME_BUDGET: this run worked the 5m0s a standard run may; Continue starts a follow-up with a new budget",
+      "CALL_BUDGET: this run made the 24 model calls a standard run may; Continue starts a follow-up",
       "standard",
       "read 14 items"
     )
@@ -16,27 +16,25 @@ test("a bound reads as a pause at the run's level with what it did so far, and o
     action: "continue",
     continueInDeep: true,
     noModel: false,
-    text: "Stopped at Standard's time limit · read 14 items so far",
+    text: "Stopped at Standard's step limit · read 14 items so far",
   });
   expect(
     endWords(
       "stopped_bound",
-      "TIME_BUDGET: this run worked the 1m30s a fast run may, and the model was busy for 52s of it; Continue starts a follow-up with a new budget",
+      "AGENT_LOST: this run's agent stopped holding it, and no agent took it up within 3m0s; Continue starts a follow-up",
       "fast",
       "read 3 items"
-    )?.text
-  ).toBe("Stopped at Fast's time limit · the model was busy for 52s of it · read 3 items so far");
-  expect(
-    endWords(
-      "stopped_bound",
-      "TIME_BUDGET: this run worked the 1m30s a fast run may, and the model was busy for 1m5s of it; Continue starts a follow-up with a new budget",
-      "fast",
-      ""
-    )?.text
-  ).toBe("Stopped at Fast's time limit · the model was busy for 1m5s of it");
+    )
+  ).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped: the server working on it stopped, and no other server took it up · read 3 items so far",
+  });
   expect(endWords("stopped_bound", "CALL_BUDGET: …", "fast", "")?.text).toBe(
     "Stopped at Fast's step limit"
   );
+  expect(endWords("stopped_bound", "CALL_BUDGET: …", "standard", "")?.continueInDeep).toBe(true);
   expect(endWords("stopped_bound", "OUTPUT_TOKEN_BUDGET: …", "deep", "searched twice")).toEqual({
     action: "continue",
     continueInDeep: false,
@@ -165,7 +163,7 @@ test("a run that has not stopped or failed has no end words, and a reason's code
       undefined
     );
   }
-  expect(reasonCode("TIME_BUDGET: this run worked")).toBe("TIME_BUDGET");
+  expect(reasonCode("AGENT_LOST: this run's agent stopped")).toBe("AGENT_LOST");
   expect(reasonCode("NO_MODEL")).toBe("NO_MODEL");
   expect(reasonCode("the run failed: why")).toBe("");
   expect(reasonCode("")).toBe("");

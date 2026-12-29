@@ -40,14 +40,15 @@ const LEVEL_WORDS: Readonly<Record<string, string>> = {
 const BOUND_WORDS: Readonly<Record<string, string>> = {
   CALL_BUDGET: "step limit",
   OUTPUT_TOKEN_BUDGET: "reply length limit",
-  TIME_BUDGET: "time limit",
+};
+
+const STOP_WORDS: Readonly<Record<string, string>> = {
+  AGENT_LOST: "Stopped: the server working on it stopped, and no other server took it up",
 };
 
 export function cutsReply(reason: string): boolean {
   return reasonCode(reason) === "OUTPUT_TOKEN_BUDGET";
 }
-
-const BUSY_FOR = /, and the model was busy for (\S+) of it;/u;
 
 const GRANT_WORDS: Readonly<Record<string, string>> = {
   MEMBERSHIP_ENDED: "you may no longer use Dispatch",
@@ -168,13 +169,13 @@ export function endWords(
       }
       const named = LEVEL_WORDS[level] ?? "its level";
       const bound = BOUND_WORDS[code];
-      const busy = code === "TIME_BUDGET" ? BUSY_FOR.exec(reason)?.[1] : undefined;
-      const at =
-        bound === undefined ? `Stopped at a limit of ${named}` : `Stopped at ${named}'s ${bound}`;
-      const stopped = busy === undefined ? at : `${at} · the model was busy for ${busy} of it`;
+      const stop = STOP_WORDS[code];
+      const stopped =
+        stop ??
+        (bound === undefined ? `Stopped at a limit of ${named}` : `Stopped at ${named}'s ${bound}`);
       return {
         action: "continue",
-        continueInDeep: level !== "deep",
+        continueInDeep: stop === undefined && level !== "deep",
         noModel: false,
         text: didSoFar === "" ? stopped : `${stopped} · ${didSoFar} so far`,
       };

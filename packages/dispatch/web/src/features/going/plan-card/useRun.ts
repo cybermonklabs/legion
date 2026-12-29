@@ -66,10 +66,10 @@ const LANDING_READ_MS = 1000;
 const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
 
 const BOUND_CODES: Readonly<Record<string, true>> = {
+  AGENT_LOST: true,
   CALL_BUDGET: true,
   MODEL_CONTENT_FILTER: true,
   OUTPUT_TOKEN_BUDGET: true,
-  TIME_BUDGET: true,
 };
 
 const NOTHING_CHANGED: ReadonlySet<number> = new Set();

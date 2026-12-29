@@ -23,6 +23,7 @@ export interface DisplayMenuSection {
 export interface DisplayMenuProps {
   readonly appearance?: PanelTriggerAppearance;
   readonly closeOnChoice?: boolean;
+  readonly footer?: ReactNode;
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
@@ -42,6 +43,7 @@ function LoadedChoices(props: DisplayChoicesProps): ReactNode {
 export function DisplayMenu({
   appearance,
   closeOnChoice = false,
+  footer,
   label,
   onOpenChange,
   open,
@@ -77,11 +79,14 @@ export function DisplayMenu({
       size={size}
     >
       {(close) => (
-        <LoadedChoices
-          close={closeOnChoice ? close : undefined}
-          label={label}
-          sections={sections}
-        />
+        <>
+          <LoadedChoices
+            close={closeOnChoice ? close : undefined}
+            label={label}
+            sections={sections}
+          />
+          {footer}
+        </>
       )}
     </PanelTrigger>
   );

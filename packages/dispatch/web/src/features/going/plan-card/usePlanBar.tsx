@@ -13,6 +13,7 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import { nextStep } from "../../search/next-step";
 import type { OfferRow } from "../../search/offer";
+import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
 import type { EndAction } from "../run-states";
 import {
   type KeptRun,
@@ -90,6 +91,7 @@ export interface PlanBar {
   readonly foot: StepRow | undefined;
   readonly kept: KeptRun | undefined;
   readonly lead: StepRow | undefined;
+  readonly controls: RunControlsModel | undefined;
   readonly marked: boolean;
   readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly stop: (() => void) | undefined;
@@ -356,6 +358,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const [waitShown, setWaitShown] = useState(false);
   const firstShown = useRef<string | undefined>(undefined);
   const [shown, setShown] = useState<Shown | undefined>(undefined);
+  const [level, setLevel] = useState<RunLevel>("standard");
+  const [chosenMode, setChosenMode] = useState<ApprovalMode | undefined>(undefined);
+  const [conversationOpen, setConversationOpen] = useState(false);
+  if (conversationOpen !== (shown !== undefined)) {
+    setConversationOpen(shown !== undefined);
+    if (shown === undefined) setChosenMode(undefined);
+  }
   const shownNow = useRef(shown);
   shownNow.current = shown;
   const [facts, setFacts] = useState<TurnFacts>(NO_FACTS);
@@ -366,6 +375,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const id = shown?.id;
   const live = useRun(id, input.login);
   const { approve, ended, failure, gone, local, phase, plan, reject, run, undoRun } = live;
+  const controls: RunControlsModel = {
+    level,
+    mode: chosenMode ?? run?.mode ?? "ask",
+    setLevel,
+    setMode: setChosenMode,
+  };
   const undoOpen = undoOpenOf(live);
   const settled = run !== undefined && runEnded(run.state);
   const toBox = () => input.inputRef.current?.focus();
@@ -468,7 +483,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ticket,
     });
     const send = (id: string | undefined) => {
-      const go = () => startChangeRun({ context, continues: id, key, line, words }, input.login);
+      const go = () =>
+        startChangeRun(
+          { context, continues: id, key, level, line, mode: chosenMode, words },
+          input.login
+        );
       const working = from?.unstopped;
       if (working === undefined) return go();
       ticket.unstopped = working;
@@ -740,6 +759,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                 typed: kept.typed,
               })),
             },
+      controls: input.canChange ? controls : undefined,
       lead: onTop,
       marked: doLeads || (ask !== undefined && chosen === "ask"),
       onKeyDown,
@@ -934,6 +954,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     },
     foot: undefined,
     kept: undefined,
+    controls,
     lead: undefined,
     marked: false,
     onKeyDown,
