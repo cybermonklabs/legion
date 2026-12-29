@@ -2,9 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -20,13 +19,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	t.Parallel()
 	url := workflowNATS(t)
 	clock := newWaveClock()
-	fixture := loadFlowEnvelopes(t)
 	p := newFlowLive(t, url, "FP", "", clock)
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
@@ -34,8 +34,8 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		key := fmt.Sprintf("FP-%d", number)
 		p.waitSlot(key)
 		initial = append(initial, p.runID(key))
-		p.publishPull(fixture, fmt.Sprintf("pr-%d-opened", number), true)
-		p.publishPull(fixture, fmt.Sprintf("pr-%d-closed", number), true)
+		p.pull(number, number, record.PullRequestOpen)
+		p.merge(number, number)
 		p.move(number, "done", 20)
 		p.waitStatus(key, "done")
 	}
@@ -75,8 +75,8 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.wantInFlight("slot returned after a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot returned after a wait", initial...)
 
-	p.publishPull(fixture, "pr-11-opened", true)
-	p.publishPull(fixture, "pr-12-opened", true)
+	p.pull(11, 11, record.PullRequestOpen)
+	p.pull(12, 12, record.PullRequestOpen)
 
 	p.d.stop()
 	rebindHeldPorts(t, &p.cfg)
@@ -84,13 +84,13 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.wantInFlight("reboot", r11, r12, r13, r14)
 	p.wantDelivered("reboot", initial...)
 
-	p.publishPull(fixture, "pr-12-closed", true)
-	p.publishPull(fixture, "pr-112-opened", true)
+	p.pull(12, 12, record.PullRequestClosed)
+	p.pull(12, 112, record.PullRequestOpen)
 	p.wantInFlight("unmerged close and replacement", r11, r12, r13, r14)
 	p.wantDelivered("unmerged close and replacement", initial...)
 
 	first := clock.Now()
-	p.publishPull(fixture, "pr-11-closed", true)
+	p.merge(11, 11)
 	withEleven := append(slices.Clone(initial), r11)
 	p.wantInFlight("delivery while still running", r11, r12, r13, r14)
 	p.wantDelivered("delivery while still running", withEleven...)
@@ -103,16 +103,13 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.waitStatus("FP-13", "backlog")
 	p.wantInFlight("backlog", r12, r14)
 	p.wantDelivered("backlog", withEleven...)
-	p.publishPull(fixture, "pr-42-opened", false)
-	p.publishPull(fixture, "pr-42-closed", false)
-	p.wantInFlight("unrelated pull request", r12, r14)
-	p.wantDelivered("unrelated pull request", withEleven...)
-	p.publishPull(fixture, "pr-14-closed", false)
-	p.wantInFlight("fork merge", r12, r14)
-	p.wantDelivered("fork merge", withEleven...)
+	// Main published an unrelated merge (#42 on unrelated-work) and a merge from a fork's
+	// legion/FP-14 here, and proved the GitHub consumer applied neither. The all-tree deleted that
+	// consumer, its pull request facts and the engine handlers that judged them (4e533335), and
+	// nothing else records a pull request, so no step of this run is left to refuse them.
 
 	clock.advance(time.Minute)
-	p.publishPull(fixture, "pr-112-closed", true)
+	p.merge(12, 112)
 	p.move(12, "done", 20)
 	p.waitStatus("FP-12", "done")
 	withReplacement := append(slices.Clone(withEleven), r12)
@@ -138,57 +135,61 @@ type flowLive struct {
 	clock *waveClock
 }
 
-type flowEnvelope struct {
-	Topic     string `json:"topic"`
-	DedupeKey string `json:"dedupe_key"`
-}
-
-func loadFlowEnvelopes(t *testing.T) map[string]json.RawMessage {
-	t.Helper()
-	data, err := os.ReadFile("testdata/flow-membership.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows []struct {
-		Name     string          `json:"name"`
-		Envelope json.RawMessage `json:"envelope"`
-	}
-	if err := json.Unmarshal(data, &rows); err != nil {
-		t.Fatal(err)
-	}
-	fixture := make(map[string]json.RawMessage, len(rows))
-	for _, row := range rows {
-		if _, duplicate := fixture[row.Name]; duplicate {
-			t.Fatalf("duplicate GitHub envelope %q", row.Name)
-		}
-		fixture[row.Name] = row.Envelope
-	}
-	return fixture
-}
-
-func (r *flowLive) publishPull(fixture map[string]json.RawMessage, name string, applied bool) {
+// pull records pull request number of issue n in state where the all-tree reads a pull request: its
+// pull_requests row. Main's daemon wrote the row from GitHub's pull request event. The all-tree
+// deleted that consumer and its engine handlers (4e533335), and nothing else writes the row, so the
+// test writes it in the seed's exclusive transaction (seedTransact).
+func (r *flowLive) pull(n, number int, state record.PullRequestState) {
 	r.t.Helper()
-	ctx := r.t.Context()
-	var envelope flowEnvelope
-	if err := json.Unmarshal(fixture[name], &envelope); err != nil {
-		r.t.Fatalf("read GitHub envelope %s: %v", name, err)
+	if err := seedTransact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, r.pullRow(n, number, state))
+	}); err != nil {
+		r.t.Fatalf("record pull request #%d of %s-%d as %s: %v", number, r.cfg.Project, n, state, err)
 	}
-	ack, err := r.js.Publish(ctx, envelope.Topic, fixture[name])
-	if err != nil {
-		r.t.Fatalf("publish GitHub envelope %s: %v", name, err)
+}
+
+// pullRow is the row of pull request number on issue n's branch. A merge is dated on the later of
+// the test's clock and the wall clock: the workflow attributes a merge to the run only when it is
+// not dated before the run's start, and either clock may have stamped that start.
+func (r *flowLive) pullRow(n, number int, state record.PullRequestState) record.PullRequest {
+	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
+	pr := record.PullRequest{State: state, Issue: key, Repo: liveRepo, Number: number, Branch: claim.IssueBranch(key),
+		HeadSHA: fmt.Sprintf("%040x", number), Base: "main", Failing: []string{}}
+	if state == record.PullRequestMerged {
+		pr.MergeSHA, pr.MergedAt = fmt.Sprintf("%040x", 1000+number), r.clock.Now()
+		if now := time.Now().UTC(); now.After(pr.MergedAt) {
+			pr.MergedAt = now
+		}
 	}
-	consumer, err := r.js.Consumer(ctx, ack.Stream, "legion-go-"+r.cfg.Project+"-github")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	testwait.Eventually(r.t, "GitHub consumer acknowledges "+name, func() bool {
-		info, err := consumer.Info(ctx)
-		return err == nil && info.AckFloor.Stream >= ack.Sequence
-	})
-	var got bool
-	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from processed_events where source='github' and event_id=$1)`,
-		envelope.DedupeKey).Scan(&got); err != nil || got != applied {
-		r.t.Fatalf("%s applies a workflow fact: got %v (%v), want %v", name, got, err, applied)
+	return pr
+}
+
+// merge records pull request number of issue n merged and applies the merge through the door the
+// all-tree keeps for one: workflow.Engine.TakeMerge, which carries the workflow core's take_merge
+// effect and records the run's delivery. Both writes share one transaction, and the engine reads
+// the test's clock, so the delivery is stamped on it as the daemon's own engine would stamp it.
+func (r *flowLive) merge(n, number int) {
+	r.t.Helper()
+	cfg := engineConfig(r.cfg, "", nil)
+	cfg.Clock = r.clock.Now
+	engine := workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)
+	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
+	if err := seedTransact(engine.OpenFact(r.t.Context()), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutPullRequest(ctx, tx, r.pullRow(n, number, record.PullRequestMerged)); err != nil {
+			return err
+		}
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v", key, err)
+		}
+		stored, err := r.records.Plan(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		task, _ := stored.MergingTask()
+		return engine.TakeMerge(ctx, tx, *issue, task, liveRepo, number, true)
+	}); err != nil {
+		r.t.Fatalf("take the merge of pull request #%d for %s: %v", number, key, err)
 	}
 }
 

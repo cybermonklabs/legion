@@ -807,7 +807,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newAdmissionStateRig(t)
 			tc.seed(t, r)
-			r.apply(t, "entry-sweep", "sweep", intake.EntrySweep{})
+			r.apply(t, "linger", "first-pass", intake.LingerDeadline{})
 			r.drain(t)
 			before := r.publishedBlocks(t)
 			if len(before) == 0 {
