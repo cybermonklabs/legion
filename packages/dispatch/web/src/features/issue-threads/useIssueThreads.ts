@@ -13,7 +13,7 @@ import type { InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
-import { dashboardRepliesQuery, isDaemon } from "../dashboard/useWaitingItems";
+import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
