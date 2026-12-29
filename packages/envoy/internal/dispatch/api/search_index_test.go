@@ -696,7 +696,7 @@ func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 	statement := explaintest.Statement{SQL: bound, Args: searchMeaningArgumentsAtACut(t, database, cut,
 		searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, true, embedder.Identity())}
 	plan := explainSearch(t, database, statement,
-		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
+		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze, verbose", "search at the cut", 1)
 	requireCutWalkPlan(t, database, plan)
 }
 
@@ -726,7 +726,7 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	statements := &statementCounter{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: pastTheRun})
 	statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?q="+searchAtCutQuery, cut)
-	plan := explainSearch(t, database, statement, searchMeaningScan, "analyze", "scale-0.01 search", 1)
+	plan := explainSearch(t, database, statement, searchMeaningScan, "analyze, verbose", "scale-0.01 search", 1)
 	requireCutWalkPlan(t, database, plan)
 }
 

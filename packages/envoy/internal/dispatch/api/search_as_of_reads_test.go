@@ -1153,6 +1153,9 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 				arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
 				if node.FunctionName == searchVectorsNearest {
 					for _, check := range tree.children[at] {
+						if strings.Contains(node.Filter, tree.nodes[check].SubplanName+")") {
+							continue
+						}
 						arm.walk -= tree.nodes[check].SharedHitBlocks + tree.nodes[check].SharedReadBlocks
 					}
 				}
