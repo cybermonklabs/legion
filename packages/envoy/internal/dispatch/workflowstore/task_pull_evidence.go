@@ -500,7 +500,8 @@ const taskPullEvidenceQuery = `
 	                 and h.base_sha_head = h.head_sha and h.base_sha_ref = h.base_ref
 	                 and h.base_sha_event_at is not distinct from h.event_at
 	            then coalesce(h.base_sha, '') else '' end,
-	       proof.own and coalesce(` + store.ProtectedPullRequestMerge + `, false),
+	       proof.own and (coalesce(` + store.ProtectedPullRequestMerge + `, false)
+	         or (h.state = 'merged' and h.base_ref = '' and coalesce(h.merge_commit_sha, '') <> '')),
 	       coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.issue_key is distinct from h.issue_key
 	                     then j.delivered_merge end, ''),
 	       coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
