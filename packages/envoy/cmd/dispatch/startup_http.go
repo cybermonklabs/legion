@@ -57,7 +57,7 @@ func (state *startupState) listenWhileStarting() {
 	if state.boot.TestHooksEnabled {
 		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
 	}
-	state.serveErr = startServing(state.cancel, state.server, listener)
+	state.serveErr = startServing(state.ctx, state.cancel, state.server, listener)
 }
 
 func (state *startupState) stopEarlyHTTP() {
@@ -276,6 +276,7 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.startAnnouncer()
 	}
+	state.awaitPrivateProjects()
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
@@ -317,7 +318,7 @@ func (state *startupState) serve() {
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
-		state.serveErr = startServing(cancel, state.server, state.listener)
+		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
