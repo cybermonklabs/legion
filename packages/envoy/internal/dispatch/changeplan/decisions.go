@@ -505,7 +505,7 @@ func (p *planner) noteUnplanned(asked intent) error {
 		if p.settled[operation.id] || !asked.strongly[operation.id] || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" || len(p.doubted(operation.id)) != 0 {
 			continue
 		}
-		if operation.id == "status" && len(p.created) != 0 {
+		if operation.id == "status" && len(p.created) != 0 && !asked.this {
 			if err := p.source.Note(p.ctx, "Left out: a new issue cannot get its status in the plan that makes it"); err != nil {
 				return err
 			}
@@ -534,6 +534,9 @@ func (p *planner) values(asked intent) error {
 		if found, written, words, err = p.fieldValues(asked); err != nil {
 			return err
 		}
+	}
+	if err := p.unshare(asked, found, words); err != nil {
+		return err
 	}
 	if err := p.statusRows(found, written, func(from, _ string) bool { return from == "done" }); err != nil {
 		return err
@@ -838,6 +841,12 @@ func (p *planner) createValues() error {
 	}
 	fresh := slices.DeleteFunc(named, func(word string) bool { return slices.Contains(labels, word) })
 	questions := map[string]agentloop.Question{}
+	state := map[string]any{"new_issues": p.newTitles(), "named_issues": p.shown(p.named)}
+	page := ""
+	if p.request.Issue != "" && p.issues[p.request.Issue] != nil {
+		state["page_issue"] = p.shown([]string{p.request.Issue})
+		page = " What `request` says of this issue, this or it is said of the page's issue `page_issue`, never of a new issue."
+	}
 	for index := range p.created {
 		id := "$" + strconv.Itoa(index)
 		parents := p.relatives("")
@@ -847,32 +856,32 @@ func (p *planner) createValues() error {
 		questions["project:"+id] = choice(projects, "In which project should the new issue `new_issues.%s` be created?", id)
 		questions["parent:"+id] = choice(with(parents, none, "No parent: `request` does not say to put it under another issue."),
 			"Under which issue does `request` ask to put the new issue `new_issues.%s`, as its child, sub-issue, part or follow-up? When `request` splits an issue, every part goes under that issue. An issue that only blocks the new one is not its parent.", id)
-		questions["priority:"+id] = choice(with(priorityOptions(), none, "`request` states no priority for it."), "Which priority does `request` state for the new issue `new_issues.%s`?", id)
-		questions["assignee:"+id] = choice(with(p.personOptions("`request` says nothing of who gets it."), unassigned, "`request` says to leave it without an assignee."), "Whom does `request` ask to assign the new issue `new_issues.%s` to?", id)
+		questions["priority:"+id] = choice(with(priorityOptions(), none, "`request` states no priority for it."), "Which priority does `request` state for the new issue `new_issues.%s`?%s", id, page)
+		questions["assignee:"+id] = choice(with(p.personOptions("`request` says nothing of who gets it."), unassigned, "`request` says to leave it without an assignee."), "Whom does `request` ask to assign the new issue `new_issues.%s` to?%s", id, page)
 		if days := dates(p.said, p.request.Now); len(days) != 0 {
 			options := map[string]string{none: "`request` states no due date for it."}
 			for _, day := range days {
 				options[day] = day
 			}
-			questions["due:"+id] = choice(options, "Today is %s. Which due date does `request` state for the new issue `new_issues.%s`?", p.request.Now.Format("Monday 2006-01-02"), id)
+			questions["due:"+id] = choice(options, "Today is %s. Which due date does `request` state for the new issue `new_issues.%s`?%s", p.request.Now.Format("Monday 2006-01-02"), id, page)
 		}
 		for _, label := range labels {
 			if nearWord(p.said, label) {
-				questions["label:"+id+":"+label] = noul("Does `request` ask for the new issue `new_issues.%s` to carry the label `%s`, or call it a %s?", id, label, label)
+				questions["label:"+id+":"+label] = noul("Does `request` ask for the new issue `new_issues.%s` to carry the label `%s`, or call it a %s?%s", id, label, label, page)
 			}
 		}
 		for _, word := range fresh {
-			questions["fresh:"+id+":"+word] = noul("Is `%s` itself the name of a label or tag that `request` asks to give the new issue `new_issues.%s`?", word, id)
+			questions["fresh:"+id+":"+word] = noul("Is `%s` itself the name of a label or tag that `request` asks to give the new issue `new_issues.%s`?%s", word, id, page)
 		}
 	}
 	if len(p.created) > 1 {
 		for _, label := range labels {
 			if nearWord(p.said, label) {
-				questions["label:all:"+label] = noul("Does `request` ask for every one of the new issues to carry the label `%s`, or call them all a %s, such as in: file %ss for?", label, label, label)
+				questions["label:all:"+label] = noul("Does `request` ask for every one of the new issues to carry the label `%s`, or call them all a %s, such as in: file %ss for?%s", label, label, label, page)
 			}
 		}
 	}
-	found, err := p.decide(map[string]any{"new_issues": p.newTitles(), "named_issues": p.shown(p.named)}, questions)
+	found, err := p.decide(state, questions)
 	if err != nil {
 		return err
 	}
@@ -932,6 +941,74 @@ func (p *planner) createValues() error {
 			arguments["labels"] = carried
 		}
 		p.drafted = append(p.drafted, arguments)
+	}
+	return nil
+}
+
+// unshare keeps a value that a request gives the page's issue, as this issue, off the new issues of
+// the plan, unless a second judgment hears the request give it to the new issues as well.
+func (p *planner) unshare(asked intent, found answers, words []string) error {
+	key := p.request.Issue
+	if !asked.this || key == "" || p.issues[key] == nil || len(p.drafted) == 0 {
+		return nil
+	}
+	given := map[string]any{}
+	said, like := map[string]string{}, map[string]string{}
+	if priority, moved := p.picked(found, key, "priority"); moved && priority != none {
+		given["priority"], said["priority"] = number(priority), "the priority P"+priority
+		like["priority"] = fmt.Sprintf("file two P%s bugs, or make them all P%s", priority, priority)
+	}
+	if person, moved := p.picked(found, key, "assignee"); moved && person != nobody {
+		name := p.personName(person)
+		given["assignee"], said["assignee"] = person, "the assignee "+name
+		like["assignee"] = fmt.Sprintf("file two issues for %s, or give them all to %s", name, name)
+	}
+	if day, moved := p.picked(found, key, "due"); moved && day != none {
+		given["due_date"], said["due_date"] = day, "the due date "+day
+		like["due_date"] = "file two issues due then, or make them all due then"
+	}
+	added := found.named(p.answerID("add", key)+":", words)
+	questions := map[string]agentloop.Question{}
+	ask := func(id string, index int, value, example string) {
+		questions[id] = noul("`request` gives the page's issue `page_issue` %s. Does it also ask for the new issue `new_issues.$%d` to get %s, in words said of the new issues themselves, such as: %s? Answer no when `request` says it only of this issue, this or it.", value, index, value, example)
+	}
+	for index, drafted := range p.drafted {
+		for field, value := range given {
+			if fmt.Sprint(drafted[field]) == fmt.Sprint(value) {
+				ask("again:"+field+":$"+strconv.Itoa(index), index, said[field], like[field])
+			}
+		}
+		labels, _ := drafted["labels"].([]string)
+		for _, label := range labels {
+			if slices.Contains(added, label) {
+				ask("again:label:"+label+":$"+strconv.Itoa(index), index, "the label "+label,
+					fmt.Sprintf("file two %s bugs, or label them all %s", label, label))
+			}
+		}
+	}
+	if len(questions) == 0 {
+		return nil
+	}
+	again, err := p.decide(map[string]any{"page_issue": p.shown([]string{key}), "new_issues": p.newTitles()}, questions)
+	if err != nil {
+		return err
+	}
+	for index, drafted := range p.drafted {
+		for field := range given {
+			if _, asked := questions["again:"+field+":$"+strconv.Itoa(index)]; asked && again["again:"+field+":$"+strconv.Itoa(index)].Noul <= likely {
+				delete(drafted, field)
+			}
+		}
+		labels, _ := drafted["labels"].([]string)
+		labels = slices.DeleteFunc(slices.Clone(labels), func(label string) bool {
+			_, asked := questions["again:label:"+label+":$"+strconv.Itoa(index)]
+			return asked && again["again:label:"+label+":$"+strconv.Itoa(index)].Noul <= likely
+		})
+		if len(labels) == 0 {
+			delete(drafted, "labels")
+		} else {
+			drafted["labels"] = labels
+		}
 	}
 	return nil
 }
