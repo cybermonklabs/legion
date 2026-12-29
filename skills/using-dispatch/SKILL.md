@@ -37,12 +37,10 @@ Link from the work record to the answer that settled the ask: the person's or th
 | Issue | One deliverable, its goal and current state. |
 | Document | The current spec or design and other text a person needs to understand or decide the work. |
 | Plan task | Accepted work and its skills and guides; keep decisions in the task's thread. |
-| Comment | A finding, evidence summary or discussion tied to an issue or document block, or an answer or information a person needs now; link to the recorded decisions. |
+| Comment | A finding, evidence summary or discussion tied to an issue or document block. |
+| Message | An answer to a person or information they need now; link to the recorded decisions. |
 | Ask | A question, approval or act needed from a person; read `skill://asking-well` before sending. |
 | Result | The observed outcome of a check at the revision you examined. |
-
-A comment reaches each agent session or role it mentions in the mode that `dispatch comment --delivery btw|aside|steer` names; Dispatch steers when the call names none.
-To write to one agent session in its own conversation, which belongs to no issue, use `dispatch comment --session <id>`: it needs a credential holding the person scope, and it mentions that session alone.
 
 To read a plan task's thread or comments for your role, use `dispatch api --path /api/v1/issues/KEY/comments`.
 For a plan task, find its quoted text in `anchor.quote` and read the replies.
