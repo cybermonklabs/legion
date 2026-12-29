@@ -376,24 +376,25 @@ func TestAnHTTPUploadsRebuildRefusesTheOwnersRemoteBrowser(t *testing.T) {
 	})
 	requireFixture("just before the HTTP upload")
 	answer := pair.b.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body, asUser(dispatchTestLogin))
-	requireFixture("immediately after the HTTP upload answered")
 	var refusal struct{ Code, Error string }
 	if err := json.Unmarshal(answer.body, &refusal); err != nil {
 		t.Errorf("decode the refused upload: %v: %s", err, answer.body)
 	}
+	t.Logf("HTTP upload result: status=%d code=%s history-unchanged=%t", answer.status, refusal.Code, stored() == before)
 	if answer.status != http.StatusRequestEntityTooLarge || refusal.Code != "CAP_EXCEEDED" ||
 		!strings.Contains(refusal.Error, fmt.Sprintf("past the %d items ygo decodes in one update", docs.MaxUpdateItems())) ||
 		!strings.Contains(refusal.Error, "is open in another Dispatch process") ||
 		!strings.Contains(refusal.Error, "Close it in every browser, then upload again after two minutes") {
 		t.Errorf("upload through B with only C's browser: %s, want 413 CAP_EXCEEDED naming the remote browser and the close-then-upload advice", answer)
 	}
-	roomProofRequireUploadOwnerAnswer(t, tap, roombus.Query{Sender: bID, Room: artifactID, Kind: roombus.QueryHolds, Owner: aID, Fence: fence})
 	if after := stored(); after != before {
 		t.Error("the refused HTTP upload changed stored updates, snapshots, versions, checkpoints, retired clients, or room head/generation/owner")
 	}
 	if after := pair.b.documentText(t, artifactID); after != beforeText {
 		t.Errorf("the refused HTTP upload changed the stored text from %d bytes to %d bytes", len(beforeText), len(after))
 	}
+	requireFixture("after checking the HTTP upload's result and stored history")
+	roomProofRequireUploadOwnerAnswer(t, tap, roombus.Query{Sender: bID, Room: artifactID, Kind: roombus.QueryHolds, Owner: aID, Fence: fence})
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
 		if process.holdsRoom(t, artifactID) {
 			t.Errorf("%s opened a resident room during the cold upload", name)
