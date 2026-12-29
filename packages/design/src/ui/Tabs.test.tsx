@@ -7,6 +7,9 @@ const tab = (name: string) => screen.getByRole("tab", { name });
 const selected = () =>
   screen.getAllByRole("tab").filter((each) => each.getAttribute("aria-selected") === "true");
 
+const stops = () =>
+  screen.getAllByRole("tab").flatMap((each) => (each.tabIndex === 0 ? [each.textContent] : []));
+
 function Three({ onPress, tabId }: { onPress?: () => void; tabId?: string }) {
   return (
     <Tabs defaultValue="overview">
@@ -60,8 +63,6 @@ test("a key that the page has handled on a tab does not move the focus again", (
 
 test("the Tab key stops once, at the tab that had the focus last, and at another tab once that one is selected", () => {
   render(<Three />);
-  const stops = () =>
-    screen.getAllByRole("tab").flatMap((each) => (each.tabIndex === 0 ? [each.textContent] : []));
   expect(stops()).toEqual(["Overview"]);
   act(() => tab("Overview").focus());
   fireEvent.keyDown(tab("Overview"), { key: "ArrowRight" });
@@ -72,9 +73,9 @@ test("the Tab key stops once, at the tab that had the focus last, and at another
   expect(stops()).toEqual(["Files"]);
 });
 
-test("the Tab key stops at the selected tab once the tab that had the focus last is gone", () => {
-  const Sections = ({ names }: { names: readonly string[] }) => (
-    <Tabs value="Comments">
+function Sections({ names, value }: { names: readonly string[]; value: string }) {
+  return (
+    <Tabs value={value}>
       <TabList aria-label="Sections">
         {names.map((name) => (
           <Tab key={name} value={name}>
@@ -84,11 +85,42 @@ test("the Tab key stops at the selected tab once the tab that had the focus last
       </TabList>
     </Tabs>
   );
-  const { rerender } = render(<Sections names={["Comments", "Pinned"]} />);
+}
+
+test("the Tab key stops at the selected tab once the tab that had the focus last is gone, also when that tab comes back", () => {
+  const { rerender } = render(<Sections names={["Comments", "Pinned"]} value="Comments" />);
   act(() => tab("Pinned").focus());
-  expect([tab("Comments").tabIndex, tab("Pinned").tabIndex]).toEqual([-1, 0]);
-  rerender(<Sections names={["Comments"]} />);
-  expect(tab("Comments").tabIndex).toBe(0);
+  expect(stops()).toEqual(["Pinned"]);
+  rerender(<Sections names={["Comments"]} value="Comments" />);
+  expect(stops()).toEqual(["Comments"]);
+  rerender(<Sections names={["Comments", "Pinned"]} value="Comments" />);
+  expect(stops()).toEqual(["Comments"]);
+});
+
+test("the Tab key stops at a tab that the page selects, whatever tab was pressed under the same selection before", () => {
+  const names = ["Comments", "Pinned"];
+  const { rerender } = render(<Sections names={names} value="Comments" />);
+  act(() => tab("Pinned").focus());
+  rerender(<Sections names={names} value="Pinned" />);
+  expect(stops()).toEqual(["Pinned"]);
+  rerender(<Sections names={names} value="Comments" />);
+  expect(stops()).toEqual(["Comments"]);
+});
+
+test("the Tab key stops at the first tab while the selected tab is not in the list", () => {
+  const { rerender } = render(<Sections names={["Comments", "Pinned"]} value="Pinned" />);
+  act(() => tab("Pinned").focus());
+  rerender(<Sections names={["Comments", "History"]} value="Pinned" />);
+  expect(stops()).toEqual(["Comments"]);
+  rerender(<Sections names={["Overview", "Comments", "History"]} value="Pinned" />);
+  expect(stops()).toEqual(["Overview"]);
+  rerender(<Sections names={["Overview", "Comments", "Pinned"]} value="Pinned" />);
+  expect(stops()).toEqual(["Pinned"]);
+});
+
+test("the Tab key stops at the first tab of a list that is drawn without the selected one", () => {
+  render(<Sections names={["Comments", "History"]} value="Pinned" />);
+  expect(stops()).toEqual(["Comments"]);
 });
 
 test("Space presses a tab once, when the key goes down, however long it is held", () => {
