@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -131,4 +132,29 @@ func TestAConnectEndsItsConnectionWhenItsCallerGoes(t *testing.T) {
 			testwait.Receive(t, "the connection to end with its caller", ended)
 		})
 	}
+}
+
+func TestAConnectResetsAConnectionInItsHandshakeWhenItsCallerGoes(t *testing.T) {
+	t.Parallel()
+	listener, err := testport.ListenLoopback()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	go func() {
+		_, _ = connectTrying(caller, 1, 0, clock.Real(), newCallbackLines(slog.Default(), "caller-gone"), "caller-gone",
+			[]string{"wss://" + listener.Addr().String()}, nats.Timeout(time.Hour), nil, connectCallbacks{}, nil)
+	}()
+	conn, err := listener.Accept()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	_, err = conn.Read(make([]byte, 1))
+	require.NoError(t, err)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, conn)
+		ended <- err
+	}()
+	leave()
+	require.ErrorIs(t, testwait.Receive(t, "the connection to end with its caller", ended), syscall.ECONNRESET)
 }

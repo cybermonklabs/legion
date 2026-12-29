@@ -29,6 +29,7 @@ envoy-audit-reader \
 - `--servers`: the hub's URLs, separated by commas.
   At least one server URL with a hostname is required, and no URL may carry userinfo (credentials): the reader always connects with its own service token.
   The reader tries them in the order given at each connect.
+  Give all addresses one scheme: nats.go refuses a list that mixes `wss://` and `nats://`, and the reader then tries again without end.
 
 - `--service-token-file`: the platform token that the hub's auth callout admits the reader by, as the service `audit-read` (`packages/envoy/infra/docs/nats-permissions.md`, "Audit reader and drills").
   The reader reads the file again at each connect, and waits for a file that is missing or empty.

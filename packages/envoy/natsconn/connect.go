@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"net"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -54,6 +56,12 @@ func overTLSWebSocket(server string) bool {
 // WithHandshakeDeadline is dial with a deadline of timeout on each connection it makes. nats.go
 // sets its own once the TLS handshake of a wss:// connection has ended, and clears it once the
 // client is connected.
+//
+// nats.go never closes a wss:// connection whose TLS handshake or WebSocket upgrade failed, and
+// dials its next one beside it. So the connection closes by itself once timeout has passed since
+// the dial, or since nats.go last set its read deadline, which it does around the upgrade. The
+// first SetDeadline ends that for good: nats.go calls it when both have come through, and closes
+// the connection itself from then on.
 func WithHandshakeDeadline(dial DialFunc, timeout time.Duration) DialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
@@ -64,6 +72,38 @@ func WithHandshakeDeadline(dial DialFunc, timeout time.Duration) DialFunc {
 			_ = conn.Close()
 			return nil, err
 		}
-		return conn, nil
+		handshake := &handshakeConn{Conn: conn, timeout: timeout}
+		handshake.expiry = time.AfterFunc(timeout, func() {
+			handshake.expired.Store(true)
+			_ = conn.Close()
+		})
+		return handshake, nil
 	}
+}
+
+type handshakeConn struct {
+	net.Conn
+	timeout time.Duration
+	expiry  *time.Timer
+	expired atomic.Bool
+}
+
+func (c *handshakeConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil && c.expired.Load() {
+		err = os.ErrDeadlineExceeded
+	}
+	return n, err
+}
+
+func (c *handshakeConn) SetReadDeadline(at time.Time) error {
+	if c.expiry.Stop() {
+		c.expiry.Reset(c.timeout)
+	}
+	return c.Conn.SetReadDeadline(at)
+}
+
+func (c *handshakeConn) SetDeadline(at time.Time) error {
+	c.expiry.Stop()
+	return c.Conn.SetDeadline(at)
 }
