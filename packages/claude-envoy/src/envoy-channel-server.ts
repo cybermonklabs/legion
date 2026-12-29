@@ -299,11 +299,6 @@ export function sessionCapabilities(session: {
   return legionPaneCapabilities(session)
 }
 
-/**
- * Creates a channel user-turn router with shell command support baked in.
- * Both production and its integration test call this function so the
- * `shellCommand` wiring has a single definition site.
- */
 export function createChannelRouter(
   scope: CommandScope,
   adapter: ShellHostAdapter,

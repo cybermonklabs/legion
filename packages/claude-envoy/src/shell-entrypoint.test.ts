@@ -434,11 +434,6 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         },
       },
     )
-    // shellInvocation wraps in bash -c, which exec-optimises the single sh -c
-    // into the spawned process. The inner (…) subshell is depth 1. Without
-    // "& wait" inside the parens, the subshell exec-optimises into the inner sh,
-    // leaving no grandchild. The "& wait" forces the subshell to stay, so the
-    // inner sh (→ sleep) is depth 2: a true grandchild of the spawned process.
     const running = runClaudeShellCommand(
       adapter,
       state.sessionId,
@@ -450,7 +445,6 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
     const grandchildPid = await readChildPid(pidFile)
     const parentPid = await readChildPid(parentPidFile)
 
-    // The grandchild PID must differ from the outer shell's PID
     expect(grandchildPid).not.toBe(parentPid)
 
     stopAllCommands()
@@ -2644,7 +2638,6 @@ describe("production adapter acceptance: real host factories", () => {
     const adapterA = createClaudeShellAdapter(st)
     const adapterB = createClaudeShellAdapter(st)
 
-    // A runs and completes on ses_reuse
     const outcomeA = await scopeA.executeCommand(
       adapterA,
       "ses_reuse",
@@ -2655,7 +2648,6 @@ describe("production adapter acceptance: real host factories", () => {
     expect(outcomeA.started).toBe(true)
     expect(getRunningCommand("ses_reuse")).toBeUndefined()
 
-    // B starts a long command on the same session
     const { promise: startedB, resolve: onB } = Promise.withResolvers<void>()
     const runB = scopeB.executeCommand(
       { ...adapterB, onCommandStarted: () => onB() },
@@ -2667,7 +2659,6 @@ describe("production adapter acceptance: real host factories", () => {
     await startedB
     expect(getRunningCommand("ses_reuse")).toBeDefined()
 
-    // A.stopAll must NOT kill B's command — A's ownership has ended
     scopeA.stopAll()
     expect(getRunningCommand("ses_reuse")).toBeDefined()
 
@@ -2683,7 +2674,6 @@ describe("production adapter acceptance: real host factories", () => {
     const adapterX = createClaudeShellAdapter(st)
     const adapterY = createClaudeShellAdapter(st)
 
-    // Start a short command in scope X that completes naturally
     const { promise: startedX, resolve: onX } = Promise.withResolvers<void>()
     let claimX: RunningShellCommand | undefined
     const runX = scopeX.executeCommand(
@@ -2701,22 +2691,16 @@ describe("production adapter acceptance: real host factories", () => {
     )
     await startedX
 
-    // Chain on the claim's finished promise: when X finishes,
-    // immediately start Y on the same session ID.
     const { promise: startedY, resolve: onY } = Promise.withResolvers<void>()
     const raceReady = Promise.withResolvers<void>()
     if (claimX === undefined) throw new Error("claimX was not captured by onCommandStarted")
     claimX.finished.then(() => {
-      // X's claim has been removed from runningCommands. Start Y.
       raceReady.resolve()
     })
 
-    // Wait for X to complete
     await runX
     await raceReady.promise
 
-    // Now start Y in scope Y on the same session, right after X's
-    // finished.resolve() microtask ran.
     const runY = scopeY.executeCommand(
       { ...adapterY, onCommandStarted: () => onY() },
       "ses_order",
@@ -2727,7 +2711,6 @@ describe("production adapter acceptance: real host factories", () => {
     await startedY
     expect(getRunningCommand("ses_order")).toBeDefined()
 
-    // X.stopAll must not kill Y's claim — X's claim is gone from runningCommands
     scopeX.stopAll()
     expect(getRunningCommand("ses_order")).toBeDefined()
 
@@ -2858,8 +2841,6 @@ describe("router shellCommand wiring control", () => {
       () => undefined,
       () => undefined,
     )
-    // Without shellCommand, the router classifies ! body as a plain turn
-    // or a mod command, never as acceptedKind "command"
     expect(prepared?.acceptedKind).not.toBe("command")
     await router.idle()
   })

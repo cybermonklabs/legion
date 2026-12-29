@@ -288,14 +288,12 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       onCommandFinished: (sid) => finishedIds.push(sid),
     });
 
-    // Start a long command on session A through the scope
     const promiseA = scope.executeCommand(adapterA, "ses_switch_A", "sleep 60", "!sleep 60", {
       limitMs: 30_000,
       messageId: "msg_switch_A",
     });
     await startedA.promise;
 
-    // Start a long command on session B through the same scope
     const promiseB = scope.executeCommand(adapterB, "ses_switch_B", "sleep 60", "!sleep 60", {
       limitMs: 30_000,
       messageId: "msg_switch_B",
@@ -305,7 +303,6 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(getRunningCommand("ses_switch_A")).toBeDefined();
     expect(getRunningCommand("ses_switch_B")).toBeDefined();
 
-    // Shutdown stops ALL commands the instance started, not just the current one
     scope.stopAll();
 
     const outcomeA = await promiseA;
@@ -342,7 +339,6 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(outcomeOld.result?.status).toContain("stopped");
     expect(getRunningCommand("ses_old")).toBeUndefined();
 
-    // A new scope can start a command on the new session after the old scope is cleared
     const scope2 = piShellCommandScope();
     const startedNew = Promise.withResolvers<void>();
     const stateNew = piState("ses_new", directory);
@@ -396,7 +392,6 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     );
     await startedB.promise;
 
-    // stopAll stops both A and B since they're in the same scope
     scope.stopAll();
 
     const outcomeA = await promiseA;
@@ -434,21 +429,18 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       onCommandStarted: () => startedC.resolve(),
     });
 
-    // Instance starts command on session A
     const promiseA = instanceScope.executeCommand(adapterA, "ses_A", "sleep 60", "!sleep 60", {
       limitMs: 30_000,
       messageId: "msg_A",
     });
     await startedA.promise;
 
-    // Session switches to B; A's command is still running
     const promiseB = instanceScope.executeCommand(adapterB, "ses_B", "sleep 60", "!sleep 60", {
       limitMs: 30_000,
       messageId: "msg_B",
     });
     await startedB.promise;
 
-    // Another instance starts command on session C
     const promiseC = otherScope.executeCommand(
       adapterC,
       "ses_C",
@@ -462,7 +454,6 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(getRunningCommand("ses_B")).toBeDefined();
     expect(getRunningCommand("ses_C")).toBeDefined();
 
-    // Instance shuts down: both A and B must be stopped and answered
     instanceScope.stopAll();
 
     const outcomeA = await promiseA;
@@ -475,7 +466,6 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(outcomeB.report).toContain("The command was stopped");
     expect(getRunningCommand("ses_B")).toBeUndefined();
 
-    // Other instance's command C survives
     expect(getRunningCommand("ses_C")).toBeDefined();
 
     const outcomeC = await promiseC;

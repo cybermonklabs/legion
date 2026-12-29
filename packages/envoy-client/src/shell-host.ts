@@ -145,21 +145,10 @@ export function stopAllCommands(): void {
 }
 
 export interface CommandScope {
-  /** Wraps executeShellCommand, tracking live claim handles for this scope. */
   executeCommand: typeof executeShellCommand;
-  /** Stops only the live claims this scope owns, leaving other scopes intact. */
   stopAll: () => void;
 }
 
-/**
- * Creates an instance-scoped command tracker.  Each extension instance
- * creates its own scope so that shutdown stops only the claims it owns.
- *
- * Claim handles are captured at the `onCommandStarted` callback and
- * released on `claim.finished`.  `stopAll` checks that the module map
- * still holds the same claim before stopping it, so a new claim that
- * races in after `finished.resolve()` is never killed by an old scope.
- */
 export function createCommandScope(): CommandScope {
   const owned = new Map<string, RunningShellCommand>();
   return {
