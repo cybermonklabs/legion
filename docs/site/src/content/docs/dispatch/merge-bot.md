@@ -920,9 +920,18 @@ An absent build-result list or an empty GitHub list means the verdict compared n
 Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
 and a restart tests the same commit under that tester.
 The build-service tester journals each Job's run token and output prefix before submitting it and saves the name and unique identifier that the manager returns.
-After that same Job completes, the tester reads the manifest and result objects under the submitted prefix.
+From before the create until the Job ends, the tester watches the Jobs and pods that carry the run token on each worker that `workers` in its settings names, and on the worker that the manager placed the Job on once it is placed.
+It journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, so the record outlives the worker's cleanup.
+After that same Job completes, the tester ties the result to one pod that it saw on that worker, owned by the worker's copy of the Job, with a journaled end.
+For a Job whose `test` container sets `RT_ONE_SHOT=1`, that is the pod that the run's `one-shot-claim` object names; for any other Job, it is the one pod that succeeded.
+The pod's `test` container must exit 0 with the termination message `LEGION_REMOTE_TEST_EXIT=0`, then `LEGION_REMOTE_TEST_MANIFEST_SHA256=` and a lowercase hex SHA-256, then optionally `LEGION_REMOTE_TEST_DISPATCHED=1`, one per line.
+The run's manifest must have that digest and name the pod (`pod`, `pod_uid`) and the worker's copy of the Job (`job_uid`).
+The tester then reads the manifest and result objects under the submitted prefix.
 It checks the objects' generations and digests and reads the build verdict from those results.
-A failed manager Job yields a lost run.
+A failed manager Job, or a result that the tester cannot tie to its pod in this way, yields a lost run.
+The bot's command writes those manifest fields from `PROOF_POD_NAME`, `PROOF_POD_UID` and `PROOF_JOB_UID`, and the digest to `$RUNNER_TEMP/legion-remote-test-manifest.sha256`, which the launcher puts in the termination message.
+A Kata template's fixed entrypoint must write the same fields and digest.
+Dispatch's identity needs read and watch access to Jobs and pods in the namespace on each worker that `workers` names.
 `remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
 native and Arm builder scripts read from that cache and upload local results. Where Bazel
 authenticates directly, set `cache_credential_helper` to its credential-helper argument and supply
