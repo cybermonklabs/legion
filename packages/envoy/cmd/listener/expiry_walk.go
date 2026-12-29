@@ -263,7 +263,7 @@ func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (boo
 			c.savedFrom = held.KnownFrom
 		}
 		owned := found && revision == m.expiry.revision
-		c.walks = !placed || owned || c.now.Sub(time.UnixMilli(held.StoredAt)).Abs() >= expiryWalkLease
+		c.walks = m.owned.Load() && (!placed || owned || c.now.Sub(time.UnixMilli(held.StoredAt)).Abs() >= expiryWalkLease)
 		if err := m.readBehindExpiry(ctx, c); err != nil || !c.walks {
 			return false, err
 		}

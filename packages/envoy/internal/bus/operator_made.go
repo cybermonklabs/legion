@@ -23,11 +23,14 @@ func (s ownStores) holds(stream string) bool {
 }
 
 func (c *Client) keepOperatorMade(conn *nats.Conn) {
-	if !c.operatorMade {
-		return
+	if c.operatorMade {
+		markOperatorMade(conn, ownStores{notificationStream: c.streamConfig != nil, buckets: c.buckets()})
 	}
+}
+
+func markOperatorMade(conn *nats.Conn, own ownStores) {
 	key := weak.Make(conn)
-	if _, kept := operatorMadeConns.LoadOrStore(key, ownStores{notificationStream: c.streamConfig != nil, buckets: c.keptBuckets}); !kept {
+	if _, kept := operatorMadeConns.LoadOrStore(key, own); !kept {
 		runtime.AddCleanup(conn, func(key weak.Pointer[nats.Conn]) { operatorMadeConns.Delete(key) }, key)
 	}
 }
