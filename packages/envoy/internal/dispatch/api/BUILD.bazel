@@ -248,6 +248,13 @@ _API_CONTRACTS_DATA = [
 ]
 
 _API_ENV = {
+    "ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-listener",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+        }],
+    }),
     "GIT_CONFIG_NOSYSTEM": "1",
 }
 
@@ -293,6 +300,8 @@ go_test(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
+        "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
@@ -506,6 +515,7 @@ go_test(
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logging",
@@ -526,6 +536,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",

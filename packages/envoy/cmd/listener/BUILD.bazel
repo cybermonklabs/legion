@@ -1447,6 +1447,14 @@ exports_files(
 
 # keep
 exports_files(
+    ["testdata/stalled-session-read-answer.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
     [
         "api.go",
         "merge_state.go",
