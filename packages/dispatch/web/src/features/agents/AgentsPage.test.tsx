@@ -2367,14 +2367,14 @@ test("Agents Clear hides every exchange up to now for this viewer and persists t
     const cleared = within(planner).getByText(/^Cleared/);
     expect(cleared.querySelector("time")?.getAttribute("datetime")).toBe("2026-09-14T02:00:00Z");
     await releaseReads();
-    const showAnyway = within(planner).getByRole("button", { name: "Show anyway" });
+    const showAnyway = within(planner).getByRole("button", { name: "Show anyway", pressed: false });
 
     await user.click(showAnyway);
     const conversation = within(planner).getByRole("list", { name: "Conversation with Planner" });
     await expect(within(conversation).findByText("Second question")).resolves.toBeTruthy();
     expect(within(planner).getByRole("button", { name: "Show 1 older" })).toBeTruthy();
     expect(page.putAgentState).toHaveBeenCalledTimes(1);
-    await user.click(within(planner).getByRole("button", { name: "Hide again" }));
+    await user.click(within(planner).getByRole("button", { name: "Hide again", pressed: true }));
     expect(within(planner).queryByText("Second question")).not.toBeInTheDocument();
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toBeTruthy();
   } finally {
@@ -2400,10 +2400,12 @@ test("Clear conversation, held while its write is out, keeps the focus, and a se
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
     const clear = await within(planner).findByRole("button", { name: "Clear conversation" });
+    expect(clear).not.toHaveAttribute("aria-busy");
     await pressHeld(user, clear, {
       name: "Clear conversation",
       sent: () => page.putAgentState.mock.calls.length,
     });
+    expect(clear).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () => {
       answer.resolve();

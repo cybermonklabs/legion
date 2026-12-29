@@ -208,7 +208,7 @@ func init() {
 		},
 		{
 			name:     "stub-embed",
-			synopsis: "-key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0]",
+			synopsis: "-key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-query-delays <file> [-query-delay-draw each-call]]",
 			description: "serve Azure's embeddings route over https with a certificate it generates\n" +
 				"(-cert-out, for Dispatch's SSL_CERT_FILE): deterministic 1536-float vectors,\n" +
 				"so a deployment with no Azure still embeds what the seed writes",
