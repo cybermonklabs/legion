@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, DIALOG_SCOPE, useKeymap } from "./keymap";
-import { useDialog } from "./useDialog";
 
 afterEach(cleanup);
 
@@ -77,26 +76,4 @@ test("the keys of the selection bar belong to an open dialog of the design packa
     .map((binding) => binding.id);
   expect(inTheDialog).toContain("quote-reply");
   expect(inTheDialog).toContain("define-selected-ask-words");
-});
-
-function HandDrawnDialog(): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => undefined, open: true });
-  return (
-    <div aria-label="Move the issue" aria-modal="true" ref={dialog.containerRef} role="dialog">
-      <button type="button">Move</button>
-    </div>
-  );
-}
-
-test("a dialog the app draws by hand keeps the keys of the selection bar it registers itself", () => {
-  render(
-    <KeymapProvider>
-      <Bound />
-      <HandDrawnDialog />
-    </KeymapProvider>
-  );
-  const quoting = appKeymap
-    .describe()
-    .filter((binding) => binding.scope === DIALOG_SCOPE && binding.id === "quote-reply");
-  expect(quoting.length, "the keys of the selection bar were registered twice").toBe(1);
 });

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -609,16 +610,21 @@ test("Escape closes the open card", async () => {
   }
 });
 
-test("Escape goes to the part that holds the focus, and leaves the open card open", () => {
+test("Escape goes to an open menu, and leaves the open card open", async () => {
   const getIssue = mockIssues();
   jest.useFakeTimers();
-  const view = render(<Harness />);
-  const menu = document.createElement("button");
-  menu.textContent = "Choices";
-  menu.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") event.stopPropagation();
-  });
-  document.body.append(menu);
+  const user = userOnFakeClock();
+  const view = render(
+    <>
+      <Harness />
+      <Menu defaultOpen>
+        <MenuTrigger>Choices</MenuTrigger>
+        <MenuPopup aria-label="Choices">
+          <MenuItem>Copy</MenuItem>
+        </MenuPopup>
+      </Menu>
+    </>
+  );
   try {
     const first = screen.getByRole("link", { name: "first" });
     // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
@@ -627,14 +633,17 @@ test("Escape goes to the part that holds the focus, and leaves the open card ope
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
     });
     expect(screen.getByRole("tooltip")).toBeTruthy();
-    menu.focus();
-    fireEvent.keyDown(menu, { key: "Escape" });
+    act(() => screen.getByRole("menuitem", { name: "Copy" }).focus());
+    await user.keyboard("{Escape}");
+    expect(
+      document.querySelector('[role="menu"]:not([data-closed])'),
+      "the open menu did not take the Escape"
+    ).toBeNull();
     expect(
       screen.queryByRole("tooltip"),
-      "the preview took an Escape the focused part had answered"
+      "the card took an Escape the open menu had answered"
     ).toBeInTheDocument();
   } finally {
-    menu.remove();
     view.unmount();
     getIssue.mockRestore();
   }
