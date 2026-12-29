@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,6 +26,7 @@ const (
 	// Claim and Recover use the same deadline: the expired lease plus the work time the run had left.
 	workingBudgetMS = `(case r.level when 'fast' then 90000 when 'deep' then 1200000 else 300000 end)`
 	modelCallLimit  = `(case r.level when 'fast' then 6 when 'deep' then 80 else 24 end)`
+	notHeld         = `(r.lease_ends_at is null or r.lease_ends_at <= statement_timestamp())`
 	abandonedUntil  = `r.lease_ends_at + make_interval(secs =>
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
 )
@@ -60,6 +63,8 @@ type SavedStep struct {
 // Claim takes the oldest ready run it can lock, or returns nil. A positive limit bounds the
 // instance's live leases. Every takeover gives the run a new token, even for the same instance.
 // A lease that ran out counts against its run as a crash does, and the third ends the run instead.
+// So a server that dies counts against each run it held, unlike ReleaseInstance, which counts a
+// crash only against a run its process held alone. A run that HoldClaim set aside waits out its hold.
 func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
 	if instance == "" {
 		return nil, errors.New("a claim must name its instance")
@@ -87,7 +92,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 	rows, err := tx.Query(ctx, `
 		select r.id::text, r.author_login from going_runs r
 		where r.state in ('queued', 'working') and r.shape <= $1
-		  and (r.state = 'queued' or (r.lease_ends_at <= statement_timestamp() and `+abandonedUntil+` > statement_timestamp()))
+		  and ((r.state = 'queued' and `+notHeld+`) or (r.lease_ends_at <= statement_timestamp() and `+abandonedUntil+` > statement_timestamp()))
 		order by r.created_at, r.id
 		limit $2 for no key update skip locked
 	`, Shape, claimBatch)
@@ -449,6 +454,25 @@ func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error
 	return tx.Commit(ctx)
 }
 
+// HoldClaim returns an unhanded run to the queue only under the exact live lease Claim made, and
+// keeps every claim from taking it until hold passes. It leaves the saved steps, budget and crash
+// count alone.
+func HoldClaim(ctx context.Context, pool *store.Pool, id, token string, hold time.Duration) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update going_runs set state = 'queued', lease_owner = null, lease_token = null,
+		lease_ends_at = statement_timestamp() + make_interval(secs => $2) where id = $1::uuid`, id, hold.Seconds()); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 const unfinishedTries = 3
 
 // ReleaseUnfinished returns a run to the queue whose approved rows the server could not write now.
@@ -467,7 +491,18 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 		return err
 	}
 	if kills >= unfinishedTries {
-		return commitEnd(ctx, tx, id, End{State: "failed", Reason: "CALL_FAILED: the approved changes could not be written on three tries"})
+		rows, err := tx.Query(ctx, `select r.row from going_plan_rows r
+			where r.run_id = $1::uuid and r.state = 'approved'
+			  and r.plan = (select max(p.plan) from going_plans p where p.run_id = $1::uuid)
+			order by r.row`, id)
+		if err != nil {
+			return err
+		}
+		unmade, err := pgx.CollectRows(rows, pgx.RowTo[int])
+		if err != nil {
+			return err
+		}
+		return commitEnd(ctx, tx, id, End{State: "failed", Reason: "CALL_FAILED: " + unmadeChanges(unmade)})
 	}
 	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
 		return err
@@ -475,12 +510,26 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 	return tx.Commit(ctx)
 }
 
-// ReleaseUnfinishedEnds reports whether ReleaseUnfinished under this lease would end the run
-// instead of returning it to the queue.
-func ReleaseUnfinishedEnds(ctx context.Context, q store.Queryer, id, token string) (bool, error) {
+func unmadeChanges(rows []int) string {
+	names := make([]string, len(rows))
+	for i, row := range rows {
+		names[i] = strconv.Itoa(row + 1)
+	}
+	switch len(names) {
+	case 0:
+		return "the work on this run stopped three times"
+	case 1:
+		return "approved change " + names[0] + " was not made"
+	}
+	return "approved changes " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " were not made"
+}
+
+// ReleaseUnfinishedEnds reports whether ReleaseUnfinished would end the run instead of returning it
+// to the queue. It reads no lease: the final try and ReleaseUnfinished each hold the lease, so a
+// worker that lost it changes nothing either way.
+func ReleaseUnfinishedEnds(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	var ends bool
-	err := q.QueryRow(ctx, `select kills + 1 >= $3 from going_runs
-		where id = $1::uuid and lease_token = $2::uuid and state = 'working'`, id, token, unfinishedTries).Scan(&ends)
+	err := q.QueryRow(ctx, `select kills + 1 >= $2 from going_runs where id = $1::uuid`, id, unfinishedTries).Scan(&ends)
 	return ends, err
 }
 

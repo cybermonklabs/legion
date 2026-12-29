@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"sync"
+	"sync/atomic"
 )
 
 type serverGoingState struct {
@@ -14,6 +15,7 @@ type serverGoingState struct {
 	goingReaders       goingRunReaders
 	shortCardSlotsOnce sync.Once
 	shortCardSlots     chan struct{}
+	agentSockets       atomic.Int64
 }
 
 func registerGoingRunEvents(s *server, deps Deps) {

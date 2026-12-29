@@ -44,8 +44,13 @@ func (s *server) plansChanges() bool {
 	return s.deps.Decider != nil && s.deps.ChangeWriter != nil
 }
 
+func (s *server) worksRuns() bool {
+	return s.plansChanges() || s.agentSockets.Load() > 0
+}
+
 func (s *server) runChangePlanner(ctx context.Context) {
 	if s.plansChanges() {
+		s.log().Info("dispatch: the change planner started")
 		s.changePlanner(ctx).planChanges(ctx)
 	}
 }
@@ -108,10 +113,11 @@ var (
 )
 
 type changeWork struct {
-	a      *AgentListener
-	run    agentwire.ClaimedRun
-	step   int
-	tokens int
+	a       *AgentListener
+	run     agentwire.ClaimedRun
+	step    int
+	tokens  int
+	lastTry bool
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
@@ -241,22 +247,28 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 }
 
 func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
-	started, final := time.Now(), false
+	started, try := time.Now(), goingTry{}
 	for pause := changeRetryPause; ; pause = min(2*pause, changeLongestPause) {
-		_, refusal := w.a.callWith(ctx, request, final)
-		switch {
-		case refusal == nil || !passingRefusal(refusal) || final:
+		_, refusal := w.a.callWith(ctx, request, try)
+		if refusal == nil || !passingRefusal(refusal) || try.final {
 			return refusal
+		}
+		if refusal.Reason != "" {
+			try.named = refusal
+		}
+		switch {
+		case w.lastTry:
+			try.final = true
 		case time.Since(started) < w.a.rowTime:
 			if pauseFor(ctx, pause) != nil {
 				return refusal
 			}
 		default:
-			ends, err := goingrun.ReleaseUnfinishedEnds(ctx, w.a.s.deps.Store.Pool, w.run.ID, w.run.LeaseToken)
+			ends, err := goingrun.ReleaseUnfinishedEnds(ctx, w.a.s.deps.Store.Pool, w.run.ID)
 			if err != nil || !ends {
 				return refusal
 			}
-			final = true
+			w.lastTry, try.final = true, true
 		}
 	}
 }

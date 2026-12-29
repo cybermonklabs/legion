@@ -225,6 +225,7 @@ func issueKeyBodyCases(t *testing.T, _ *routeTour) []issueKeyCase {
 	cases := []issueKeyCase{{name: reviewRow.name(), rows: []string{reviewRow.name()}, run: func(t *testing.T, issues *unbornIssues) {
 		tour := issues.tour
 		w := newCookieCommandWitness(t, tour.database, false)
+		w.server.deps.Decider, w.server.deps.ChangeWriter = &Decider{}, scriptedTitles("")
 		issue, blocker, replacement := tour.issue(t), tour.issue(t), tour.issue(t)
 		path, _ := w.propose(t, "Review an issue blocker", agentwire.PlanChange{
 			Tool: "dispatch_issue_blocker_add",

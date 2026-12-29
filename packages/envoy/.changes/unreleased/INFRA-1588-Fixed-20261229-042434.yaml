@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar run whose person's sign-in Dispatch cannot confirm when it takes the run now waits aside for 15 seconds, and the runs of other people start at once; before, that run was taken again and again and held up every later run. An approved command-bar run also starts its work with no crash of its planning counted."
+time: 2026-12-29T04:24:34Z
+custom:
+  Issue: INFRA-1588

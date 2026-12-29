@@ -142,17 +142,9 @@ func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, 
 }
 
 func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck) (resolvedCaller, error) {
-	lock := ""
-	if hold {
-		lock = " for share"
-	}
-	var grant goingGrant
-	if err := q.QueryRow(ctx, `
-		select kind, login, generation, expires_at, token_id::text
-		from going_run_grants
-		where run_id = $1::uuid
-	`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
-		return resolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
+	grant, err := readGoingGrant(ctx, q, run, hold)
+	if err != nil {
+		return resolvedCaller{}, err
 	}
 	switch grant.kind {
 	case goingGrantSignIn:
@@ -167,13 +159,33 @@ func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run str
 			return resolvedCaller{}, err
 		}
 	case goingGrantToken:
-		return s.goingTokenCaller(ctx, q, grant, run, lock)
-	case goingGrantHeader:
-	default:
-		return resolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
+		return s.goingTokenCaller(ctx, q, grant, run, goingShareLock(hold))
 	}
 	person := model.Actor{Kind: "user", ID: grant.login, Credential: personCredential, Proven: true}
 	return goingBarCaller(person, true, run), nil
+}
+
+func readGoingGrant(ctx context.Context, q queryer, run string, hold bool) (goingGrant, error) {
+	var grant goingGrant
+	if err := q.QueryRow(ctx, `
+		select kind, login, generation, expires_at, token_id::text
+		from going_run_grants
+		where run_id = $1::uuid
+	`+goingShareLock(hold), run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
+		return goingGrant{}, fmt.Errorf("read the run's grant: %w", err)
+	}
+	switch grant.kind {
+	case goingGrantSignIn, goingGrantIAP, goingGrantToken, goingGrantHeader:
+		return grant, nil
+	}
+	return goingGrant{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
+}
+
+func goingShareLock(hold bool) string {
+	if hold {
+		return " for share"
+	}
+	return ""
 }
 
 func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGrant, hold bool, check goingMembershipCheck) error {

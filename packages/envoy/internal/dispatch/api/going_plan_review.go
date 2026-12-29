@@ -176,7 +176,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		return nil, err
 	}
 	login := model.CanonicalLogin(person.ID)
-	state, until, err := goingrun.LockOwned(ctx, tx, id, login)
+	state, _, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
 		return nil, err
 	}
@@ -190,13 +190,19 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
-	caller, err := s.goingGrantCallerOn(ctx, tx, id, until, true)
-	if err != nil {
-		return nil, endedSignInRefusal(err, "the run's original credential no longer permits approval")
+	if input.Decision != "reject" && !s.worksRuns() {
+		return nil, errorf(apicode.GoingChangesOff, "this deployment carries out no command-bar changes now: it sets no decision "+
+			"model (DISPATCH_DECISION_MODEL) or no command-bar model, so the plan still waits for you; reject it, or approve it "+
+			"once both are set")
 	}
-	if !caller.actor.SameAs(person) {
-		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
+	_, err = readGoingGrant(ctx, tx, id, true)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, errorf(apicode.GoingPlanChanged, "this run no longer holds the credential it acts with; ask again")
+	case err != nil:
+		return nil, err
 	}
+	caller := goingBarCaller(model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, id)
 	reader, err := s.goingPlanBackend(ctx, tx, caller.actor)
 	if err != nil {
 		return nil, err
@@ -222,10 +228,15 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err := goingplan.UpdateReview(ctx, tx, next); err != nil {
 		return nil, err
 	}
-	if next.State == "approved" {
+	moved := next.State == "approved"
+	if moved {
 		if _, err := tx.Exec(ctx, `update going_plans set approver_kind = $3,
 			approver_generation = $4, approver_expires_at = $5
 			where run_id = $1::uuid and plan = $2`, id, next.Number, signIn.kind, signIn.generation, signIn.expires); err != nil {
+			return nil, err
+		}
+		if err := goingrun.MoveGrant(ctx, tx, id, goingrun.Grant{Kind: signIn.kind, Login: signIn.login,
+			Generation: signIn.generation, Expires: signIn.expires, Token: signIn.token}); err != nil {
 			return nil, err
 		}
 	}
@@ -250,8 +261,10 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
-		return nil, endedSignInRefusal(err, "the run's original sign-in ended during review")
+	if moved {
+		if _, err := readGoingGrant(ctx, tx, id, true); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return nil, err

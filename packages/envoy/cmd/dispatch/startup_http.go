@@ -277,6 +277,9 @@ func (state *startupState) serve() {
 		state.startAnnouncer()
 	}
 	state.awaitPrivateProjects()
+	if runner.recordJob(jobChangePlanner) {
+		background.RunChangePlanner(ctx)
+	}
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {

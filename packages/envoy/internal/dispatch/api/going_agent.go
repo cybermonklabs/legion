@@ -28,6 +28,7 @@ import (
 
 const (
 	goingClaimWait      = 25 * time.Second
+	goingSignInHold     = 15 * time.Second
 	goingRenewWait      = 10 * time.Second
 	goingAgentFrameTime = 10 * time.Second
 	goingCallTime       = 60 * time.Second
@@ -72,6 +73,7 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.lifetime))
 	a := &AgentListener{s: s, dir: dir, listener: listener, secret: secret, ctx: ctx,
 		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots)}
+	s.agentSockets.Add(1)
 	go a.accept()
 	return a, nil
 }
@@ -115,6 +117,7 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 
 func (a *AgentListener) accept() {
 	defer close(a.closed)
+	defer a.s.agentSockets.Add(-1)
 	defer os.Remove(a.dir)
 	defer a.wg.Wait()
 	for {
@@ -257,16 +260,26 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 	}
 	wait := time.NewTimer(goingClaimWait)
 	defer wait.Stop()
+	var held *agentwire.Error
 	for {
 		woken, done := a.s.goingRunEvents.wait("")
 		run, err := a.claimOne(ctx, request.Instance)
+		var refusal *agentwire.Error
+		if errors.As(err, &refusal) && refusal.Code == agentwire.CodeSignInUnavailable {
+			done()
+			held = refusal
+			continue
+		}
+		if run == nil && err == nil && held != nil {
+			done()
+			return agentwire.ClaimAnswer{}, held
+		}
 		if run != nil || err != nil {
 			done()
+			if refusal != nil {
+				return agentwire.ClaimAnswer{}, refusal
+			}
 			if err != nil {
-				var refusal *agentwire.Error
-				if errors.As(err, &refusal) {
-					return agentwire.ClaimAnswer{}, refusal
-				}
 				return agentwire.ClaimAnswer{}, goingAgentFailed(agentwire.CallClaim, err)
 			}
 			return agentwire.ClaimAnswer{Run: run}, nil
@@ -398,6 +411,8 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
 	case agentwire.CodeCallRefused:
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code})
+	case agentwire.CodeSignInUnavailable:
+		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
 	default:
 		err = goingrun.ReleaseClaim(ctx, pool, run.ID, run.LeaseToken)
 	}
