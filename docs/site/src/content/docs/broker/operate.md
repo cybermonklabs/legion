@@ -989,9 +989,10 @@ WARN, naming the machine, the session, the machine that registered it first (`ho
 person it belongs to (`holder_person`). Persons compare without regard to ASCII case. A name
 registered by a broker before migration 0073 is bound to a machine and no person: it belongs to the
 person that machine's entry names now, and the first registration it lets through records that
-person on it. Where that machine's entry names no person now, no other machine registers the name,
-and the `409` names that machine, unless the name's live session binding refuses the registration
-first (below). A machine is also refused that `409`, and writes nothing, when the
+person on it. Where no exchange entry lists that machine now or its entry names no person now, no
+other machine registers the name, and the `409` names that machine, unless the name's live session
+binding refuses the registration first (below). A machine is also refused that `409`, and writes
+nothing, when the
 name's live session binding (the table `oauth_session_bindings`) is held by an identity acting for
 another person: one whose exchange entry names that person, a pod's account among them, or that
 person's own principal or Dispatch sign-in. A holder that last claimed the name through a pane's

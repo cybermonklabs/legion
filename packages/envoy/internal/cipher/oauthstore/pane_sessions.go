@@ -22,11 +22,11 @@ var ErrPaneSessionHeld = errors.New("the registering machine's person does not h
 // PaneSessionHeldError is RegisterPaneSession's refusal of a session name that belongs to another
 // person than the registering machine's, whether the name's rows are live, lapsed, released or
 // swept. It is ErrPaneSessionHeld (errors.Is). Session is the name, Holder the machine that first
-// registered it, and Person the person the name belongs to, or "" for a name bound before names
-// were bound to a person whose machine's exchange entry names no person now, which no other
-// machine registers. With Bound set it is instead the refusal of a name whose live session binding
-// (oauth_session_bindings) Holder holds, which acts for Person, another person than the machine's
-// (oauth.Provider.RegisterPaneSession).
+// registered it, and Person the person the name belongs to, or "" for a name bound, before names
+// were bound to a person, to a machine that no exchange entry lists now or whose entry names no
+// person now, which no other machine registers. With Bound set it is instead the refusal of a
+// name whose live session binding (oauth_session_bindings) Holder holds, which acts for Person,
+// another person than the machine's (oauth.Provider.RegisterPaneSession).
 type PaneSessionHeldError struct {
 	Session, Holder, Person string
 	Bound                   bool
@@ -37,7 +37,7 @@ func (e *PaneSessionHeldError) Error() string {
 	case e.Bound:
 		return fmt.Sprintf("%s: %s is held by %s, which acts for %s, under its live session binding", ErrPaneSessionHeld, e.Session, e.Holder, e.Person)
 	case e.Person == "":
-		return fmt.Sprintf("%s: %s is bound to %s, which registered it first and whose exchange entry names no person now", ErrPaneSessionHeld, e.Session, e.Holder)
+		return fmt.Sprintf("%s: %s is bound to %s, which registered it first and which no exchange entry lists now or whose entry names no person now", ErrPaneSessionHeld, e.Session, e.Holder)
 	}
 	return fmt.Sprintf("%s: %s belongs to %s, the person of %s, which registered it first", ErrPaneSessionHeld, e.Session, e.Person, e.Holder)
 }
@@ -90,13 +90,14 @@ type PaneSessionRegistration struct {
 // nothing. Persons are compared as fold.Login folds them. A name bound before names were bound to
 // a person, a row with no person, belongs to the person its machine's entry names now
 // (registrant.PersonOf), and the first write it lets through records registrant.Person on it; when
-// that machine's entry names no person now, only that machine writes it. Each machine's own row of
-// the name keeps the generation rule: a write of a lower generation than a live, unreleased row's
-// leaves that row as it stands and is answered it, though it still records registrant.Person on a
-// name that records none, so a write an old incarnation of a role sent that commits after the new
-// incarnation's leaves the new key in place. Every other write sets the row whole: its key, its
-// generation and an expiry PodSessionRetention from now, never earlier than the row's, and clears
-// its release. A row that lapsed or was released carries nothing over.
+// no exchange entry lists that machine now or its entry names no person now, only that machine
+// writes it. Each machine's own row of the name keeps the generation rule: a write of a lower
+// generation than a live, unreleased row's leaves that row as it stands and is answered it, though
+// it still records registrant.Person on a name that records none, so a write an old incarnation of
+// a role sent that commits after the new incarnation's leaves the new key in place. Every other
+// write sets the row whole: its key, its generation and an expiry PodSessionRetention from now,
+// never earlier than the row's, and clears its release. A row that lapsed or was released carries
+// nothing over.
 //
 // It is one read-committed transaction of its own, for the reasons RegisterPodSession gives:
 // the binding's read must see the binding a write it waited on committed. So a ctx already

@@ -524,8 +524,9 @@ func routes() []apiRoute {
 		// through, by a machine acting for another person, is 409
 		// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR. A name registered before migration 0073 records no
 		// person until then, and belongs meanwhile to the person its first machine's entry names now
-		// or, where that entry names none, to that machine alone, so another machine's registration of
-		// it is that 409 as well. Mounted only when the broker runs its OAuth provider.
+		// or, where no entry lists that machine now or its entry names none, to that machine alone,
+		// so another machine's registration of it is that 409 as well. Mounted only when the broker
+		// runs its OAuth provider.
 		{http.MethodPost, "/v1/oauth/exchange/pane-sessions", public((*server).registerPaneSession)},
 		// Release the caller's machine's registration of one pane session name at a generation
 		// at most the one named, so the token exchange admits no pane's trade under it; a

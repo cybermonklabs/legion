@@ -159,15 +159,15 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // binding an identity acting for another person holds, a pod's among them, whatever its pane rows
 // (oauth.Provider.RegisterPaneSession); the log line then names that identity as the holder, with
 // binding true. A name bound before names were bound to a person belongs to the person its
-// machine's entry names now, and one whose machine's entry names none now is held by that machine
-// alone, which the 409 names unless the name's live session binding refuses the write first. The
-// answer is always the registration as stored after the write: a write of a lower generation than
-// the machine's live row's leaves that row as it stands, is answered it and logged at Warn, though
-// on a name that records no person it still records the machine's person; an applied write is
-// logged at Info naming the machine, the session, the thumbprint and generation sent beside the
-// ones stored, and the thumbprint it replaced when it took a key off a live row, since the
-// registrar is the authority here and these lines are the one record of which pane may trade under
-// which name.
+// machine's entry names now, and one whose machine no exchange entry lists now or whose machine's
+// entry names none now is held by that machine alone, which the 409 names unless the name's live
+// session binding refuses the write first. The answer is always the registration as stored after
+// the write: a write of a lower generation than the machine's live row's leaves that row as it
+// stands, is answered it and logged at Warn, though on a name that records no person it still
+// records the machine's person; an applied write is logged at Info naming the machine, the
+// session, the thumbprint and generation sent beside the ones stored, and the thumbprint it
+// replaced when it took a key off a live row, since the registrar is the authority here and these
+// lines are the one record of which pane may trade under which name.
 func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 	machine, ok := s.paneMachine(w, r)
 	if !ok {
@@ -196,7 +196,7 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 			"machine", machine.Principal, "session", body.Session, "holder", held.Holder, "holder_person", held.Person, "binding", held.Bound)
 		refusal := fmt.Sprintf("the session name %s belongs to another person, and only that person's machines register it", held.Session)
 		if held.Person == "" {
-			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)
+			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and which no exchange entry lists now or whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)
 		}
 		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", refusal)
 	case err != nil:
