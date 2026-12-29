@@ -35,7 +35,8 @@ When these sums name no version, the output is an empty proxy tree and no module
 
 graph: the tree of //bazel/go:check_go_work_sum, which reads every module of the root
 workspace's build list, the worker image's (worker_drops), and each module's own, with
-packages/envoy/alerts/check's, a module outside go.work that the check also holds to tidy.
+those of TIDY_MODULES_OUTSIDE_WORK (tidy_modules.bzl), modules outside go.work that the check
+also holds to tidy.
 The action runs `go mod download all` in each, so the tree also holds modules that
 provide no package. Sync and tidy also read go.mod files selected by package imports. The
 action takes skeleton, the workspace's Go files cut after their imports (go_import_skeleton),
@@ -60,6 +61,7 @@ contents cache lets a new worker restore that archive without contacting the Go 
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+load(":tidy_modules.bzl", "TIDY_MODULES_OUTSIDE_WORK")
 
 _SCRIPT = """\
 set -euo pipefail
@@ -190,10 +192,7 @@ _PROXY_SRCS = {
     "go_licenses": [
         "@@//tools:pinned_go_licenses",
     ],
-    "graph": [
-        "@@//:go_work",
-        "@@//packages/envoy/alerts/check:module_files",
-    ],
+    "graph": ["@@//:go_work"] + ["@@//%s:module_files" % module for module in TIDY_MODULES_OUTSIDE_WORK],
 }
 
 def _go_module_proxy_repository_impl(rctx):
