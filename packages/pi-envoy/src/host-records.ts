@@ -233,6 +233,12 @@ interface TypedLine {
   readonly owner: HandledIdentity | undefined;
 }
 
+const tagHolder = (entry: object): unknown =>
+  stringField(entry, "type") === "message" ? field(entry, "message") : entry;
+
+/** Oh My Pi parses an older message's whole stored record for its tag, so only a search for a message reads it. */
+export const tagOf = ({ entry }: StoredRow): string | undefined => storedTag(tagHolder(entry));
+
 interface Fold {
   length: number;
   tip: unknown;
@@ -241,7 +247,7 @@ interface Fold {
   readonly applied: Set<string>;
   readonly cards: StoredRow[];
   readonly cardsByKey: Map<string, StoredRow[]>;
-  readonly tagged: Map<string, StoredRow[]>;
+  readonly tagged: StoredRow[];
   readonly accepted: Map<string, AcceptedPost[]>;
   readonly acceptedNames: Map<string, string[]>;
   readonly unconfirmed: Map<string, RowReference>;
@@ -262,7 +268,7 @@ const unavailable = (reason: string) => ({ kind: "unavailable" as const, reason 
 export interface JournalSurvey {
   readonly entries: readonly unknown[];
   readonly cards: readonly StoredRow[];
-  readonly tagged: ReadonlyMap<string, readonly StoredRow[]>;
+  readonly tagged: readonly StoredRow[];
   readonly olderEntries: number;
   readonly used: boolean;
 }
@@ -303,7 +309,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     applied: new Set(),
     cards: [],
     cardsByKey: new Map(),
-    tagged: new Map(),
+    tagged: [],
     accepted: new Map(),
     acceptedNames: new Map(),
     unconfirmed: new Map(),
@@ -369,11 +375,12 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       }
       return;
     }
-    const tag = storedTag(type === "message" ? field(entry, "message") : entry);
+    const holder = tagHolder(entry);
+    const hasTag = typeof holder === "object" && holder !== null && "tag" in holder;
     const card = type === "custom_message" && customType === ENVOY_MESSAGE;
-    if (tag === undefined && !card) return;
+    if (!hasTag && !card) return;
     const stored = { entry, row: entryRow(binding, entry, ordinal) };
-    if (tag !== undefined) push(into.tagged, tag, stored);
+    if (hasTag) into.tagged.push(stored);
     if (!card) return;
     into.cards.push(stored);
     for (const key of storedCardKeys(entry)) push(into.cardsByKey, key, stored);
@@ -453,9 +460,14 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     );
     return [...posts].flatMap((id) => {
       const owners = new Set<HandledIdentity>();
-      return (into.tagged.get(id) ?? []).map((stored): TypedLine => {
+      const accepted = into.accepted.get(id) ?? [];
+      const from = accepted[0]?.ordinal ?? Infinity;
+      const lines = into.tagged.filter(
+        (stored) => entryLocation(stored.row).ordinal > from && tagOf(stored) === id
+      );
+      return lines.map((stored): TypedLine => {
         const { ordinal } = entryLocation(stored.row);
-        const attempts = (into.accepted.get(id) ?? [])
+        const attempts = accepted
           .filter((saved) => saved.ordinal < ordinal && !owners.has(saved.identity))
           .map((saved) => saved.identity);
         const owner = ownerOf(into, attempts);

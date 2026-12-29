@@ -30,6 +30,7 @@ import {
   hostRecord,
   type JournalSurvey,
   type StoredRow,
+  tagOf,
 } from "./host-records";
 import { consumerSnapshot, newestReplayState, REPLAY_DELIVERED_ENTRY } from "./missed-messages";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
@@ -178,9 +179,10 @@ async function takeoverBatch(
       ? [{ id, attempt }]
       : [];
   });
-  for (const { id } of attempts) {
-    const row = tagged.get(id)?.at(-1);
-    if (row !== undefined) typed.set(id, row);
+  const ids = new Set(attempts.map(({ id }) => id));
+  for (const row of ids.size === 0 ? [] : tagged) {
+    const tag = tagOf(row);
+    if (tag !== undefined && ids.has(tag)) typed.set(tag, row);
   }
   const covering = await coveringReceipt(records, [...cards, ...typed.values()]);
   if (covering.kind === "unavailable") return covering;

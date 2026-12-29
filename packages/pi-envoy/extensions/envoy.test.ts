@@ -22820,6 +22820,39 @@ describe("envoy OMP extension", () => {
       expect(reads).toEqual([]);
     });
 
+    test("a session started on 1,000 messages that a person sent before the cut parses the record of none, nor does a new message", async () => {
+      const parsed: string[] = [];
+      const sent = Array.from({ length: 1_000 }, (_, index) => {
+        const id = `sent-${index}`;
+        const message = { role: "user", timestamp: Date.now() };
+        for (const [field, value] of Object.entries({ tag: crypto.randomUUID(), content: id })) {
+          Object.defineProperty(message, field, {
+            enumerable: true,
+            get: () => {
+              parsed.push(`${id}.${field}`);
+              return value;
+            },
+          });
+        }
+        return { type: "message", id, message };
+      });
+      const { agent, sends } = await bootDirectSession("live-context-tagged", {
+        accept: () => ({ accepted: true }),
+        entries: [
+          ...sent,
+          {
+            type: "compaction",
+            id: "cut",
+            summary: "The session so far.",
+            tokensBefore: 150_000,
+          },
+        ],
+      });
+      agent.push(directDispatchEnvelope("steer", "after-the-cut"));
+      await until("the new message", () => sends.length === 1);
+      expect(parsed).toEqual([]);
+    });
+
     test("a session that shuts down forgets the pictures it was shown", async () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, {})
