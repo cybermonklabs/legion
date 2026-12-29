@@ -117,31 +117,47 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 	})
 }
 
-// TestANotReadyPullRequestKeepsItsRunThroughAPeerRead: #1 is not ready for a reason of its own,
-// a reviewer asked for changes, and the only fact it is not judged on is the checks of #2, which
-// conflicts with it and ranks ahead. The window keeps the run already posted at its head, as it
-// does for a ready pull request, because a red posted about another pull request's unread checks
-// tells the reader of #1 nothing its own run does not already say. This is what turned the check
-// of cybermonklabs/legion#15836 red twice on 2026-12-29 while #6854 and #13193 pushed.
+// TestANotReadyPullRequestKeepsItsRunThroughAPeerRead: #1 is not ready for a reason of its own and
+// the only fact it is not judged on is the checks of #2, which conflicts with it, ranks ahead and
+// pushed a head the window has not read the checks at. The window keeps the run already posted at
+// its head, as it does for a ready pull request, because a red posted about another pull request's
+// unread checks tells the reader of #1 nothing its own run does not already say.
+//
+// The first row is the shape production shows: a census of 5.65 hours on 2026-12-29 counted 947
+// such flips of a posted verdict, 896 of them on a peer's checks, every one less than 15 minutes
+// after the peer's new head, and the subject's own required check had failed in most of them.
+// This is what turned the check of cybermonklabs/legion#15836 red twice while #6854 and #13193
+// pushed.
 //
 // The control is #1 not judged on a fact of its own, its stack: the window posts that, since no
 // read of a peer clears it.
 func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
 	t.Parallel()
-	t.Run("only a peer's checks are unread", func(t *testing.T) {
-		t.Parallel()
-		s := window(
-			pull(1, issueAt("ACME", 30), changesRequested),
-			pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }),
-		)
-		a := answer(s, edge{headOf(1), headOf(2)})
-		if _, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1); v.Kind != mergewindow.NotJudged {
-			t.Fatalf("#1 = kind %v on %q, want Not judged on the checks of #2", v.Kind, v.Unread)
-		}
-		if deferred := mergewindow.PeerReadDeferred(s, a); !deferred[1] {
-			t.Errorf("#1 defers the peer read = %v, want true: a not-ready subject keeps its run too", deferred[1])
-		}
-	})
+	for _, row := range []struct {
+		name   string
+		change func(*mergewindow.PullRequest)
+	}{
+		{"its own ci failed", func(p *mergewindow.PullRequest) {
+			p.PassedChecks, p.SuccessfulChecks, p.FailedChecks = nil, nil, []string{"ci-ok"}
+		}},
+		{"a reviewer asked for changes", changesRequested},
+	} {
+		t.Run("only a peer's checks are unread, "+row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(
+				pull(1, issueAt("ACME", 30), row.change),
+				pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }),
+			)
+			a := answer(s, edge{headOf(1), headOf(2)})
+			_, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			if v.Kind != mergewindow.NotJudged || len(v.Unread) != 1 || v.Unread[0] != "the checks of #2 at h2" {
+				t.Fatalf("#1 = kind %v on %q, want Not judged on the checks of #2 at h2", v.Kind, v.Unread)
+			}
+			if deferred := mergewindow.PeerReadDeferred(s, a); !deferred[1] {
+				t.Errorf("#1 defers the peer read = %v, want true: a not-ready subject keeps its run too", deferred[1])
+			}
+		})
+	}
 	t.Run("a fact of its own is unread", func(t *testing.T) {
 		t.Parallel()
 		s := window(
