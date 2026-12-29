@@ -468,7 +468,10 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 		{
 			stage: "token mint", path: "repos/acme/web/pulls/711",
 			warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`,
-			fields:  []string{"repository=acme/web", "error_types=[*errors.errorString]"}, text: "Server Error",
+			fields: []string{
+				"repository=acme/web", `error_types="[*fmt.wrapError *githubapp.mintRefusedError]"`, "upstream_status=500",
+			},
+			text:     "Server Error",
 			answered: "GitHub installation token could not be minted",
 		},
 		{

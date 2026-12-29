@@ -30,6 +30,9 @@ func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.Response
 	return proxyReadSequenceLimitedBy(t, func(w http.ResponseWriter) { githubtest.WriteSecondaryLimit(w, "47") }, statuses...)
 }
 
+// proxyReadSequenceLimitedBy scripts GitHub's repo read, independently of installation and token
+// calls, and answers each 403 with limit. The private cache's clock measures age without sleeping
+// or moving the client's token clock.
 func proxyReadSequenceLimitedBy(t *testing.T, limit func(http.ResponseWriter), statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
 	t.Helper()
 	client, fake := newProxyRig(t)

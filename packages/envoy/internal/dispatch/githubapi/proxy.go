@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -255,7 +254,8 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		switch {
 		case err != nil:
 			if !accesslog.ClosedByClient(w, err) {
-				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub", "path", target, "error", err)
+				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub",
+					append([]any{"path", target}, apirefusal.LogFields(err)...)...)
 			}
 		case ok:
 			w.Header().Set("Content-Type", "application/json")
@@ -323,7 +323,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		var bad *undecodable
 		switch {
 		case errors.As(err, &tooLarge):
-			message = fmt.Sprintf("GitHub response body exceeds the %d-byte limit", tooLarge.Limit)
+			message = tooLarge.LimitText()
 		case errors.As(err, &bad):
 			message = bad.answer()
 		}
