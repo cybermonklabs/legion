@@ -1,15 +1,15 @@
--- The stored snapshots of an issue's spec query, read by internal/dispatch/specquery.
+-- The stored snapshots of an issue's spec query, read by internal/dispatch/specanswer.
 --
 --   spec_query_snapshots  one row per revision of an issue's spec query that an approval request
 --                         or a review recorded, written once and never changed: the revision; the
 --                         sha256, in lower-case hex, of the canonical record of the settled nodes
 --                         at that revision (specquery.Record), its definition and the record
 --                         itself; the whole answer of the requirements read at that revision
---                         (specquery.Answer) and the version of that answer's shape; and when it
+--                         (specanswer.Answer) and the version of that answer's shape; and when it
 --                         was taken.
 --
--- specquery.Snapshot writes the row while it holds the issue's spec_query_heads row for share, so
--- no write of the issue's query commits between its read of the head and its read of the query.
+-- specanswer.TakeSnapshot writes the row while it holds the issue's spec_query_heads row for share,
+-- so no write of the issue's query commits between its read of the head and its read of the query.
 --
 -- A new table that the release before neither reads nor writes, so it rolls beside this one
 -- (internal/dispatch/store/README.md, "Rolling releases").

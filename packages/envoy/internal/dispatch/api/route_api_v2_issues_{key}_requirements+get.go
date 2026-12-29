@@ -13,6 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/requirements", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
+		Read:  readNoHistory,
 		Description: "The issue's spec as its requirement and check nodes: requirements, its settled and proposed requirement " +
 			"nodes in the spec query's order (by their parent's creation time, the parent's id, their rank, then their id), " +
 			"each with its address, state, text, rank and values; its parent's address, kind, author and words (a comment's " +
@@ -22,8 +23,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"checks beside requirements holds a check that serves none of them, which the store's rules leave empty. " +
 			"revision is the issue's spec revision, which every write that changes this answer advances in its own " +
 			"transaction, 0 where no requirement or check was ever written on the issue; digest is the lower-case hex " +
-			"sha256 of the canonical record of the settled nodes alone, under definition. A proposal, a parent's words, a " +
-			"decision and a result advance the revision and leave the digest. revision=<n> answers the stored snapshot of " +
+			"sha256 of the canonical record of the settled nodes alone, under definition. A proposal, a parent's words and a " +
+			"decision advance the revision and leave the digest. revision=<n> answers the stored snapshot of " +
 			"that revision, which an approval request or a review recorded and which never changes, as it was stored; a " +
 			"revision none recorded is 404 SNAPSHOT_NOT_STORED. 404 ISSUE_NOT_FOUND.",
 		Handler:  s.getIssueRequirementsV2,
