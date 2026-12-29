@@ -37,16 +37,11 @@ type listenerRequest struct {
 	publishFrom  string
 }
 
-// listenerRequestLog keeps the method, path and headers of each request a stand-in listener received,
-// and the source session each publish names.
 type listenerRequestLog struct {
 	mu       sync.Mutex
 	requests []listenerRequest
 }
 
-// note reads r's body to its end and records r, with the source session of a publish. A publish
-// whose body does not read as a publish request fails t and is answered 400; note then records
-// nothing and returns false, and the handler answers nothing more.
 func (l *listenerRequestLog) note(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
 	var from string
 	if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish" {

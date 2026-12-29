@@ -48,8 +48,6 @@ func newCredentialBroker(t *testing.T, answer func(n int64) (int, map[string]any
 	return newCredentialBrokerOn(t, nil, answer)
 }
 
-// newCredentialBrokerOn serves the broker on listener, or on a loopback port httptest chooses when
-// listener is nil.
 func newCredentialBrokerOn(t *testing.T, listener net.Listener, answer func(n int64) (int, map[string]any)) *credentialBroker {
 	t.Helper()
 	broker := &credentialBroker{}

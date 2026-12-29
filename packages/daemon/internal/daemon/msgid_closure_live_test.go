@@ -45,20 +45,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The pre-merge fixture proof of INFRA-9380's l5-msgid-closure: only a verified Legion daemon can
-// publish with a daemon message key through Envoy. Each test runs the two key families the daemon
-// builds (record.OutboxPublishKey, through a role message, and record.UpdateAskKey, through an
-// update ask) with two other callers, one that holds the listener's shared bearer and one that
-// presents no identity, against two real listener processes on one isolated JetStream server, with
-// the daemon's real broker token from a real broker. Each daemon publish is a run of the daemon's own
-// outbox executor on a PostgreSQL row (outbox.execute), which builds the publish's target, message,
-// payload, keep mode and key from the row; the tests give the daemon none of them. Each role topic
-// has a live holder session, as in production, so each stored publish is the listener's forward to
-// that holder. The stored frames are read straight from JetStream, apart from what any listener
-// answers: after each step the test reads every frame of every message stream of the case's own
-// server and checks every frame that step added (msgidRig.added), so a copy under any key and with
-// any content is a frame that some step's check sees.
-
 const (
 	msgidEnforce = "enforce"
 	msgidObserve = "observe"
@@ -78,11 +64,6 @@ const (
 	msgidUpdateAsk msgidFamily = "update_ask"
 )
 
-// msgidCases runs a test's four cases: both key families, each with both other callers. The four
-// run at the same time; each case has its own rig (its own JetStream server, broker, listener
-// processes and PostgreSQL databases), so they share nothing. One after another, a test's four
-// cases ran out of its part's 60 s deadline on a slow build node: the last case's setup or the
-// broker's token answer came after the test binary's give-up.
 func msgidCases(t *testing.T, each func(t *testing.T, family msgidFamily, caller msgidCaller)) {
 	for _, family := range []msgidFamily{msgidOutbox, msgidUpdateAsk} {
 		t.Run(string(family), func(t *testing.T) {
@@ -126,22 +107,16 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 		if daemonErr != nil || len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || !daemon[len(daemon)-1].duplicateAnswer() {
 			t.Fatalf("the daemon's run of its %s row through the enforcing listener returned %v, exchanges %+v; the control expects a DPoP publish answered 200 as a duplicate", family, daemonErr, daemon)
 		}
-		// Each check below reports on its own.
 		if sent := publishes(daemon); len(sent) != 1 {
 			t.Errorf("the daemon's run made %d publish requests through the enforcing listener's front, want one: %+v", len(sent), sent)
 		}
 		if daemonRequest := lastPublish(t, daemon); !bytes.Equal(daemonRequest, firstRequest) {
 			t.Errorf("the daemon's run sent %s and the first caller sent %s: the control needs the first caller to send the daemon's exact request", daemonRequest, firstRequest)
 		}
-		// The answer carries no stream sequence, so the copy it is about is read from the listener's
-		// record of the daemon's publish. The answer itself is the listener's answer about the first
-		// caller's copy.
 		r.answersCopy(t, "the daemon's run", daemon[len(daemon)-1], first, true)
 		if named := fixed.daemonAnswerCopy(t, 0); named != first.eventID {
 			t.Errorf("the enforcing listener's record of the daemon's publish names the copy %q, want the first caller's copy %s at sequence %d", named, first.eventID, first.seq)
 		}
-		// No second copy under any key: the daemon's run added no frame to the server, and the first
-		// caller's copy is still at its sequence, unchanged (added checks each frame accounted for).
 		r.addedNone(t, fmt.Sprintf("the daemon's run of its %s row", family))
 		if !t.Failed() {
 			t.Logf("control holds: %s stored %s first as %v; the daemon's publish was answered as a duplicate of that copy and added no frame to the server", caller, send.key, first)
@@ -159,7 +134,7 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
 		fixed := r.listener(msgidEnforce, caller)
-		r.listener(msgidObserve, caller) // the second listener on the stream, as in production
+		r.listener(msgidObserve, caller)
 		send := r.send(family, 1)
 		daemonOutbox := r.queue(send)
 		r.holdRole(fixed, send.role)
@@ -168,6 +143,7 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 		refusedRequest := r.refused(t, fixed, caller, send, "before the daemon's run")
 		r.ordinary(t, fixed, caller, send.topic, false, "before the daemon's run")
 		r.ordinary(t, fixed, caller, send.topic, true, "before the daemon's run")
+		r.ordinaryWithoutSession(t, fixed, caller, send.topic, "before the daemon's run")
 
 		seen := len(fixed.front.exchanges())
 		if err := daemonOutbox.run(held, fixed); err != nil {
@@ -214,9 +190,6 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		r := newMsgidRig(t)
 		send := r.send(family, 1)
 		daemonOutbox := r.queue(send)
-		// The next row is the daemon's message to the merger of another issue, which the same session
-		// holds: a later role message to the same role of the same issue waits while an earlier one is
-		// still in the outbox (outbox.roleMessage, OlderRoleMessageQueued), as the first row is here.
 		next := r.send(family, 2)
 		nextOutbox := r.queue(next)
 
@@ -230,13 +203,10 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		nextHeld := nextOutbox.claim(now)
 		nextSent, nextStored := r.lostRun(t, nextOutbox, nextHeld, first, next, fmt.Sprintf("the daemon's first run of its next %s row", family))
 
-		// After a lost answer, with no restart: the next row runs again through the listener that
-		// stored it, whose answers now reach the daemon.
 		first.front.dropAnswers.Store(false)
 		r.retry(t, nextOutbox, now.Add(2*time.Minute), first, next, nextSent, nextStored, msgidFromMemory,
 			fmt.Sprintf("the run of the next %s row again through the same listener", family))
 
-		// After a restart: the first row runs again through a fresh listener process.
 		fresh := r.listener(msgidEnforce, caller)
 		if between := r.refused(t, fresh, caller, send, "between the runs"); !bytes.Equal(between, sent) {
 			t.Errorf("the %s publish between the runs sent %s and the daemon's first run sent %s: the refusal is shown only for the daemon's exact request", caller, between, sent)
@@ -249,25 +219,17 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 }
 
 type msgidRig struct {
-	t       *testing.T
-	broker  *ciphertest.Rig
-	natsURL string
-	js      jetstream.JetStream
-	account string
-	binary  string
-	client  *cipherclient.Client
-	// project is the daemon's project token, as boot reads it from its configured project.
-	project string
-	// holder is the live session that holds each role the rig sends to, msgidHolder; holdRole sets
-	// it once that session holds a role.
-	holder string
-	// pool is the case's own PostgreSQL database (testDSN gives one clone per test), which holds
-	// the daemon's outbox rows.
-	pool *store.Pool
-	// listeners counts the listeners the rig has started; it numbers their machine IDs.
+	t         *testing.T
+	broker    *ciphertest.Rig
+	natsURL   string
+	js        jetstream.JetStream
+	account   string
+	binary    string
+	client    *cipherclient.Client
+	project   string
+	holder    string
+	pool      *store.Pool
 	listeners int
-	// accounted holds each frame of the server's message streams that a step of the case has
-	// checked; added returns the frames beyond them.
 	accounted []msgidCopy
 }
 
@@ -314,16 +276,9 @@ func newMsgidRig(t *testing.T) *msgidRig {
 type msgidListener struct {
 	front    *msgidFront
 	listener *testenvoy.Listener
-	// bearer is the listener's shared bearer, or empty when it takes none.
-	bearer string
+	bearer   string
 }
 
-// listener starts a listener process on the rig's stream under policy, behind a front whose URL is
-// the listener's ENVOY_PUBLIC_URL. For the no_identity caller it takes no shared bearer, so a request
-// without a credential reaches its routes, as on an open loopback listener. Each listener has a
-// machine ID of its own, as each production listener does: a listener binds the durable named by
-// its machine ID (bus.ListenerDurable) and is healthy only once it holds it, so a second live
-// process with the same machine ID would wait on the first's durable and never come up.
 func (r *msgidRig) listener(policy string, caller msgidCaller) *msgidListener {
 	r.t.Helper()
 	front := newMsgidFront(r.t)
@@ -357,11 +312,6 @@ func (r *msgidRig) listener(policy string, caller msgidCaller) *msgidListener {
 	return &msgidListener{front: front, listener: l, bearer: bearer}
 }
 
-// holdRole makes one live session the holder of role, as a Legion agent claims its role: the
-// session reads its relay subject and answers each relay, registers with its own consumer, and
-// claims role. Sessions and roles are in the server's buckets, so every listener of the rig sees
-// the holder. These calls go straight to the listener, not through the front, so the front records
-// the publishes alone.
 func (r *msgidRig) holdRole(through *msgidListener, role string) {
 	r.t.Helper()
 	session := msgidHolder
@@ -409,7 +359,6 @@ func (r *msgidRig) holdRole(through *msgidListener, role string) {
 	r.addedNone(r.t, fmt.Sprintf("the registration of the holder %s and its claim of %s", session, role))
 }
 
-// holdAlso makes the holder that holdRole registered the holder of role as well.
 func (r *msgidRig) holdAlso(through *msgidListener, role string) {
 	r.t.Helper()
 	if status, body := through.call(r.t, "/v1/roles/set", map[string]any{"role": role, "session_id": r.holder}); status != http.StatusOK {
@@ -418,7 +367,6 @@ func (r *msgidRig) holdAlso(through *msgidListener, role string) {
 	r.addedNone(r.t, fmt.Sprintf("the claim of %s by the holder %s", role, r.holder))
 }
 
-// call posts body to the listener itself, with its shared bearer when it takes one.
 func (l *msgidListener) call(t *testing.T, path string, body map[string]any) (int, string) {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -445,12 +393,6 @@ func (l *msgidListener) call(t *testing.T, path string, body map[string]any) (in
 	return response.StatusCode, string(read)
 }
 
-// daemon is the publisher the daemon's outbox executor sends through: its broker token and the
-// session that token names, as listenerCredentialOf builds them on a pod (daemon_credentials.go
-// listenerCredential{transport, sourceSession}). The session matters: the listener answers a
-// repeat with the copy it holds only to a caller that names that copy's source session
-// (packages/envoy/cmd/listener/stored_copy.go mayRead), so a daemon that named none would be
-// answered on another branch than production's.
 func (r *msgidRig) daemon(through *msgidListener) *notify.HTTPPublisher {
 	return listenerCredential{
 		transport:     cipherclient.NewTokenTransport(r.client, http.DefaultTransport),
@@ -458,20 +400,18 @@ func (r *msgidRig) daemon(through *msgidListener) *notify.HTTPPublisher {
 	}.publisher(through.front.URL)
 }
 
-// caller is one of the other callers: the one that holds the listener's shared bearer, and the one
-// that sends no credential. Each sends the daemon's exact request, the source session included; a
-// caller that is not the broker's daemon may name any session, since the listener refuses a named
-// session only from a broker caller acting as another one (api.go, sessionNotBound).
 func (r *msgidRig) caller(through *msgidListener, caller msgidCaller) *notify.HTTPPublisher {
+	return r.callerAs(through, caller, dispatch.DaemonSession(ciphertest.ExchangeProject))
+}
+
+func (r *msgidRig) callerAs(through *msgidListener, caller msgidCaller, session string) *notify.HTTPPublisher {
 	transport := http.RoundTripper(http.DefaultTransport)
 	if caller == msgidSharedBearer {
 		transport = msgidBearer{token: through.listener.Token(), next: http.DefaultTransport}
 	}
-	return notify.NewWithTransport(through.front.URL, transport, dispatch.DaemonSession(ciphertest.ExchangeProject))
+	return notify.NewWithTransport(through.front.URL, transport, session)
 }
 
-// msgidBearer sends a caller's shared bearer. notify.NewWithTransport takes a source session but no
-// token, and these callers need both.
 type msgidBearer struct {
 	token string
 	next  http.RoundTripper
@@ -483,10 +423,6 @@ func (b msgidBearer) RoundTrip(request *http.Request) (*http.Response, error) {
 	return b.next.RoundTrip(request)
 }
 
-// msgidSend is one daemon message of a family: the outbox row's payload, the role topic the row's
-// claim names (msgidTopics), and the request inputs the tests give the other callers, which are the
-// inputs the daemon's executor must publish the row with. key is the row's key and forward what the
-// listener must store for it, both from msgidRows.
 type msgidSend struct {
 	family                           msgidFamily
 	row                              int64
@@ -497,39 +433,20 @@ type msgidSend struct {
 	forward                          msgidForward
 }
 
-// msgidRound is the update round of the claim the update asks go to.
 var msgidRound = supervise.PodRound("msgid-pod")
 
-// msgidQueuedAt is the created_at of each daemon row a case queues. With it, the case's own
-// database, which numbers the rows the case queues from 1, the fixed messages below and the holder
-// msgidHolder, every input of the keys and message IDs the tests expect is fixed, so each expected
-// value is a literal.
 var msgidQueuedAt = time.Date(2026, time.December, 29, 0, 0, 0, 0, time.UTC)
 
-// msgidHolder is the session that holds each role a rig sends to, and msgidHolderSubject the
-// subject on which the listener forwards a role publish to that holder.
 const (
 	msgidHolder        = "ses-msgid-holder"
 	msgidHolderSubject = "notifications.agent.ses-msgid-holder"
 )
 
-// msgidForward is what the listener must store for one publish request, whose key is request: one
-// frame, its forward to msgidHolder on msgidHolderSubject, under the dedupe key key and, for a
-// daemon key, the Nats-Msg-Id msgID. msgID is empty for an ordinary key, whose message ID the tests
-// do not check: the plan asks only that an ordinary publish store.
 type msgidForward struct {
 	request, key, msgID string
+	message, payload    string
 }
 
-// msgidRows are a case's daemon rows of each family: row 1, to the merger of EXAMPLE-1, and row 2,
-// to the merger of EXAMPLE-2, each queued at msgidQueuedAt (1798502400000000 µs) with the message
-// "msgid closure to the merger of <issue>" (role message) or the ask's text (update ask). request is
-// the key the plan states for the row (INFRA-9380 plan task l5-msgid-closure):
-// legion-outbox:<row>:<created_at µs> and legion-update-ask:<claim token>:<row>:<created_at µs>.
-// key and msgID are the dedupe key and the Nats-Msg-Id of the listener's forward of that publish to
-// msgidHolder. Each value is written out for these fixed inputs, none is made by the test, so a
-// change to how the daemon keys a row or how the listener keys or identifies its forward fails the
-// tests.
 var msgidRows = map[msgidFamily][2]msgidForward{
 	msgidOutbox: {
 		{request: "legion-outbox:1:1798502400000000", key: "envoy.role.forward.legion-outbox:1:1798502400000000",
@@ -547,21 +464,18 @@ var msgidRows = map[msgidFamily][2]msgidForward{
 	},
 }
 
-// msgidOrdinary are a case's two publishes under an ordinary key, not kept and kept.
 var msgidOrdinary = map[bool]msgidForward{
 	false: {request: "msgid-ordinary-not-kept", key: "envoy.role.forward.msgid-ordinary-not-kept"},
 	true:  {request: "msgid-ordinary-kept", key: "envoy.role.forward.msgid-ordinary-kept"},
 }
 
-// msgidTopics are the role topics of row 1 and row 2: the topic of the claim of the merger of
-// EXAMPLE-1 and of EXAMPLE-2, written out, so the target the daemon's executor publishes a row to
-// is checked against a literal, not against the prefix the executor itself uses.
+var msgidOrdinaryNoSession = msgidForward{request: "msgid-ordinary-no-session", key: "envoy.role.forward.msgid-ordinary-no-session"}
+
 var msgidTopics = [2]string{
 	"notifications.role.legion-example-example-1-merger",
 	"notifications.role.legion-example-example-2-merger",
 }
 
-// send is the daemon's row n of family (msgidRows), to the merger of EXAMPLE-n.
 func (r *msgidRig) send(family msgidFamily, n int) msgidSend {
 	r.t.Helper()
 	issue := ciphertest.ExchangeProject + "-" + strconv.Itoa(n)
@@ -571,25 +485,23 @@ func (r *msgidRig) send(family msgidFamily, n int) msgidSend {
 	}
 	want := msgidRows[family][n-1]
 	s := msgidSend{family: family, row: int64(n), issue: issue, token: token, topic: msgidTopics[n-1], role: string(token),
-		key: want.request, forward: want}
+		key: want.request}
 	switch family {
 	case msgidOutbox:
-		// The role-message executor publishes the body as the message and as the payload.
 		body := "msgid closure to the merger of " + issue
 		s.record = record.RoleMessage{Role: string(token), Body: body}
 		s.message, s.payload = body, body
+		want.message, want.payload = body, strconv.Quote(body)
 	case msgidUpdateAsk:
-		// The update-ask executor publishes the ask's text as the message and as the payload.
 		text := "the msgid closure proof"
 		s.record = record.UpdateAsk{Role: claim.RoleMerger, Claim: token, Round: msgidRound, Pod: "msgid-pod", Text: text}
 		s.message, s.payload = text, text
+		want.message, want.payload = text, strconv.Quote(text)
 	}
+	s.forward = want
 	return s
 }
 
-// msgidDaemonOutbox is one row of the daemon's outbox, in the test's PostgreSQL database, with a
-// claim supervisor of its own that holds the claim of the row's role in the update round, as a
-// running daemon's does.
 type msgidDaemonOutbox struct {
 	r       *msgidRig
 	pool    *store.Pool
@@ -598,9 +510,6 @@ type msgidDaemonOutbox struct {
 	id      int64
 }
 
-// queue puts send's row in the case's database, queued at msgidQueuedAt, as one more daemon outbox.
-// The database is the case's own, so it numbers the rows the case queues from 1, and send's keys
-// are those of its row number.
 func (r *msgidRig) queue(send msgidSend) *msgidDaemonOutbox {
 	t := r.t
 	t.Helper()
@@ -626,8 +535,6 @@ func (r *msgidRig) queue(send msgidSend) *msgidDaemonOutbox {
 	return o
 }
 
-// claim leases the row at now, as the outbox's loop claims a due row. The row must have no
-// refusal: the plan's key is the key of a row no listener refused.
 func (o *msgidDaemonOutbox) claim(now time.Time) record.OutboxRow {
 	t := o.r.t
 	t.Helper()
@@ -646,19 +553,12 @@ func (o *msgidDaemonOutbox) claim(now time.Time) record.OutboxRow {
 	return claimed
 }
 
-// run is one run of the daemon's outbox executor on row, publishing through the listener's front
-// with the daemon's broker token. Each run is a fresh outbox, as after a restart, on the same
-// database and claim supervisor.
 func (o *msgidDaemonOutbox) run(row record.OutboxRow, through *msgidListener) error {
 	runner := &outbox{pool: o.pool, records: o.records, notices: o.r.daemon(through), supervisor: o.sup, project: o.r.project,
 		log: quietLogger(), now: time.Now, clock: supervise.RealClock{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return runner.execute(o.r.t.Context(), row)
 }
 
-// lostRun runs row through l, whose front loses every answer, and checks what the listener stored
-// and answered: one publish under the row's key to its role's topic, answered 200 with a publish
-// answer that is no duplicate, about the one frame the run added, which the listener's record
-// names, settled with one publish to JetStream. It returns the request the run sent and that frame.
 func (r *msgidRig) lostRun(t *testing.T, o *msgidDaemonOutbox, row record.OutboxRow, l *msgidListener, send msgidSend, step string) ([]byte, msgidCopy) {
 	t.Helper()
 	seen, accepted, settled := len(l.front.exchanges()), len(l.daemonAccepted()), len(l.roleSends(send.key))
@@ -669,8 +569,6 @@ func (r *msgidRig) lostRun(t *testing.T, o *msgidDaemonOutbox, row record.Outbox
 	if len(sent) != 1 {
 		t.Fatalf("%s made %d publishes through its front, want one: %+v", step, len(sent), sent)
 	}
-	// The answer the front lost was the listener's success: a DPoP publish answered 200 with a
-	// publish answer, not as a duplicate, about the copy it stored (checked below).
 	if lost := sent[0]; lost.credential != "dpop" || !lost.storedAnswer() {
 		t.Fatalf("the listener answered the %s publish of %s %d %s, which the front dropped; want 200 with a publish answer, not as a duplicate", lost.credential, step, lost.status, lost.body)
 	}
@@ -687,30 +585,16 @@ func (r *msgidRig) lostRun(t *testing.T, o *msgidDaemonOutbox, row record.Outbox
 	return request, stored
 }
 
-// msgidSettle is how the listener must settle a publish it accepted, as its log line of the role
-// send states (roleSend.settle, packages/envoy/cmd/listener/confirmed.go): its delivery status and
-// the number of publishes it made to JetStream for the request.
 type msgidSettle struct {
 	status   string
 	attempts int
 }
 
 var (
-	// msgidFromMemory: the listener process that stored the row's copy answers a retry from its
-	// own memory of that forward and publishes nothing to JetStream (settledBeforeForward).
-	msgidFromMemory = msgidSettle{status: "dedupe", attempts: 0}
-	// msgidThroughJetStream: the listener publishes the forward to JetStream once. So does a first
-	// store, and a retry through a fresh listener process, which has no memory of the forward and
-	// which JetStream answers as a duplicate of the copy it holds under that message ID.
+	msgidFromMemory       = msgidSettle{status: "dedupe", attempts: 0}
 	msgidThroughJetStream = msgidSettle{status: "delivered", attempts: 1}
 )
 
-// retry claims o's row at now, once its lease has ended, and runs it again through l. The row read
-// again must keep its first publish's key. The retry must send the first run's bytes, sent, to its
-// target under its key, in one publish; get, as the front relays it to the daemon, a duplicate
-// answer about the original copy, stored, which the listener's record names; be settled by the
-// listener by path; and add no frame to the server, which keeps the original copy at its sequence,
-// unchanged, and no second copy under any key.
 func (r *msgidRig) retry(t *testing.T, o *msgidDaemonOutbox, now time.Time, l *msgidListener, send msgidSend, sent []byte, stored msgidCopy, path msgidSettle, step string) {
 	t.Helper()
 	again := o.claim(now)
@@ -723,19 +607,14 @@ func (r *msgidRig) retry(t *testing.T, o *msgidDaemonOutbox, now time.Time, l *m
 	if len(retried) == 0 {
 		t.Fatalf("%s (%v) made no publish through the listener's front", step, retryErr)
 	}
-	// Each check below reports on its own, so a fault shows every check it breaks.
 	if len(retried) != 1 {
 		t.Errorf("%s made %d publishes through the listener's front, want one: %+v", step, len(retried), retried)
 	}
-	// What the retry sent: the first run's bytes, to its target under its key.
 	for _, e := range retried {
 		if got := readPublish(t, e.request); got.key != send.key || got.topic != send.topic || !bytes.Equal(e.request, sent) {
 			t.Errorf("%s sent the key %s to %s and the bytes %s; want the first run's key %s, target %s and bytes %s", step, got.key, got.topic, e.request, send.key, send.topic, sent)
 		}
 	}
-	// What the retry got: the listener's answer, as the front relayed it to the daemon. The answer
-	// carries no stream sequence, so the copy it is about is read from the listener's record of
-	// that request.
 	answer := retried[len(retried)-1]
 	if retryErr != nil || answer.credential != "dpop" || !answer.duplicateAnswer() {
 		t.Errorf("%s returned %v; its %s publish was answered %d %s; want a DPoP publish answered 200 as a duplicate", step, retryErr, answer.credential, answer.status, answer.body)
@@ -745,17 +624,13 @@ func (r *msgidRig) retry(t *testing.T, o *msgidDaemonOutbox, now time.Time, l *m
 	if answered := l.daemonAnswerCopy(t, accepted); answered != stored.eventID {
 		t.Errorf("the listener's record of %s names the copy %q, want the original copy %s at sequence %d", step, answered, stored.eventID, stored.seq)
 	}
-	// How the listener settled the retry: from its own memory or through JetStream (path).
 	l.settled(t, send.key, settled, path, step)
-	// What the server holds: the retry added no frame, and the original copy is still at its
-	// sequence, unchanged (added checks each frame accounted for).
 	r.addedNone(t, step)
 	if !t.Failed() {
 		t.Logf("%s sent the first run's bytes to %s under %s, was answered as a duplicate of the copy at sequence %d, and added no frame: the server keeps %v", step, send.topic, send.key, stored.seq, stored)
 	}
 }
 
-// msgidCopy is one frame of a message stream, as JetStream stores it.
 type msgidCopy struct {
 	stream, subject, msgID, eventID string
 	dedupeKey, summary, payload     string
@@ -767,7 +642,6 @@ func (c msgidCopy) String() string {
 	return fmt.Sprintf("{%s seq %d subject %s msgid %s key %s event %s summary %q payload %q}", c.stream, c.seq, c.subject, c.msgID, c.dedupeKey, c.eventID, c.summary, c.payload)
 }
 
-// place names the frame's stream and sequence.
 func (c msgidCopy) place() string {
 	return c.stream + "/" + strconv.FormatUint(c.seq, 10)
 }
@@ -776,9 +650,6 @@ func sameCopy(a, b msgidCopy) bool {
 	return a.stream == b.stream && a.subject == b.subject && a.seq == b.seq && a.msgID == b.msgID && a.eventID == b.eventID
 }
 
-// frames reads every frame of every message stream of the server. Key-value and object buckets
-// are not message streams and are skipped. Once a listener has started, the server must have a
-// message stream: a read of none would see no frame.
 func (r *msgidRig) frames(t *testing.T) []msgidCopy {
 	t.Helper()
 	ctx := t.Context()
@@ -819,11 +690,6 @@ func (r *msgidRig) frames(t *testing.T) []msgidCopy {
 	return all
 }
 
-// added reads every frame of the server and returns the frames step added: those the case has not
-// accounted for. Each frame the case accounted for must still be on the server, unchanged at its
-// sequence. The frames returned are accounted for from then on, so the checks each step makes on
-// what it added cover every frame on the server, under any key and with any content: the census
-// matches no key and no payload.
 func (r *msgidRig) added(t *testing.T, step string) []msgidCopy {
 	t.Helper()
 	now := r.frames(t)
@@ -848,7 +714,6 @@ func (r *msgidRig) added(t *testing.T, step string) []msgidCopy {
 	return fresh
 }
 
-// addedNone checks that step added no frame to the server.
 func (r *msgidRig) addedNone(t *testing.T, step string) {
 	t.Helper()
 	if fresh := r.added(t, step); len(fresh) != 0 {
@@ -856,17 +721,8 @@ func (r *msgidRig) addedNone(t *testing.T, step string) {
 	}
 }
 
-// msgidWakeSubject is bus.LegionWakeTopic (packages/envoy/internal/bus), the subject of a
-// listener's listener_ready wake report.
 const msgidWakeSubject = "notifications.legion.wake"
 
-// listenerReady waits for the one frame the start of the listener machine adds to the server, its
-// listener_ready wake report (packages/envoy/cmd/listener/wake.go: a listener publishes one at its
-// start and one every five minutes after), and accounts for it, so each later step's census sees
-// only the frames that step added. The listener publishes the report from a goroutine of its own,
-// so it can reach the stream just after the listener reports healthy: the wait ends when a frame
-// arrives, and gives up only at the test's shared give-up, as docs/testing asks of a test that
-// waits for a stored message, not at a fixed read timeout.
 func (r *msgidRig) listenerReady(machine string) {
 	t := r.t
 	t.Helper()
@@ -904,44 +760,28 @@ func (r *msgidRig) streams(t *testing.T) string {
 	return "streams: " + strings.Join(r.streamNames(t), ", ")
 }
 
-// forwardOf checks the frames a step added against the publish request the front relayed for it
-// and want, the literals for that request (msgidRows, msgidOrdinary). The request must carry want's
-// request key. A stored role publish adds one frame: the listener's forward to msgidHolder, on
-// msgidHolderSubject, under want's key and, for a daemon key, under want's message ID, with the
-// request's message as its summary and the request's payload. No expected value comes from the
-// frame, and none is made by the test from the listener's code.
 func (r *msgidRig) forwardOf(t *testing.T, step string, frames []msgidCopy, request []byte, want msgidForward) msgidCopy {
 	t.Helper()
 	sent := readPublish(t, request)
 	if len(frames) != 1 {
 		t.Fatalf("%s added %d frames to the server, want the one forward of %s to %s: %v (%s)", step, len(frames), sent.key, msgidHolder, frames, r.streams(t))
 	}
-	if strings.ContainsAny(sent.message, "\r\n") || utf8.RuneCountInString(sent.message) > 160 {
-		t.Fatalf("%s sent the message %q; the fixture sends one line of at most 160 characters, which the listener keeps whole as the summary (contracts.OneLineSummary)", step, sent.message)
+	if strings.ContainsAny(want.message, "\r\n") || utf8.RuneCountInString(want.message) > 160 {
+		t.Fatalf("%s expects the message %q; the fixture sends one line of at most 160 characters, which the listener keeps whole as the summary (contracts.OneLineSummary)", step, want.message)
+	}
+	if sent.key != want.request || sent.message != want.message || sent.payload != want.payload {
+		t.Fatalf("%s sent the key %s with the message %q and the payload %q; want the queued row's key %s, message %q and payload %q",
+			step, sent.key, sent.message, sent.payload, want.request, want.message, want.payload)
 	}
 	c := frames[0]
-	if sent.key != want.request || c.subject != msgidHolderSubject || c.dedupeKey != want.key || c.summary != sent.message || c.payload != sent.payload ||
+	if c.subject != msgidHolderSubject || c.dedupeKey != want.key || c.summary != want.message || c.payload != want.payload ||
 		(want.msgID != "" && c.msgID != want.msgID) {
-		t.Fatalf("%s sent the key %s and added %v; want the key %s, and the frame on %s under the key %s and the message ID %q (none checked if empty), with the summary %q and the payload %q",
-			step, sent.key, c, want.request, msgidHolderSubject, want.key, want.msgID, sent.message, sent.payload)
+		t.Fatalf("%s added %v; want the frame on %s under the key %s and the message ID %q (none checked if empty), with the queued row's message %q as its summary and its payload %q",
+			step, c, msgidHolderSubject, want.key, want.msgID, want.message, want.payload)
 	}
 	return c
 }
 
-// answersCopy checks the listener's answer in e against c, the frame the server holds for the
-// publish, which forwardOf has checked. The listener answers a role publish it delivered with the
-// envelope it made for that request and the holder (roleSend.delivered,
-// packages/envoy/cmd/listener/confirmed.go), and forwards that envelope to the holder under the
-// forward's key (roleSend.forwarded). So a fresh store's answer must be, member by member, the
-// frame's envelope with the key the request sent. A duplicate answer is about a copy stored for an
-// earlier request with the same bytes, and the listener gives the caller that copy's own envelope,
-// event ID and all (stored_copy.go, mayRead: the caller named the copy's source session), so the
-// answer must be that envelope with the key the request sent and nothing made anew. The listener's
-// record ties a duplicate answer to the copy (daemonAnswerCopy). Either answer must also name the
-// rig's holder, live, carry the duplicate bit the step expects, and nothing else: not kept, not
-// handed off, no reply asked. Each expected value comes from the server's frame, the rig or the
-// step, none from the answer. The answer's warnings, advice on the form of the request's topic,
-// are not compared.
 func (r *msgidRig) answersCopy(t *testing.T, step string, e msgidExchange, c msgidCopy, duplicate bool) {
 	t.Helper()
 	envelope, err := listenerwire.DecodeEnvelope(c.data)
@@ -957,15 +797,6 @@ func (r *msgidRig) answersCopy(t *testing.T, step string, e msgidExchange, c msg
 	}
 }
 
-// refused sends the daemon's exact inputs for send from caller through l in both shapes of the
-// publish route: not kept, as the daemon's executor sends them, and kept. Each must be answered
-// with one 403 to the caller's class, the reserved-key refusal: the answer names dedupe_key as the
-// field refused, and the listener's own record of the call is a capability refusal of that
-// caller's credential under the enforced Legion key policy, whose verdict on the key is refuse (the
-// listener writes those two fields only where it decides a daemon key, api.go's publish handler).
-// Each call adds no frame to the server. The kept call must send the request that was not kept,
-// member by member, payload included, apart from keep. It returns the bytes of the request that
-// was not kept, which the caller compares with the daemon's own.
 func (r *msgidRig) refused(t *testing.T, l *msgidListener, caller msgidCaller, send msgidSend, when string) []byte {
 	t.Helper()
 	other := r.caller(l, caller)
@@ -1011,8 +842,6 @@ func (r *msgidRig) refused(t *testing.T, l *msgidListener, caller msgidCaller, s
 	return notKept
 }
 
-// sameButKeep reports whether the publish requests a and b have the same members with the same
-// values, apart from keep.
 func sameButKeep(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var members [2]map[string]json.RawMessage
@@ -1025,38 +854,40 @@ func sameButKeep(t *testing.T, a, b []byte) bool {
 	return reflect.DeepEqual(members[0], members[1])
 }
 
-// ordinary publishes from caller through l under the case's ordinary key for keep (msgidOrdinary),
-// kept or not, and checks that it stores: the request carries keep as sent, one 2xx answer to the
-// caller's class and one frame, the forward of that request to the holder. A case makes at most one
-// such publish of each keep.
 func (r *msgidRig) ordinary(t *testing.T, l *msgidListener, caller msgidCaller, topic string, keep bool, when string) {
 	t.Helper()
-	want := msgidOrdinary[keep]
+	r.ordinaryFrom(t, l, caller, r.caller(l, caller), msgidOrdinary[keep], dispatch.DaemonSession(ciphertest.ExchangeProject), topic, keep, when)
+}
+
+func (r *msgidRig) ordinaryWithoutSession(t *testing.T, l *msgidListener, caller msgidCaller, topic string, when string) {
+	t.Helper()
+	r.ordinaryFrom(t, l, caller, r.callerAs(l, caller, ""), msgidOrdinaryNoSession, "", topic, false, when+", naming no session")
+}
+
+func (r *msgidRig) ordinaryFrom(t *testing.T, l *msgidListener, caller msgidCaller, other *notify.HTTPPublisher, want msgidForward, session, topic string, keep bool, when string) {
+	t.Helper()
 	key := want.request
 	step := fmt.Sprintf("the %s publish under the ordinary key %s with keep %t %s", caller, key, keep, when)
-	other := r.caller(l, caller)
+	want.message = "msgid closure ordinary"
+	want.payload = `{"ordinary":` + strconv.Quote(key) + `}`
 	payload := map[string]string{"ordinary": key}
 	seen := len(l.front.exchanges())
 	var err error
 	if keep {
-		_, err = other.PublishKept(t.Context(), topic, "msgid closure ordinary", payload, key)
+		_, err = other.PublishKept(t.Context(), topic, want.message, payload, key)
 	} else {
-		_, err = other.Publish(t.Context(), topic, "msgid closure ordinary", payload, key)
+		_, err = other.Publish(t.Context(), topic, want.message, payload, key)
 	}
 	got := l.front.exchanges()[seen:]
 	if err != nil || len(got) != 1 || got[0].status/100 != 2 || got[0].credential != string(caller) {
 		t.Fatalf("%s returned %v with the exchanges %+v, want one 2xx answer to that caller", step, err, got)
 	}
-	if sent := readPublish(t, got[0].request); sent.keep == nil || *sent.keep != keep {
-		t.Errorf("%s sent %s, want keep %t", step, got[0].request, keep)
+	if sent := readPublish(t, got[0].request); sent.keep == nil || *sent.keep != keep || sent.session != session {
+		t.Errorf("%s sent %s, want keep %t and the source session %q", step, got[0].request, keep, session)
 	}
 	r.forwardOf(t, step, r.added(t, step), got[0].request, want)
 }
 
-// msgidFront is the listener's public address: it forwards each request to the listener, records
-// the credential class, request bytes, status and body of each exchange and the publish answer it
-// reads from the body, and with dropAnswers set it loses the answer to a POST after the listener has
-// given it.
 type msgidFront struct {
 	*httptest.Server
 	target      atomic.Pointer[url.URL]
@@ -1068,24 +899,17 @@ type msgidFront struct {
 
 type msgidExchange struct {
 	method, path, credential string
-	// request is the body the front forwarded to the listener.
-	request []byte
-	status  int
-	body    string
-	// answered is set when the body reads as the listener's answer to this publish request
-	// (publishAnswerOf), and answer is that answer.
-	answered bool
-	answer   listenerwire.PublishResponse
+	request                  []byte
+	status                   int
+	body                     string
+	answered                 bool
+	answer                   listenerwire.PublishResponse
 }
 
-// storedAnswer reports whether the listener answered the exchange as a publish it stored: 200
-// with a publish answer that is not a duplicate.
 func (e msgidExchange) storedAnswer() bool {
 	return e.status == http.StatusOK && e.answered && !e.answer.Duplicate
 }
 
-// duplicateAnswer reports whether the listener answered the exchange 200 with a publish answer
-// marked duplicate.
 func (e msgidExchange) duplicateAnswer() bool {
 	return e.status == http.StatusOK && e.answered && e.answer.Duplicate
 }
@@ -1131,9 +955,6 @@ func newMsgidFront(t *testing.T) *msgidFront {
 	return f
 }
 
-// loopbackServer serves handler on a loopback address of its own (testport.ListenLoopback), not on
-// the address that httptest's default listener shares with every other test server, and closes it
-// when the test ends.
 func loopbackServer(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
 	server := httptest.NewUnstartedServer(handler)
@@ -1148,12 +969,6 @@ func loopbackServer(t *testing.T, handler http.Handler) *httptest.Server {
 	return server
 }
 
-// publishAnswerOf reads body as the listener's answer to the publish request sent: the listener's
-// own wire type, listenerwire.PublishResponse, decoded with no unknown field, no field of another
-// type and nothing after it, whose envelope is the one listenerwire.DecodeEnvelope reads, the
-// reading that refuses what the TypeScript readers refuse, and which names the topic and dedupe
-// key that request sent. ok is false for any other body, so a 200 that is not the answer to this
-// request reads as no publish answer at all.
 func publishAnswerOf(sent, body []byte) (answer listenerwire.PublishResponse, ok bool) {
 	var request listenerwire.PublishRequest
 	if json.Unmarshal(sent, &request) != nil {
@@ -1197,7 +1012,6 @@ func (f *msgidFront) exchanges() []msgidExchange {
 	return slices.Clone(f.seen)
 }
 
-// publishes returns the publish requests among exchanges.
 func publishes(exchanges []msgidExchange) []msgidExchange {
 	var sent []msgidExchange
 	for _, e := range exchanges {
@@ -1208,7 +1022,6 @@ func publishes(exchanges []msgidExchange) []msgidExchange {
 	return sent
 }
 
-// lastPublish returns the bytes of the last publish request among exchanges.
 func lastPublish(t *testing.T, exchanges []msgidExchange) []byte {
 	t.Helper()
 	sent := publishes(exchanges)
@@ -1218,14 +1031,11 @@ func lastPublish(t *testing.T, exchanges []msgidExchange) []byte {
 	return sent[len(sent)-1].request
 }
 
-// msgidPublish is what a publish request asks the listener to store, read from its bytes.
 type msgidPublish struct {
-	key, topic, message, payload string
-	keep                         *bool
+	key, topic, message, payload, session string
+	keep                                  *bool
 }
 
-// readPublish reads body as the listener's own wire type for a publish request; an absent payload
-// reads as empty.
 func readPublish(t *testing.T, body []byte) msgidPublish {
 	t.Helper()
 	var request listenerwire.PublishRequest
@@ -1236,11 +1046,9 @@ func readPublish(t *testing.T, body []byte) msgidPublish {
 	if request.Payload != nil {
 		payload = *request.Payload
 	}
-	return msgidPublish{key: request.DedupeKey, topic: request.Topic, message: request.Message, payload: payload, keep: request.Keep}
+	return msgidPublish{key: request.DedupeKey, topic: request.Topic, message: request.Message, payload: payload, session: request.SourceSession, keep: request.Keep}
 }
 
-// msgidRecord is the listener's record line of one request to its publish route
-// (requestRecord.write, packages/envoy/cmd/listener/request_record.go).
 type msgidRecord struct {
 	Msg        string `json:"msg"`
 	Credential string `json:"credential"`
@@ -1252,7 +1060,6 @@ type msgidRecord struct {
 	Verdict    string `json:"legion_key_verdict"`
 }
 
-// publishRecords returns the record lines the listener has written of its publish route, in order.
 func (l *msgidListener) publishRecords() []msgidRecord {
 	var all []msgidRecord
 	for line := range strings.Lines(l.listener.Output()) {
@@ -1264,9 +1071,6 @@ func (l *msgidListener) publishRecords() []msgidRecord {
 	return all
 }
 
-// recordOf returns the listener's record of the one publish request step sent: the record after
-// the first before records. The listener writes the line after its answer, so the read waits for
-// it, until the test's shared give-up.
 func (l *msgidListener) recordOf(t *testing.T, before int, step string) msgidRecord {
 	t.Helper()
 	all := testwait.Until(t, "the listener's record of "+step, func() ([]msgidRecord, bool) {
@@ -1279,9 +1083,6 @@ func (l *msgidListener) recordOf(t *testing.T, before int, step string) msgidRec
 	return all[before]
 }
 
-// listenerLabel is the credential the listener's records give a request of the caller:
-// credentialSharedToken for the shared bearer and credentialNone for no identity on an open
-// listener (packages/envoy/cmd/listener/apiauth.go).
 func (c msgidCaller) listenerLabel() string {
 	if c == msgidSharedBearer {
 		return "shared_token"
@@ -1289,8 +1090,6 @@ func (c msgidCaller) listenerLabel() string {
 	return "none"
 }
 
-// daemonAccepted returns the event IDs that the listener's record lines of the daemon's accepted
-// publishes name, in order.
 func (l *msgidListener) daemonAccepted() []string {
 	var named []string
 	for _, record := range l.publishRecords() {
@@ -1301,13 +1100,6 @@ func (l *msgidListener) daemonAccepted() []string {
 	return named
 }
 
-// daemonAnswerCopy returns the event ID that the listener's record line of the daemon's one
-// accepted publish after the first before names: the copy the listener's answer is about
-// (requestRecord.write). For a repeat of a key this listener process forwarded, the listener answers
-// from its own memory of that forward (the key and the sequence JetStream acknowledged) and names
-// the copy it reads at that sequence; where JetStream answers a publish as a duplicate, it names the
-// stored copy at the sequence JetStream gives. The line can reach the output just after the answer,
-// so the read waits for it, until the test's shared give-up.
 func (l *msgidListener) daemonAnswerCopy(t *testing.T, before int) string {
 	t.Helper()
 	named := testwait.Until(t, "the listener's record of the daemon's accepted publish", func() ([]string, bool) {
@@ -1321,11 +1113,6 @@ func (l *msgidListener) daemonAnswerCopy(t *testing.T, before int) string {
 	return named[before]
 }
 
-// msgidRoleSend is the listener's log line of how it settled a role publish it accepted
-// (roleSend.settle): the request's key, the delivery status and the publishes made to JetStream.
-// Attempts is a pointer because a line without the member decodes as zero, which is what a settle
-// from the listener's own memory must report: a test that read it as an int could not tell a
-// listener that states no publish from one that states nothing at all.
 type msgidRoleSend struct {
 	Msg       string `json:"msg"`
 	DedupeKey string `json:"dedupe_key"`
@@ -1341,7 +1128,6 @@ func (s msgidRoleSend) String() string {
 	return fmt.Sprintf("{key %s delivery_status %s attempts %s}", s.DedupeKey, s.Status, attempts)
 }
 
-// roleSends returns the listener's role send lines for publishes under key, in order.
 func (l *msgidListener) roleSends(key string) []msgidRoleSend {
 	var all []msgidRoleSend
 	for line := range strings.Lines(l.listener.Output()) {
@@ -1353,9 +1139,6 @@ func (l *msgidListener) roleSends(key string) []msgidRoleSend {
 	return all
 }
 
-// settled checks that the listener wrote one role send line under key after the first before, for
-// step, and that it settled the publish as want. The line can reach the output just after the
-// answer, so the read waits for it, until the test's shared give-up.
 func (l *msgidListener) settled(t *testing.T, key string, before int, want msgidSettle, step string) {
 	t.Helper()
 	all := testwait.Until(t, "the listener's role send line of "+step, func() ([]msgidRoleSend, bool) {

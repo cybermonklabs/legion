@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// workerEnvoyBearer stands for the listener bearer that workers hold. The test hands it to the
-// daemon's boot as its envoyToken, the one way a bearer reaches the daemon's listener credential,
-// so a fallback to it would show on the wire.
 const workerEnvoyBearer = "worker-envoy-bearer-7f3a"
 
-// noticeTap stands in for the listener: it records each request (listenerRequestLog) and answers the
-// boot's role lookup, a publish, or, once notActive is set, the next publish with 401
-// BROKER_TOKEN_NOT_ACTIVE.
 type noticeTap struct {
 	*httptest.Server
 	listenerRequestLog
@@ -64,11 +58,6 @@ func publishesIn(requests []listenerRequest) []listenerRequest {
 	return publishes
 }
 
-// heldListener listens on a loopback port its socket binds by number, and holds a second
-// descriptor of that socket until the test ends. A socket bound by number keeps its port when it
-// stops listening. The second descriptor keeps the socket open when the broker's server closes its
-// listener, which http.Server.Serve does once its accept fails after refuse. So after refuse a dial
-// to the address is refused, and no other socket can bind the address while the test runs.
 type heldListener struct {
 	*net.TCPListener
 	socket *os.File
@@ -102,9 +91,6 @@ func listenHeld(t *testing.T) heldListener {
 	return heldListener{}
 }
 
-// refuse stops the listening and keeps the port. It first turns off SO_REUSEADDR, which net.Listen
-// set: a socket that has it and does not listen would let another socket with it bind the same
-// address and listen there.
 func (l heldListener) refuse(t *testing.T) {
 	t.Helper()
 	raw, err := l.socket.SyscallConn()
@@ -180,10 +166,6 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 				return boot(n)
 			})
 			if tc.unreachable {
-				// The broker closes each connection after its answer, so the daemon's client holds no
-				// connection to it open: each trade after the refuse below must dial. A held connection
-				// would still reach the broker, which refuses the trade (after is refused), and the
-				// error would then say invalid_grant, not the refused dial.
 				broker.server.Config.SetKeepAlivesEnabled(false)
 			}
 			listener := newNoticeTap(t)
@@ -200,12 +182,9 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 				}
 			}
 			if tc.lifetime < 10 {
-				// The boot's token, and any its renewal traded before the break, lives tc.lifetime seconds.
 				time.Sleep(time.Duration(tc.lifetime)*time.Second + 200*time.Millisecond)
 			}
 			if tc.unreachable {
-				// From here on the broker's socket holds its port and does not listen: the next trade's
-				// dial to the broker's own address is refused, and no other listener can take it.
 				held.refuse(t)
 			}
 			publisher := credentials.listener.publisher(listener.URL)
@@ -236,8 +215,6 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 					case tc.says != "" && !strings.Contains(err.Error(), tc.says):
 						t.Errorf("%s = %v, want it to say %q", what, err, tc.says)
 					case tc.unreachable:
-						// The refused dial is the cause the error carries: connection refused, from a dial
-						// to the broker's own address, which the error names.
 						var dial *net.OpError
 						if !errors.Is(err, syscall.ECONNREFUSED) || !errors.As(err, &dial) || dial.Op != "dial" || dial.Addr == nil ||
 							dial.Addr.String() != held.Addr().String() || !strings.Contains(err.Error(), held.Addr().String()) {
