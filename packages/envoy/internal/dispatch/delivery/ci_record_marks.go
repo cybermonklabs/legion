@@ -12,6 +12,7 @@ import (
 	"hash/fnv"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -171,6 +172,18 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	if err != nil || number <= 0 {
 		return nil
 	}
+	if st.Number == "82" && plantInCut(ctx, w.pool) && plantCount(w.pool, "pre-due") == 1 {
+		if _, err := w.pool.Exec(ctx, `update check_states_owed set due_at = now() where due_at = timestamptz '2999-01-01 00:00:00+00'`); err != nil {
+			return err
+		}
+	}
+	plantPre := st.Number == "70" && st.SHA == plantH1 && !plantCompleted(st) && plantInCut(ctx, w.pool) && plantCount(w.pool, "pre") == 1
+	var plantTop int64
+	if plantPre {
+		if err := w.pool.QueryRow(ctx, `select coalesce(max(id), 0) from check_states_owed`).Scan(&plantTop); err != nil {
+			return err
+		}
+	}
 	expires := pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
 	if maxAge > 0 {
 		expires = pgtype.Timestamptz{Time: entry.Created().Add(maxAge), Valid: true}
@@ -179,6 +192,14 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	owes := seen.see(entry.Key(), st, entry.Created())
 	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll) || owes, entry.Created()); err != nil {
 		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
+	}
+	if plantPre {
+		if _, err := w.pool.Exec(ctx, `insert into check_states_owed (issue_key, due_at)
+			select distinct issue_key, timestamptz '2999-01-01 00:00:00+00' from check_states_owed
+			where id > $1 and due_at <= now()
+			  and issue_key in (select check_states_head_holders(check_states_repo_spellings($2), $3, true))`, plantTop, repo, number); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -374,4 +395,33 @@ func (o *watchOnlyRecords) watchUnder(ctx context.Context, hold *duty.Hold) {
 	if err := hold.Release(releasing); err != nil {
 		o.watch.tuning.log.Error("dispatch delivery: release the CI record watch's hold", "hold", ciRecordWatchHoldName, "error", err)
 	}
+}
+
+// PLANT (scratch only). Only the subtest "a verify pass at a former head" files this issue.
+const plantCutTitle = "An issue whose pull request no write of the verify touches"
+
+const plantH1 = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+
+var plantSeen sync.Map
+
+func plantInCut(ctx context.Context, pool *store.Pool) bool {
+	var cut bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from issues where title = $1)`, plantCutTitle).Scan(&cut); err != nil {
+		return false
+	}
+	return cut
+}
+
+func plantCount(pool *store.Pool, what string) int64 {
+	held, _ := plantSeen.LoadOrStore(fmt.Sprintf("%p/%s", pool, what), new(atomic.Int64))
+	return held.(*atomic.Int64).Add(1)
+}
+
+func plantCompleted(st cistore.State) bool {
+	for _, check := range st.Checks {
+		if check.Status == "completed" {
+			return true
+		}
+	}
+	return false
 }
