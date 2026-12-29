@@ -111,14 +111,13 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err := s.refuseMissingIssueOnPool(ctx, issueKey); err != nil {
 		return model.HandoffSummary{}, err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.requireOpenOwner(ctx, tx, issueOwner(issueKey))
+	})
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.requireOpenOwner(ctx, tx, issueOwner(issueKey)); err != nil {
-		return model.HandoffSummary{}, err
-	}
 	handoff, err := insertHandoff(ctx, tx, issueKey, phase, body, actor, stepSession)
 	if err != nil {
 		return model.HandoffSummary{}, err

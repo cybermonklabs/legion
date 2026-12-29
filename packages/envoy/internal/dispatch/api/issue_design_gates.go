@@ -77,18 +77,15 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		by: writer.actor, daemon: provesIssueDaemon(writer.credential, key), open: input.Open, openPresent: openPresent,
 	}
 
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
 	var issue string
-	err = lockFoundIssueAndRead(r.Context(), tx, key, `select key from issues where key = $1`, &issue)
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return lockFoundIssueAndRead(ctx, tx, key, `select key from issues where key = $1`, &issue)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return
 	}
+	defer tx.Rollback(r.Context())
 	var stored issueDesignGates
 	stored.PublishedAt, stored.Open, err = writeDesignGates(r.Context(), tx, issue, gates, publication)
 	if err != nil {
