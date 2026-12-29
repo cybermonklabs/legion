@@ -78,7 +78,6 @@ const integer = z
   .pipe(z.int());
 const session = { host: z.string().min(1), sessionId: z.string().min(1), hour: integer };
 const hourOffset = integer.pipe(z.int().min(0).max(hourMs));
-const price = z.number().nonnegative();
 const toolRow = z.object({
   ...session,
   class: z.string().min(1),
@@ -88,9 +87,9 @@ const toolRow = z.object({
 });
 const costRow = z.object({
   ...session,
-  usd: price,
+  usd: z.number(),
   unpriced: integer.pipe(z.int().nonnegative()),
-  points: z.array(z.tuple([hourOffset, price.nullable()])),
+  points: z.array(z.tuple([hourOffset, z.number().nullable()])),
 });
 type ToolRow = z.output<typeof toolRow>;
 type CostRow = z.output<typeof costRow>;
@@ -247,7 +246,9 @@ function writePart(db: Database, part: Part) {
   );
   const points = db.query("INSERT INTO experiment_cost_points VALUES (?, ?, ?, ?)");
   for (const row of part.costs) {
-    cost.run(row.host, row.sessionId, row.hour, row.usd, row.unpriced);
+    // A negative point makes the whole hour unknown even when other points offset it.
+    const usd = row.points.some(([, price]) => price !== null && price < 0) ? -1 : row.usd;
+    cost.run(row.host, row.sessionId, row.hour, usd, row.unpriced);
     points.run(row.host, row.sessionId, row.hour, JSON.stringify(row.points));
   }
 }

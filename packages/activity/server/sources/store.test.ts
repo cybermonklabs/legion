@@ -10,6 +10,7 @@ import {
   operatorCause,
   type Params,
   recoveryFailureSummary,
+  StoreAnswerError,
   StoreIncompleteError,
   type StoreReader,
   StoreResponseError,
@@ -881,6 +882,16 @@ test("the count is checked against the rows the answer holds, not the rows a dec
   expect(kept.error).toBeInstanceOf(StoreIncompleteError);
   const uncounted = await framedAnswer("chunked", 3, null, keepEven);
   expect([uncounted.error instanceof StoreIncompleteError, uncounted.received]).toEqual([true, []]);
+});
+
+test("store read hides a row decoder's raw JSON error", async () => {
+  const payload = "fixture data held by the decoder";
+  const answer = await framedAnswer("chunked", 1, summary(1), () => {
+    throw new SyntaxError(payload);
+  });
+  expect(answer.received).toEqual([]);
+  expect(answer.error).toBeInstanceOf(StoreAnswerError);
+  expect(String(answer.error)).not.toContain(payload);
 });
 
 test("recovery defers refused reads with missing, short and surplus row counts", async () => {

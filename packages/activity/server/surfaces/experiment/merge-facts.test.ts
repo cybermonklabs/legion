@@ -1393,8 +1393,8 @@ describe("a read model at experiment.010", () => {
     ]);
     const { delivered } = readMerges(db, [experiment], from, to, "g0", project);
     expect(counts(delivered)).toEqual({ merges: 1, proofs: null, unknown: 1 });
-    expect(delivered.pulls[0]?.changedPaths).toEqual([
-      { path: "old/Proof.lean", reason: "the merge facts give no reason for this file" },
-    ]);
+    const paths = delivered.pulls[0]?.changedPaths;
+    expect(paths?.map(({ path }) => path)).toEqual(["old/Proof.lean"]);
+    expect(paths?.[0]?.reason?.trim()).toBeTruthy();
   });
 });

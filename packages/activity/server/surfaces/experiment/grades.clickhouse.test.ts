@@ -120,14 +120,19 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
         new AbortController().signal,
         budget
       );
-      writeSurfaces(model.db, prepared, "g", to, budget);
+      writeSurfaces(model.db, prepared, "g", to + 3 * hour, budget);
       const { graded, source } = readGraded(
         model.db,
         [experiment],
         { from, to: from + 2 },
         project
       );
-      expect(source).toEqual({ observedAt: "2026-12-27T00:00:00.000Z", reason: null });
+      expect(source).toEqual({
+        observedAt: "2026-12-27T03:00:00.000Z",
+        publishedAt: "2026-12-27T00:00:00.000Z",
+        version: "2026-12-27T00:00:00.000Z",
+        reason: null,
+      });
       expect(graded).toMatchObject({
         repositories: [
           {

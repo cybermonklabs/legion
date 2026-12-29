@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { surfacePreparation } from "../../model/surface-steps";
 import { iso } from "../../selection";
-import type { Experiment, ExperimentSource } from "./contract";
-import { type GradeFact, gradeBaselineMs, gradesSurfaceOf } from "./grades";
+import type { Experiment, GradeFailure } from "./contract";
+import { type GradeFact, gradeBaselineMs, gradeRefreshFailure, gradesSurfaceOf } from "./grades";
 import { experimentIdOf } from "./merges";
 
 type Graded = Experiment["graded"];
@@ -26,28 +26,26 @@ function unknown(reason: string): Graded {
   return { repositories: [], functionsAdded: null, pointsAdded: null, coversWindow: false, reason };
 }
 
-function refreshReason(reason: string | null | undefined) {
-  if (!reason) return null;
-  const refusal = /the store refused the read \((ClickHouse|HTTP) (\d+)\)$/.exec(reason);
-  if (refusal) {
-    const [, source, code] = refusal;
-    if (source === "ClickHouse" && (code === "46" || code === "60"))
-      return `the store does not hold the scoped grade read (ClickHouse ${code})`;
-    if (
-      (source === "ClickHouse" && (code === "159" || code === "209")) ||
-      (source === "HTTP" && (code === "408" || code === "504"))
-    )
-      return `the scoped grade read timed out (${source} ${code})`;
-    return `the store refused the scoped grade read (${source} ${code})`;
-  }
-  if (reason.startsWith("its refresh took longer"))
-    return `the scoped grade refresh timed out: ${reason}`;
-  if (reason.endsWith("the store's answer could not be read"))
-    return "the store returned a malformed scoped grade answer";
-  return `the scoped grade refresh failed: ${reason.replace(/^its refresh failed: /, "")}`;
-}
-
 type Listing = { runKey: string; measure: string; runs: Run[]; reason: null } | { reason: string };
+
+function publicationOf(pieces: readonly Piece[], { from, to }: Bounds) {
+  let publication: { listedAt: number | null } | null = null;
+  for (const piece of pieces) {
+    const partFrom = Math.max(from, piece.since);
+    const partTo = Math.min(to, piece.until);
+    if (partFrom >= partTo) continue;
+    for (const row of piece.rows) {
+      if (row.kind !== "coverage") continue;
+      const coveredFrom = Math.max(partFrom, row.covered_from ?? partFrom);
+      const coveredUntil = Math.min(partTo, row.covered_until ?? partTo);
+      if (coveredFrom >= coveredUntil) continue;
+      publication ??= { listedAt: null };
+      if (row.listed_at !== null && row.listed_at > (publication.listedAt ?? -Infinity))
+        publication.listedAt = row.listed_at;
+    }
+  }
+  return publication;
+}
 
 function listing(pieces: readonly Piece[], { from, to }: Bounds): Listing {
   let cursor = from;
@@ -153,33 +151,41 @@ function change(from: Grade | null, through: Grade | null, coversWindow: boolean
 }
 
 function readRepositories(runs: readonly Run[], prior: readonly Run[]) {
-  const byRepository = new Map<string, { repo: string; runs: Run[] }>();
+  const byRepository = new Map<string, { repo: string; runs: Run[]; before?: Run }>();
   const idsByName = new Map<string, string>();
   const unlistedReasons = new Set<string>();
-  for (const run of runs) {
-    if (!run.repo || run.repository_id === null || !run.commit) {
-      unlistedReasons.add("the scoped grade read does not identify every graded run and its times");
-      const reason = run.reason?.trim();
-      if (reason) unlistedReasons.add(reason);
-      continue;
+  for (const [inWindow, rows] of [
+    [true, runs],
+    [false, prior],
+  ] as const) {
+    for (const run of rows) {
+      if (!inWindow && run.state !== "graded") continue;
+      if (!run.repo || run.repository_id === null || !run.commit) {
+        if (inWindow) {
+          unlistedReasons.add(
+            "the scoped grade read does not identify every graded run and its times"
+          );
+          const reason = run.reason?.trim();
+          if (reason) unlistedReasons.add(reason);
+        }
+        continue;
+      }
+      const id = String(run.repository_id);
+      const repository = byRepository.get(id) ?? { repo: run.repo, runs: [] };
+      const namedId = idsByName.get(run.repo);
+      if (repository.repo !== run.repo || (namedId !== undefined && namedId !== id))
+        return {
+          repositories: [],
+          reason: "the scoped grade read names a repository inconsistently",
+        };
+      if (inWindow) repository.runs.push(run);
+      else repository.before = run;
+      byRepository.set(id, repository);
+      idsByName.set(run.repo, id);
     }
-    const id = String(run.repository_id);
-    const repository = byRepository.get(id);
-    const namedId = idsByName.get(run.repo);
-    if ((repository && repository.repo !== run.repo) || (namedId && namedId !== id))
-      return {
-        repositories: [],
-        reason: "the scoped grade read names a repository inconsistently",
-      };
-    if (repository === undefined) byRepository.set(id, { repo: run.repo, runs: [run] });
-    else repository.runs.push(run);
-    idsByName.set(run.repo, id);
   }
   const repositories: Repository[] = [];
-  for (const [id, { repo, runs: repositoryRuns }] of byRepository) {
-    const earlier = prior.findLast(
-      (run) => run.state === "graded" && String(run.repository_id) === id
-    );
+  for (const { repo, runs: repositoryRuns, before: earlier } of byRepository.values()) {
     const before = earlier ? gradeOf(earlier) : null;
     const standing = repositoryRuns.filter((run) => run.state === "graded");
     const first = standing[0];
@@ -200,6 +206,7 @@ function readRepositories(runs: readonly Run[], prior: readonly Run[]) {
 }
 
 function total(repositories: readonly Repository[], field: "functions" | "points") {
+  if (repositories.length === 0) return null;
   let sum = 0;
   for (const repository of repositories) {
     const value = repository.added?.[field];
@@ -211,7 +218,30 @@ function total(repositories: readonly Repository[], field: "functions" | "points
 
 interface GradeRead {
   graded: Graded;
-  source: ExperimentSource;
+  source: Experiment["sources"]["grades"];
+}
+
+function gradeSource(
+  reason: string | null,
+  observedAt: string | null,
+  publishedAt: string | null,
+  failure?: GradeFailure
+): GradeRead["source"] {
+  return {
+    observedAt,
+    publishedAt,
+    version: publishedAt,
+    reason,
+    ...(failure === undefined ? {} : { failure }),
+  };
+}
+
+function unread(
+  reason: string,
+  observedAt: string | null = null,
+  failure?: GradeFailure
+): GradeRead {
+  return { graded: unknown(reason), source: gradeSource(reason, observedAt, null, failure) };
 }
 
 /** The selected experiment's scoped grade listing and last kept observation. */
@@ -231,18 +261,18 @@ export function readGraded(
 ): GradeRead | Graded {
   if (db === undefined || experiments === undefined || bounds === undefined)
     return unknown(notConfigured);
-  const unread = (reason: string, observedAt: string | null = null) => ({
-    graded: unknown(reason),
-    source: { observedAt, reason },
-  });
   if (project === undefined) return unread(notConfigured);
   const preparation = surfacePreparation(db, gradesSurfaceOf(project));
-  const failure = refreshReason(preparation?.reason);
+  const { reason: refreshReason, failure } = gradeRefreshFailure(preparation?.reason);
   if (experiments.length !== 1)
-    return unread(failure ?? "grades are shown for one selected experiment at a time");
+    return unread(
+      refreshReason ?? "grades are shown for one selected experiment at a time",
+      null,
+      failure
+    );
   const id = experimentIdOf(db, experiments[0] ?? "");
   if (id.experimentId === null) return unread(id.reason);
-  if (!preparation?.generation) return unread(failure ?? notRead);
+  if (!preparation?.generation) return unread(refreshReason ?? notRead, null, failure);
   const { from, to } = bounds;
   const coverageFrom = from === to ? from - 1 : from;
   const earlier = { from: from - gradeBaselineMs, to: from };
@@ -258,23 +288,41 @@ export function readGraded(
     pieces.some((piece) => piece.until > coverageFrom && piece.since < to)
       ? iso(preparation.observedAt)
       : null;
-  const current = listing(pieces, { from: coverageFrom, to });
-  if (current.reason !== null)
-    return unread([failure, current.reason].filter(Boolean).join(". "), observedAt);
+  const currentBounds = { from: coverageFrom, to };
+  const publication = publicationOf(pieces, currentBounds);
+  const publishedAt = publication?.listedAt == null ? null : iso(publication.listedAt);
+  const missingTimestamp =
+    publication !== null && publishedAt === null
+      ? "the scoped grade listing has no publication time"
+      : null;
+  const current = listing(pieces, currentBounds);
+  if (current.reason !== null) {
+    const reason = [refreshReason, current.reason, missingTimestamp].filter(Boolean).join(". ");
+    return {
+      graded: unknown(reason),
+      source: gradeSource(reason, observedAt, publishedAt, failure),
+    };
+  }
 
   const before = listing(pieces, earlier);
   const prior =
     before.reason === null && before.runKey === current.runKey && before.measure === current.measure
       ? before.runs
       : [];
-  const { repositories, reason: gap } = readRepositories(from === to ? [] : current.runs, prior);
+  const runs = from === to ? [] : current.runs;
+  const { repositories, reason: gap } = readRepositories(runs, prior);
   const functionsAdded = gap === null ? total(repositories, "functions") : null;
   const pointsAdded = gap === null ? total(repositories, "points") : null;
   const missingChange =
     gap === null && (functionsAdded === null || pointsAdded === null)
-      ? "the scoped grades do not establish a change in every checked count"
+      ? !runs.some((run) => run.state === "graded")
+        ? "no graded run was pushed in this window"
+        : repositories.some(({ grades }) => grades.length === 0)
+          ? "a repository has a baseline but no graded run in this window"
+          : "the scoped grades do not establish a change in every checked count"
       : null;
-  const reason = [failure, gap, missingChange].filter(Boolean).join(". ") || null;
+  const sourceReason = [refreshReason, gap, missingTimestamp].filter(Boolean).join(". ") || null;
+  const reason = [sourceReason, missingChange].filter(Boolean).join(". ") || null;
   return {
     graded: {
       scoped: true,
@@ -287,6 +335,6 @@ export function readGraded(
         repositories.every((row) => row.added?.coversWindow),
       reason,
     },
-    source: { observedAt, reason },
+    source: gradeSource(sourceReason, observedAt, publishedAt, failure),
   };
 }

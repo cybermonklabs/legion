@@ -26,6 +26,17 @@ export class StoreResponseError extends Error {
   }
 }
 
+/** The store returned a body that could not be decoded. The message carries no body text. */
+export class StoreAnswerError extends Error {}
+
+function answerText(utf8: TextDecoder, bytes?: Uint8Array): string {
+  try {
+    return utf8.decode(bytes, { stream: bytes !== undefined });
+  } catch {
+    throw new StoreAnswerError("The activity store returned invalid UTF-8.");
+  }
+}
+
 /**
  * A read in parts whose parts for these sessions failed after their tries, while the other parts
  * were read. The reader throws it after the last part, so its caller has every row that it read.
@@ -490,7 +501,7 @@ export function createReader(
         signal,
         redirect: "error",
       });
-      if (!response.ok || response.headers.has("X-ClickHouse-Exception-Code") || !response.body) {
+      if (!response.ok || response.headers.has("X-ClickHouse-Exception-Code")) {
         const code = response.headers.get("X-ClickHouse-Exception-Code");
         throw new StoreResponseError(
           response.status,
@@ -498,6 +509,7 @@ export function createReader(
           await errorText(response)
         );
       }
+      if (!response.body) throw new StoreAnswerError("The activity store returned no answer body.");
       // The server's count of the answer's rows; an answer without one cannot show it is whole.
       const expected = resultRows(response.headers.get("X-ClickHouse-Summary"));
       if (expected === undefined) {
@@ -513,7 +525,7 @@ export function createReader(
           signal.throwIfAborted();
           const next = await reader.read();
           if (next.done) break;
-          pending += utf8.decode(next.value, { stream: true });
+          pending += answerText(utf8, next.value);
           let start = 0;
           for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n", start)) {
             signal.throwIfAborted();
@@ -525,7 +537,7 @@ export function createReader(
           }
           pending = pending.slice(start);
         }
-        pending += utf8.decode();
+        pending += answerText(utf8);
         signal.throwIfAborted();
         if (pending.trim()) {
           received++;
@@ -539,7 +551,7 @@ export function createReader(
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof SyntaxError)
-        throw new Error("The activity store returned invalid JSON.");
+        throw new StoreAnswerError("The activity store returned invalid JSON.");
       throw error;
     }
   }

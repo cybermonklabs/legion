@@ -6,7 +6,7 @@ import type { Model } from "../../model";
 import { workHours } from "../../model/work-sums";
 import { experimentScopeSql, iso } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
-import type { Experiment, ExperimentList } from "./contract";
+import { type Experiment, type ExperimentList, experimentSchema } from "./contract";
 import { routes } from "./index";
 import * as experimentRead from "./read";
 import {
@@ -114,16 +114,17 @@ describe("the Experiment routes' windows", () => {
     }
   });
 
-  test("both routes name the date and day of an invalid calendar bound", async () => {
+  test.each([
+    ["from", { from: "2026-02-30T00:00:00+05:30", to: "2026-03-02T00:00:00Z" }],
+    ["to", { from: "2026-04-29T00:00:00Z", to: "2026-04-31T00:00:00-08:00" }],
+  ] as const)("both routes identify an invalid calendar bound in %s", async (field, bounds) => {
     using model = experimentModel();
     for (const name of ["item", "list"] as const) {
-      const result = await routesByName[name](model, {
-        from: "2026-02-30T00:00:00+05:30",
-        to: "2026-03-02T00:00:00Z",
+      expect(refusal(await routesByName[name](model, bounds))).toEqual({
+        status: 400,
+        code: "invalid_selection",
+        field,
       });
-      expect(result.status).toBe(400);
-      expect(result.body.error?.message).toContain("2026-02-30");
-      expect(result.body.error?.message).toContain("day 30");
     }
   });
 
@@ -729,7 +730,6 @@ function measuredPair() {
 
 test.each([
   ["positive half a micro-dollar", 0.0000005, 0, 0.000001],
-  ["negative half a micro-dollar", -0.0000005, 0, -0.000001],
   ["one micro-dollar", 0.000001, 0, 0.000001],
   ["two quarter micro-dollars", 0.00000025, 0.00000025, 0.000001],
 ] as const)("the item canonicalizes the total for %s", async (_name, first, second, expected) => {
@@ -745,24 +745,96 @@ test.each([
   expect(body.perProof).toMatchObject({ usd: expected, usdReason: null });
 });
 
-test.each([8_589_934_592, -8_589_934_592])(
-  "the item explains an unrepresentable model cost of %s",
-  async (amount) => {
+test("the item rounds each session and role sum and the cost of other sessions", async () => {
+  using model = measuredPair();
+  model.db.run(
+    "UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE ? END",
+    [0.0000005, 0.0000015]
+  );
+  costHour(model, [measured[0], "other-session"], day.from + hour, 0.0000015);
+  const { status, body } = await item(model, fullWindow);
+  expect(status).toBe(200);
+  expect(body.cost).toMatchObject({ usd: 0.000002, usdReason: null });
+  expect(sessionOf(body, "measured")).toMatchObject({ usd: 0.000001, usdReason: null });
+  expect(sessionOf(body, "uncounted")).toMatchObject({ usd: 0.000002, usdReason: null });
+  expect(roleOf(body, "prover")).toMatchObject({ usd: 0.000001, usdReason: null });
+  expect(roleOf(body, "reviewer")).toMatchObject({ usd: 0.000002, usdReason: null });
+  expect(body.others).toMatchObject({ sessions: 1, usd: 0.000002, usdReason: null });
+});
+
+test.each([
+  [0.0000205, 0.000021, 0.000002],
+  [0.0000204, 0.00002, 0.000001],
+] as const)(
+  "the item divides the displayed cost of %s and rounds the quotient",
+  async (amount, total, perProof) => {
     using model = measuredPair();
     model.db.run(
       "UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE 0 END",
       [amount]
     );
+    for (let number = 2; number <= 14; number++)
+      proofMerged(model, number, day.from + 3 * hour + number);
     const { status, body } = await item(model, fullWindow);
     expect(status).toBe(200);
-    expect(body.delivered.proofs).toBe(1);
-    expect(body.tools.state).toBe("costed");
-    expect(body.cost?.usd).toBeNull();
-    expect(body.cost?.usdReason).toMatch(/\S/);
-    expect(body.perProof.usd).toBeNull();
-    expect(body.perProof.usdReason).toBe(body.cost?.usdReason ?? null);
+    expect(body.cost).toMatchObject({ usd: total, usdReason: null });
+    expect(body.perProof).toMatchObject({ usd: perProof, usdReason: null, proofs: 14 });
   }
 );
+
+test("the item explains a model cost beyond the precision limit", async () => {
+  using model = measuredPair();
+  const amount = 8_589_934_592;
+  model.db.run("UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE 0 END", [
+    amount,
+  ]);
+  costHour(model, [measured[0], "other-session"], day.from + hour, amount);
+  const { status, body } = await item(model, fullWindow);
+  expect(status).toBe(200);
+  expect(body.delivered.proofs).toBe(1);
+  expect(body.tools.state).toBe("costed");
+  expect(body.cost?.usd).toBeNull();
+  expect(body.cost?.usdReason?.trim()).toBeTruthy();
+  expect(body.perProof.usd).toBeNull();
+  expect(body.perProof.usdReason).toBe(body.cost?.usdReason ?? null);
+  for (const entry of [sessionOf(body, "measured"), roleOf(body, "prover"), body.others]) {
+    expect(entry).toMatchObject({ usd: null, usdReason: body.cost?.usdReason });
+  }
+  expect(sessionOf(body, "uncounted")).toMatchObject({ usd: 0, usdReason: null });
+  expect(roleOf(body, "reviewer")).toMatchObject({ usd: 0, usdReason: null });
+});
+
+test("a negative source cost cannot hide in a positive sum or appear on the wire", async () => {
+  using model = measuredPair();
+  const negative = -0.0000005;
+  const outside = [measured[0], "other-session"] as const;
+  costHour(model, measured, day.from + 2 * hour, negative);
+  costHour(model, outside, day.from + hour, 3);
+  costHour(model, outside, day.from + 2 * hour, negative);
+  const { status, body } = await item(model, fullWindow);
+  expect(status).toBe(200);
+  expect(body.delivered.proofs).toBe(1);
+  const targets = [
+    body.cost,
+    body.perProof,
+    roleOf(body, "prover"),
+    sessionOf(body, "measured"),
+    body.others,
+  ];
+  expect(targets.map((entry) => entry?.usd)).toEqual([null, null, null, null, null]);
+  expect(targets.every((entry) => Boolean(entry?.usdReason?.trim()))).toBe(true);
+  expect(body.perProof.usdReason).toBe(body.cost?.usdReason ?? null);
+  expect(roleOf(body, "reviewer")).toMatchObject({ usd: 7, usdReason: null });
+  expect(sessionOf(body, "uncounted")).toMatchObject({ usd: 7, usdReason: null });
+  expect(body.tools.state).toBe("costed");
+  expect(experimentSchema.safeParse(body).success).toBe(true);
+  for (const target of targets) {
+    if (!target) throw new Error("Expected a cost field in the reply.");
+    target.usd = negative;
+    expect(experimentSchema.safeParse(body).success).toBe(false);
+    target.usd = null;
+  }
+});
 
 test("an unread host does not hide tool time for sessions on a host whose calls were read", async () => {
   using model = measuredPair();

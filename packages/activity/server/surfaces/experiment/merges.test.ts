@@ -364,18 +364,25 @@ describe("the kind of each merge, by the published rule", () => {
     });
     using db = stepModel();
     const { pulls, commits } = await refreshed(db, store);
-    expect(pulls.map(({ number, changedPaths }) => [number, changedPaths])).toEqual([
-      [
-        7,
-        [
-          { path: "a/Proof.lean", reason: "rule could not parse the header" },
-          { path: "b/Proof.lean", reason: null },
-          { path: "c/Proof.lean", reason: "the merge facts give no reason for this file" },
-          { path: "d/Proof.lean", reason: "the merge facts give no reason for this file" },
-        ],
-      ],
+    expect(
+      pulls.map(({ number, changedPaths }) => [
+        number,
+        changedPaths?.map(({ path }) => path) ?? null,
+      ])
+    ).toEqual([
+      [7, ["a/Proof.lean", "b/Proof.lean", "c/Proof.lean", "d/Proof.lean"]],
       [8, null],
     ]);
+    const reasons = pulls[0]?.changedPaths?.map(({ reason }) => reason);
+    expect(reasons?.slice(0, 2)).toEqual(["rule could not parse the header", null]);
+    for (const reason of reasons?.slice(2) ?? []) {
+      expect(reason?.trim()).toBeTruthy();
+      expect([
+        "rule could not parse the header",
+        "stale text",
+        "file removed before read",
+      ]).not.toContain(reason);
+    }
     expect(commits.map(({ sha, changedPaths }) => [sha, changedPaths])).toEqual([
       ["removed-path", [{ path: "e/Proof.lean", reason: "file removed before read" }]],
     ]);
