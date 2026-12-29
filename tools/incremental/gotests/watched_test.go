@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -643,7 +646,7 @@ func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	known := func() (commands, tools []string) {
-		for _, one := range cachesOf(settings) {
+		for _, one := range cachesOf(settings, func(string) bool { return true }) {
 			for _, program := range one.By {
 				if filepath.Dir(program) == filepath.Join(settings["GOROOT"], "bin") {
 					commands = append(commands, program)
@@ -678,24 +681,40 @@ func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
 	}
 }
 
-// Where go test takes a result from its cache, the test does not run, and nobody sees what it would use. The go command can be one
-// that counts itself where the plug-in does not look, or nowhere.
+// Where go test takes a result from its cache, the test does not run, and nobody sees what it would use. So nothing of the cache is
+// left out for a test below which any go test was, however that was started and whatever else it was told.
 func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
-	cache := t.TempDir() // The results of the user's own tests stay as they are.
-	for _, way := range []struct{ name, telemetry, env string }{
-		{"counted", "local", `os.Environ()`},
-		{"the user counts nothing", "off", `uncounted()`},
-		{"in another place", "local", `elsewhere(t)`},
-	} {
-		t.Run(way.name, func(t *testing.T) { aResultFromTheCacheCounts(t, cache, way.telemetry, way.env) })
+	cache, own, kept := t.TempDir(), t.TempDir(), t.TempDir() // The results of the user's own tests stay as they are.
+	program := cacheProgram(t)
+	goroot := madeUpGo(t, func(text []byte) []byte { return text })
+	path := filepath.Dir(goroot)
+	if err := os.WriteFile(filepath.Join(path, "go1.99.0"), []byte("#!/bin/sh\nunset GOTOOLCHAIN_INTERNAL_SWITCH_VERSION GOTOOLCHAIN_INTERNAL_SWITCH_COUNT\n"+
+		"GOROOT='"+goroot+"' GOTOOLCHAIN=local exec '"+goroot+"/bin/go' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func aResultFromTheCacheCounts(t *testing.T, cache, telemetry, env string) {
-	w := watch(t, map[string]string{
-		"p.go":     "package project\n",
-		"in/in.go": "package in\n",
-		"in/in_test.go": `package in
+	const script = `exec.Command("/bin/sh", "-c", `
+	for _, way := range []struct {
+		name string
+		// inner starts the test of in, and the record then names this file, or one below this directory.
+		inner, names string
+		// telemetry is what the user chose, and local where it is empty.
+		telemetry string
+		// cache is where go test keeps the result, and nothing where the test really runs.
+		cache string
+	}{
+		{name: "from the test", inner: `exec.Command("go", "test", "./in")`, names: filepath.Join(cache, expiry), cache: cache},
+		{name: "counted nowhere", inner: script + "`unset TEST_TELEMETRY_DIR; exec go test ./in`)", names: filepath.Join(cache, expiry), telemetry: "off", cache: cache},
+		{name: "from another home", inner: script + "`unset TEST_TELEMETRY_DIR; HOME=$0 exec go test ./in`, t.TempDir())", names: filepath.Join(cache, expiry), cache: cache},
+		{name: "in a cache of its own", inner: script + "`GOCACHE='" + own + "' exec go test ./in`)", names: filepath.Join(own, expiry), cache: own},
+		{name: "in the cache of a program", inner: script + "`GOCACHEPROG='" + program + " " + kept + "' exec go test ./in`)", names: kept + "/", cache: cache},
+		{name: "by another toolchain", inner: script + "`cd in && PATH='" + path + "':$PATH GOTOOLCHAIN=path exec go test .`)", names: filepath.Join(goroot, "bin", "go"), cache: cache},
+		{name: "built first", inner: script + "`go test -c -o \"$0/in.test\" ./in && cd in && exec \"$0/in.test\"`, t.TempDir())", names: filepath.Join(cache, expiry)},
+	} {
+		t.Run(way.name, func(t *testing.T) {
+			w := watch(t, map[string]string{
+				"p.go":     "package project\n",
+				"in/in.go": "package in\n",
+				"in/in_test.go": `package in
 
 import (
 	"os/exec"
@@ -709,60 +728,240 @@ func TestIn(t *testing.T) {
 	}
 }
 `,
-		"in/said.txt": "good",
-		"p_test.go": `package project
+				"in/said.txt": "good",
+				"p_test.go": `package project
 
 import (
-	"os"
 	"os/exec"
-	"slices"
-	"strings"
 	"testing"
 )
 
-func uncounted() []string {
-	return slices.DeleteFunc(os.Environ(), func(one string) bool { return strings.HasPrefix(one, "TEST_TELEMETRY_DIR=") })
-}
-
-func elsewhere(t *testing.T) []string {
-	t.Setenv("TEST_TELEMETRY_DIR", t.TempDir())
-	return os.Environ()
-}
-
 func TestOuter(t *testing.T) {
-	if out, err := exec.Command("go", "build", "./in").CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
-	}
-	cmd := exec.Command("go", "test", "./in")
-	cmd.Env = ` + env + `
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
+	for _, cmd := range []*exec.Cmd{exec.Command("go", "build", "."), ` + way.inner + `} {
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
 	}
 }
 `,
-	})
-	w.args = append(w.args, ".")
-	modules, home := w.goes("env", "GOMODCACHE"), t.TempDir()
-	mode := filepath.Join(home, ".config", "go", "telemetry", "mode")
-	if err := os.MkdirAll(filepath.Dir(mode), 0o755); err != nil {
+			})
+			if way.name == "by another toolchain" {
+				w.write("in/go.mod", "module in\n\ngo 1.24\n\ntoolchain go1.99.0\n")
+			}
+			w.args = append(w.args, ".")
+			modules, home := w.goes("env", "GOMODCACHE"), t.TempDir()
+			telemetry := cmp.Or(way.telemetry, "local")
+			w.unset = append(w.unset, "GOCACHE", "GOMODCACHE", "HOME", "XDG_CONFIG_HOME")
+			w.env = append(w.env, "GOCACHE="+cache, "GOMODCACHE="+modules, "HOME="+home, "OWN_CACHE="+own)
+			w.goes("telemetry", telemetry)
+			if said := w.goes("env", "GOTELEMETRY"); said != telemetry {
+				t.Fatalf("the telemetry is %s, want %s, so this shows nothing", said, telemetry)
+			}
+			w.settled()
+			if out, err := exec.Command(w.program, "show", "--store", w.store, root+"TestOuter").Output(); err != nil || !strings.Contains(string(out), `{"file":"`+way.names) {
+				t.Errorf("the record does not name %s, so something else counts here or this shows another way: %v\n%.2000s", way.names, err, out)
+			}
+			w.write("in/said.txt", "bad")
+			if way.cache != "" {
+				// The inner test has its result in the cache from the run before, so the outer one passes.
+				w.expect("an edit to what the inner test reads", "TestOuter")
+				w.settled()
+				clean := exec.Command("go", "clean", "-testcache")
+				clean.Dir, clean.Env = w.root, append(w.environ(), "GOCACHE="+way.cache)
+				if out, err := clean.CombinedOutput(); err != nil {
+					t.Fatal(err, string(out))
+				}
+			}
+			if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
+				t.Errorf("WRONG KEEP: the inner test now runs and fails, and the engine says %q", lines)
+			}
+		})
+	}
+}
+
+// cacheProgram builds a program for GOCACHEPROG that keeps its entries in the directory that it is given.
+func cacheProgram(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(`package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	out.Encode(map[string]any{"ID": 0, "KnownCommands": []string{"get", "put", "close"}})
+	for {
+		var asked struct {
+			ID                 int64
+			Command            string
+			ActionID, OutputID []byte
+			BodySize           int64
+		}
+		if in.Decode(&asked) != nil {
+			return
+		}
+		answer := map[string]any{"ID": asked.ID}
+		entry := filepath.Join(os.Args[1], fmt.Sprintf("%x", asked.ActionID))
+		switch asked.Command {
+		case "put":
+			var body []byte
+			if asked.BodySize > 0 {
+				in.Decode(&body)
+			}
+			file := filepath.Join(os.Args[1], fmt.Sprintf("out-%x", asked.OutputID))
+			os.WriteFile(file, body, 0o644)
+			os.WriteFile(entry, asked.OutputID, 0o644)
+			answer["DiskPath"] = file
+		case "get":
+			output, _ := os.ReadFile(entry)
+			file := filepath.Join(os.Args[1], fmt.Sprintf("out-%x", output))
+			if at, err := os.Stat(file); err != nil {
+				answer["Miss"] = true
+			} else {
+				answer["OutputID"], answer["Size"], answer["Time"], answer["DiskPath"] = output, at.Size(), at.ModTime(), file
+			}
+		case "close":
+			out.Encode(answer)
+			return
+		}
+		out.Encode(answer)
+	}
+}
+`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(mode, []byte(telemetry), 0o644); err != nil {
+	program := filepath.Join(dir, "program")
+	if out, err := exec.Command("go", "build", "-o", program, filepath.Join(dir, "main.go")).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	return program
+}
+
+// madeUpGo gives a GOROOT whose go command is the installed one with another text, in a file of its own.
+func madeUpGo(t *testing.T, change func([]byte) []byte) (goroot string) {
+	t.Helper()
+	settings, err := settingsOf(t.Context(), t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
-	w.unset = append(w.unset, "GOCACHE", "GOMODCACHE", "HOME", "XDG_CONFIG_HOME")
-	w.env = append(w.env, "GOCACHE="+cache, "GOMODCACHE="+modules, "HOME="+home)
-	if said := w.goes("env", "GOTELEMETRY"); said != telemetry {
-		t.Fatalf("the telemetry is %s, want %s, so this shows nothing", said, telemetry)
+	var commands []string
+	cachesOf(settings, func(command string) bool { commands = append(commands, command); return true })
+	if len(commands) != 1 {
+		t.Fatalf("of this Go the commands %v are known", commands)
 	}
-	w.settled()
-	w.write("in/said.txt", "bad")
-	// The inner test has its result in the cache from the run before, so the outer one passes.
-	w.expect("an edit to what the inner test reads", "TestOuter")
-	w.settled()
-	w.goes("clean", "-testcache")
-	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
-		t.Errorf("WRONG KEEP: the inner test now runs and fails, and the engine says %q", lines)
+	text, err := os.ReadFile(commands[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	goroot = filepath.Join(t.TempDir(), "goroot")
+	if err := os.MkdirAll(filepath.Join(goroot, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goroot, "bin", "go"), change(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	there, err := os.ReadDir(settings["GOROOT"])
+	for _, e := range there {
+		if e.Name() != "bin" {
+			err = errors.Join(err, os.Symlink(filepath.Join(settings["GOROOT"], e.Name()), filepath.Join(goroot, e.Name())))
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return goroot
+}
+
+// Another version of Go can look elsewhere before it takes a result, and then nobody sees that it did.
+func TestTheCacheCountsWhereTheGoCommandLooksElsewhere(t *testing.T) {
+	other := "testexpirX.txt"
+	for _, way := range []struct {
+		name string
+		text string
+		kept bool
+	}{{"as it is", expiry, true}, {"elsewhere", other, false}} {
+		t.Run(way.name, func(t *testing.T) {
+			goroot := madeUpGo(t, func(text []byte) []byte {
+				if n := bytes.Count(text, []byte(expiry)); n != 1 {
+					t.Fatalf("this go command names %s %d times, so this changes something else too", expiry, n)
+				}
+				return bytes.Replace(text, []byte(expiry), []byte(way.text), 1)
+			})
+			w := watch(t, map[string]string{
+				"p.go":         "package project\n",
+				"tool/main.go": "package main\n\nfunc main() {}\n",
+				"p_test.go":    "package project\n\nimport (\n\t\"os/exec\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestLinks(t *testing.T) {\n\tif out, err := exec.Command(\"go\", \"build\", \"-o\", filepath.Join(t.TempDir(), \"tool\"), \"./tool\").CombinedOutput(); err != nil {\n\t\tt.Fatal(err, string(out))\n\t}\n}\n",
+			})
+			w.unset = append(w.unset, "GOROOT")
+			w.env = append(w.env, "GOROOT="+goroot, "PATH="+filepath.Join(goroot, "bin")+":"+os.Getenv("PATH"))
+			var kept bool
+			var said string
+			for range 4 {
+				lines, warned, err := w.try("run", w.program, w.store)
+				if err != nil {
+					t.Fatal(err, lines, warned)
+				}
+				kept, said = strings.HasPrefix(lines[0], "kept "), said+warned
+			}
+			const why = "did not look at " + expiry
+			if kept != way.kept || strings.Contains(said, why) == way.kept {
+				t.Errorf("a test that links is kept: %t, want %t, and the plug-in says:\n%s", kept, way.kept, said)
+			}
+		})
+	}
+}
+
+// What a go command does shows only as it runs. These scripts stand for other versions of it.
+func TestWhatAGoCommandDoesInItsCacheIsFoundOut(t *testing.T) {
+	real, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := settingsOf(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	for _, way := range []struct {
+		name, script string
+		want         proof
+		why          string
+	}{
+		{"it hides where it looks", `[ "$1" != test ] || GOCACHE='` + elsewhere + `'`, proof{}, ""},
+		{"it takes no result", `[ "$1" != test ] || set -- "$@" -count=1`, proof{Results: true}, "took nothing from its cache"},
+		{"it looks each time", `[ ! -e "$GOCACHE/testexpire.txt" ] || read -r line < "$GOCACHE/testexpire.txt"`, proof{Results: true, Builds: true}, ""},
+	} {
+		t.Run(way.name, func(t *testing.T) {
+			runs := filepath.Join(t.TempDir(), "runs")
+			command := filepath.Join(t.TempDir(), "go")
+			if err := os.WriteFile(command, []byte("#!/bin/sh\necho >> '"+runs+"'\n"+way.script+"\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			got, err := prove(t.Context(), command, settings["GOROOT"], "proof "+way.name)
+			if why := fmt.Sprint(err); got != way.want || (err == nil) != (way.why == "") || !strings.Contains(why, way.why) {
+				t.Errorf("found %+v and the error %v, want %+v and %q", got, err, way.want, way.why)
+			}
+			if way.why != "" {
+				return
+			}
+			// What was found once is not looked for again.
+			keep, before := t.TempDir(), 0
+			for range 2 {
+				if does := new(proofs).looks(t.Context(), command, settings["GOROOT"], keep); does != way.want.Results {
+					t.Errorf("it looks: %t, want %t", does, way.want.Results)
+				}
+				said, err := os.ReadFile(runs)
+				if err != nil || before != 0 && len(said) != before {
+					t.Errorf("the go command ran again: %v", err)
+				}
+				before = len(said)
+			}
+		})
 	}
 }
 

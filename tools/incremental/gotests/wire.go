@@ -99,8 +99,10 @@ type part struct {
 	Files []string `json:"files"`
 	Asked []any    `json:"asked"`
 	Start bool     `json:"start,omitempty"`
-	// By names the programs whose own memory the files are. What another one uses of them counts.
-	By []string `json:"by,omitempty"`
+	// By names the programs whose own memory the files are. What another one uses of them counts. Where the test, or a program
+	// below it, looked at one of the files in Unless, all of them count.
+	By     []string `json:"by,omitempty"`
+	Unless []string `json:"unless,omitempty"`
 }
 
 // ran is how a unit ended. Nobody but the engine that watched says what else its process used, so without that its record

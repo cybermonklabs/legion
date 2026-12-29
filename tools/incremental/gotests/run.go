@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io"
@@ -73,12 +72,10 @@ type process struct {
 	binary, dir string
 	// made is the directory that this plug-in built the binary in. It is empty where somebody else gave the binary.
 	made string
-	// caches are the directories that the go command remembers in, and results says that it could have taken the result of a
-	// test from there.
-	caches  []part
-	results bool
-	limits  limits
-	holdsC  bool
+	// caches are the directories that the go command remembers in (cache.go).
+	caches []part
+	limits limits
+	holdsC bool
 }
 
 // arenas is the variable for how many arenas the C library's malloc may have. Where it is not set, malloc counts the
@@ -160,15 +157,13 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 		return p, fmt.Errorf("%s started no test: %w", command[0], err)
 	}
 	p.blind = p.read(p.home.marks(), string(number)+".jsonl")
-	p.results = p.uncounted() || p.home.results()
 	return p, nil
 }
 
-// uncounted says whether the tests started a program in which a go command would not count itself in this home. It can count
-// itself nowhere: the user can have switched that off, or the program has a home of its own.
-func (p *process) uncounted() bool {
+// started says whether these tests started a program.
+func (p *process) started() bool {
 	is := func(looks []marks.Seen) bool {
-		return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "uncounted" })
+		return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "child" })
 	}
 	return is(p.marks.SharedSeen) || slices.ContainsFunc(p.marks.Tests, func(t marks.Test) bool { return is(t.Seen) })
 }
@@ -388,9 +383,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 				{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
 			}, nil
 		}
-		if !p.results {
-			r.Parts = append(r.Parts, p.caches...)
-		}
+		r.Parts = append(r.Parts, p.caches...)
 		if r.Word == "skip" {
 			r.Outputs = map[string]any{"word": map[string]string{"text": r.Word}}
 		}
@@ -416,35 +409,6 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 // container is what the Go runtime of each program reads as it starts, to count the processors that it may use. All of it
 // is another text in each container, so no record that names it would hold on another machine.
 var container = []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/cgroup"}
-
-// cachesOf gives the build cache of a go command with these settings. It is the memory of that command and of the tools that it
-// starts, and it is another one after each link and on each machine. They look by a digest of all that an entry was made from,
-// so what is there changes how long a test takes and not what it finds. The result of a test is not found so (home.results).
-// What any other program uses there counts.
-func cachesOf(settings map[string]string) []part {
-	cache, tools := settings["GOCACHE"], settings["GOTOOLDIR"]
-	if !filepath.IsAbs(cache) || !filepath.IsAbs(tools) || !filepath.IsAbs(settings["GOROOT"]) {
-		return nil
-	}
-	// A file there has two names in a record where a link is on the way.
-	files := []string{cache}
-	if real, err := filepath.EvalSymlinks(cache); err == nil && real != cache {
-		files = append(files, real)
-	}
-	// Where a script has the name of the go command, that lies beside it under another one. Who built it knows what it is.
-	own, _ := filepath.Glob(filepath.Join(tools, "*"))
-	programs, _ := filepath.Glob(filepath.Join(settings["GOROOT"], "bin", "*"))
-	is := func(file, path string) bool {
-		info, err := buildinfo.ReadFile(file)
-		return err == nil && strings.HasPrefix(info.Path+"/", path)
-	}
-	by := slices.DeleteFunc(own, func(file string) bool { return !is(file, "cmd/") })
-	by = append(by, slices.DeleteFunc(programs, func(file string) bool { return !is(file, "cmd/go/") })...)
-	if len(by) == 0 {
-		return nil
-	}
-	return []part{{Files: files, Asked: []any{}, By: by}}
-}
 
 // both are the names that a declaration of this name has in the package under test and in its external test
 // package.

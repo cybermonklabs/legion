@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/testwait"
@@ -359,7 +361,45 @@ func newHost(t *testing.T) *host {
 	} else if rewriter = filepath.Join(t.TempDir(), "rewrite"); true {
 		buildRewriter(t, rewriter)
 	}
-	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", t.TempDir()}, records: map[string]kept{}}
+	keep := t.TempDir()
+	proven(t, keep)
+	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", keep}, records: map[string]kept{}}
+}
+
+// proofFiles are what the plug-in finds out of the go command here, by their names. It takes a while and is the same for each test.
+var proofFiles = sync.OnceValues(func() (map[string][]byte, error) {
+	keep, err := os.MkdirTemp("", "proven-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(keep)
+	settings, err := settingsOf(context.Background(), keep)
+	if err != nil {
+		return nil, err
+	}
+	var all proofs
+	cachesOf(settings, func(command string) bool { return all.looks(context.Background(), command, settings["GOROOT"], keep) })
+	files := map[string][]byte{}
+	entries, err := os.ReadDir(keep)
+	for _, e := range entries {
+		if files[e.Name()], err = os.ReadFile(filepath.Join(keep, e.Name())); err != nil {
+			break
+		}
+	}
+	return files, err
+})
+
+func proven(t *testing.T, keep string) {
+	t.Helper()
+	files, err := proofFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(keep, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func buildRewriter(t *testing.T, rewriter string) {

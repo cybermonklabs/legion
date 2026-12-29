@@ -28,8 +28,7 @@ import (
 //	text   the text of a stack or a profile of one, which holds other goroutines and offsets into the machine code
 //	amount how much memory or time something took
 //	total  the processors of the machine, and "mask" those that the process may use
-//	child  a program was started, which can ask for anything of the machine, and "uncounted" where a go command there would
-//	       not count itself where this plug-in looks (home.results)
+//	child  a program was started, which can ask for anything of the machine
 //	whole  a whole path that the os package or the syscall package gave to the kernel, and "raw" where somebody else gave it one
 //
 // Of text and amount the test depends on the whole binary (kindWhole), and of total, mask and child on the processors of the
@@ -91,8 +90,7 @@ var told = []struct{ file, call, functions string }{
 	{"runtime/symtab.go", `legionPlace(pc)`, `FuncForPC`},
 	{"runtime/symtab.go", `legionFileLine(f, pc); defer func() { legionAsked("place", file, line) }()`, `Func.FileLine`},
 	{"runtime/symtab.go", `defer func() { legionAsked("place", frame.File, frame.Line) }()`, `Frames.Next`},
-	{"syscall/exec_unix.go", `if attr == nil { legionStarts(nil) } else { legionStarts(attr.Env) }`, `forkExec`},
-	{"syscall/exec_unix.go", `legionStarts(envv)`, `Exec`},
+	{"syscall/exec_unix.go", `runtime.LegionAsked("child")`, `forkExec Exec`},
 	{"syscall/syscall.go", `legionWhole(s)`, `ByteSliceFromString`},
 	{"syscall/syscall_linux.go", `if trap == SYS_SCHED_GETAFFINITY { runtime.LegionMask() }; runtime.LegionCall(trap, a1, a2, a3, a4, a5)`, `RawSyscall6`},
 }

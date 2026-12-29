@@ -60,6 +60,7 @@ type plugin struct {
 	together bool
 	say      *speaker
 	facts    facts
+	proofs   proofs
 	// ready is the binary that somebody else built, or nil.
 	ready *prepared
 
@@ -296,10 +297,12 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 	if err != nil {
 		return err
 	}
-	caches := cachesOf(b.settings)
 	r := &runner{binary: binary, dir: dir, named: b.dir, limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
 	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together), p.turnOf(b.Name), func(i int, one process) error {
-		one.root, one.blind, one.foreign, one.caches = root, cmp.Or(one.blind, blind), early != "", caches
+		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
+		if one.started() {
+			one.caches = cachesOf(b.settings, func(command string) bool { return p.proofs.looks(ctx, command, b.settings["GOROOT"], p.keep) })
+		}
 		if p.ready == nil {
 			one.made = filepath.Dir(binary)
 		}

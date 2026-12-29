@@ -83,16 +83,18 @@ That holds only for the go command and its tools, in the cache that this plug-in
 A test runs again when a file there changes that its own code, a script or any other program read.
 A test that gives its go command another cache rests on what is there.
 
-For a test that starts `go test`, all of the cache counts.
+For a test below which any `go test` was, all of the cache counts.
 The go command can take a result from there, and then nobody sees what the inner test would use.
-So such a test runs each time if `go test` links a binary, as it does with `-count=1`.
-The plug-in reads from the go command's own counts whether it was `go test` (`results` in `marked.go`).
-A go command that does not get `TEST_TELEMETRY_DIR` as the test got it is not counted there.
-So all of the cache also counts where the test itself started any program without it (`legionStarts` in `asked/syscall.go.txt`).
+Each `go test` looks at the file `testexpire.txt` in the cache before that, and `go clean -testcache` writes it.
+So the plug-in tells the engine to leave nothing of the cache out where a test, or a program below it, looked at that file (`cache.go`).
+It doesn't matter who started `go test`, or with which environment.
+Such a test runs each time if `go test` links a binary, as it does with `-count=1` or `-c`.
 
-The plug-in does not see a script or another program that takes that variable away before it starts `go test`.
-If the user has switched Go's telemetry off, or that program has a home of its own, a test that starts such a script and another go command is kept wrongly: after `go clean -testcache` it could fail.
-For a new version of Go, `TestAResultThatGoTestTakesFromItsCacheCounts` shows whether that still holds. It needs the engine's program in `INCREMENTAL_ENGINE`.
+Another version of Go could look elsewhere.
+So before the first test that starts a program, the plug-in runs a small `go test` twice, in a cache of its own.
+Only if the second one takes its result from there and looks at the file, the cache is left out for this go command.
+Otherwise all of it counts for each test, and the plug-in says why.
+What it found stays in the directory of `-keep`, by the content of the go command.
 
 A test can also ask the go command what its cache holds, as `go build -v` tells it.
 Such a test is kept when only that changes.
