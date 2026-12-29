@@ -236,6 +236,75 @@ test("an HTML paste of a picture whose link has no address keeps no link title",
   }
 });
 
+const SHOT = "dispatch://CORE-1/artifact/shot-png@v1";
+const SHOT_IMG =
+  '<img alt="shot" src="https://dispatch.example/api/v1/issues/CORE-1/artifacts/shot">';
+const drawnShot = (address: string) =>
+  `<span data-dispatch-picture="${address}" data-picture-title="t">${SHOT_IMG}</span>`;
+const BADGE_IMG = '<img alt="badge" src="https://p.example/b.png" title="t"';
+
+test.each([
+  {
+    attrs: { src: "https://p.example/b.png", alt: "badge", link: "https://u.com", linkTitle: "lt" },
+    html: `<a href="https://u.com" title="lt">${BADGE_IMG} data-link="https://u.com" data-link-title="lt"></a>`,
+    name: "a linked picture from another website",
+  },
+  {
+    attrs: { src: "https://p.example/b.png", alt: "badge", link: "dispatch://CORE-2" },
+    html: `<a href="https://dispatch.example/issues/CORE-2" data-dispatch-href="dispatch://CORE-2">${BADGE_IMG} data-link="dispatch://CORE-2"></a>`,
+    name: "a picture from another website linked to an issue",
+  },
+  {
+    attrs: { src: SHOT, alt: "shot", link: "https://u.com", linkTitle: "lt" },
+    html: `<a href="https://u.com" title="lt">${drawnShot(SHOT)}</a>`,
+    name: "a linked Dispatch picture",
+  },
+  {
+    attrs: { src: SHOT, alt: "shot", link: "dispatch://CORE-2" },
+    html: `<a href="https://dispatch.example/issues/CORE-2" data-dispatch-href="dispatch://CORE-2">${drawnShot(SHOT)}</a>`,
+    name: "a Dispatch picture linked to an issue",
+  },
+  {
+    attrs: { src: SHOT, alt: "shot" },
+    html: `<a data-dispatch-picture="${SHOT}" data-picture-title="t" href="https://dispatch.example/shot">${SHOT_IMG}</a>`,
+    name: "a Dispatch picture with no link",
+  },
+  {
+    attrs: { src: SHOT, alt: "shot", link: "https://u.com", linkTitle: "lt" },
+    html: `<p><a href="https://u.com" title="lt">${drawnShot(SHOT)}</a> and <a href="https://dispatch.example/issues/CORE-2" data-dispatch-ref="dispatch://CORE-2">CORE-2</a></p>`,
+    name: "a linked Dispatch picture beside a reference",
+  },
+])(
+  "an HTML paste of $name, as a comment draws it, keeps its address, its title and its link",
+  async ({ attrs, html }) => {
+    await withMarksEditor("", ({ view }) => {
+      withHTMLElementGlobal(() => pasteHtml(view, html));
+      expect(images(view.state.doc)).toEqual([
+        { attrs: { link: null, linkTitle: null, title: "t", ...attrs }, marks: [] },
+      ]);
+    });
+  }
+);
+
+test("an HTML paste takes no address but a dispatch:// one from an element drawn around a picture", async () => {
+  const src = "https://dispatch.example/api/v1/issues/CORE-1/artifacts/shot";
+  const shot = { src, alt: "shot", title: "shot", link: null, linkTitle: null };
+  for (const address of ["javascript:alert(1)", "https://p.example/other.png", ""]) {
+    await withMarksEditor("", ({ view }) => {
+      withHTMLElementGlobal(() =>
+        pasteHtml(
+          view,
+          `<p>${drawnShot(address)}</p><p><a data-dispatch-picture="${address}" href="https://u.com">${SHOT_IMG}</a></p>`
+        )
+      );
+      expect(images(view.state.doc), address).toEqual([
+        { attrs: shot, marks: [] },
+        { attrs: { ...shot, link: "https://u.com" }, marks: [] },
+      ]);
+    });
+  }
+});
+
 test("an HTML paste of an anchor holding an image and text keeps a link mark on the text alone", async () => {
   await withMarksEditor("", ({ view }) => {
     withHTMLElementGlobal(() =>

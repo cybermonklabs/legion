@@ -92,26 +92,57 @@ export function remarkLinkedImages(this: Processor) {
   };
 }
 
-function linksOnePicture(element: Element): boolean {
-  const only = element.firstChild;
+// The host draws a Dispatch picture inside an element that names it: a span within the picture's
+// link, or an anchor of the host's own where the picture has no link. Pasted HTML can come from
+// any page, so only a dispatch:// address makes an element such a one.
+function drawnAddress(element: Element): string | undefined {
   return (
-    element.nodeName === "A" &&
-    element.hasAttribute("href") &&
-    element.childNodes.length === 1 &&
-    only?.nodeName === "IMG" &&
-    (only as Element).hasAttribute("src")
+    dispatchAddress(element, "data-dispatch-picture") ??
+    dispatchAddress(element, "data-dispatch-doc-picture")
   );
 }
 
-function pictureLink(picture: HTMLElement): LinkedImageData {
+function dispatchAddress(element: Element, attribute: string): string | undefined {
+  const address = element.getAttribute(attribute);
+  return address?.startsWith("dispatch://") ? address : undefined;
+}
+
+function onlyPicture(element: Element): Element | undefined {
+  const only = element.childNodes.length === 1 ? element.firstElementChild : null;
+  if (only?.nodeName === "IMG" && only.hasAttribute("src")) return only;
+  return only !== null && drawnAddress(only) !== undefined ? onlyPicture(only) : undefined;
+}
+
+function linksOnePicture(element: Element): boolean {
+  return (
+    element.nodeName === "A" && element.hasAttribute("href") && onlyPicture(element) !== undefined
+  );
+}
+
+function drawnPicture(picture: Element): Element | undefined {
+  const drawn = picture.parentElement;
+  return drawn !== null && drawnAddress(drawn) !== undefined && onlyPicture(drawn) === picture
+    ? drawn
+    : undefined;
+}
+
+function drawnAttributes(picture: Element): Attrs {
+  const drawn = drawnPicture(picture);
+  if (drawn === undefined) return {};
+  const title = drawn.getAttribute("data-picture-title");
+  return { src: drawnAddress(drawn), ...(title ? { title } : {}) };
+}
+
+function pictureLink(picture: Element): LinkedImageData {
   const own = picture.getAttribute("data-link");
-  const anchor = picture.parentElement;
+  const anchor = (drawnPicture(picture) ?? picture).parentElement;
   const read =
     own !== null
       ? { link: own, linkTitle: picture.getAttribute("data-link-title") || null }
       : anchor !== null && linksOnePicture(anchor)
         ? {
-            link: anchor.getAttribute("href") ?? "",
+            link:
+              dispatchAddress(anchor, "data-dispatch-href") ?? anchor.getAttribute("href") ?? "",
             linkTitle: anchor.getAttribute("title") || null,
           }
         : undefined;
@@ -150,7 +181,9 @@ export function linkedImageNodeSpec(
       ...rule,
       getAttrs: (picture: HTMLElement) => {
         const attrs = rule.getAttrs === undefined ? {} : rule.getAttrs(picture);
-        return attrs === false ? false : { ...attrs, ...pictureLink(picture) };
+        return attrs === false
+          ? false
+          : { ...attrs, ...drawnAttributes(picture), ...pictureLink(picture) };
       },
     })),
     toDOM: (node) => {

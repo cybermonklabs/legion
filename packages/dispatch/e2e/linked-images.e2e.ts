@@ -15,6 +15,7 @@ import {
   openSpec,
   paste,
   pickVersion,
+  placeCaret,
   typeAtEnd,
 } from "./editor";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -107,6 +108,45 @@ async function uploadShot(key: string): Promise<void> {
     contentType: "image/png",
     name: "shot.png",
   });
+}
+
+function writtenPicture(markdown: string, alt: string): string {
+  const image = markdown.indexOf(`![${alt}](`);
+  if (image < 0) return "";
+  const end = markdown.indexOf(")", image) + 1;
+  return markdown[image - 1] === "["
+    ? markdown.slice(image - 1, markdown.indexOf(")", end) + 1)
+    : markdown.slice(image, end);
+}
+
+function writtenPictures(markdown: string, alts: readonly string[]): Record<string, string> {
+  return Object.fromEntries(alts.map((alt) => [alt, writtenPicture(markdown, alt)]));
+}
+
+async function copySelection(page: Page, key: "C" | "X", alt: string): Promise<void> {
+  await expect.poll(() => page.evaluate(() => getSelection()?.isCollapsed)).toBe(false);
+  await page.keyboard.press(`ControlOrMeta+${key}`);
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        return item?.types.includes("text/html")
+          ? (await item.getType("text/html")).text()
+          : undefined;
+      })
+    )
+    .toContain(`alt="${alt}"`);
+}
+
+async function pasteOnANewLine(page: Page, alt: string): Promise<void> {
+  await documentEditor(page).focus();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Pasted: ");
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect(
+    documentEditor(page).getByRole("img", { exact: true, name: alt }).last()
+  ).toBeVisible();
 }
 
 function issuePath(key: string): RegExp {
@@ -460,6 +500,171 @@ test("a linked Dispatch picture that pins no version is its short form inside th
     await expect(linkAround(unlinked)).toHaveCount(0);
     await unlinked.click();
     await expect(page.getByRole("dialog", { name: "shot.png" })).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a picture copied out of a comment, alone and together with a reference, and pasted into a document keeps its address, its title and its link, and gets no link it had not", async ({
+  browser,
+}) => {
+  const issue = await specIssue("Pictures pasted out of a comment");
+  await uploadShot(issue.key);
+  const other = await createIssue({ project: "CORE", title: "The issue the pictures name" });
+  const target = `dispatch://${other.key}`;
+  const shot = `dispatch://${issue.key}/artifact/shot-png@v1`;
+  const copies = [
+    { alt: "web alone", link: BUILD, markdown: `[![web alone](${BADGE} "t")](${BUILD} "Build")` },
+    { alt: "issue alone", link: target, markdown: `[![issue alone](${BADGE} "t")](${target} "i")` },
+    { alt: "shot alone", link: BUILD, markdown: `[![shot alone](${shot} "t")](${BUILD} "Build")` },
+    { alt: "bare alone", markdown: `![bare alone](${shot} "t")` },
+    {
+      alt: "web beside",
+      beside: true,
+      link: BUILD,
+      markdown: `[![web beside](${BADGE} "t")](${BUILD} "Build")`,
+    },
+    {
+      alt: "shot beside",
+      beside: true,
+      link: BUILD,
+      markdown: `[![shot beside](${shot} "t")](${BUILD} "Build")`,
+    },
+    { alt: "bare beside", beside: true, markdown: `![bare beside](${shot} "t")` },
+  ];
+  const comment = await createComment(
+    issue.key,
+    {
+      body: copies
+        .map(({ beside, markdown }) => (beside ? `${markdown} and ${target}` : markdown))
+        .join("\n\n"),
+    },
+    agentSession
+  );
+  const alts = copies.map(({ alt }) => alt);
+  const pasted = async () =>
+    writtenPictures((await getIssueArtifactText(issue.key, "spec")).markdown, alts);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    await servePictures(alice);
+    await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const document = await alice.newPage();
+    await openSpec(document, issue.key, "Intro.");
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const thread = page.locator(`[data-turn="comment:${comment.id}"]`);
+    await thread.getByRole("button", { name: "Expand thread" }).click();
+    for (const { alt } of copies) {
+      const picture = thread.getByRole("img", { exact: true, name: alt });
+      await expectLoaded(picture);
+      await thread
+        .locator("p")
+        .filter({ has: picture })
+        .evaluate((paragraph) => {
+          if (window.document.activeElement instanceof HTMLElement) {
+            window.document.activeElement.blur();
+          }
+          getSelection()?.selectAllChildren(paragraph);
+        });
+      await copySelection(page, "C", alt);
+      await pasteOnANewLine(document, alt);
+    }
+
+    await expect
+      .poll(async () => Object.values(await pasted()).filter((markdown) => markdown !== "").length)
+      .toBe(copies.length);
+    await document.reload();
+    await expect(connectedDot(document)).toHaveText("connected");
+    const shown: Record<string, unknown> = {};
+    for (const { alt } of copies) {
+      const picture = documentEditor(document).getByRole("img", { exact: true, name: alt });
+      await picture.scrollIntoViewIfNeeded();
+      await expect
+        .poll(() => picture.evaluate((image: HTMLImageElement) => image.complete))
+        .toBe(true);
+      const link = linkAround(picture);
+      shown[alt] = {
+        drawn: await picture.evaluate((image: HTMLImageElement) => image.naturalWidth > 0),
+        link:
+          (await link.count()) === 0
+            ? undefined
+            : ((await link.getAttribute("data-dispatch-href")) ??
+              (await link.getAttribute("href"))),
+      };
+    }
+    expect({ shown, written: await pasted() }).toEqual({
+      shown: Object.fromEntries(copies.map(({ alt, link }) => [alt, { drawn: true, link }])),
+      written: Object.fromEntries(copies.map(({ alt, markdown }) => [alt, markdown])),
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a linked picture copied from a document into another, and cut and pasted inside it, keeps its address, its titles and its link", async ({
+  browser,
+}) => {
+  const issue = await specIssue("The document pictures are copied from");
+  await uploadShot(issue.key);
+  const other = await createIssue({
+    project: "CORE",
+    spec: "# Pasted pictures\n\nIntro.",
+    title: "The document pictures are pasted into",
+  });
+  const shot = `dispatch://${issue.key}/artifact/shot-png@v1`;
+  const pictures = {
+    "document badge": `[![document badge](${BADGE} "t")](${BUILD} "Build")`,
+    "document shot": `[![document shot](${shot} "t")](${BUILD} "Build")`,
+  };
+  const alts = Object.keys(pictures);
+  await editArtifact(
+    issue.primary_artifact_id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: Object.entries(pictures)
+            .map(([alt, markdown]) => `${markdown} after the ${alt}.`)
+            .join("\n\n"),
+          op: "insert",
+        },
+      ],
+    },
+    agentSession
+  );
+  const pasted = async () => (await getIssueArtifactText(other.key, "spec")).markdown;
+
+  const alice = await asUser(browser, "alice");
+  try {
+    await servePictures(alice);
+    await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const from = await alice.newPage();
+    await openSpec(from, issue.key, "after the document shot.");
+    const into = await alice.newPage();
+    await openSpec(into, other.key, "Intro.");
+    const takeLine = async (page: Page, key: "C" | "X", alt: string): Promise<void> => {
+      await placeCaret(page, "after", `after the ${alt}.`);
+      await page.keyboard.press("Shift+Home");
+      await copySelection(page, key, alt);
+    };
+    for (const alt of alts) {
+      await takeLine(from, "C", alt);
+      await pasteOnANewLine(into, alt);
+    }
+    await expect.poll(async () => writtenPictures(await pasted(), alts)).toEqual(pictures);
+
+    for (const alt of alts) {
+      await takeLine(into, "X", alt);
+      await expect(documentEditor(into).getByRole("img", { exact: true, name: alt })).toHaveCount(
+        0
+      );
+      await pasteOnANewLine(into, alt);
+    }
+    await into.reload();
+    await expect(connectedDot(into)).toHaveText("connected");
+    await expect(documentEditor(into).getByRole("img")).toHaveCount(alts.length);
+    await expect.poll(async () => writtenPictures(await pasted(), alts)).toEqual(pictures);
   } finally {
     await alice.close();
   }

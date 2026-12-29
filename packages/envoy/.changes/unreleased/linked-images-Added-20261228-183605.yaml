@@ -5,6 +5,8 @@ body: |-
   view that draws the picture draws its link, with a text link's protections: a `dispatch://` link
   opens in Dispatch, and an address such as `javascript:` is not clickable. A link around text and
   an image, or around more than one image, is stored as before.
+  A Dispatch picture copied out of a comment and pasted into a document keeps its `dispatch://`
+  address, its title and its link, where the paste stored the server's web address before.
   A write that is too large only because of its images' links is stored with those images unlinked,
   and the server logs the document and the number of links.
   Block schema version 24 reads and creates the image's `link` and `linkTitle`. An editor built

@@ -91,6 +91,7 @@ for (const { name, markdown, href } of [
         "dispatch://CORE-1/artifact/chart-png@v1"
       );
       expect(placeholder?.getAttribute("data-picture-caption")).toBe("chart");
+      expect(placeholder?.getAttribute("data-picture-title")).toBe("image title");
       expect(root.querySelector("img")).toBeNull();
       expect(root.querySelector("a")?.getAttribute("href")).toBe(href);
       if (name !== "an unlinked artifact picture") {

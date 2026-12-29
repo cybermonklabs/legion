@@ -49,6 +49,7 @@ function pictureSerializer(schema: Schema, held = false): DOMSerializer {
         const placeholder = {
           "data-dispatch-picture": buildDispatchReference(route),
           "data-picture-caption": picture.caption,
+          "data-picture-title": node.attrs.title || null,
         };
         const anchor = linkedImageAnchor(node);
         if (anchor !== undefined) {
