@@ -317,7 +317,9 @@ pub fn started_below(
             match all.get(&at) {
                 Some((parent, _)) if *parent == by => return true,
                 // Another recorder in this program has a first process of its own.
-                Some((parent, _)) if *parent == me => return at != first && !is_owned(at) && !is_others(at),
+                Some((parent, _)) if *parent == me => {
+                    return at != first && !is_owned(at) && !is_beside(at) && !is_others(at);
+                }
                 Some((parent, began)) if is_adopted(*parent, *began) => return !is_others(at),
                 Some((parent, _)) => at = *parent,
                 None => return false,
@@ -351,9 +353,20 @@ pub fn orphans() -> Vec<i32> {
         }
         false
     };
-    let filters = |pid| status(pid, "Seccomp_filters");
     let own = filters(me);
     all.keys().copied().filter(|pid| is_orphan(*pid) && filters(*pid) > own).collect()
+}
+
+/// How many filters a process has, also one that has ended and that nobody has buried. None where the kernel does not say it.
+fn filters(pid: i32) -> Option<i32> {
+    status(pid, "Seccomp_filters")
+}
+
+/// Whether the program that uses the recorder started this child itself, beside any work: it has no filter that this process has
+/// not. A child that sets up a filter of its own can not be told from an orphan.
+fn is_beside(pid: i32) -> bool {
+    let own = filters(std::process::id().cast_signed());
+    filters(pid).zip(own).is_some_and(|(it, own)| it <= own)
 }
 
 /// Whether a process of some work whose first process has ended still runs.
@@ -489,21 +502,21 @@ pub fn is_owned(pid: i32) -> bool {
 }
 
 /// Buries the orphans of the work, which this process is given (`PR_SET_CHILD_SUBREAPER`). Without this the chain of
-/// parents breaks, and a process that nobody buried still holds the filter.
+/// parents breaks, and a process that nobody buried still holds the filter. The end of any other child is left for the program
+/// that started it.
 pub fn bury() {
+    let me = std::process::id().cast_signed();
+    let is_ours = |pid: i32| !is_owned(pid) && filters(pid) > filters(me) && has_ended(pid);
     loop {
-        // Looks at the next one that ended without taking it, so that another recorder's own process stays.
+        // Looks without taking anything. Mostly nobody has ended.
         let mut about: siginfo_t = unsafe { std::mem::zeroed() };
-        if unsafe { waitid(P_ALL, 0, &raw mut about, WEXITED | WNOHANG | WNOWAIT) } != 0 {
+        let is_any = unsafe { waitid(P_ALL, 0, &raw mut about, WEXITED | WNOHANG | WNOWAIT) } == 0;
+        if !is_any || unsafe { about.si_pid() } == 0 {
             return;
         }
-        let pid = unsafe { about.si_pid() };
-        // The wait also shows each stop of an orphan that the guard traces ([`crate::guard`]), and that is the guard's.
-        if pid == 0 || is_owned(pid) || ![CLD_EXITED, CLD_KILLED, CLD_DUMPED].contains(&about.si_code) {
-            return;
-        }
-        let mut status = 0;
-        if unsafe { waitpid(pid, &raw mut status, WNOHANG) } <= 0 {
+        let ended = tree().into_iter().filter(|(pid, (parent, _))| *parent == me && is_ours(*pid));
+        let buried = ended.filter(|(pid, _)| unsafe { waitpid(*pid, std::ptr::null_mut(), WNOHANG) } > 0).count();
+        if buried == 0 {
             return;
         }
     }
