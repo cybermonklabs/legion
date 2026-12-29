@@ -18,7 +18,8 @@ import (
 // generator is that pull request's .github/scripts/e2e-gen.sh. manifest.tsv names, for each log, the
 // records this reader must give, the classes the rule allows each in order ("|" between a record's
 // alternatives), the receipt the count step must give, and the review finding whose red the case
-// is. A change on either side that breaks the contract between them fails here.
+// is (0 for a general case). Each finding is one subtest, finding-<n>, holding a subtest for each of
+// its logs. A change on either side that breaks the contract between them fails here.
 func TestAgentInfrasProducerPathsAreOneRecordPerRefusedAnswer(t *testing.T) {
 	dir := filepath.Join("testdata", "agent-infra-paths")
 	manifest, err := os.Open(filepath.Join(dir, "manifest.tsv"))
@@ -26,7 +27,11 @@ func TestAgentInfrasProducerPathsAreOneRecordPerRefusedAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manifest.Close()
-	rows := 0
+	type row struct {
+		name, path, kase, classes, receipt string
+		records                            int
+	}
+	byFinding := map[int][]row{}
 	lines := bufio.NewScanner(manifest)
 	for n := 1; lines.Scan(); n++ {
 		line := lines.Text()
@@ -37,68 +42,87 @@ func TestAgentInfrasProducerPathsAreOneRecordPerRefusedAnswer(t *testing.T) {
 		if len(cols) != 7 {
 			t.Fatalf("manifest.tsv line %d has %d columns, want 7: %q", n, len(cols), line)
 		}
-		name, path, kase, classes, receipt, finding := cols[0], cols[1], cols[2], cols[4], cols[5], cols[6]
-		want, err := strconv.Atoi(cols[3])
+		records, err := strconv.Atoi(cols[3])
 		if err != nil {
 			t.Fatalf("manifest.tsv line %d: records %q: %v", n, cols[3], err)
 		}
-		rows++
-		t.Run("finding-"+finding+"/"+path+"/"+kase, func(t *testing.T) {
-			log, err := os.Open(filepath.Join(dir, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer log.Close()
-			records, scanErr := Scan(log)
-			lost := strings.HasSuffix(receipt, " lost")
-			switch {
-			case lost && !errors.Is(scanErr, ErrMarksLost):
-				t.Errorf("Scan of %s answered %v, want ErrMarksLost", name, scanErr)
-			case !lost && scanErr != nil:
-				t.Errorf("Scan of %s answered %v, want nil", name, scanErr)
-			}
-			if len(records) != want {
-				t.Fatalf("Scan of %s answered %d records %+v, want %d", name, len(records), records, want)
-			}
-			allowed := []string{}
-			if classes != "-" {
-				allowed = strings.Split(classes, ",")
-			}
-			if len(allowed) != want {
-				t.Fatalf("manifest.tsv names %d records' classes %q for %s, want %d", len(allowed), classes, name, want)
-			}
-			for i, r := range records {
-				if !slices.Contains(strings.Split(allowed[i], "|"), r.Class) {
-					t.Errorf("record %d of %s is of class %q, want one of %q", i, name, r.Class, allowed[i])
-				}
-			}
-			if receipt == "-" {
-				// A job with no count step: known by its log alone.
-				if gap := receiptGap(nil, len(records)); gap != nil {
-					t.Errorf("receiptGap(nil, %d) answered %v, want nil", len(records), gap)
-				}
-				return
-			}
-			kept, err := os.ReadFile(filepath.Join(dir, strings.TrimSuffix(name, ".txt")+".receipt"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r := strings.TrimSpace(string(kept)); r != receipt {
-				t.Errorf("%s's receipt is %q, want %q", name, r, receipt)
-			}
-			gap := receiptGap(&receipt, len(records))
-			if lost && gap == nil {
-				t.Errorf("receiptGap(%q, %d) answered nil, want the lost receipt's gap", receipt, len(records))
-			}
-			if !lost && gap != nil {
-				t.Errorf("receiptGap(%q, %d) answered %v, want nil", receipt, len(records), gap)
-			}
-		})
+		finding, err := strconv.Atoi(cols[6])
+		if err != nil {
+			t.Fatalf("manifest.tsv line %d: finding %q: %v", n, cols[6], err)
+		}
+		byFinding[finding] = append(byFinding[finding], row{cols[0], cols[1], cols[2], cols[4], cols[5], records})
 	}
 	if err := lines.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if rows == 0 {
+	if len(byFinding) == 0 {
 		t.Fatal("manifest.tsv names no log: the test read nothing")
+	}
+	findings := make([]int, 0, len(byFinding))
+	for f := range byFinding {
+		findings = append(findings, f)
+	}
+	slices.Sort(findings)
+	for _, f := range findings {
+		t.Run("finding-"+strconv.Itoa(f), func(t *testing.T) {
+			for _, r := range byFinding[f] {
+				t.Run(r.path+"."+r.kase, func(t *testing.T) { checkAgentInfraLog(t, dir, r.name, r.classes, r.receipt, r.records) })
+			}
+		})
+	}
+}
+
+// checkAgentInfraLog checks one log of manifest.tsv: the records Scan gives and their classes, the
+// error it answers, and the receipt the count step gave against the one it must give.
+func checkAgentInfraLog(t *testing.T, dir, name, classes, receipt string, want int) {
+	t.Helper()
+	log, err := os.Open(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	records, scanErr := Scan(log)
+	lost := strings.HasSuffix(receipt, " lost")
+	switch {
+	case lost && !errors.Is(scanErr, ErrMarksLost):
+		t.Errorf("Scan of %s answered %v, want ErrMarksLost", name, scanErr)
+	case !lost && scanErr != nil:
+		t.Errorf("Scan of %s answered %v, want nil", name, scanErr)
+	}
+	if len(records) != want {
+		t.Fatalf("Scan of %s answered %d records %+v, want %d", name, len(records), records, want)
+	}
+	allowed := []string{}
+	if classes != "-" {
+		allowed = strings.Split(classes, ",")
+	}
+	if len(allowed) != want {
+		t.Fatalf("manifest.tsv names %d records' classes %q for %s, want %d", len(allowed), classes, name, want)
+	}
+	for i, r := range records {
+		if !slices.Contains(strings.Split(allowed[i], "|"), r.Class) {
+			t.Errorf("record %d of %s is of class %q, want one of %q", i, name, r.Class, allowed[i])
+		}
+	}
+	if receipt == "-" {
+		// A job with no count step: known by its log alone.
+		if gap := receiptGap(nil, len(records)); gap != nil {
+			t.Errorf("receiptGap(nil, %d) answered %v, want nil", len(records), gap)
+		}
+		return
+	}
+	kept, err := os.ReadFile(filepath.Join(dir, strings.TrimSuffix(name, ".txt")+".receipt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(kept)); got != receipt {
+		t.Errorf("%s's receipt is %q, want %q", name, got, receipt)
+	}
+	gap := receiptGap(&receipt, len(records))
+	if lost && gap == nil {
+		t.Errorf("receiptGap(%q, %d) answered nil, want the lost receipt's gap", receipt, len(records))
+	}
+	if !lost && gap != nil {
+		t.Errorf("receiptGap(%q, %d) answered %v, want nil", receipt, len(records), gap)
 	}
 }
