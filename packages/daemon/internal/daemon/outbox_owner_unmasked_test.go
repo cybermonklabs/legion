@@ -277,7 +277,7 @@ func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 	var waiters []backendTransaction
 	var readErr error
 	if !testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
-		rows, err := r.pool.Query(ctx, `select distinct a.pid, a.xact_start from pg_locks l join pg_stat_activity a on a.pid = l.pid
+		rows, err := r.pool.Query(ctx, `select distinct a.pid, a.query from pg_locks l join pg_stat_activity a on a.pid = l.pid
 			where not l.granted and $1::int = any(pg_blocking_pids(l.pid))`, holderPID)
 		if err != nil {
 			readErr = err
