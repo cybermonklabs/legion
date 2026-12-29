@@ -77,6 +77,7 @@ var searchEngineReadingStatement = statementOf(`\bfrom\s+\(select\s+websearch_to
 
 const (
 	taskLaunchReadRow        = "GET /api/v2/issues/{key}/runs/{run}/launches/{number}"
+	taskTextReadRow          = "POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text"
 	runReportReadRow         = latestReportReadRow
 	receiptReadRow           = receiptReportReadRow
 	outsideTaskGrantsReadRow = "GET /api/v2/projects/{key}/outside-task-grants"
