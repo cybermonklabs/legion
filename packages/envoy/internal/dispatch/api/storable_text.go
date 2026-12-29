@@ -61,15 +61,9 @@ func unstorableTextReader(field string, value interface {
 	}
 }
 
-// unstorableBufferedRunes reads in place the runes value already holds, as ReadRune reads them one
-// call per rune, and adds their UTF-16 units to units. It leaves to the caller's ReadRune the last
-// rune value holds, a NUL, a byte that is not UTF-8 and a rune not yet whole. So ReadRune reads
-// value's source exactly when it would have after the same runes read one by one, each refusal
-// comes from the ReadRune it came from before, and the calls on value that end the scan are the
-// ones that ended it before, so value answers UnreadRune and UnreadByte as it did.
 func unstorableBufferedRunes(value *bufio.Reader, units *int) error {
 	if value.Buffered() == 0 {
-		return nil // Peek would forget the last byte read, which UnreadByte gives back
+		return nil
 	}
 	held, err := value.Peek(value.Buffered())
 	if err != nil {

@@ -93,12 +93,8 @@ func TestUnstorableTextReaderAnswersAsReadRuneDoes(t *testing.T) {
 	}
 }
 
-// scanLongText is the size from which a text is read once, as the multipart part reads it: the
-// unread answers depend only on how the text ends, which the short texts cover, and both scans
-// read a strings.Reader one ReadRune per rune, so the 11 MiB text would add time and no case.
 const scanLongText = 64 << 10
 
-// scanCase is one text the scan reads through a bufio.Reader of buffer bytes over a scanSource.
 type scanCase struct {
 	text     string
 	buffer   int
@@ -107,10 +103,6 @@ type scanCase struct {
 	together bool
 }
 
-// compare reads c with both scans and answers how they differ, or nothing. After the answer it
-// calls unread, if any, on both readers and reads back what it put back, then drains them (see
-// drainScanned). With no unread it also reads c from a strings.Reader, for a text under
-// scanLongText.
 func (c scanCase) compare(unread string) string {
 	if unread == "" && len(c.text) < scanLongText {
 		wantRefusal, wantErr := unstorableTextByRunes("metadata", strings.NewReader(c.text))
@@ -153,8 +145,6 @@ func (c scanCase) compare(unread string) string {
 	return ""
 }
 
-// drainScanned reads the rest of reader. Like the multipart part, it copies to io.Discard, whose
-// read sizes the source log keeps, and answers the count; else it answers the bytes it read.
 func drainScanned(reader *bufio.Reader, likeThePart bool) (string, error) {
 	if likeThePart {
 		drained, err := io.Copy(io.Discard, reader)
@@ -177,13 +167,6 @@ func readBackByte(reader *bufio.Reader) string {
 
 var errScanSource = errors.New("the source fails")
 
-// scanSource answers reads of data in the sizes reads names, in turn (no sizes means as much as the
-// caller asks). A size of 0 answers an empty read, which bufio refuses with io.ErrNoProgress after
-// 100 in a row; after 200 empty reads in all a 0 reads one byte, so a drain that never gives up
-// still ends. It fails with errScanSource once it reaches failAt,
-// when 0 <= failAt < len(data). With together, the read that reaches the end or failAt answers its
-// bytes with io.EOF or errScanSource, as a multipart part may. log keeps each read: what the caller
-// asked, what it got, and the error.
 type scanSource struct {
 	data     []byte
 	reads    []byte
@@ -233,8 +216,6 @@ func (s *scanSource) read(p []byte) (int, error) {
 	return n, nil
 }
 
-// unstorableTextByRunes is unstorableTextReader as it read every value before it read a
-// bufio.Reader's held runes in place: one ReadRune per rune.
 func unstorableTextByRunes(field string, value interface {
 	io.RuneScanner
 	io.ByteReader
