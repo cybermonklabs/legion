@@ -49,9 +49,14 @@ func newDispatchSource(t *testing.T, pool *pgxpool.Pool, schema string) dispatch
 
 func (d dispatchSource) apply(t *testing.T, number int64, p accesswire.ProjectState) []int64 {
 	t.Helper()
-	body, err := accesswire.Encode(accesswire.List{Projects: []accesswire.Project{
+	return d.applyProjects(t, number, []accesswire.Project{
 		{Key: "P", State: p, Named: []string{keepsP}}, {Key: "Q", State: accesswire.Public},
-	}})
+	})
+}
+
+func (d dispatchSource) applyProjects(t *testing.T, number int64, projects []accesswire.Project) []int64 {
+	t.Helper()
+	body, err := accesswire.Encode(accesswire.List{Projects: projects})
 	if err != nil {
 		t.Fatal(err)
 	}

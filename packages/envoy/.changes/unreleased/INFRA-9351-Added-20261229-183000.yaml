@@ -1,5 +1,5 @@
 kind: Added
 body: |
   Resolve Dispatch loss events against current held authority and retain event-scoped completion guards.
-  Allow the NATS closer to evaluate pure connection predicates without changing its authenticated
-  candidate, age or server-coverage rules.
+  Use each connection's member label while preserving authenticated candidates and server coverage.
+  Keep uncertain delayed answers open without cutting connections newer than the loss.

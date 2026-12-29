@@ -3,8 +3,9 @@
 # must fail: TestAnAnswerThatComesLateCutsAndFinishesNothing
 --- a/packages/envoy/internal/cipher/closer/look.go
 +++ b/packages/envoy/internal/cipher/closer/look.go
-@@ -216,6 +216,12 @@
+@@ -254,7 +254,13 @@
  func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
+ 	arrived := c.o.Clock.Now()
  	var a answer
  	if json.Unmarshal(data, &a) != nil || a.Error != nil || a.Data == nil {
 +		return
