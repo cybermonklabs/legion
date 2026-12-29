@@ -77,7 +77,18 @@ import (
 // inputs are read again from GitHub rather than judged by this rule.
 // Rule 20 also refreshes stored pull requests to collect the repository and pull request IDs, and
 // holds an issue only for the GitHub repository id its project recorded (attributionHeld).
+//
+// A pull request already credited to an issue keeps it while an id that would hold it is unknown:
+// the pull request's own, or the one the issue's project records. Dispatch learns each id from a
+// read of its own, so a verdict reached before both are known says nothing about the stored issue,
+// and applying it would take the issue from a merged pull request that no later event restores.
+// The issue is only kept, never given: a pull request credited to nobody stays so until its ids
+// hold an issue. A row that keeps its issue this way stores attributionRuleUnidentified for its
+// rule, so the reconcile judges it again once the project's id is recorded
+// (ListStalePullRequestHeads).
 const AttributionRuleVersion = 20
+
+const attributionRuleUnidentified = 0
 
 type attributionSource string
 
@@ -179,6 +190,7 @@ type attributionFacts struct {
 	body           *attributiontext.BodyInputs
 	commits        *commitKeys
 	pull           PullRequestKey
+	row            PullRequestKey
 	ids            pullIdentity
 }
 
@@ -343,6 +355,22 @@ func attributionHeld(_, repoID string) string {
 		where b.project = i.project_key and b.repo = lower(` + refs.IssueRepoResolved + `)), false)`
 }
 
+func issueUnidentified(repoID string) string {
+	return `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null and (` + repoID + ` <= 0 or not exists (
+		select from project_repository_ids b
+		where b.project = i.project_key and b.repo = lower(` + refs.IssueRepoResolved + `) and b.repository_id > 0)), false)`
+}
+
+var headsAwaitingRepositoryID = `subjects as (
+		select distinct issue_key as key from pull_request_heads
+		where state in ('open', 'merged') and attribution_rule = 0 and issue_key is not null
+	), ` + refs.IssueRepoTerms + `, awaiting as (
+		select i.key from issues i join subjects s on s.key = i.key ` + refs.IssueRepoJoin + `
+		where ` + issueUnidentified("1") + `
+	)`
+
+const headAwaitsRepositoryID = `(attribution_rule = 0 and issue_key is not null and issue_key in (select key from awaiting))`
+
 // attributionNamed holds a repository by its name alone, for links that attribute nothing.
 func attributionNamed(repo string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep +
@@ -397,6 +425,12 @@ const attributionSubjects = `subjects as (
 	select distinct key from candidates where key is not null
 )`
 
+const storedSubjects = `subjects as (
+	select key from candidates where key is not null
+	union
+	select key from stored where key is not null
+)`
+
 var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
@@ -428,7 +462,7 @@ func attributionStoredIdentity(column string) string {
 		where lower(h.repo) = lower(src.repo) and h.number = src.number), 0)`
 }
 
-func attributionRowTerms() string {
+func attributionRowTerms(subjects string) string {
 	return attributionCitedHeld(attributionRowColumns) + `, ` + attributionKeysHeld(attributionRowColumns) + `, candidates as (
 			select src.repo as pr_repo, src.number as pr_number, ` + attributionRowColumns.HeldRepositoryID + ` as pr_repo_id,
 				f.key, f.source, f.rank, f.n
@@ -436,7 +470,7 @@ func attributionRowTerms() string {
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
 			left join keys_held k on k.pr_repo = src.repo and k.pr_number = src.number
 			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
-		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
+		), ` + subjects + `, ` + refs.IssueRepoTerms
 }
 
 func attributionBatchQuery() string {
@@ -449,7 +483,10 @@ func attributionBatchQuery() string {
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
-		), ` + attributionRowTerms() + `, judged as (
+		), stored as (
+			select src.repo, src.number, case when h.repo is null then src.issue_key else h.issue_key end as key
+			from batch src ` + followedHeadJoin("src") + `
+		), ` + attributionRowTerms(storedSubjects) + `, judged as (
 			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld("c.pr_repo", "c.pr_repo_id") + ` as held
 			from candidates c
 				left join issues i on i.key = c.key
@@ -464,7 +501,10 @@ func attributionBatchQuery() string {
 		)
 		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
-			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key,
+			coalesce((select ` + issueUnidentified(attributionRowColumns.HeldRepositoryID) + `
+				from stored s join issues i on i.key = s.key ` + refs.IssueRepoJoin + `
+				where s.repo = src.repo and s.number = src.number), false)
 		from batch src
 			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
 			left join passed f on f.pr_repo = src.repo and f.pr_number = src.number
@@ -483,7 +523,7 @@ func spellingOrder(column, anchor string) string {
 
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
-				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at
+				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at, h.pull_request_id
 				from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
 				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1
@@ -508,7 +548,7 @@ func resolvedCandidatesQuery() string {
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null
-		), ` + attributionRowTerms() + `
+		), ` + attributionRowTerms(attributionSubjects) + `
 		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(repo.owned, ''),
 			coalesce(lower(repo.owned) = lower(c.pr_repo), false),
 			` + refs.IssueRepoTooDeep + `
