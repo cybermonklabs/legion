@@ -189,7 +189,7 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
-	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
+	duty.ExclusiveFenced(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
@@ -647,6 +647,9 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 			reads.skipped++
 		}
 		return nil
+	}
+	if superseded, err := runSuperseded(ctx, r.pool, repoFull, run.RunID, run.RunAttempt); err != nil || superseded {
+		return err
 	}
 	if reads != nil {
 		reads.read++

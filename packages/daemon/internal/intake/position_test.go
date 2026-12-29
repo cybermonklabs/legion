@@ -364,12 +364,12 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	for range 2 {
 		group.Go(func() error {
 			for range reads {
-				target, err := consumers.DispatchTarget(ctx)
+				point, err := consumers.StreamPoint(ctx)
 				if err != nil {
-					return fmt.Errorf("DispatchTarget: %w", err)
+					return fmt.Errorf("StreamPoint: %w", err)
 				}
-				if target != int64(last.Sequence) {
-					return fmt.Errorf("DispatchTarget = %d, want the stream's last sequence, %d", target, last.Sequence)
+				if point.Seq != last.Sequence {
+					return fmt.Errorf("StreamPoint = %d, want the stream's last sequence, %d", point.Seq, last.Sequence)
 				}
 			}
 			return nil
