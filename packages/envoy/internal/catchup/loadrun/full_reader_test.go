@@ -28,8 +28,9 @@ const (
 	fullOldMost  = 30 * time.Second
 	// fullOldForgets is how long the reader still has a session that does not ask once its wait is over.
 	fullOldForgets = 2 * time.Minute
-	// fullOldHandsOut is how many copies a second the servers handed out at best when every session came back at once.
-	fullOldHandsOut = 17_000
+	// fullOldHandsOut is how many copies a second the servers handed out when every session came back at once and all of
+	// its copies lay ready. Where they are slower, a question whose turn has come finds the line still full and waits again.
+	fullOldHandsOut = 56_000
 	// fullOldInTime is half of the time for which a replica waits for the reader's word.
 	fullOldInTime = 500 * time.Millisecond
 )
