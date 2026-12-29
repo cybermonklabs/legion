@@ -28,10 +28,6 @@ func (r *SessionRegistry) Observe(ctx context.Context, bound time.Duration) (kvw
 	return r.watcher.Observe(ctx, bound)
 }
 
-func (s *KnownSessions) Observe(ctx context.Context, bound time.Duration) (kvwatch.Observation, error) {
-	return s.watch().Observe(ctx, bound)
-}
-
 func (r *SessionRegistry) CopyRegistrations(into map[string]Registration) {
 	clear(into)
 	if r == nil {
