@@ -81,6 +81,8 @@ export {
   ListboxOption,
   type ListboxOptionProps,
   type ListboxProps,
+  ListboxRow,
+  type ListboxRowProps,
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
@@ -123,6 +125,7 @@ export {
   PopoverTrigger,
   type PopoverTriggerProps,
 } from "./Popover";
+export { PreviewCard, type PreviewCardProps } from "./PreviewCard";
 export {
   scrollPanelToShow,
   scrollToShow,

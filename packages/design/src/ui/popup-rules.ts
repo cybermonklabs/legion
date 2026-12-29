@@ -12,8 +12,8 @@ function anchorElement(positioner: HTMLElement, anchor: Anchor): Element | null 
     return popup ? document.querySelector(`[aria-controls~="${CSS.escape(popup)}"]`) : null;
   }
   const given = typeof anchor === "function" ? anchor() : anchor;
-  const element = given !== null && "current" in given ? given.current : given;
-  return element instanceof Element ? element : null;
+  const place = given !== null && "current" in given ? given.current : given;
+  return place instanceof Element ? place : (place?.contextElement ?? null);
 }
 
 export function useAnchorWatch(
