@@ -14,12 +14,14 @@ import (
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // coldMigrationBound is the most shared-buffer blocks a cold migration of the whole set may hit or
-// read. 725 migrations hit or read 609,307 and 609,310 blocks in two runs alone, and 624,256 beside
-// 32 busy loops on 16 CPUs (build-cluster run 20261222T173911Z-492e4ef85236-d740), about 840 a
-// migration. The bound leaves room for about 350 more migrations of that size, or for one that
-// does 290,000 blocks of work on an empty database; past it, a migration does more than a cold
-// start of the store's tests should pay.
-const coldMigrationBound = 900_000
+// read: what the set does in 20 s on an ubuntu-24.04-arm runner. In the slowest job of the
+// calibration (https://github.com/cybermonklabs/legion/actions/runs/52123040831) the whole set
+// without its baselines took 13.407 s for 744,304 blocks, and its newest 300 files took 5.739 s for
+// 285,296 blocks. At the rate of those newest files 20 s are reached at 1,072,053 blocks, here
+// rounded down to a whole thousand. The count is the migration's work, not its time, so a loaded
+// machine leaves it about as it is: beside 32 busy loops on 16 CPUs it moved by under 3%
+// (build-cluster run 20261222T173911Z-492e4ef85236-d740).
+const coldMigrationBound = 1_072_000
 
 // A cold migration of Dispatch's whole set, on an empty database the command makes from
 // template1, hits or reads at most coldMigrationBound shared-buffer blocks. The count is the
