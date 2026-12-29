@@ -1100,16 +1100,22 @@ def check_test_image_tags(workflows, work):
             )
         },
     }
+    def index_json(entry_digest):
+        return json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
+
+    def write_archive(path, entries):
+        with tarfile.open(path, "w") as image_archive:
+            for member, data in entries:
+                info = tarfile.TarInfo(member)
+                info.size = len(data)
+                image_archive.addfile(info, io.BytesIO(data))
+
     for image, entries in archives.items():
         for archive, member in entries:
             path = root / "oci" / archive
             path.parent.mkdir(parents=True)
             entry_digest = {"dist": dist_digest, "postgres-fixture": postgres_digest}.get(image, digest)
-            index = json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
-            info = tarfile.TarInfo(member)
-            info.size = len(index)
-            with tarfile.open(path, "w") as image_archive:
-                image_archive.addfile(info, io.BytesIO(index))
+            write_archive(path, [(member, index_json(entry_digest))])
     bazel, images, old_images, postgres_tree, blob = [digit * 40 for digit in "12345"]
     old_bazel = "6" * 40
     packages, envoy, docker, old_docker, loadtest = [digit * 40 for digit in "789ab"]
@@ -1181,6 +1187,12 @@ if [ "${0##*/}" = skopeo ]; then
     printf '%s\\n' "${LOCAL_DIST_DIGEST:-$DIST_DIGEST}" > "$5"
     exit "${LOCAL_DIST_COPY_RC:-0}"
   fi
+  if [[ ${*: -1} == "oci:$RUNNER_TEMP/checked-image."*/image:verified ]]; then
+    [ "$5" = --digestfile ] && [[ $7 == "oci-archive:$RUNNER_TEMP/oci/"* ]] || exit 96
+    printf '%s %s\\n' "$7" "$8" >> "$LAYOUTS"
+    printf '%s\\n' "${LOCAL_TEST_IMAGE_DIGEST:-$DIGEST}" > "$6"
+    exit 0
+  fi
   if [[ ${*: -1} = oci:* ]]; then
     [ "$5" = --digestfile ] && [ "$7" = "oci-archive:$RUNNER_TEMP/oci/postgres-fixture-oci/postgres-fixture.oci.tar" ] || exit 91
     printf '%s\\n' "${LOCAL_FIXTURE_DIGEST:-$POSTGRES_DIGEST}" > "$6"
@@ -1200,8 +1212,9 @@ if [ "${0##*/}" = docker ]; then
 fi
 """)
         binary.chmod(0o755)
-    calls, summary, output = (root / name for name in ("calls", "summary", "output"))
+    calls, layouts, summary, output = (root / name for name in ("calls", "layouts", "summary", "output"))
     env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
+               LAYOUTS=str(layouts),
                DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
                POSTGRES_DIGEST=postgres_digest,
                DIST_DIGEST=dist_digest, DIST_FIXTURE_SHA=sha,
@@ -1263,10 +1276,14 @@ fi
 
     def assert_published(images, commit=selected, requirements=required):
         calls.unlink(missing_ok=True)
+        layouts.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
         result = run(publish, **requirements)
         assert result.returncode == 0, result.stderr
         log = calls.read_text().splitlines()
+        verified_layouts = dict(line.split() for line in layouts.read_text().splitlines())
+        expected_layouts = sum(len(archives[name]) for name in images if name not in ("postgres-fixture", "dist"))
+        assert len(verified_layouts) == expected_layouts, verified_layouts
         copies = [line for line in log if line.startswith("skopeo ")]
         assert len(copies) == sum(len(archives[name]) for name in images), copies
         tags = set()
@@ -1280,8 +1297,12 @@ fi
                 tags.add(tag)
             for archive, _ in entries:
                 dest = f"{image}@{digest}" if len(entries) > 1 else tag
-                source_ref = {"postgres-fixture": f"oci:{root}/postgres-fixture-checked:fixture",
-                              "dist": f"oci:{root}/legion-dist-checked"}.get(name, f"oci-archive:{root}/oci/{archive}")
+                if name == "postgres-fixture":
+                    source_ref = f"oci:{root}/postgres-fixture-checked:fixture"
+                elif name == "dist":
+                    source_ref = f"oci:{root}/legion-dist-checked"
+                else:
+                    source_ref = verified_layouts[f"oci-archive:{root}/oci/{archive}"]
                 assert any(line.endswith(f"{source_ref} docker://{dest}") for line in copies), copies
             assert f"`{tag}` → `{image}@{stored}`" in summary.read_text()
         writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
@@ -1307,6 +1328,43 @@ fi
         rejected = run(publish, **dict(required, **overrides))
         assert rejected.returncode != 0 and not calls.exists(), rejected
         return rejected
+
+    worker_path, worker_index = archives["worker"][0]
+    worker = root / "oci" / worker_path
+    first = index_json(digest)
+    second = index_json("sha256:" + "9" * 64)
+    ambiguous = f"Expected one {worker_index} member"
+    invalid = "Invalid OCI index"
+    for entries, message in (
+        ([(worker_index, first), (worker_index, second)], ambiguous),
+        ([(worker_index, first), (f"./{worker_index}", second)], ambiguous),
+        ([(worker_index, first + b"\n" + second)], invalid),
+    ):
+        write_archive(worker, entries)
+        rejected = assert_no_writes(**old_required)
+        assert message in rejected.stderr and worker.name in rejected.stderr, rejected
+
+    link = tarfile.TarInfo(worker_index)
+    link.type = tarfile.SYMTYPE
+    link.linkname = "other.json"
+    with tarfile.open(worker, "w") as archive:
+        archive.addfile(link)
+    rejected = assert_no_writes(**old_required)
+    assert invalid in rejected.stderr and worker.name in rejected.stderr, rejected
+    write_archive(worker, [(worker_index, first)])
+
+    late_arm64, late_index = archives["envoy-intake-receiver"][-1]
+    conflicting_root = json.dumps({"manifests": json.loads(first)["manifests"],
+                                   "Manifests": json.loads(second)["manifests"]}).encode()
+    for path, member in ((worker, worker_index), (root / "oci" / late_arm64, late_index)):
+        write_archive(path, [(member, conflicting_root)])
+        rejected = assert_no_writes(**old_required)
+        assert invalid in rejected.stderr and path.name in rejected.stderr, rejected
+        write_archive(path, [(member, first)])
+
+    wrong_digest = json.loads(second)["manifests"][0]["digest"]
+    rejected = assert_no_writes(**dict(old_required, LOCAL_TEST_IMAGE_DIGEST=wrong_digest))
+    assert f"{worker_path} copied digest {wrong_digest}; expected {digest}." in rejected.stderr, rejected
 
     assert_no_writes(LOADTEST_REQUIRED="")
     assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")

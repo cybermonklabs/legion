@@ -383,13 +383,49 @@ jobs:
           DIST_REQUIRED: ${{ steps.recipes.outputs.dist }}
         run: |
           digest_of() {
-            tar -xOf "$RUNNER_TEMP/oci/$1" "$2" |
-              jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))'
+            local archive="$RUNNER_TEMP/oci/$1"
+            # Extraction normalizes member names. Count every entry for the root index.
+            if ! tar --quoting-style=escape -tf "$archive" |
+              jq -Res --arg name "$2" '
+                def root_index:
+                  reduce split("/")[] as $part ([]; if $part == ".." then .[:-1]
+                    elif $part == "" or $part == "." then . else . + [$part] end)
+                  | . == ["index.json"];
+                split("\n") | map(select(root_index)) | . == [$name]
+              ' > /dev/null; then
+              printf 'Expected one %s member in %s.\n' "$2" "$1" >&2
+              return 1
+            fi
+            # --to-command streams regular files and skips links and directories.
+            tar --occurrence=1 --to-command=cat -xf "$archive" "$2" |
+              jq -ers '
+                def unambiguous($key):
+                  [keys_unsorted[] | select(test("\\A" + $key + "\\z"; "i"))] == [$key];
+                select(length == 1) | .[0] | select(type == "object" and unambiguous("manifests"))
+                | .manifests | select(type == "array" and length == 1)
+                | .[0] | select(type == "object" and unambiguous("digest"))
+                | .digest | select(test("\\Asha256:[0-9a-f]{64}\\z"))
+              ' ||
+              { printf 'Invalid OCI index in %s.\n' "$1" >&2; return 1; }
           }
-          copy_image() {
-            skopeo copy --all --preserve-digests \
-              "oci-archive:$RUNNER_TEMP/oci/$1" "docker://$2"
+          declare -A archive_digests=()
+          preflight_archive() {
+            archive_digests[$1]=$(digest_of "$1" "$2")
           }
+          copy_image() (
+            local archive=$1 dest=$2 layout source copied
+            layout=$(mktemp -d "$RUNNER_TEMP/checked-image.XXXXXXXX")
+            trap 'rm -rf -- "$layout"' EXIT
+            source="oci:$layout/image:verified"
+            skopeo copy --all --preserve-digests --dest-oci-accept-uncompressed-layers \
+              --digestfile "$layout/digest" "oci-archive:$RUNNER_TEMP/oci/$archive" "$source"
+            copied=$(< "$layout/digest")
+            if [[ $copied != "${archive_digests[$archive]}" ]]; then
+              printf '%s copied digest %s; expected %s.\n' "$archive" "$copied" "${archive_digests[$archive]}" >&2
+              return 1
+            fi
+            skopeo copy --all --preserve-digests "$source" "docker://$dest"
+          )
           record() {
             local image=$1 tag=$2 expected=$3 stored
             stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$tag")
@@ -400,17 +436,16 @@ jobs:
             printf "\`%s\` → \`%s@%s\`\n\n" "$image:$tag" "$image" "$stored" >> "$GITHUB_STEP_SUMMARY"
           }
           publish_archive() {
-            local image=$1 tag=$2 archive=$3 index=$4 digest
-            digest=$(digest_of "$archive" "$index")
+            local image=$1 tag=$2 archive=$3
             copy_image "$archive" "$image:$tag"
-            record "$image" "$tag" "$digest"
+            record "$image" "$tag" "${archive_digests[$archive]}"
           }
           publish_index() {
             local image=$1 tag=$2 artifact=$3 archive=$4 arch path digest annotation manifest sum
             local -a refs=()
             for arch in amd64 arm64; do
               path="$artifact-$arch/$archive-$arch.oci.tar"
-              digest=$(digest_of "$path" index.json)
+              digest=${archive_digests[$path]}
               refs+=("$image@$digest")
               copy_image "$path" "$image@$digest"
             done
@@ -421,19 +456,30 @@ jobs:
             record "$image" "$tag" "sha256:${sum%% *}"
           }
 
+          worker_archive=worker-oci/worker.oci.tar
+          nats_archive=nats-hub-oci/nats-hub.oci.tar
+          declare -A native_artifacts=(
+            [envoy]=envoy-image-oci
+            [loadtest]=loadtest-oci
+            [envoy-merge-window]=merge-window-image-oci
+            [envoy-intake-receiver]=intake-receiver-image-oci
+          )
+          native_images=(envoy)
           case "$LOADTEST_REQUIRED" in
-            true)
-              for arch in amd64 arm64; do
-                archive="loadtest-oci-$arch/loadtest-$arch.oci.tar"
-                if [[ ! -f "$RUNNER_TEMP/oci/$archive" ]]; then
-                  echo "::error::Missing required loadtest archive: $archive." >&2
-                  exit 1
-                fi
-              done
-              ;;
+            true) native_images+=(loadtest) ;;
             false) ;;
             *) echo "::error::Loadtest recipe applicability was not determined."; exit 1 ;;
           esac
+          native_images+=(envoy-merge-window envoy-intake-receiver)
+
+          # Check every required archive index before opening any registry destination.
+          preflight_archive "$worker_archive" index.json
+          preflight_archive "$nats_archive" ./index.json
+          for image in "${native_images[@]}"; do
+            for arch in amd64 arm64; do
+              preflight_archive "${native_artifacts[$image]}-$arch/$image-$arch.oci.tar" index.json
+            done
+          done
 
           # Validate the entire required fixture locally before writing any registry tag.
           postgres_archive=postgres-fixture-oci/postgres-fixture.oci.tar
@@ -477,18 +523,15 @@ jobs:
 
           tag="test-$RELEASE_SHA"
           registry="ghcr.io/$GITHUB_REPOSITORY"
-          publish_archive "$registry-worker" "$tag" worker-oci/worker.oci.tar index.json
+          publish_archive "$registry-worker" "$tag" "$worker_archive"
           if [[ $DIST_REQUIRED == true ]]; then
             skopeo copy --all --preserve-digests "$dist_source" "docker://$registry-dist:$tag"
             record "$registry-dist" "$tag" "$dist_digest"
           fi
-          publish_index "$registry/envoy" "$tag" envoy-image-oci envoy
-          if [[ $LOADTEST_REQUIRED == true ]]; then
-            publish_index "$registry/loadtest" "$tag" loadtest-oci loadtest
-          fi
-          publish_index "$registry/envoy-merge-window" "$tag" merge-window-image-oci envoy-merge-window
-          publish_index "$registry/envoy-intake-receiver" "$tag" intake-receiver-image-oci envoy-intake-receiver
-          publish_archive "$registry/ci" "$tag" nats-hub-oci/nats-hub.oci.tar ./index.json
+          for image in "${native_images[@]}"; do
+            publish_index "$registry/$image" "$tag" "${native_artifacts[$image]}" "$image"
+          done
+          publish_archive "$registry/ci" "$tag" "$nats_archive"
           # NATS already uses ci:test-<commit>, so the fixture needs its own package.
           if [[ $POSTGRES_REQUIRED == true ]]; then
             skopeo copy --all --preserve-digests "$postgres_source" "docker://$registry/postgres-fixture:$tag"
