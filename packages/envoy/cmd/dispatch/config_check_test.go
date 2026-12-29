@@ -154,6 +154,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_PPROF_PORT":                        {"invalid-secret", nil},
 	"DISPATCH_MAX_LIVE_ROOMS":                    {"invalid-secret", nil},
 	"DISPATCH_MAX_DOC_CONNECTIONS":               {"invalid-secret", nil},
+	"DISPATCH_OUTBOX_LANE_WINDOW":                {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_BUDGET":                 {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_PROCESSES":              {"invalid-secret", nil},
 	"XDG_CONFIG_HOME":                            {"invalid-path", nil},
@@ -170,6 +171,7 @@ var configCheckCases = map[string]configCheckCase{
 	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
 	"ENVOY_NATS_SOCKS5_PROXY":                    {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
 	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
+	"ENVOY_MACHINE_ID":                           {`host"1`, nil},
 	"ENVOY_STREAMS_OPERATOR_MADE":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_WORKER_URL":           {"https://user:secret@worker.example", nil},
@@ -221,8 +223,11 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
+	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": {"invalid-secret", nil},
+	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE":  {"invalid-secret", nil},
+	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
 	"DISPATCH_EMBEDDER":                          {"invalid-secret", nil},
@@ -278,6 +283,7 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	t.Parallel()
 	for name, tc := range configCheckCases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			env := withCase(map[string]string{}, name, tc.value)
 			maps.Copy(env, tc.also)
 			out, errOut := requireConfigCheck(t, env, 1, name+":")

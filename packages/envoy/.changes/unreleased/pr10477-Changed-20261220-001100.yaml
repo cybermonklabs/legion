@@ -43,7 +43,7 @@ body: |-
   `redeliver-webhooks` with no GitHub App credentials ends with an error that says so. It stopped on a
   nil pointer.
 
-  To go back, revert the merge of this change.
+  To go back, revert the merge of #10477.
 time: 2026-12-20T00:11:00Z
 custom:
     Issue: pr10477

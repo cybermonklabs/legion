@@ -71,6 +71,11 @@ This file owns the interface between those two plugins and the rules both follow
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
   Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
 
+- The agent stream's publisher asks its host from which sessions the transcript comes at each state frame, replay and history answer it sends, never once for all: a branch or a late read changes the answer under a live publisher.
+  The host is required to give one, so a new host cannot leave it out; one that cannot tell gives `UNKNOWN_TRANSCRIPT_SOURCES`.
+  Where the answer changes while a viewer watches, the host has the state sent again.
+  A source-only announcement for a transcript switch does not resend the lists of the transcript that was left; a full state announcement still sends work before its replay-needed notice.
+
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 
 - The claim boot takes the session's Envoy name at its first turn, or at a bound if no turn comes: the listener hands a role's kept lane over the moment the role is claimed, so a claim before the daemon's task would let that lane take the first turn, and a session given no task would stay unaddressable without the bound.

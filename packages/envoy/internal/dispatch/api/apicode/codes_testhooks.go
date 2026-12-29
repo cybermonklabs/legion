@@ -15,7 +15,7 @@ var hookCodes []Code
 func HookCodes() []Code { return slices.Clone(hookCodes) }
 
 func hookBoth(name string, status int) Code {
-	code := bothCode(name, status)
+	code := Code{name: name, status: status, v1Name: name, v1Status: status}
 	hookCodes = append(hookCodes, code)
 	return code
 }

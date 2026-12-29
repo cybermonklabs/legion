@@ -97,6 +97,8 @@ var testSettingRows = []setting{
 	// kept for one release: decisions-step
 	{Name: "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", Default: "`30s`", Required: "no",
 		Description: "Pause between decisions step ticks in a test process, instead of the 30 seconds a deployment waits; a positive Go duration."},
+	{Name: "DISPATCH_TEST_VERSION_PASS_INTERVAL", Default: "`30s`", Required: "no",
+		Description: "Wait before the version pass's first call and after each call in a test process, instead of the 30 seconds before the first call and the 2 or 30 seconds after each that a deployment waits; a positive Go duration."},
 	{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
 		Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window."},
 	{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
@@ -235,6 +237,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{migrateTestRetryBudgetSetting, &boot.MigrateTestRetryBudget},
 		// kept for one release: decisions-step
 		{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", &boot.DecisionsStepInterval},
+		{"DISPATCH_TEST_VERSION_PASS_INTERVAL", &boot.VersionPassInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},

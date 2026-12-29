@@ -13,7 +13,7 @@ body: |-
   Readers that `main` added after 21 December may still take slog's text alone, until the server's
   log format changes.
 
-  To go back, revert the later parts of this change first, then this one.
+  To go back, revert the merge of #10477.
 time: 2026-12-20T00:10:00Z
 custom:
     Issue: pr10477

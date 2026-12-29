@@ -87,7 +87,7 @@ func TestAServerOfAnEarlierVersionRefusesADocumentHoldingAFieldItDoesNotKnow(t *
 		if err != nil {
 			t.Fatalf("install %s's manifest: %v", earlier.name, err)
 		}
-		err = AdmitDeclared(declared)
+		err = AdmitDeclared(declared, earlier.document)
 		restore()
 		if !errors.Is(err, ErrSchema) || !errors.Is(err, ErrUnknownElement) {
 			t.Errorf("%s (schema version %d) admits %q, which declares schema version %d, as fully known (got %v); it serves the page writable and a write drops the field",

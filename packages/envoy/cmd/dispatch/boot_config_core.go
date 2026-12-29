@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -126,12 +127,19 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	maxDocConnections, _, err := integerSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
 	boot.MaxDocConnections = int(maxDocConnections)
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
+	boot.OutboxLaneWindow, err = outboxLaneWindow(env)
+	problems.invalid(outboxLaneWindowSetting, err)
 	if !boot.NATSDisabled {
 		boot.NATSCredential, err = resolveNATSCredential(env)
 		problems.file(err)
 	}
 	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
+	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
+	if !boot.NATSDisabled && boot.MachineID != "" && !natsgrant.DispatchMachineID(boot.MachineID) {
+		problems.invalid(machineIDSetting, errors.New(machineIDSetting+" holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, or makes a durable name over NATS's 255-byte limit, "+
+			"so it names no machine a NATS grant is built for, or spells an outbox inbox that collides with another machine or whose refusal by the server the outbox could not read"))
+	}
 	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
 	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
 	if problems.stop() {
@@ -144,6 +152,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_SEARCH_FILL", err)
 	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
+	boot.VersionPassOff, err = fillOff(env, "DISPATCH_VERSION_PASS")
+	problems.invalid("DISPATCH_VERSION_PASS", err)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
 	boot.IssueStreamBound, err = issueStreamBound(env)
@@ -151,6 +161,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
 	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
+	boot.SearchCoverageWindow = searchCoverageWindow(env, problems)
 	return boot
 }
 

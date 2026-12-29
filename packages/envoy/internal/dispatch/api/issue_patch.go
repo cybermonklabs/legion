@@ -131,7 +131,7 @@ func (s *server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, po
 		s.writeHandlerError(w, r, errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can recover its admission receipt"))
 		return
 	}
-	reply, _, err := projectKeptIssueKeys(ctx, s.deps.Store.Pool, http.StatusOK, []byte(point.Reply))
+	reply, _, err := projectKeptIssueAnswer(ctx, s.deps.Store.Pool, http.StatusOK, []byte(point.Reply))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

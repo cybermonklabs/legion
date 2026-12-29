@@ -147,12 +147,15 @@
   "overrides": [
     {
       "includes": [
+        "packages/envoy-client/src/native/actor.ts",
         "packages/envoy-client/src/native/hand-over.ts",
         "packages/envoy-client/src/native/heartbeat.ts",
         "packages/envoy-client/src/native/host.ts",
         "packages/envoy-client/src/native/lease.ts",
         "packages/envoy-client/src/native/read-copy.ts",
         "packages/envoy-client/src/native/role.ts",
+        "packages/envoy-client/src/native/row.ts",
+        "packages/envoy-client/src/native/standstill.ts",
         "packages/envoy-client/src/native/wait.ts"
       ],
       "linter": {
@@ -193,9 +196,31 @@
                       "!./hand-over",
                       "!./host",
                       "!./lease",
-                      "!./wait"
+                      "!./wait",
+                      "!./row",
+                      "!./standstill"
                     ],
                     "message": "A role's decisions import the contracts and each other alone: no connection, clock or inbox. role-actor.ts carries them out."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/envoy-client/src/native/actor.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**", "!./clock"],
+                    "message": "The actor uses only the clock that its caller gives it."
                   }
                 ]
               }

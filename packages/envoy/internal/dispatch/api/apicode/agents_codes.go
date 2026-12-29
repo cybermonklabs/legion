@@ -33,5 +33,6 @@ var (
 
 var (
 	// AnswersCursorStale requires reading the whole list again to obtain a current cursor.
-	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
+	AnswersCursorStale         = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
+	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound)
 )

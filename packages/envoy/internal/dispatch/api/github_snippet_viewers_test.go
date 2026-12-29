@@ -70,6 +70,7 @@ func TestARepositoryPathThatEndsInASpaceNamesTheRepositoryWithoutIt(t *testing.T
 	t.Parallel()
 	rig := newSnippetRig(t)
 	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	rig.github.installedOn = snippetRepository
 	blob := "?blob=" + url.QueryEscape(snippetCommit+"/main.go") + "&from=10&to=12"
 	for _, read := range []struct{ target, body string }{
 		{"/api/v2/repositories/acme/widgets%20/snippet" + blob, threeLinesOfMain},

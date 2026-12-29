@@ -5,7 +5,7 @@ body: |-
   manifest and membership types, so the Go `legion`, which writes receipts through `githubrate`, links
   no log reader.
 
-  To go back, revert the merge of this change, after #10477's where that is on `main` too.
+  To go back, revert the merge of #10477.
 time: 2026-12-28T20:10:00Z
 custom:
     Issue: INFRA-7396
