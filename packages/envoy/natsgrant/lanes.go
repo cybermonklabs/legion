@@ -14,12 +14,12 @@ const (
 	ciLane       = contracts.CITopicPrefix + ">"
 )
 
-func WebhookListener(machineID string) Permissions {
-	return webhookListener(Listener(machineID), topology.Declared())
+func WebhookListener(machineID string, storeWords []string) Permissions {
+	return webhookListener(Listener(machineID, storeWords), topology.Declared())
 }
 
-func WebhookListenerHost(machineID string) Permissions {
-	return webhookListener(ListenerHost(machineID), topology.Declared())
+func WebhookListenerHost(machineID string, storeWords []string) Permissions {
+	return webhookListener(ListenerHost(machineID, storeWords), topology.Declared())
 }
 
 // CICopyAdvisories are the CI copy stream's create and delete advisories, which the webhook

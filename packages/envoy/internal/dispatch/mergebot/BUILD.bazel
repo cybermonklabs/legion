@@ -242,6 +242,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
