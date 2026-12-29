@@ -1,0 +1,5 @@
+kind: Fixed
+body: Historical send-key and pending question-map migration fixtures use compatible schema baselines while retaining their replacement SQL, omitted migrations and later read-role grant checks.
+time: 2026-12-29T17:34:00Z
+custom:
+  Issue: INFRA-7287

@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// questionMapRevisionsVersion is the migration that keeps the question map's revisions, and
-// questionMapRevisionTriggersLast the last of the nine right above it that create its triggers,
-// one table each (20261203165019 to 20261203165027): the pending history leaves out every version
-// from the one to the other.
 const (
 	questionMapRevisionsVersion      = "20261203165018"
 	questionMapRevisionTriggersLast  = "20261203165027"
@@ -24,10 +20,6 @@ const (
 	questionMapRevisionsFirstTextKey = "this tree's runner with e46dcf5c's text through " + questionMapRevisionsVersion + " (storetest.OpenAtQuestionMapRevisionsFirstText)"
 )
 
-// questionMapRevisionsFirstText is the exact forward migration main shipped at e46dcf5c. The
-// runner accepts its recorded row only while the embedded migration names these bytes' checksum
-// in its replaces line, so a test's later Migrate checks that identity as well as the schema.
-//
 //go:embed testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql
 var questionMapRevisionsFirstText []byte
 
@@ -67,19 +59,34 @@ func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 }
 
 func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
-	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
+	embedded := store.Migrations()
+	if firstText {
+		embedded = pgmigrate.WithoutBaselines(embedded, "migrations")
+	}
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)
 	}
 	set := fstest.MapFS{}
 	leftOut := map[string]bool{}
+	var covers []string
+	if !firstText {
+		for _, entry := range entries {
+			name := entry.Name()
+			version, _, _ := strings.Cut(name, "_")
+			if version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version >= readRoleColumnsVersion {
+				leftOut[version] = true
+				if strings.HasSuffix(name, ".up.sql") {
+					covers = append(covers, "-- pgmigrate:covers "+name+" ")
+				}
+			}
+		}
+	}
 	replaced := false
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
-		if !firstText && (version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version >= readRoleColumnsVersion) {
-			leftOut[version] = true
+		if leftOut[version] {
 			continue
 		}
 		if firstText && version > questionMapRevisionsVersion {
@@ -94,6 +101,9 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 			if err != nil {
 				return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
 			}
+		}
+		if !firstText && pgmigrate.IsBaselineText(string(data)) && coversOne(string(data), covers) {
+			continue
 		}
 		set["migrations/"+name] = &fstest.MapFile{Data: data}
 	}
