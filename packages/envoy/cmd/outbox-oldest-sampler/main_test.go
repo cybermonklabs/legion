@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -107,5 +108,87 @@ func TestSamplerInstallsTheSameExecutableIntoTheRunnerVolume(t *testing.T) {
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0o755 {
 		t.Fatalf("installed mode = %v, %v", info, err)
+	}
+}
+
+func TestSamplerUsesTheCapturedProductWindows(t *testing.T) {
+	t.Parallel()
+	commit := strings.Repeat("a", 40)
+	for _, row := range []struct {
+		name, environment string
+		live, horizon     int64
+	}{
+		{"unset", `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`, int64(5 * time.Minute), int64(time.Hour)},
+		{"overrides", `{"ENVOY_SESSION_LIVE_WINDOW":"30m","ENVOY_SESSION_GONE_HORIZON":"3h"}`, int64(30 * time.Minute), int64(3 * time.Hour)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "outbox-sampler.json")
+			if err := os.WriteFile(path, []byte(`{"product_commit":"`+commit+`","product_environment":`+row.environment+`}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), []string{"-check-config", "-expect-commit", commit, "-product-config", path}, commit, &stdout, &stderr); code != 0 {
+				t.Fatalf("configuration check returned %d: %s", code, stderr.String())
+			}
+			var proof struct {
+				Schema             int               `json:"schema"`
+				API                string            `json:"api"`
+				Commit             string            `json:"commit"`
+				ProductCommit      string            `json:"product_commit"`
+				ProductEnvironment map[string]*string `json:"product_environment"`
+				EffectiveWindows   struct {
+					Live    int64 `json:"live_ns"`
+					Horizon int64 `json:"horizon_ns"`
+				} `json:"effective_windows"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &proof); err != nil {
+				t.Fatal(err)
+			}
+			if proof.Schema != 1 || proof.API != "outbox.OldestOwed" || proof.Commit != commit || proof.ProductCommit != commit ||
+				proof.EffectiveWindows.Live != row.live || proof.EffectiveWindows.Horizon != row.horizon {
+				t.Fatalf("configuration proof = %s", stdout.Bytes())
+			}
+			raw, err := json.Marshal(proof.ProductEnvironment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want map[string]*string
+			if err := json.Unmarshal([]byte(row.environment), &want); err != nil {
+				t.Fatal(err)
+			}
+			expected, _ := json.Marshal(want)
+			if !bytes.Equal(raw, expected) {
+				t.Fatalf("configuration proof changed captured environment: %s, want %s", raw, expected)
+			}
+		})
+	}
+}
+
+func TestSamplerRefusesUnprovedOrInvalidProductWindowsBeforeCredentials(t *testing.T) {
+	t.Parallel()
+	commit := strings.Repeat("a", 40)
+	for _, body := range []string{
+		`{}`,
+		`{"product_commit":"` + strings.Repeat("b", 40) + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}}`,
+		`{"product_commit":"` + commit + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null}}`,
+		`{"product_commit":"` + commit + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":"","ENVOY_SESSION_GONE_HORIZON":null}}`,
+		`{"product_commit":"` + commit + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":"bad","ENVOY_SESSION_GONE_HORIZON":null}}`,
+		`{"product_commit":"` + commit + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":"0s"}}`,
+	} {
+		path := filepath.Join(t.TempDir(), "outbox-sampler.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		output := filepath.Join(t.TempDir(), "private.jsonl")
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"-expect-commit", commit, "-product-config", path, "-pg-file", "/missing",
+			"-nats", "nats://127.0.0.1:1", "-out", output}, commit, &stdout, &stderr)
+		if code != 2 || strings.Contains(stderr.String(), "credential") || stdout.Len() != 0 {
+			t.Fatalf("invalid product configuration returned %d, stdout %s, stderr %s", code, stdout.String(), stderr.String())
+		}
+		if _, err := os.Stat(output); !os.IsNotExist(err) {
+			t.Fatalf("invalid product configuration opened output: %v", err)
+		}
 	}
 }

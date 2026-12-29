@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
 package outbox
 
 import (
@@ -12,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -75,7 +78,9 @@ func readOwed(ctx context.Context, deps Deps, budget time.Duration, read func(co
 		return fmt.Errorf("begin the snapshot: %w", err)
 	}
 	defer func() {
-		err = errors.Join(err, tx.Rollback(ctx), ctx.Err())
+		cleanup, stop := duty.LeaseCall()
+		defer stop()
+		err = errors.Join(err, tx.Rollback(cleanup), ctx.Err())
 	}()
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(budget)); err != nil {
 		return fmt.Errorf("bound the snapshot's statements: %w", err)
@@ -256,7 +261,7 @@ func (r *owedReader) resolve(ctx context.Context, events []*batchEvent) ([]owedE
 			}
 		}
 	}
-	resolveHoldersOf(ctx, deps, events, (*batchEvent).holderDecides)
+	r.holders.resolveCopies(ctx, deps, events)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("resolve the unsent events' role holders: %w", err)
 	}
@@ -302,6 +307,9 @@ func (r *owedReader) owedBy(ctx context.Context, deps Deps, event *batchEvent) (
 
 func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent, dest destination) (bool, error) {
 	if dest.forward != nil && dest.forward.heldState == heldStateUnresolved && event.holderDecides(dest) {
+		if errors.Is(dest.forward.err, bus.ErrRefused) {
+			return true, nil
+		}
 		return false, dest.forward.err
 	}
 	if dest.postIntentComment == "" {

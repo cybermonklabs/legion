@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -34,19 +36,67 @@ type provenance struct {
 	Commit string `json:"commit"`
 }
 
+type effectiveWindows struct {
+	Live    int64 `json:"live_ns"`
+	Horizon int64 `json:"horizon_ns"`
+}
+
+type productConfig struct {
+	ProductCommit      string             `json:"product_commit"`
+	ProductEnvironment map[string]*string `json:"product_environment"`
+}
+
+type runtimeProvenance struct {
+	provenance
+	productConfig
+	EffectiveWindows effectiveWindows `json:"effective_windows"`
+}
+
+func capturedWindows(path, commit string, stderr io.Writer) (productConfig, roles.Windows, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return productConfig{}, roles.Windows{}, errors.New("read -product-config failed")
+	}
+	var config productConfig
+	if err := json.Unmarshal(raw, &config); err != nil || config.ProductCommit != commit {
+		return productConfig{}, roles.Windows{}, errors.New("-product-config must identify this executable's product commit")
+	}
+	for _, name := range []string{"ENVOY_SESSION_LIVE_WINDOW", "ENVOY_SESSION_GONE_HORIZON"} {
+		value, present := config.ProductEnvironment[name]
+		if !present {
+			return productConfig{}, roles.Windows{}, fmt.Errorf("-product-config has no captured value for %s", name)
+		}
+		if value != nil {
+			duration, err := time.ParseDuration(*value)
+			if err != nil || duration <= 0 {
+				return productConfig{}, roles.Windows{}, fmt.Errorf("-product-config has an invalid positive duration for %s", name)
+			}
+		}
+	}
+	live, horizon, err := envconf.SessionWindows(slog.New(slog.NewTextHandler(stderr, nil)), func(name string) (string, bool) {
+		value := config.ProductEnvironment[name]
+		if value == nil {
+			return "", false
+		}
+		return *value, true
+	})
+	return config, roles.Windows{Live: live, Horizon: horizon}, err
+}
+
 type destination struct {
 	Kind string `json:"kind"`
 	Key  string `json:"key"`
 }
 
 type reading struct {
-	ObservedAt   time.Time     `json:"observed_at"`
-	State        string        `json:"state"`
-	EventID      *int64        `json:"event_id"`
-	Owner        *string       `json:"owner"`
-	Since        *time.Time    `json:"since"`
-	Destinations []destination `json:"destinations"`
-	Error        *string       `json:"error"`
+	ObservedAt   time.Time      `json:"observed_at"`
+	State        string         `json:"state"`
+	EventID      *int64         `json:"event_id"`
+	Owner        *string        `json:"owner"`
+	Since        *time.Time     `json:"since"`
+	Destinations []destination  `json:"destinations"`
+	Error        *string        `json:"error"`
+	ReadDuration *readDurations `json:"read_duration_seconds,omitempty"`
 }
 
 func main() {
@@ -61,6 +111,8 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	fs.SetOutput(stderr)
 	version := fs.Bool("version", false, "print the embedded source commit and API schema as JSON")
 	install := fs.String("install", "", "copy this executable to the existing runner volume, then print its provenance")
+	checkConfig := fs.Bool("check-config", false, "validate captured product settings and print raw and effective role windows")
+	configPath := fs.String("product-config", "", "existing outbox-sampler.json with the actual product commit and captured role-window environment")
 	expected := fs.String("expect-commit", "", "required full source commit; refuse a different executable before reading credentials")
 	pgFile := fs.String("pg-file", "", "file containing the existing run database URL")
 	natsURL := fs.String("nats", "", "existing run NATS URLs, separated by commas; use its configured environment identity")
@@ -81,7 +133,7 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	}
 	proof := provenance{Schema: 1, API: "outbox.OldestOwed", Commit: commit}
 	if *version {
-		if *install != "" || *pgFile != "" || *natsURL != "" || *out != "" {
+		if *install != "" || *checkConfig || *configPath != "" || *pgFile != "" || *natsURL != "" || *out != "" {
 			return refuse("-version cannot start or install a sampler")
 		}
 		if err := json.NewEncoder(stdout).Encode(proof); err != nil {
@@ -93,7 +145,7 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 		return refuse("-expect-commit must equal this executable's embedded full source commit")
 	}
 	if *install != "" {
-		if *pgFile != "" || *natsURL != "" || *out != "" {
+		if *checkConfig || *configPath != "" || *pgFile != "" || *natsURL != "" || *out != "" {
 			return refuse("-install cannot read the run database or NATS")
 		}
 		if err := installExecutable(*install); err != nil {
@@ -105,8 +157,31 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 		}
 		return 0
 	}
+	if *configPath == "" {
+		return refuse("needs -product-config with the run's captured product settings")
+	}
+	captured, windows, err := capturedWindows(*configPath, commit, stderr)
+	if err != nil {
+		return refuse(err.Error())
+	}
+	runtimeProof := runtimeProvenance{
+		provenance: proof, productConfig: captured,
+		EffectiveWindows: effectiveWindows{Live: int64(windows.Live), Horizon: int64(windows.Horizon)},
+	}
+	if *checkConfig {
+		if *pgFile != "" || *natsURL != "" || *out != "" {
+			return refuse("-check-config cannot start a sampler")
+		}
+		if err := json.NewEncoder(stdout).Encode(runtimeProof); err != nil {
+			return 1
+		}
+		return 0
+	}
 	if *pgFile == "" || *natsURL == "" || *out == "" || *interval < 2*time.Second {
 		return refuse("needs -pg-file, -nats, -out and -interval of at least two seconds")
+	}
+	if err := json.NewEncoder(stdout).Encode(runtimeProof); err != nil {
+		return 1
 	}
 	file, err := privateOutput(*out)
 	if err != nil {
@@ -131,6 +206,7 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	config.MaxConns, config.MinConns = 2, 0
 	config.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
 	config.ConnConfig.RuntimeParams["application_name"] = "outbox-oldest-sampler"
+	config.ConnConfig.Tracer = samplerSQLTiming{}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return unavailable("open run database failed")
@@ -142,7 +218,7 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 		return unavailable("open existing run NATS identity failed")
 	}
 	defer client.Close()
-	holders := roles.NewBuckets(client, roles.Windows{})
+	holders := roles.NewBuckets(client, windows)
 	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys, RoleClaims: holders, Sessions: holders}
 	read := func() error { return encoder.Encode(readOldest(ctx, deps)) }
 	if err := read(); err != nil {
@@ -166,7 +242,16 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 }
 
 func readOldest(ctx context.Context, deps outbox.Deps) reading {
-	r := reading{ObservedAt: time.Now().UTC(), State: "none"}
+	began := time.Now()
+	r := reading{ObservedAt: began.UTC(), State: "none"}
+	timing := &readTiming{}
+	ctx = context.WithValue(ctx, timingKey{}, timing)
+	if deps.RoleClaims != nil {
+		deps.RoleClaims = timedSamplerClaims{ClaimStore: deps.RoleClaims, timing: timing}
+	}
+	if deps.Sessions != nil {
+		deps.Sessions = timedSamplerSessions{SessionLookup: deps.Sessions, timing: timing}
+	}
 	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	owed, err := outbox.OldestOwed(readCtx, deps)
@@ -178,6 +263,7 @@ func readOldest(ctx context.Context, deps outbox.Deps) reading {
 			r.Destinations = append(r.Destinations, destination{Kind: d.Kind, Key: d.Key})
 		}
 	}
+	r.ReadDuration = timing.result(began)
 	return r
 }
 

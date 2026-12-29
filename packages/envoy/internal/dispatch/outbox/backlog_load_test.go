@@ -29,9 +29,17 @@ var (
 	backlogBodyBytes = flag.Int("backlog-body-bytes", 0,
 		"the p95 of octet_length(payload ->> 'body') over production's comment.created events")
 	backlogNATSRTT = flag.Duration("backlog-nats-rtt", -1,
-		"the p95 of one key read of the role bucket from production's Dispatch")
+		"the role-claim key-read RTT to simulate; record whether observed or assumed")
 	backlogPostgresRTT = flag.Duration("backlog-postgres-rtt", -1,
 		"the p95 of one `select 1` from production's Dispatch to its database")
+	backlogNATSProvenance = flag.String("backlog-nats-provenance", "",
+		"source of the role-claim RTT, explicitly observed or assumed")
+	backlogMaxBodyBytes = flag.Int("backlog-max-body-bytes", 0,
+		"the measured maximum comment body bytes for the peak-page cases")
+	backlogRequestWorkers = flag.Int("backlog-request-workers", 0,
+		"concurrent request workers in the repeated-miss load measurement")
+	backlogPoolSize = flag.Int("backlog-pool-size", 0,
+		"actual production shared-pool size for the repeated-miss measurement")
 )
 
 func farHolders(t testing.TB, rtt time.Duration, holders map[string]string) (*testnats.Proxy, *roleresolution.Buckets) {
@@ -117,38 +125,26 @@ func measureBacklog(b *testing.B, database *store.Store, deps Deps, want map[str
 	b.ReportMetric(float64(slowest.Milliseconds()), "ms/slowest")
 }
 
-// BenchmarkTheBacklogReadOf100000MixedEvents times whole reads of 100,000 unsent events that each
-// need a lookup beyond their own row. Each of 1,000 issues is routed to a role of its own with a
-// live holder, and holds 99 comments that each mention a session whose delivery is pending, then one
-// change of status that wakes its parent. The events stand issue by issue, so each page meets roles
-// and sources the read has not resolved yet.
-//
-// The flags give the body size and the two distances. They have no default, since a budget set from
-// invented figures holds nothing. owedReadBudget and the time between reads are to be set from
-// ms/slowest, not from ns/op, the mean: a budget holds the slowest read. The plan it logs is the
-// cursor's, since Postgres plans a cursor for its first rows and a plain select another way. The
-// comments are written with the tables' triggers off, since the search and reference queues they
-// fill are nothing the read looks at.
+// BenchmarkTheBacklogReadOf100000MixedEvents measures marked and unmarked reads with forty roles
+// per page, person and session authors, pending mentions and task dependencies.
 func BenchmarkTheBacklogReadOf100000MixedEvents(b *testing.B) {
-	if *backlogBodyBytes <= 0 || *backlogNATSRTT < 0 || *backlogPostgresRTT < 0 {
-		b.Fatal("give -backlog-body-bytes, -backlog-nats-rtt and -backlog-postgres-rtt what production measures")
-	}
+	requireBacklogInputs(b)
 	for _, marked := range []bool{true, false} {
 		b.Run(fmt.Sprintf("marked=%v", marked), func(b *testing.B) {
 			const issues, each = 1000, 100
 			database := storetest.Open(b)
 			seedMixedBacklog(b, database, issues, each, marked)
 			holders := make(map[string]string, issues)
-			for n := 1; n <= issues; n++ {
-				holders[fmt.Sprintf("reader-%d", n)] = fmt.Sprintf("holder-%d", n)
+			for n := range issues {
+				holders[fmt.Sprintf("reader-%d", n+1)] = fmt.Sprintf("holder-%d", n+1)
 			}
 			_, buckets := farHolders(b, *backlogNATSRTT, holders)
 			measureBacklog(b, database, Deps{
 				Store: farStore(b, database, *backlogPostgresRTT), RoleClaims: buckets, Sessions: buckets,
 				TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys,
 			}, map[string]int64{
-				sendOwnerTopic: issues * each, sendRoleForward: issues * each,
-				sendIntent: issues * (each - 1), sendTaskDependency: issues,
+				sendOwnerTopic: 100000, sendRoleForward: 90000,
+				sendIntent: 79000, sendTaskDependency: 1000,
 			})
 		})
 	}
@@ -168,19 +164,25 @@ func seedMixedBacklog(b *testing.B, database *store.Store, issues, each int, mar
 				select string_agg(md5(i::text), '' order by i) as body from generate_series(1, %[3]d) i
 			)
 			insert into events (issue_key, seq, type, actor, payload, notify)
-			select 'TT-' || n, seq, case when seq < %[2]d then 'comment.created' else 'issue.updated' end,
-			       '{"kind":"user","id":"alice"}'::jsonb,
-			       case when seq < %[2]d then jsonb_build_object(
+			select 'TT-' || n, seq,
+			       case when seq < 80 then 'comment.created' when seq = %[2]d then 'issue.updated' else 'child.status' end,
+			       actor,
+			       case when seq < 80 then jsonb_build_object(
 			                'id', md5('TT-' || n || '-' || seq)::uuid, 'issue_key', 'TT-' || n,
-			                'author', '{"kind":"user","id":"alice"}'::jsonb,
-			                'body', substr((select body from filler), seq, %[4]d),
+			                'author', actor, 'body', substr((select body from filler), seq, %[4]d),
 			                'mentions', jsonb_build_array(jsonb_build_object(
 			                    'target', 'session:mentioned-' || n, 'delivery', 'steer', 'session_id', 'mentioned-' || n)))
-			            else jsonb_build_object('changed', jsonb_build_array('status')) end,
+			            when seq = %[2]d then jsonb_build_object('changed', jsonb_build_array('status'))
+			            else jsonb_build_object('key', 'TT-child', 'status', 'done') end,
 			       true
 			from (
-				select n, seq from generate_series(1, %[1]d) n, generate_series(1, %[2]d) seq order by n, seq
-			) load`, issues, each, (*backlogBodyBytes+each)/32+1, *backlogBodyBytes),
+				select n, seq,
+				       case when seq < 40 then '{"kind":"user","id":"alice"}'::jsonb
+				            else jsonb_build_object('kind', 'session', 'id', case when seq > 90 then 'holder-' || n else 'writer-' || n end) end as actor
+				from generate_series(1, %[1]d) n, generate_series(1, %[2]d) seq
+				order by (n-1)/40, seq, n
+			) load
+			order by (n-1)/40, seq, n`, issues, each, (*backlogBodyBytes+each)/32+1, *backlogBodyBytes),
 		`insert into comments (id, issue_key, author, body)
 			select (payload ->> 'id')::uuid, issue_key, actor, 'Load.' from events where type = 'comment.created'`,
 		`insert into comment_mentions (comment_id, target, delivery)
@@ -199,7 +201,8 @@ func seedMixedBacklog(b *testing.B, database *store.Store, issues, each int, mar
 		statements = append(statements,
 			`insert into event_recipients_written (event_id) select id from events`,
 			`insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-			select e.id, 'role', substring(i.route from 6), 'route', 1, e.type = 'comment.created', true, e.created_at
+			select e.id, 'role', substring(i.route from 6), 'route', 1,
+			       e.type = 'comment.created' and e.actor ->> 'kind' = 'user', true, e.created_at
 			from events e join issues i on i.key = e.issue_key`)
 	}
 	statements = append(statements, `analyze issues, events, comments, comment_mentions, comment_deliveries,
@@ -217,6 +220,15 @@ func seedMixedBacklog(b *testing.B, database *store.Store, issues, each int, mar
 	if err := tx.Commit(b.Context()); err != nil {
 		b.Fatalf("commit the backlog's seed: %v", err)
 	}
+}
+
+func requireBacklogInputs(b *testing.B) {
+	b.Helper()
+	if *backlogBodyBytes <= 0 || *backlogNATSRTT < 0 || *backlogPostgresRTT < 0 || *backlogNATSProvenance == "" {
+		b.Fatal("give body bytes, both RTTs and -backlog-nats-provenance; distinguish observed and assumed inputs")
+	}
+	b.Logf("body_bytes=%d postgres_rtt=%s role_claim_rtt=%s role_claim_provenance=%s",
+		*backlogBodyBytes, *backlogPostgresRTT, *backlogNATSRTT, *backlogNATSProvenance)
 }
 
 type timedClaims struct {

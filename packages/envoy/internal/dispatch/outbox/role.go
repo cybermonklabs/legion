@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func writeRoleSend(event model.Event, role string) {
@@ -156,25 +157,65 @@ func readRoleHolder(ctx context.Context, deps Deps, role string) (roles.Resoluti
 
 const holderReadsAtOnce = 16
 
-// holderReads answers each role's holder from one read of it, so what one reader counts of many
-// events agrees about a role, and logs none of them: the batch that sends to the role logs its own.
+type holderRead struct {
+	mu       sync.Mutex
+	claim    roleresolution.RoleClaim
+	claimErr error
+	claimed  bool
+	result   roleResolution
+	resolved bool
+}
+
 type holderReads struct {
 	deps  Deps
 	slots chan struct{}
 	mu    sync.Mutex
-	read  map[string]roleResolution
+	read  map[string]*holderRead
 }
 
 func newHolderReads(deps Deps) *holderReads {
-	return &holderReads{deps: deps, slots: make(chan struct{}, holderReadsAtOnce), read: map[string]roleResolution{}}
+	return &holderReads{deps: deps, slots: make(chan struct{}, holderReadsAtOnce), read: map[string]*holderRead{}}
+}
+
+func (h *holderReads) entry(role string) *holderRead {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.read[role] == nil {
+		h.read[role] = &holderRead{}
+	}
+	return h.read[role]
+}
+
+func (h *holderReads) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	read := h.entry(role)
+	read.mu.Lock()
+	defer read.mu.Unlock()
+	if read.claimed {
+		return read.claim, read.claimErr
+	}
+	if h.deps.RoleClaims == nil {
+		return roleresolution.RoleClaim{}, errNoRoleReaders
+	}
+	select {
+	case h.slots <- struct{}{}:
+	case <-ctx.Done():
+		return roleresolution.RoleClaim{}, ctx.Err()
+	}
+	defer func() { <-h.slots }()
+	read.claim, read.claimErr = h.deps.RoleClaims.RoleClaim(ctx, role)
+	read.claimed = true
+	return read.claim, read.claimErr
 }
 
 func (h *holderReads) holder(ctx context.Context, role string) (roles.Resolution, error) {
-	h.mu.Lock()
-	found, ok := h.read[role]
-	h.mu.Unlock()
-	if ok {
-		return found.resolution, found.err
+	if _, err := h.RoleClaim(ctx, role); err != nil {
+		return roles.Resolution{}, err
+	}
+	read := h.entry(role)
+	read.mu.Lock()
+	defer read.mu.Unlock()
+	if read.resolved {
+		return read.result.resolution, read.result.err
 	}
 	select {
 	case h.slots <- struct{}{}:
@@ -182,11 +223,54 @@ func (h *holderReads) holder(ctx context.Context, role string) (roles.Resolution
 		return roles.Resolution{}, ctx.Err()
 	}
 	defer func() { <-h.slots }()
-	found.resolution, found.err = readRoleHolder(ctx, h.deps, role)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.read[role] = found
-	return found.resolution, found.err
+	deps := h.deps
+	deps.RoleClaims = fixedRoleClaim{claim: read.claim}
+	read.result.resolution, read.result.err = readRoleHolder(ctx, deps, role)
+	read.resolved = true
+	return read.result.resolution, read.result.err
+}
+
+type fixedRoleClaim struct{ claim roleresolution.RoleClaim }
+
+func (c fixedRoleClaim) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return c.claim, nil
+}
+
+func (h *holderReads) copyNeedsHolder(ctx context.Context, event *batchEvent, dest destination) bool {
+	if !event.holderDecides(dest) {
+		return false
+	}
+	if dest.intent != nil || dest.postIntentComment != "" || !roles.Valid(dest.role) {
+		return true
+	}
+	claim, err := h.RoleClaim(ctx, dest.role)
+	return err != nil || claim.HolderSessionID == event.item.SourceSession
+}
+
+func (h *holderReads) resolveCopies(ctx context.Context, deps Deps, events []*batchEvent) {
+	needed := map[string]struct{}{}
+	for _, event := range events {
+		for _, dest := range event.destinationsOf {
+			if event.delivered.has(dest.subject) || !event.holderDecides(dest) {
+				continue
+			}
+			role := dest.role
+			if dest.intent != nil {
+				role = intentRole(*dest.intent)
+			}
+			if role != "" {
+				needed[role] = struct{}{}
+			}
+		}
+	}
+	var reads sync.WaitGroup
+	for role := range needed {
+		reads.Go(func() { _, _ = h.RoleClaim(ctx, role) })
+	}
+	reads.Wait()
+	resolveHoldersOf(ctx, deps, events, func(event *batchEvent, dest destination) bool {
+		return h.copyNeedsHolder(ctx, event, dest)
+	})
 }
 
 // resolveRoleHolders resolves the holder of every role a batch's events route to and have not
