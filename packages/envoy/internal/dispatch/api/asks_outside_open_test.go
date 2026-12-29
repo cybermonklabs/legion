@@ -247,8 +247,8 @@ func TestEachWriteKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.
 	rig := newOutsideRig(t, withOutsideListener(t))
 	seedPeople(t, rig.database, mentionBob, mentionCarol)
 	deps := rig.deps
-	deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+	deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.database}, ids)
 	}
 	naming := serveOutside(t, deps)
 	alice, session := outsidePerson("alice"), outsideSession(outsideOddsSession)
