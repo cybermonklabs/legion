@@ -29,6 +29,19 @@ func TestDeliveryStateMigrationsRetryEventWritersWithoutBlockingReaders(t *testi
 			before := migrationBefore(t, row.version)
 			database := openMigratedTestStore(t, before)
 			set := migrationsThrough(t, row.version)
+			if row.version == 20261229085819 {
+				name := "migrations/" + row.name
+				file := *set[name]
+				sql := string(file.Data)
+				const rollout = "insert into event_delivery_rollout (one, through_id, seeded)\nselect true, coalesce(max(id), 0), max(id) is null from events;\n"
+				const trigger = "create trigger event_delivery_insert after insert on events"
+				if strings.Count(sql, rollout) != 1 || strings.Count(sql, trigger) != 1 {
+					t.Fatal("the in-memory rollout mutation did not identify exactly one insert and trigger")
+				}
+				sql = strings.Replace(sql, rollout, "", 1)
+				file.Data = []byte(strings.Replace(sql, trigger, rollout+"\n"+trigger, 1))
+				set[name] = &file
+			}
 			fake := underLocking(database, 0)
 			logs := captureLogs(t)
 			var original string
