@@ -335,9 +335,18 @@ func (r *lateCompletionLive) deliverTheEntrysWork(token claim.Token) {
 	})
 	r.note("the claim the upgrade imported stands: %s", r.retainedClaimStanding(token))
 	task := lateRepeatTask(lateImplementerEntry)
-	r.note("legion claims deliver --claim %s --task %q:\n%s", token, task,
-		indentOutput(r.legionClaims("deliver", "--claim", string(token), "--task", task)))
+	out, err := r.legionClaimsTry("deliver", "--claim", string(token), "--task", task)
+	switch {
+	case err == nil:
+		r.note("legion claims deliver --claim %s --task %q:\n%s", token, task, indentOutput(out))
+	case strings.Contains(out, lateDeliveryPending):
+		r.note("the engine already holds a delivery for %s, which starts the turn itself:\n%s", token, indentOutput(out))
+	default:
+		t.Fatalf("legion claims deliver --claim %s --task %q: %v\n%s", token, task, err, out)
+	}
 }
+
+const lateDeliveryPending = "a delivery is already pending"
 
 func (r *lateCompletionLive) turnReaches(token claim.Token, call *paneCall, bound time.Duration) {
 	t := r.t
