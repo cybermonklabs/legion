@@ -265,6 +265,7 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
 Cell 8 plants `c2-full`'s counts with one key fetched once more, which the gate must reject.
 Cell 6's GitHub counts are recorded and not gated.
+Cell 9's reads are held to the client's bound and to a complete answer, and not to the gate: its notes record their GitHub calls by key.
 
 ## What it keeps
 

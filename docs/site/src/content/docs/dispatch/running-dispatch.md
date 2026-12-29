@@ -714,9 +714,10 @@ These answers are not failures. The loop takes each one as data and goes on, so 
 - a delivery that GitHub no longer has (the sweep marks it expired);
 - a pull request or a workflow run that GitHub says is gone, or whose repository the App is no
   longer installed on (the delivery reconcile marks it as one it cannot fetch);
-- a merged pull request whose whole history GitHub cannot show, past 10,000 commits or with fewer
-  or more commits than GitHub counts (the delivery reconcile marks a partial one as one it cannot
-  fetch and backs off its read of the attribution inputs of a stored one);
+- a merged pull request whose whole history GitHub cannot show, of 10,000 commits or more or whose
+  comparison counts another number of commits than the pull request (the delivery reconcile marks a
+  partial one as one it cannot fetch and backs off its read of the attribution inputs of a stored
+  one); a comparison whose pages end short of its own count is a failure, read again next pass;
 - a pull request whose history the attribution-input backfill's call budget for the pass cannot
   cover (it stays unread for a later pass);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the
