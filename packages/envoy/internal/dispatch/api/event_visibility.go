@@ -44,9 +44,8 @@ func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.V
 		if !viewer.Open {
 			return false
 		}
-		var all bool
-		err := s.deps.System.Pool.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&all)
-		return err == nil && all
+		every, err := seesEveryProject(ctx, s.deps.System.Pool, viewer)
+		return err == nil && every
 	})
 }
 
@@ -103,8 +102,11 @@ type eventReader struct {
 	readsReference         func(kind, id string) bool
 	people                 map[string][]string
 	sessions               map[string]bool
+	receivers              map[string]bool
+	titles                 map[string]string
 	pullRequests           map[delivery.PullRequestKey]bool
 	posts                  map[string]bool
+	threadStarters         map[string][]string
 	hides                  func(contracts.DispatchWorkflowActor) bool
 }
 
@@ -121,7 +123,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	ctx = store.WithViewer(asof.WithoutCut(ctx), storeViewerOf(viewer))
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var sessions, posts []string
+	var listed, receivers, titled, posts, answered []string
 	var agents []contracts.DispatchWorkflowActor
 	pullRequests := map[delivery.PullRequestKey]bool{}
 	for index := range count {
@@ -131,17 +133,20 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 				return eventReader{}, err
 			}
 		}
-		named, err := eventSessions(event)
+		named, err := eventSessionsOf(event)
 		if err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
-		sessions = append(sessions, named...)
+		listed, receivers, titled = append(listed, named.listed...), append(receivers, named.receivers...), append(titled, named.titled...)
 		raw, _ := event.Payload.(json.RawMessage)
-		if agents, err = appendEventAgents(agents, event, raw, named); err != nil {
+		if agents, err = appendEventAgents(agents, event, raw, slices.Concat(named.listed, named.receivers)); err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
 		for _, post := range namedPosts(raw) {
 			posts = append(posts, post.id)
+		}
+		if parent := directReplyParent(event); parent != "" {
+			answered = append(answered, parent)
 		}
 		pulls, err := eventPullRequests(event)
 		if err != nil {
@@ -167,13 +172,75 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			return eventReader{}, err
 		}
 	}
-	if len(sessions) == 0 {
-		return reader, nil
+	if len(answered) > 0 {
+		if reader.threadStarters, err = s.seenThreadStarters(ctx, answered); err != nil {
+			return eventReader{}, err
+		}
 	}
-	if reader.sessions, err = s.sessionsInList(ctx, sessions, viewer); err != nil {
-		return eventReader{}, err
+	if len(listed) > 0 {
+		if reader.sessions, err = s.sessionsInList(ctx, listed, viewer); err != nil {
+			return eventReader{}, err
+		}
+	}
+	if len(receivers) > 0 {
+		if reader.receivers, err = s.projectVisibleSessions(ctx, receivers, viewer); err != nil {
+			return eventReader{}, err
+		}
+	}
+	slices.Sort(titled)
+	titled = slices.DeleteFunc(slices.Compact(titled), func(session string) bool { return !reader.receivers[session] })
+	if len(titled) > 0 {
+		if reader.titles, err = s.visibleSessionTitles(ctx, titled); err != nil {
+			return eventReader{}, fmt.Errorf("read the titles of the events' sessions: %w", err)
+		}
 	}
 	return reader, nil
+}
+
+// directReplyParent is the message that a direct message's event answers, where the event names the people of the thread:
+// whoever wrote the thread's first message.
+func directReplyParent(event model.Event) string {
+	raw, _ := event.Payload.(json.RawMessage)
+	if event.IssueKey != nil || !strings.HasPrefix(event.Type, "message.") || !bytes.Contains(raw, []byte(`"thread_logins"`)) {
+		return ""
+	}
+	var reply struct {
+		InReplyTo string `json:"in_reply_to"`
+	}
+	if json.Unmarshal(raw, &reply) != nil {
+		return ""
+	}
+	return reply.InReplyTo
+}
+
+const seenThreadStartersStatement = `
+	with recursive thread (answered, id, in_reply_to, author, above) as (
+		select m.id, m.id, m.in_reply_to, m.author, 0 from messages m where m.id = any($1::uuid[])
+		union all
+		select thread.answered, m.id, m.in_reply_to, m.author, thread.above + 1
+		from thread join messages m on m.id = thread.in_reply_to
+	)
+	select distinct on (answered) answered::text, coalesce(author->>'kind', ''), coalesce(author->>'id', '')
+	from thread order by answered, above desc`
+
+// seenThreadStarters reads who started the thread of each of the messages, as the reader whom the row policies of ctx hold
+// sees it: a hidden message ends the thread below it. A message that the reader does not see has no entry.
+func (s *server) seenThreadStarters(ctx context.Context, messages []string) (map[string][]string, error) {
+	slices.Sort(messages)
+	rows, err := s.deps.Store.Pool.Query(ctx, seenThreadStartersStatement, slices.Compact(messages))
+	if err != nil {
+		return nil, fmt.Errorf("read who started the threads that events answer: %w", err)
+	}
+	type starter struct{ Answered, Kind, ID string }
+	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[starter])
+	if err != nil {
+		return nil, fmt.Errorf("read who started the threads that events answer: %w", err)
+	}
+	starters := make(map[string][]string, len(read))
+	for _, first := range read {
+		starters[first.Answered] = starterLogins(first.Kind, first.ID)
+	}
+	return starters, nil
 }
 
 func appendEventAgents(agents []contracts.DispatchWorkflowActor, event model.Event, payload json.RawMessage, sessions []string) ([]contracts.DispatchWorkflowActor, error) {
@@ -258,13 +325,18 @@ func (s *server) visiblePullRequests(ctx context.Context, named map[delivery.Pul
 	return visible, nil
 }
 
-func eventSessions(event model.Event) ([]string, error) {
+// eventSessions are the sessions that an event's payload names by id alone or as the holder of a claim. listed are judged
+// as a list of agents is, which leaves out one that Dispatch has no record of. A read of a post names such a receiver, and
+// so does the event. titled are the receivers whose title the payload tells too.
+type eventSessions struct{ listed, receivers, titled []string }
+
+func eventSessionsOf(event model.Event) (eventSessions, error) {
 	switch event.Type {
 	case projectControllerChanged:
 		raw, _ := event.Payload.(json.RawMessage)
 		var change projectControllerChange
 		if err := json.Unmarshal(raw, &change); err != nil {
-			return nil, err
+			return eventSessions{}, err
 		}
 		var sessions []string
 		for _, session := range [...]*string{change.Session, change.PreviousSession} {
@@ -272,12 +344,12 @@ func eventSessions(event model.Event) ([]string, error) {
 				sessions = append(sessions, *session)
 			}
 		}
-		return sessions, nil
+		return eventSessions{listed: sessions}, nil
 	case roleHoldersChangedEvent:
 		raw, _ := event.Payload.(json.RawMessage)
 		var change issueRoleHoldersChange
 		if err := json.Unmarshal(raw, &change); err != nil {
-			return nil, err
+			return eventSessions{}, err
 		}
 		var sessions []string
 		for _, holders := range [...][]issueRoleHolderRecord{change.Holders, change.PreviousHolders} {
@@ -287,40 +359,66 @@ func eventSessions(event model.Event) ([]string, error) {
 				}
 			}
 		}
-		return sessions, nil
+		return eventSessions{listed: sessions}, nil
 	case model.StepRecordedEventType:
 		raw, _ := event.Payload.(json.RawMessage)
 		var step struct {
 			Session string `json:"session"`
 		}
 		if err := json.Unmarshal(raw, &step); err != nil {
-			return nil, err
+			return eventSessions{}, err
 		}
 		if step.Session == "" {
-			return nil, nil
+			return eventSessions{}, nil
 		}
-		return []string{step.Session}, nil
+		return eventSessions{listed: []string{step.Session}}, nil
 	default:
 		followers, err := eventFollowersOf(event)
 		if err != nil {
-			return nil, err
+			return eventSessions{}, err
 		}
-		sessions := followers.Sessions
+		named := eventSessions{listed: followers.Sessions}
 		for _, session := range [...]string{followers.SessionID, followers.SuppressedRoute} {
 			if session != "" {
-				sessions = append(sessions, session)
+				named.listed = append(named.listed, session)
 			}
 		}
 		raw, _ := event.Payload.(json.RawMessage)
+		recipients, err := eventRecipientsOf(event.Type, raw)
+		if err != nil {
+			return eventSessions{}, err
+		}
 		files, err := changedFilesOfAgents(raw)
 		if err != nil {
-			return nil, err
+			return eventSessions{}, err
 		}
 		for _, file := range files {
-			sessions = append(sessions, file.id)
+			named.listed = append(named.listed, file.id)
 		}
-		return sessions, nil
+		named.receivers, named.titled = recipients.sessions(), recipients.titled()
+		if event.Type == messageAccepted && event.Actor.Kind == "session" {
+			named.receivers = append(named.receivers, event.Actor.ID)
+		}
+		for _, holder := range eventClaimHolders(event.Type, raw) {
+			named.receivers = append(named.receivers, holder.Session)
+		}
+		return named, nil
 	}
+}
+
+func eventClaimHolders(kind string, payload []byte) []contracts.DispatchClaimHolder {
+	if !contracts.IsDispatchIssueEvent(kind) {
+		return nil
+	}
+	return contracts.DispatchClaimHolders(payload)
+}
+
+// titleOf is the title that the reader gets of a session, where an event recorded one.
+func (reader eventReader) titleOf(session, recorded string) string {
+	if !reader.receivers[session] {
+		return ""
+	}
+	return titleFrom(reader.titles, session, recorded)
 }
 
 func (reader eventReader) sees(project string) bool {
@@ -329,6 +427,17 @@ func (reader eventReader) sees(project string) bool {
 
 func (reader eventReader) hidesActorOf(event *model.Event) bool {
 	if reader.hides(workflowActor(event.Actor)) {
+		return true
+	}
+	// Who accepts a message is the session that got it, so its name leaves with session_id.
+	if event.Type == messageAccepted && event.Actor.Kind == "session" && !reader.receivers[event.Actor.ID] {
+		return true
+	}
+	// So does the holder of a claim that writes the event, or its name would stand beside the hidden claim.
+	if payload, _ := event.Payload.(json.RawMessage); event.Actor.Kind == "session" && !reader.receivers[event.Actor.ID] &&
+		slices.ContainsFunc(eventClaimHolders(event.Type, payload), func(holder contracts.DispatchClaimHolder) bool {
+			return holder.Session == event.Actor.ID
+		}) {
 		return true
 	}
 	if reader.viewer.Open || !projectOwnEvents[event.Type] {
@@ -372,8 +481,10 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
 	redacted, hidden := agents.Hide(reader.hides)
-	event.Payload = json.RawMessage(redacted)
-	return changed || hidden, nil
+	unclaimed, holderHidden := contracts.HideDispatchClaimHolders(redacted, eventClaimHolders(event.Type, redacted),
+		func(session string) bool { return !reader.receivers[session] })
+	event.Payload = json.RawMessage(unclaimed)
+	return changed || hidden || holderHidden, nil
 }
 
 func projectEventFields(event *model.Event, payload json.RawMessage, reader eventReader) (json.RawMessage, error) {
@@ -396,6 +507,17 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 	if json.Unmarshal(fields["in_reply_to"], &parent) == nil && parent != "" && !reader.posts[parent] {
 		delete(fields, "reply_body")
 		changed = true
+	}
+	if parent := directReplyParent(*event); parent != "" {
+		starters, seen := reader.threadStarters[parent]
+		if !seen {
+			var author struct{ Kind, ID string }
+			_ = json.Unmarshal(fields["author"], &author)
+			starters = starterLogins(author.Kind, author.ID)
+		}
+		if logins, err := json.Marshal(starters); err == nil && !bytes.Equal(logins, bytes.TrimSpace(fields["thread_logins"])) {
+			fields["thread_logins"], changed = logins, true
+		}
 	}
 	if !reader.viewer.Open && contracts.IsDispatchIssueEvent(event.Type) {
 		for field, none := range unreadPriorities {
@@ -492,6 +614,15 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			}
 		}
 	}
+	recipients, err := eventRecipientsOf(event.Type, payload)
+	if err != nil {
+		return nil, err
+	}
+	hidden, err := recipients.hideIn(fields, reader)
+	if err != nil {
+		return nil, err
+	}
+	changed = changed || hidden
 	blanked, err := reader.hideChangedFiles(event, fields)
 	if err != nil {
 		return nil, err

@@ -1222,7 +1222,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(stillResolves, nil, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
-		driveHeartbeats(t, fake, opened.Add(check), 10, check, 1)
+		checkedThrough(t, served, fake, opened.Add(check), 10, check, 1)
 		testwait.Until(t, "ten checks to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
 			if r.Context().Err() != nil {
 				t.Fatalf("the socket closed after %d check resolutions: %v", resolved.Load(), context.Cause(r.Context()))

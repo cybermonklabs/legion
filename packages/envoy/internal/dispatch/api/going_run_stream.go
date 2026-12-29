@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -363,10 +364,16 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := time.NewTicker(goingRunStreamCheck)
 	defer check.Stop()
+	readAtPresentAccess := s.followAccess(s.requestReader(r))
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.deps.Store.Pool, id, login, after)
+		var state string
+		var frames []goingrun.Frame
+		err := readAtPresentAccess(r.Context(), func(ctx context.Context) (err error) {
+			state, frames, err = goingrun.Frames(ctx, s.deps.Store.Pool, id, login, after)
+			return err
+		})
 		if err != nil {
 			return false
 		}

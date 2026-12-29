@@ -259,6 +259,7 @@ type deliverySub struct {
 	told          bool
 	toldUnread    bool
 	readerEpoch   <-chan struct{}
+	keptEpoch     <-chan struct{}
 	rereadAt      time.Time
 	snapshotEpoch <-chan struct{}
 }
@@ -304,16 +305,20 @@ func (view *deliveryView) answers() bool {
 	return view.body != nil && !view.dirty && !view.computing && view.bodyReader == view.spec.readerKey()
 }
 
-// presentReader answers a subscriber whose access was read in an epoch that still lasts, for whom the view may be made.
-// A view with no such subscriber is not due, so the worker reads its readers again first: a view made for an access that
-// has ended is refused by its sockets and asked for again, and two such views would keep the worker busy for ever.
+// presentReader answers the subscriber that the view may be made for: one whose access was read in an epoch that still
+// lasts, or else one that the hub keeps in it while nothing is restricted. The kept one comes second, since its list of
+// projects can lack a new one. A view with no such subscriber is not due, so the worker reads its readers again first.
 func (view *deliveryView) presentReader() *deliverySub {
+	var kept *deliverySub
 	for sub := range view.subs {
 		if !epochEnded(sub.readerEpoch) {
 			return sub
 		}
+		if sub.keptEpoch != nil && !epochEnded(sub.keptEpoch) {
+			kept = sub
+		}
 	}
-	return nil
+	return kept
 }
 
 type legionSubCheck struct {

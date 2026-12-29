@@ -14,7 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -134,6 +136,66 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 	}
 }
 
+func TestALimitedMembersFramesNameNoParentOfAnotherPublicProject(t *testing.T) {
+	t.Parallel()
+	const limited, full = "bob@example.com", "carol@example.com"
+	database := storetest.Open(t)
+	seedPeople(t, database, limited, full)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	parent := createPlainIssue(t, rig.handler, "BETA")
+	child := createPlainIssue(t, rig.handler, "ALPHA")
+	seedMember(t, database, rig.served.deps, limited, "restricted", "ALPHA")
+	since := eventHead(t, database)
+	live := map[string]*socketClient{}
+	for _, login := range []string{limited, full} {
+		live[login] = rig.dialBuild(t, "dev", asUser(login))
+		subscribeEvents(t, live[login], "events", nil)
+	}
+	for _, change := range []map[string]any{{"parent": parent}, {"status": "in_progress"}} {
+		requireTaken(t, fmt.Sprintf("change the child: %v", change),
+			dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+child, change, "alice"), http.StatusOK)
+	}
+	last := seedEvents(t, database, child, 1, 0)
+
+	read := func(t *testing.T, client *socketClient, login string) {
+		t.Helper()
+		updates, named := 0, 0
+		for {
+			frame, event := nextEvent(t, client, "events")
+			if strings.Contains(string(frame.Event), parent) {
+				named++
+				if login == limited {
+					t.Errorf("%s's %s frame names %s: %s", login, event.Type, parent, frame.Event)
+				}
+			}
+			if event.IssueKey != nil && *event.IssueKey == child && event.Type == "issue.updated" {
+				updates++
+			}
+			if event.ID == last {
+				break
+			}
+		}
+		if updates == 0 {
+			t.Errorf("%s got no issue.updated of %s", login, child)
+		}
+		if login == full && named == 0 {
+			t.Errorf("no frame of %s names %s, so the changes carry no parent to hide", login, parent)
+		}
+	}
+	for _, login := range []string{limited, full} {
+		t.Run("live/"+login, func(t *testing.T) { read(t, live[login], login) })
+		t.Run("replay/"+login, func(t *testing.T) {
+			client := rig.dialBuild(t, "dev", asUser(login))
+			if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
+				t.Fatalf("the replay is incomplete: %+v", start)
+			}
+			read(t, client, login)
+		})
+	}
+}
+
 func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {
 	t.Parallel()
 	held := clocktest.Held()
@@ -183,6 +245,80 @@ func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {
 			t.Errorf("queued event %d named the parent after revocation: %s", event.ID, event.Payload)
 		}
 		break
+	}
+}
+
+func TestLiveEventsHideASecondPrivateProjectWithoutANotice(t *testing.T) {
+	t.Parallel()
+	const secondProject = "PRIV2"
+	held := clocktest.Held()
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), clock: held, liveSocketClock: held})
+	seedSessionProjects(t, rig.database, secondProject)
+	rig.makePrivate(t)
+	parent := rig.issue(t, secondProject, "Second private parent", nil)
+	child := rig.issue(t, brokerTestProject, "Child of second parent", map[string]any{"parent": parent})
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	header := rig.caller.presenting(t, http.MethodGet, "/ws/live", scopedToken, nil).Header
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+		servedBy(rig.database).read()
+	subscribeEvents(t, client, "events", nil)
+
+	warmIssue := rig.issue(t, secondProject, "Visible before second project closes", nil)
+	_, warm := eventOfType(t, client, "events", "issue.created")
+	if warm.IssueKey == nil || *warm.IssueKey != warmIssue {
+		t.Fatalf("the reader did not receive the second project's event while it was public: %+v", warm)
+	}
+
+	ctx := t.Context()
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, secondProject, brokerTestPerson, by); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, secondProject, model.ProjectPrivate, by); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireTaken(t, "read the second private parent without access",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
+
+	hiddenIssue := rig.issue(t, secondProject, "Hidden after second project closes", nil)
+	requireTaken(t, "update the public child of the second private parent",
+		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}), http.StatusOK)
+	marker := rig.issue(t, brokerTestProject, "Marker after second project closes", nil)
+
+	sawChild := false
+	for {
+		frame, event := nextEvent(t, client, "events")
+		if event.IssueKey != nil && *event.IssueKey == hiddenIssue {
+			t.Fatalf("live socket leaked event of second private project %s without notice: %s", secondProject, frame.Event)
+		}
+		if event.Type == "child.status" && strings.Contains(string(frame.Event), child) {
+			sawChild = true
+			var decoded struct {
+				IssueKey json.RawMessage `json:"issue_key"`
+				Project  *string         `json:"project"`
+			}
+			if err := json.Unmarshal(frame.Event, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if string(decoded.IssueKey) != "null" || decoded.Project == nil || *decoded.Project != "" || strings.Contains(string(frame.Event), parent) {
+				t.Errorf("child event leaked second private parent %s without notice: %s", parent, frame.Event)
+			}
+		}
+		if event.IssueKey != nil && *event.IssueKey == marker && event.Type == "issue.created" {
+			break
+		}
+	}
+	if !sawChild {
+		t.Fatalf("public child status event for %s was missing", child)
 	}
 }
 

@@ -75,9 +75,13 @@ func directThreadLogins(ctx context.Context, tx pgx.Tx, message model.Message) (
 			return nil, fmt.Errorf("find the thread root's author of message %s: %w", message.ID, err)
 		}
 	}
+	return starterLogins(kind, id), nil
+}
+
+func starterLogins(kind, id string) []string {
 	login := model.CanonicalLogin(id)
 	if kind != "user" || login == "" {
-		return []string{}, nil
+		return []string{}
 	}
-	return []string{login}, nil
+	return []string{login}
 }
