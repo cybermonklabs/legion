@@ -686,10 +686,19 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				if err := ctx.Err(); err != nil {
 					return err
 				}
+			}
+			var statementTimeout int64
+			if err := conn.QueryRow(ctx, "select setting::bigint from pg_catalog.pg_settings where name = 'statement_timeout'").Scan(&statementTimeout); err != nil {
+				return fmt.Errorf("read the statement's effective statement_timeout: %w", statementCancellation(err, false))
+			}
+			if sent != nil {
 				statementCtx = context.WithoutCancel(ctx)
 				sent()
 			}
+			started := time.Now()
 			_, err = conn.Exec(statementCtx, migration.SQL)
+			elapsed := time.Since(started)
+			err = statementCancellation(err, statementTimeout == 0 || elapsed < time.Duration(statementTimeout)*time.Millisecond)
 			if _, fromPostgres := errors.AsType[*pgconn.PgError](err); answered != nil && (err == nil || fromPostgres) {
 				answered(err)
 			}
@@ -759,6 +768,9 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 }
 
 func mayBeTheCutsCancel(err error) bool {
+	if canceled, ok := errors.AsType[*statementCanceledError](err); ok {
+		return canceled.beforeBound
+	}
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !strings.Contains(pgErr.Message, "statement timeout")
 }

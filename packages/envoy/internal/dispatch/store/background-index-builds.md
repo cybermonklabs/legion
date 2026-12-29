@@ -28,7 +28,7 @@ A round that another session held off or that deferred an index logs `dispatch: 
 
 **A build outlives its process.**
 Once a build's statement is sent, an end of the job's context, as a process's stop ends it, leaves the build running in its backend (`buildOutlivingContext`), which holds the key until the build ends, so the next process finds the key held and leaves the build alone.
-Where such a build ends with a failure that no retry fixes while the process still runs, the process writes that failure's line, `dispatch: an index build failed` (below), in place of the line that ends an outlived build; any other error it ends with gets that line, as a search index build's does (`logOutlivedBuildEnd`).
+Where such a build ends with a failure that no retry fixes while the process still runs, the process writes that failure's line, `dispatch: an index build failed` (below), in place of the line that ends an outlived build; another error gets that line, as a search index build's does (`logOutlivedBuildEnd`), except a proven early cancellation, which is logged at INFO for a later pass.
 The build is still lost where the server stops, restarts or fails over, where an operator cancels its backend, and where a migration run cancels it (below).
 
 **The job defers to other builds and gives way to a migration run.**
@@ -91,12 +91,15 @@ A database migrated from empty therefore declares none of them; file-by-file rep
 Before reading a key or another build, a pass records each missing index it would build, with version zero and `owed_since` at that first try.
 A later pass leaves that time unchanged, including one held back by another build or migration.
 The task and each process's overdue check delete the row once the catalog reads its index valid; a try after a later drop starts its own time.
-A task also deletes a row it no longer needs, such as a BM25 index under the built-in ranking or a partition that is gone.
+A task also deletes a row it no longer needs, such as a BM25 index when neither the process's ranking nor the database's installed `pg_textsearch` needs it, or a partition that is gone.
 A worker clears settled search rows at start even when it needs no build pass.
 
 **The other tasks give way, except each BM25 scan.**
 Search, meaning-vector and retirement sessions carry `dispatch-index-build`, keep their own advisory keys and close rather than return those named connections to a pool.
-Their SQLSTATE 57014 cancellation before their own statement bound is a give-way outcome, not a failure, and the task retries at its next pass.
+The concurrent executor classifies SQLSTATE 57014 using the effective `statement_timeout` and the elapsed time of that SQL operation before settings restore, never PostgreSQL's localized error text.
+Cancellation observed before a known bound, or with that bound disabled, is a give-way outcome, not a failure, and the task retries at its next pass.
+An unknown or reached bound remains a failure.
+A delayed answer counts toward that elapsed time, so it can make an early cancellation a failure, never an own-bound failure a give-way.
 Each BM25 statement sets `dispatch-search-bm25-build` after its leftover's drop and before reading the migration-run key, then restores the job's name after the statement.
 A run holds that shared key on a connection outside the pool through every retry pause, renews it every 20 seconds, and sets a 60-second idle timeout.
 The search session reads that key and lock waits on `search_items` before every BM25 statement, starting none while either stands.

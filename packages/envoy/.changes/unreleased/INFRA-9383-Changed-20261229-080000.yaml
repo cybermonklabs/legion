@@ -18,6 +18,10 @@ body: |-
   once, and a settings-restore failure after a successful statement no longer reports the index
   as permanently failed. Partial advisory-key acquisition reports the keys already taken even
   when the statement fails, so cleanup can unlock them before closing the session.
+  A task's own statement-timeout failure stays visible regardless of the database's message
+  language. Proven earlier cancellation is not a failure at boot or after an outlived build.
+  First-try cleanup keeps the age another process's active ranking needs, and a successful BM25
+  build reports its repack warning even when declaration cleanup fails.
 time: 2026-12-29T08:00:00Z
 custom:
   Issue: INFRA-9383

@@ -446,7 +446,7 @@ func TestNoSessionOutsideGiveWayToIsCancelled(t *testing.T) {
 		{"a session of another application that holds the key under GiveWayTo", "other", []int64{giveWayKey}, Locking{GiveWayTo: giveWayApplication, GiveWayKeys: []int64{giveWayKey}, Timeout: time.Second}},
 		{"a session of the job's name that holds no key under GiveWayTo", giveWayApplication, nil, Locking{GiveWayTo: giveWayApplication, GiveWayKeys: []int64{giveWayKey}, Timeout: time.Second}},
 		{"a session of the job's name that holds the key under a zero Locking", giveWayApplication, []int64{giveWayKey}, Locking{}},
-		{"a session with an empty application_name that holds key 0 under a zero Locking", "", []int64{0}, Locking{}},
+		{"a session with an empty application_name that holds key 0 under an empty GiveWayTo", "", []int64{0}, Locking{GiveWayKeys: []int64{0}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

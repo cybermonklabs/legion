@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -28,8 +27,7 @@ func (e gaveWayError) Error() string { return ErrIndexBuildGaveWay.Error() + ": 
 func (e gaveWayError) Unwrap() []error { return []error{ErrIndexBuildGaveWay, e.err} }
 
 func backgroundGiveWay(err error) error {
-	pgErr := ReadSQLState(err).PgError()
-	if pgErr == nil || !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || strings.Contains(pgErr.Message, "statement timeout") {
+	if errors.Is(err, ErrIndexBuildGaveWay) || !pgmigrate.StatementCanceledBeforeBound(err) {
 		return err
 	}
 	return gaveWayError{err}

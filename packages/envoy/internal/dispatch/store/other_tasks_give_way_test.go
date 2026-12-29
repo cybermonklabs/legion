@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,7 +31,7 @@ func TestASearchBuildGivesWayToAMigrationOfItsTable(t *testing.T) {
 	awaitIndexBuildPhase(t, database, index.Name, "waiting for old snapshots")
 	migrateBesideOtherTask(t, database, "alter table search_items add column give_way_test integer")
 	answer := testwait.Receive(t, "the search build to give way", answered)
-	if !ReadSQLState(answer.err).Is(pgerrcode.QueryCanceled) || len(answer.built) != 0 {
+	if !errors.Is(answer.err, ErrIndexBuildGaveWay) || !ReadSQLState(answer.err).Is(pgerrcode.QueryCanceled) || len(answer.built) != 0 {
 		t.Fatalf("the cancelled pass built %v (%v), want nothing and SQLSTATE 57014", answer.built, answer.err)
 	}
 	if err := release(); err != nil {
@@ -57,7 +59,7 @@ func TestAMeaningVectorBuildGivesWayToAMigrationOfItsTable(t *testing.T) {
 	awaitIndexBuildPhase(t, database, "meaning_vectors_p_labl_hnsw", "waiting for old snapshots")
 	migrateBesideOtherTask(t, database, "alter table meaning_vectors add column give_way_test integer")
 	answer := testwait.Receive(t, "the meaning-vector build to give way", answered)
-	if !ReadSQLState(answer.err).Is(pgerrcode.QueryCanceled) {
+	if !errors.Is(answer.err, ErrIndexBuildGaveWay) || !ReadSQLState(answer.err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("the cancelled vector pass = %v, want SQLSTATE 57014", answer.err)
 	}
 	if err := release(); err != nil {
@@ -95,7 +97,7 @@ func TestARetirementDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 	otherTaskConnExec(t, holder, "rollback to savepoint held")
 	migrateBesideOtherTask(t, database, "alter table give_way_retired add column give_way_test integer")
 	answer := testwait.Receive(t, "the retirement drop to give way", answered)
-	if !ReadSQLState(answer.err).Is(pgerrcode.QueryCanceled) {
+	if !errors.Is(answer.err, ErrIndexBuildGaveWay) || !ReadSQLState(answer.err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("the cancelled retirement = %v, want SQLSTATE 57014", answer.err)
 	}
 	otherTaskConnExec(t, holder, "rollback")
@@ -103,6 +105,33 @@ func TestARetirementDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 		t.Fatalf("the next retirement pass: %v", err)
 	}
 	if _, _, found := indexValidity(t, database, "give_way_retired_k"); found {
+		t.Fatal("the retired index still stands after the next pass")
+	}
+}
+
+func TestARetirementAtItsOwnStatementBoundDoesNotGiveWay(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	otherTaskExec(t, database, "create table give_way_bounded_retired (k integer); create index give_way_bounded_retired_k on give_way_bounded_retired (k)")
+	database.retired = []retiredIndex{{schema: "public", table: "give_way_bounded_retired", name: "give_way_bounded_retired_k"}}
+	database.locking.StatementTimeout = 100 * time.Millisecond
+	database.locking.IndexBuildTimeout = 10 * time.Second
+	holder := connectForTest(t, ctx, database)
+	otherTaskConnExec(t, holder, "begin; select from give_way_bounded_retired limit 1")
+	dropped, err := database.RetireIndexes(ctx)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
+		t.Fatalf("the bounded retirement dropped %v (%v), want SQLSTATE 57014", dropped, err)
+	}
+	if errors.Is(err, ErrIndexBuildGaveWay) {
+		t.Fatalf("the retirement's own bound was hidden as give-way: %v", err)
+	}
+	otherTaskConnExec(t, holder, "rollback")
+	if _, err := database.RetireIndexes(ctx); err != nil {
+		t.Fatalf("the next retirement after the old transaction ended: %v", err)
+	}
+	if _, _, found := indexValidity(t, database, "give_way_bounded_retired_k"); found {
 		t.Fatal("the retired index still stands after the next pass")
 	}
 }

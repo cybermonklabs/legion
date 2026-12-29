@@ -97,6 +97,45 @@ func TestACompletedBackgroundBuildClearsItsFirstTryAndALaterDropStartsAnother(t 
 	}
 }
 
+func TestAnOlderBuiltinProcessKeepsTheBM25FirstTryUntilTheDatabaseDropsPgTextsearch(t *testing.T) {
+	t.Parallel()
+	newer := openTestStore(t)
+	ctx := context.Background()
+	ranking, err := readSearchRanking(ctx, newer.Pool, nil)
+	if err != nil || ranking.Ranker() != RankerBM25 {
+		t.Fatalf("premise: the database ranks with %v (%v), want BM25", ranking.Ranker(), err)
+	}
+	newer.ranking.Store(&ranking)
+	older := openStoreAt(t, newer.Pool.Config().ConnString())
+	builtin := ranksBuiltin(textsearchNotLoaded)
+	older.ranking.Store(&builtin)
+	bm25 := searchIndexNamed(t, "search_items_bm25_comment")
+	otherTaskExec(t, newer, "drop index search_items_kind_written_at, "+bm25.Name)
+	free := holdKey(t, newer, SearchIndexLockKey, false)
+	defer free()
+	if _, err := newer.BuildSearchIndexes(ctx); !errors.Is(err, ErrSearchIndexBuildHeld) {
+		t.Fatalf("the newer process's held pass = %v, want ErrSearchIndexBuildHeld", err)
+	}
+	before := firstTryRow(t, newer, bm25.Name)
+	if err := older.ClearSearchIndexFirstTries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := older.BuildSearchIndexes(ctx); !errors.Is(err, ErrSearchIndexBuildHeld) {
+		t.Fatalf("the older process's held pass = %v, want ErrSearchIndexBuildHeld", err)
+	}
+	if _, err := newer.BuildSearchIndexes(ctx); !errors.Is(err, ErrSearchIndexBuildHeld) {
+		t.Fatalf("the newer process's later held pass = %v, want ErrSearchIndexBuildHeld", err)
+	}
+	if after := firstTryRow(t, newer, bm25.Name); !after.since.Equal(before.since) {
+		t.Fatalf("the older built-in process moved the first try of %s from %s to %s", bm25.Name, before.since, after.since)
+	}
+	otherTaskExec(t, newer, "drop extension pg_textsearch cascade")
+	if err := older.ClearSearchIndexFirstTries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireNoFirstTry(t, newer, bm25.Name)
+}
+
 func TestTheDeclarationsReadDeletesOnlyBuiltFirstTries(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

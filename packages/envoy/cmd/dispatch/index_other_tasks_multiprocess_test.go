@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -18,8 +19,15 @@ import (
 
 //nolint:paralleltest // bounded by wall time, migrate's exit within 8 s of its start.
 func TestIndexOtherTasksGiveWayToMigrateAndFinishOnALaterPass(t *testing.T) {
-	for _, task := range []string{"search", "meaning-vector", "retirement"} {
-		t.Run(task, func(t *testing.T) {
+	for _, mode := range []struct {
+		task     string
+		restarts bool
+	}{{"search", false}, {"meaning-vector", true}, {"retirement", true}} {
+		task, name := mode.task, mode.task+" in the same worker"
+		if mode.restarts {
+			name = task + " after a restart"
+		}
+		t.Run(name, func(t *testing.T) {
 			rig := newIndexBuildRig(t)
 			env := rig.env("", 0)
 			delete(env, "DISPATCH_TEST_MIGRATIONS")
@@ -69,6 +77,17 @@ func TestIndexOtherTasksGiveWayToMigrateAndFinishOnALaterPass(t *testing.T) {
 			migration[migrateTestRetryBudgetSetting] = "8s"
 			code, output, took := rig.migrate(t, migration)
 			requireMigrateRan(t, code, output, took, 0, 8*time.Second)
+			if !mode.restarts {
+				release()
+				awaitValidIndex(t, rig.database, index)
+				select {
+				case <-process.Exited:
+					t.Fatalf("the worker exited before its later try built %s:\n%s", index, process.Output.String())
+				default:
+				}
+				t.Logf("%s: the worker that gave way built %s on its own later try, with no restart", task, index)
+				return
+			}
 			process.Terminate(t)
 			process.WaitExit(t, "SIGTERM")
 			release()
@@ -81,6 +100,7 @@ func TestIndexOtherTasksGiveWayToMigrateAndFinishOnALaterPass(t *testing.T) {
 			} else {
 				awaitValidIndex(t, rig.database, index)
 			}
+			t.Logf("%s: a restarted worker finished the work, since this task's next pass in the same worker comes a minute later", task)
 		})
 	}
 }
@@ -194,9 +214,11 @@ func TestIndexOtherTasksBM25NamesItsBuildAndDefersTheNextToTheWaitingRun(t *test
 func TestIndexOtherTasksOverdueStartsAtTheFirstTryAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
+	const overdueAfter = 8 * time.Second
 	for _, task := range []string{"search", "bm25", "meaning-vector"} {
 		t.Run(task, func(t *testing.T) {
 			rig := newIndexBuildRig(t)
+			declareReadMarker(t, rig.database)
 			index, key := "search_items_kind_written_at", store.SearchIndexLockKey
 			if task == "bm25" {
 				index = "search_items_bm25_comment"
@@ -219,7 +241,7 @@ func TestIndexOtherTasksOverdueStartsAtTheFirstTryAcrossProcesses(t *testing.T) 
 			env["DISPATCH_ROLES"] = "worker"
 			env["DISPATCH_TEST_SEARCH_INDEX_BACKGROUND"] = "1"
 			env["DISPATCH_TEST_SEARCH_INDEX_RETRY"] = "200ms"
-			env["DISPATCH_TEST_INDEX_BUILD_OVERDUE"] = "10s"
+			env["DISPATCH_TEST_INDEX_BUILD_OVERDUE"] = overdueAfter.String()
 			env["DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY"] = "200ms"
 			first := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 			first.waitHealthy(t)
@@ -227,7 +249,18 @@ func TestIndexOtherTasksOverdueStartsAtTheFirstTryAcrossProcesses(t *testing.T) 
 				found := migrateRead[bool](t, rig.database, "select exists (select from index_build_declarations where index_name = $1 and version = 0)", index)
 				return found, found
 			})
-			migrateSQL(t, rig.database, "update index_build_declarations set owed_since = now() - interval '1 hour' where version = 0 and index_name = $1", index)
+			const firstTrySQL = "select owed_since from index_build_declarations where version = 0 and index_name = $1"
+			firstTry := migrateRead[time.Time](t, rig.database, firstTrySQL, index)
+			early := overdueReads(t, first, 2)
+			if age := migrateRead[float64](t, rig.database, "select extract(epoch from now() - $1::timestamptz)::float8", firstTry); age >= overdueAfter.Seconds() {
+				t.Fatalf("the first process's two reads ended %.1f s after the first try, past the %s threshold, so they cannot show that no read reports it before then", age, overdueAfter)
+			}
+			requireNoOverdue(t, early, index, "before the first try was "+overdueAfter.String()+" old")
+			testwait.Until(t, "half the overdue bound to pass before the later process starts", func() (bool, bool) {
+				aged := migrateRead[bool](t, rig.database, "select now() - $1::timestamptz >= $2::interval", firstTry, (overdueAfter / 2).String())
+				return aged, aged
+			})
+			laterStarted := time.Now()
 			second := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 			second.waitHealthy(t)
 			heldLine := "dispatch: another session holds the search index build's advisory lock"
@@ -238,12 +271,102 @@ func TestIndexOtherTasksOverdueStartsAtTheFirstTryAcrossProcesses(t *testing.T) 
 				lines := second.logLines(heldLine)
 				return readWith(lines, second.Output), len(lines) != 0
 			})
-			for _, process := range []*dispatchProcess{first, second} {
-				lines := awaitOverdueReads(t, process, "public."+index, 1)
-				t.Logf("%s: %s", task, lines[0])
+			testwait.Until(t, "the first try to exceed the overdue bound", func() (bool, bool) {
+				aged := migrateRead[bool](t, rig.database, "select now() - $1::timestamptz > $2::interval", firstTry, overdueAfter.String())
+				return aged, aged
+			})
+			overdue := make([]string, 2)
+			for i, process := range []*dispatchProcess{second, first} {
+				lines := requireOverdueAtEachRead(t, overdueReads(t, process, 2), index)
+				if len(lines) != 2 {
+					t.Fatalf("%s: the process wrote no overdue line in each read after the first try exceeded %s", task, overdueAfter)
+				}
+				overdue[i] = lines[0]
+				raw, _ := horizontest.Field(overdue[i], "owed_since")
+				if logged, err := time.Parse(time.RFC3339Nano, raw); err != nil || !logged.Equal(firstTry.Truncate(time.Millisecond)) {
+					t.Errorf("%s: the overdue line names owed_since %q (%v); want the first try's %s:\n%s", task, raw, err, firstTry, overdue[i])
+				}
+				t.Logf("%s: %s", task, overdue[i])
 			}
-			if age := migrateRead[float64](t, rig.database, "select extract(epoch from now() - owed_since)::float8 from index_build_declarations where version = 0 and index_name = $1", index); age < 3500 {
-				t.Fatalf("later tries reset the first try's age to %s", fmt.Sprint(age))
+			var heldTry string
+			for line := range strings.Lines(second.Output.String()) {
+				if strings.TrimRight(line, "\n") == overdue[0] {
+					break
+				}
+				if strings.Contains(line, heldLine) {
+					heldTry = line
+				}
+			}
+			if heldTry == "" {
+				t.Fatalf("%s: the later process logged no held try before its overdue line %q", task, overdue[0])
+			}
+			reported := logTime(t, overdue[0])
+			if age := reported.Sub(laterStarted); age < 0 || age >= overdueAfter {
+				t.Errorf("%s: the later process reported the index overdue %s after its start; want under %s, so the age it reports is not its own", task, age, overdueAfter)
+			}
+			if age := reported.Sub(logTime(t, heldTry)); age < 0 || age >= overdueAfter {
+				t.Errorf("%s: the later process reported the index overdue %s after its last held try %q; want under %s, so that try did not start the age", task, age, heldTry, overdueAfter)
+			}
+			if since := migrateRead[time.Time](t, rig.database, firstTrySQL, index); !since.Equal(firstTry) {
+				t.Fatalf("the later process's try moved the first try from %s to %s", firstTry, since)
+			}
+		})
+	}
+}
+
+func logTime(t *testing.T, line string) time.Time {
+	t.Helper()
+	raw, _ := horizontest.Field(line, "time")
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		t.Fatalf("read the time of %q: %v", line, err)
+	}
+	return at
+}
+
+const unneededSearchFirstTry = "search_items_unneeded_by_this_build"
+
+func TestAWorkerWhoseSearchIndexesAreBuiltClearsAStaleFirstTryWithoutABuildPass(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []struct {
+		step string
+		jobs int
+	}{{"off", 0}, {"on", 1}} {
+		t.Run("migrate step "+mode.step, func(t *testing.T) {
+			rig := newIndexBuildRig(t)
+			env := rig.env("", 0)
+			delete(env, "DISPATCH_TEST_MIGRATIONS")
+			options := jobProcessEnv(env)
+			if mode.step == "on" {
+				rig.mustMigrate(t, env)
+				options = stepOnProcessEnv(env)
+			}
+			migrateSQL(t, rig.database, `insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
+				values (0, 'public', 'search_items', $1, false, now())`, unneededSearchFirstTry)
+			process := startDispatchProcessWith(t, rig.url, options)
+			if mode.step == "on" {
+				waitReadyz(t, process)
+			} else {
+				process.waitHealthy(t)
+			}
+			started := strings.Split(roleLogFields(t, process, roleJobsLog)["jobs"], ", ")
+			registered := 0
+			for _, job := range started {
+				if job == jobs[jobSearchIndexBuild].name {
+					registered++
+				}
+			}
+			if registered != mode.jobs {
+				t.Errorf("a worker with the migrate step %s started the %s job %d times (jobs %q); want %d", mode.step, jobs[jobSearchIndexBuild].name, registered, started, mode.jobs)
+			}
+			testwait.Until(t, "the worker's start to clear the first try of "+unneededSearchFirstTry, func() (bool, bool) {
+				stale := migrateRead[bool](t, rig.database, "select exists (select from index_build_declarations where version = 0 and index_name = $1)", unneededSearchFirstTry)
+				return stale, !stale
+			})
+			for _, message := range []string{"dispatch: building a search index", searchIndexesOnceReadyLine, searchIndexesBackgroundLine} {
+				if lines := process.logLines(`msg="` + message + `"`); len(lines) != 0 {
+					t.Errorf("a worker with every search index built logged %q: %q; want no build pass", message, lines)
+				}
 			}
 		})
 	}

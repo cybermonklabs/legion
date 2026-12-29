@@ -94,7 +94,7 @@ issue-rank|tried|transaction|project=ACME|advisory|4294967295|4189522129|1|Exclu
 clickhouse-migration|tried|session||advisory|1128813379|1212501313|1|ExclusiveLock
 # captured at 5f21fe95 (internal/dispatch/store/owed_indexes.go)
 owed-index-build|tried|session||advisory|1331119428|1229215810|1|ExclusiveLock
-# captured at worktree-sha256-a687becbbf00b37ced3a62fd29b12d92ff506601a96fae84dfc4b2660c0c1a9d (internal/dispatch/store/migration_run_key.go)
+# captured at 5318b926 (internal/dispatch/store/migration_run_key.go)
 migration-run|shared|session||advisory|1296648018|1096041811|1|ShareLock
 # captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)
 index-retirement|tried|session||advisory|1380275273|1380272472|1|ExclusiveLock

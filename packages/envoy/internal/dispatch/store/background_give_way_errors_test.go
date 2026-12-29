@@ -15,8 +15,10 @@ func TestOnlyAnEarlyStatementCancellationIsABackgroundGiveWay(t *testing.T) {
 		err     error
 		gaveWay bool
 	}{
-		{"migration cancellation", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"}, true},
-		{"statement bound", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}, false},
+		{"unproven cancellation", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"}, false},
+		{"unproven localized timeout", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "annulation de la requête à cause du délai maximal"}, false},
+		{"unproven localized cancellation", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "cancelando consulta devido a pedido do usuário"}, false},
+		{"unproven statement bound", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}, false},
 		{"lock timeout", &pgconn.PgError{Code: pgerrcode.LockNotAvailable}, false},
 		{"connection failure", errors.New("the test's broken connection"), false},
 		{"successful statement", nil, false},
@@ -30,5 +32,9 @@ func TestOnlyAnEarlyStatementCancellationIsABackgroundGiveWay(t *testing.T) {
 				t.Fatalf("the outcome lost its statement error: %v", got)
 			}
 		})
+	}
+	marked := gaveWayError{&pgconn.PgError{Code: pgerrcode.QueryCanceled}}
+	if got := backgroundGiveWay(marked); got != marked {
+		t.Fatalf("an already classified give-way was wrapped again: %v", got)
 	}
 }

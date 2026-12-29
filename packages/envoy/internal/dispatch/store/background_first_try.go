@@ -46,8 +46,10 @@ func (s *Store) searchFirstTries(ctx context.Context, indexes []SearchIndex) err
 	return nil
 }
 
-// ClearSearchIndexFirstTries removes first-try rows for search indexes that are valid or no longer
-// needed by this process's ranking. A worker calls it at start even when it needs no build pass.
+// ClearSearchIndexFirstTries removes the first-try rows of valid search indexes, and of bm25 indexes
+// when this process ranks with the built-in read and the database does not hold pg_textsearch, so a
+// newer process that ranks with BM25 keeps its rows. A worker calls it at start even when it needs
+// no build pass.
 func (s *Store) ClearSearchIndexFirstTries(ctx context.Context) error {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
@@ -57,13 +59,20 @@ func (s *Store) ClearSearchIndexFirstTries(ctx context.Context) error {
 }
 
 func (s *Store) clearSearchFirstTries(ctx context.Context, ranking SearchRanking) error {
-	var names []string
+	var names, bm25Names []string
 	for _, index := range ranking.needs(searchIndexes) {
 		names = append(names, index.Name)
 	}
+	for _, index := range searchIndexes {
+		if index.bm25() {
+			bm25Names = append(bm25Names, index.Name)
+		}
+	}
 	_, err := s.Pool.Exec(ctx, `delete from public.index_build_declarations d
 		where d.version = 0 and d.schema = 'public' and d.table_name = 'search_items'
-		and (not (d.index_name = any($1::text[])) or `+firstTryBuiltSQL+`)`, names)
+		and (not (d.index_name = any($1::text[]) or (d.index_name = any($2::text[])
+			and exists (select from pg_extension where extname = 'pg_textsearch')))
+			or `+firstTryBuiltSQL+`)`, names, bm25Names)
 	return err
 }
 

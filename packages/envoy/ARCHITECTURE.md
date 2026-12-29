@@ -156,7 +156,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The release path runs no marked build on a table larger than the store's bound, 64 MiB, except the two builds whose indexes `20261124011837` and `20261124011838` drop, which the step builds: the store's migration runner records such a build as owed, and a leased background job of the processes whose roles include `worker` builds it (`internal/dispatch/store/background-index-builds.md`).
   The runner cancels a background build or drop only where it blocks a relation lock that a migration waits for, so a long build goes on across a release that does not need its table.
-  It requires the job's `application_name` and any key of its give-way list: the owed, search, meaning-vector or retirement key.
+  Boot and migrate leave an INVALID search index to the background task, since dropping it can wait behind the transaction whose snapshot held its cancelled build.
+  Cancellation requires the job's `application_name` and any key of its give-way list: the owed, search, meaning-vector or retirement key.
   A role or database default can give any session that name.
   The runner retries every lost deadlock; its deadlock classification reads the session's name alone to name it and retain the statement's lock bound.
   Each `bm25` build sets its own name before reading the migration run's shared session key, so no watch cancels it and no second build starts while a run tries.

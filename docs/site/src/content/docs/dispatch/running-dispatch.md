@@ -1725,7 +1725,7 @@ The two builds whose indexes migrations `20261124011837` and `20261124011838` dr
 while either drop is still pending in the run, the run builds them whatever their table's size.
 It builds an index on a smaller table within one 30-second budget that the run's builds share, and
 records a build that the budget ends, and each later one, as owed too.
-Every server starts its owed-index check after its database is open: after migration with the step off, and after registration while it waits for release prerequisites with the step on.
+Every server starts its owed-index check after its database is open: after migration with the step off, and before registration while it waits for release prerequisites with the step on.
 It reads at once and then each hour, and logs `dispatch: an index build is overdue` for each index owed for more than 6 hours.
 Search and meaning-vector tasks also record each missing index at their first try, before checking advisory keys or other builds.
 The overdue check counts six hours from that first try, across later tries and process restarts.

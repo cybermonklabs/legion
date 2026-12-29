@@ -110,6 +110,13 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
 
+// BuildSearchIndexesInStep builds small search indexes without dropping an INVALID leftover,
+// whose concurrent drop can wait behind a transaction after a migration cancelled its build.
+// It leaves that cleanup to the background pass and returns ErrIndexBuildDeferred.
+func (s *Store) BuildSearchIndexesInStep(ctx context.Context) ([]string, error) {
+	return s.buildSearchIndexesWith(ctx, searchIndexes, true)
+}
+
 type connAcquirer interface {
 	Acquire(context.Context) (*pgxpool.Conn, error)
 }
@@ -164,6 +171,10 @@ func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTim
 }
 
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
+	return s.buildSearchIndexesWith(ctx, indexes, false)
+}
+
+func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchIndex, deferLeftover bool) (built []string, err error) {
 	if err := s.searchFirstTries(ctx, indexes); err != nil {
 		return nil, err
 	}
@@ -248,7 +259,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 				}
 				return nil
 			}
-			err := locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: before})
+			err := locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: before, DeferLeftover: deferLeftover})
 			restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
 			_, restoreErr := conn.Exec(restore, `select set_config('application_name', $1, false)`, pgx.QueryExecModeExec, IndexBuildApplication)
@@ -261,6 +272,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 				}
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
 			}
+			if errors.Is(buildErr, pgmigrate.ErrIndexBuildLeftover) {
+				return built, fmt.Errorf("%w: %w", ErrIndexBuildDeferred, buildErr)
+			}
 			if errors.Is(buildErr, ErrIndexBuildDeferred) {
 				return built, buildErr
 			}
@@ -269,11 +283,11 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		}
 		slog.Info("dispatch: built a search index", "index", index.Name, "took", time.Since(started).String())
 		built = append(built, index.Name)
-		if err := deleteFirstTry(ctx, conn, "public", index.Name); err != nil {
-			return built, err
-		}
 		if bm25 && heldRows {
 			logBM25Repack(ranking.version, index.Name)
+		}
+		if err := deleteFirstTry(ctx, conn, "public", index.Name); err != nil {
+			return built, err
 		}
 	}
 	return built, nil
@@ -320,6 +334,10 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 }
 
 func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr error) {
+	if gaveWay := backgroundGiveWay(buildErr); errors.Is(gaveWay, ErrIndexBuildGaveWay) {
+		slog.Info("dispatch: the index build that ran on past this process's stop gave way to a migration; the next pass tries again", "index", name, "pid", backend, "error", gaveWay)
+		return
+	}
 	reading, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
 	defer cancel()
 	var state searchIndexCondition

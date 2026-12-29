@@ -12,6 +12,7 @@ func TestAWorkerClearsSearchFirstTriesThatItsRankingNoLongerBuilds(t *testing.T)
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	otherTaskExec(t, database, "drop extension pg_textsearch cascade")
 	otherTaskExec(t, database, `insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values
 		(0, 'public', 'search_items', 'search_items_bm25_comment', now()),
 		(0, 'public', 'search_items', 'search_items_kind_written_at', now()) on conflict do nothing`)

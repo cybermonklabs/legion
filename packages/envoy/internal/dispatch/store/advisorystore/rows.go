@@ -546,7 +546,7 @@ var (
 		Name: "migration-run", Key: single(literal(MigrationRunKey)), Modes: Shared, Scopes: Session, Extent: Deployment,
 		Guards:        "Every migration run, through its retry pauses, on a dedicated session with a renewed idle timeout.",
 		Why:           "A BM25 build reads the key before each statement so it starts no next build between a waiting migration's attempts; shared mode lets concurrent runs both hold it.",
-		KeyCapturedAt: "worktree-sha256-a687becbbf00b37ced3a62fd29b12d92ff506601a96fae84dfc4b2660c0c1a9d",
+		KeyCapturedAt: "5318b926",
 		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock,
 	}
 	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
