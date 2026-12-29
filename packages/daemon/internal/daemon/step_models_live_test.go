@@ -1881,12 +1881,6 @@ func (r *stepModelsLive) stoppedLaunchRead(stop stepModelsStop) (stepModelsObser
 	r.workflowOf(stop.issue, &snapshot)
 	answered := time.Now().UTC()
 	seen := stepModelsObservation{Kind: "launch", Issue: stop.issue.key, Task: stop.task, Claim: string(stop.token), AskedAt: asked, AnsweredAt: answered}
-	for i := range snapshot.Attempts {
-		if snapshot.Attempts[i].ID == stop.attempt && len(snapshot.Attempts[i].Launches) > 0 {
-			earlier := stop.asked.Add(-time.Second)
-			snapshot.Attempts[i].Launches[0].EndedAt, snapshot.Attempts[i].Launches[0].Retired = &earlier, false
-		}
-	}
 	var held *stepModelsTaskAttempt
 	ordinal := 0
 	for i, attempt := range snapshot.Attempts {
