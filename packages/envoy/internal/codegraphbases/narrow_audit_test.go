@@ -189,8 +189,10 @@ func TestAdvanceNewestRefusesUnreadableMetadata(t *testing.T) {
 	for _, tc := range []struct {
 		name, leaf, contents string
 		selected             bool
+		legacy               bool
 	}{
 		{name: "canonical tie"},
+		{name: "readable unbound legacy prior", legacy: true},
 		{name: "invalid newest pointer", leaf: "newest", contents: "not-a-generation\n"},
 		{name: "invalid prior manifest", leaf: "manifest.json", contents: "{"},
 		{name: "missing prior manifest", leaf: "manifest.json"},
@@ -232,6 +234,23 @@ func TestAdvanceNewestRefusesUnreadableMetadata(t *testing.T) {
 					lifecycleWrite(t, path, tc.contents)
 				}
 			}
+			if tc.legacy {
+				path := filepath.Join(repoDir, "bases", prior, "manifest.json")
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(data, &fields); err != nil || len(fields["repositoryId"]) == 0 {
+					t.Fatalf("fixture did not encode a readable bound manifest: %v", err)
+				}
+				delete(fields, "repositoryId")
+				body, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lifecycleWrite(t, path, string(body))
+			}
 			err = consumer.advanceNewest(objectTestRepo, objectTestRepositoryID, engine.index.Hash, objectTestBucket, candidate{id: selected, entry: entry})
 			got, readErr := os.ReadFile(newest)
 			if readErr != nil {
@@ -239,7 +258,7 @@ func TestAdvanceNewestRefusesUnreadableMetadata(t *testing.T) {
 			}
 			if tc.leaf == "" {
 				if err != nil || string(got) != selected+"\n" {
-					t.Fatalf("canonical tie: newest = %q, %v, want %s", got, err, selected)
+					t.Fatalf("%s: verified selection did not replace newest: newest = %q, %v, want %s", tc.name, got, err, selected)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.leaf) || string(got) != priorBytes {
 				t.Errorf("advanceNewest treated unreadable %s as absence: newest = %q, %v, want %q and a read failure", tc.leaf, got, err, priorBytes)

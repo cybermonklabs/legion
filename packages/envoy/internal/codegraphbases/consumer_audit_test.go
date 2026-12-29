@@ -1138,3 +1138,56 @@ func auditFailStagingWrite(path string) error {
 	}
 	return unix.Dup3(int(full.Fd()), targetFD, unix.O_CLOEXEC)
 }
+
+func TestFetchDistinguishesMalformedCompressedDataFromDeniedMedia(t *testing.T) {
+	for _, state := range []string{"healthy primary", "denied media", "invalid zstd"} {
+		t.Run(state, func(t *testing.T) {
+			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			const mirrorBucket = "example-bases-mirror"
+			primary, store := newObjectTestStore(t)
+			mirror := publicationTimestampBucket(t, primary, mirrorBucket)
+			fixture := seedObjectTestGeneration(t, mirror)
+			putConsumerAuditSources(primary, 1, objectTestRepositoryID)
+			putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+			prepareFixtureIndex(t, mirror, fixture, fixture.entry)
+			entry := fixture.entry
+			body := bytes.Clone(fixture.compressed)
+			if state == "invalid zstd" {
+				body[0] ^= 0xff
+			}
+			entry.Manifest.ObjectGeneration = primary.put(entry.Manifest.Object, fixture.manifest)
+			entry.Database.ObjectGeneration = primary.put(entry.Database.Object, body)
+			entry.Database.SHA256 = objectTestDigest(body).SHA256
+			prepareFixtureIndex(t, primary, fixture, entry)
+			var mediaReads atomic.Int32
+			route := primary.handleRequest
+			primary.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				if route(w, r) {
+					return true
+				}
+				if r.URL.Path == "/storage/v1/b/"+objectTestBucket+"/o/"+entry.Database.Object &&
+					r.URL.Query().Get("generation") == strconv.FormatInt(entry.Database.ObjectGeneration, 10) {
+					mediaReads.Add(1)
+					if state == "denied media" {
+						storageTestHTTPError(w, http.StatusForbidden, "named payload temporarily inaccessible")
+						return true
+					}
+				}
+				return false
+			}
+			c := Consumer{Root: t.TempDir(), Objects: store, Buckets: BucketPair{"fixture-a": objectTestBucket, "fixture-b": mirrorBucket}}
+			got, err := c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, entry.Generation)
+			if mediaReads.Load() != 1 {
+				t.Fatalf("fixture reached %d requests for the primary exact version, want one", mediaReads.Load())
+			}
+			fromMirror := consumerAuditReadMedia(mirror, fixture.entry.Database.Object)
+			if state == "invalid zstd" {
+				if !errors.Is(err, ErrObjectIntegrity) || got != (Prepared{}) || fromMirror {
+					t.Errorf("Fetch erased malformed compressed media behind mirror success: %+v, %v, mirror=%t", got, err, fromMirror)
+				}
+			} else if err != nil || got.Generation != entry.Generation || fromMirror != (state == "denied media") {
+				t.Errorf("verified media result = %+v, %v, mirror=%t", got, err, fromMirror)
+			}
+		})
+	}
+}

@@ -779,3 +779,50 @@ func TestMarksReportsUnreadableSupplierAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestMarksPreservesOpaqueClockWhileApplyingWithdrawal(t *testing.T) {
+	for _, state := range []string{"absent", "dangling", "linked"} {
+		t.Run(state, func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			identity := prepareContractIdentity(1000)
+			engine := identity.index.Hash
+			marksInstalledBase(t, c.Root, identity, lifecycleRepo, lifecycleGeneration, "fixture-west", objectTestRepositoryID)
+			base := filepath.Join(c.Root, engine, lifecycleRepo, "bases", lifecycleGeneration)
+			clock := filepath.Join(c.Root, engine, "marks-read")
+			target := filepath.Join(t.TempDir(), "unrelated-clock")
+			const original = `{"v1/other.example/team/project/repositories/5":{"fixture-west":1234}}`
+			if state != "absent" {
+				if state == "linked" {
+					lifecycleWrite(t, target, original)
+				}
+				if err := os.Symlink(target, clock); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.Objects.Client = marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				writeMarksIndex(w, engine, lifecycleGeneration)
+			})
+			err := c.Marks(t.Context())
+			lifecycleExists(t, filepath.Join(base, "withdrawn"), true)
+			if state == "absent" {
+				if err != nil || len(marksClock(t, c.Root, engine)) != 1 {
+					t.Errorf("initial clock failed after a complete observation: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrObjectIntegrity) {
+				t.Errorf("opaque clock did not report an integrity error: %v", err)
+			}
+			if got, err := os.Readlink(clock); err != nil || got != target {
+				t.Errorf("Marks overwrote an opaque freshness clock: target=%q, %v", got, err)
+			}
+			if state == "linked" {
+				if body, err := os.ReadFile(target); err != nil || string(body) != original {
+					t.Errorf("unexpected mutation of the unrelated clock: %q, %v", body, err)
+				}
+			} else {
+				lifecycleExists(t, target, false)
+			}
+		})
+	}
+}

@@ -788,3 +788,33 @@ func TestTryRemoteDoesNotWaitOnOpaqueStagingGeneration(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreGCRespectsOrdinaryRegistrationExpiry(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expired=%t", expired), func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			checkout := t.TempDir()
+			active, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+			repo := filepath.Join(c.Root, retired, lifecycleRepo)
+			retained := filepath.Join(repo, "bases", lifecycleGeneration)
+			unregistered := filepath.Join(repo, "bases", lifecycleOtherGeneration)
+			for _, generation := range []string{retained, unregistered} {
+				lifecycleWrite(t, filepath.Join(generation, "codegraph.db"), "base bytes")
+				lifecycleWrite(t, filepath.Join(generation, "lease"), "")
+			}
+			lastCommand := time.Now()
+			if expired {
+				lastCommand = lastCommand.Add(-8 * 24 * time.Hour)
+			}
+			ordinary := filepath.Join(repo, "overlays", fmt.Sprintf("%x.json", sha256.Sum256([]byte(checkout))))
+			lifecycleWrite(t, ordinary, fmt.Sprintf(`{"checkout":%q,"generation":%q,"engine":%q,"lastCommand":%d}`,
+				checkout, lifecycleGeneration, retired, lastCommand.UnixMilli()))
+			if err := c.GC(t.Context(), active); err != nil {
+				t.Errorf("ordinary checkout registration blocked retired GC: %v", err)
+			}
+			lifecycleExists(t, unregistered, false)
+			lifecycleExists(t, retained, !expired)
+			lifecycleExists(t, filepath.Join(c.Root, retired), !expired)
+		})
+	}
+}
