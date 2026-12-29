@@ -24,6 +24,23 @@ func RepositoryProjects(ctx context.Context, tx pgx.Tx, repo string) ([]string, 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// LockRepositoryProjects captures the projects that name repo and locks their event owners before
+// the caller writes. The caller appends only on the returned projects.
+func (b *Broker) LockRepositoryProjects(ctx context.Context, tx pgx.Tx, repo string) ([]string, error) {
+	projects, err := RepositoryProjects(ctx, tx, repo)
+	if err != nil {
+		return nil, err
+	}
+	owners := make([]model.Event, len(projects))
+	for i := range projects {
+		owners[i].ProjectKey = &projects[i]
+	}
+	if err := b.LockOwners(ctx, tx, owners...); err != nil {
+		return nil, err
+	}
+	return projects, nil
+}
+
 func (b *Broker) AppendOnProjects(ctx context.Context, tx pgx.Tx, projects []string, e model.Event) ([]model.Event, error) {
 	if len(projects) == 0 {
 		return nil, nil

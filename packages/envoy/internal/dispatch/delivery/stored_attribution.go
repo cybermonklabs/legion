@@ -16,6 +16,12 @@ import (
 )
 
 func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
+	return retryEventOwners(func() (int64, error) {
+		return a.attributePullRequests(ctx, pool, broker, limit)
+	})
+}
+
+func (a *Attributor) attributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
@@ -28,28 +34,21 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	if err != nil {
 		return 0, err
 	}
-	if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
+	owners, err := lockStoredPullRequests(ctx, tx, broker, judged)
+	if err != nil {
 		return 0, err
 	}
 	decideStoredWrites(judged)
+	if err := lockWrittenDeliveryRows(ctx, tx, judged); err != nil {
+		return 0, err
+	}
 	var moved []model.Event
 	if broker != nil {
 		for i := range judged {
 			moved = append(moved, judged[i].moveEvents()...)
 		}
-		if len(moved) > 0 {
-			if err := broker.LockOwners(ctx, tx, moved...); err != nil {
-				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-			}
-		}
-	}
-	if err := lockWrittenDeliveryRows(ctx, tx, judged); err != nil {
-		return 0, err
-	}
-	if broker != nil {
-		moved = moved[:0]
-		for i := range judged {
-			moved = append(moved, judged[i].moveEvents()...)
+		if !owners.holds(moved) {
+			return 0, ErrEventOwnersChanged
 		}
 	}
 	writes := storedWrites(judged)
@@ -72,7 +71,7 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	}); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	finalized, err := appendStoredFinalized(ctx, tx, broker, judged)
+	finalized, err := appendStoredFinalized(ctx, tx, broker, judged, owners)
 	if err != nil {
 		return 0, err
 	}
@@ -182,7 +181,7 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 	return judged, nil
 }
 
-func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
+func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement) (issueEventOwners, error) {
 	writing := map[pullRequestKey]bool{}
 	for _, j := range judged {
 		if j.write != writeNothing {
@@ -203,13 +202,20 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		}
 	}
 	if len(repos) == 0 {
-		return nil
+		return nil, nil
 	}
 	if err := LockRepositoryHeadWrites(ctx, tx, repos); err != nil {
-		return fmt.Errorf("serialize finalization of the stored pull requests the pass writes: %w", err)
+		return nil, fmt.Errorf("serialize finalization of the stored pull requests the pass writes: %w", err)
 	}
 	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
-		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
+		return nil, fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
+	}
+	owners, err := storedMoveOwners(ctx, tx, broker, judged)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues that the stored pull requests owe events on: %w", err)
+	}
+	if err := owners.lock(ctx, tx); err != nil {
+		return nil, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
@@ -219,20 +225,20 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			order by h.repo collate "C", h.number
 			for no key update of h`, headRepos, headNumbers)
 		if err != nil {
-			return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
+			return nil, fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 		}
 		for rows.Next() {
 			var k pullRequestKey
 			var head followedHead
 			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source); err != nil {
 				rows.Close()
-				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
+				return nil, fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 			}
 			heads[k] = head
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
+			return nil, fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 		}
 	}
 	type stored struct {
@@ -251,7 +257,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			`+followedHeadJoin("pr")+`
 			`+ownerRowJoin("pr"), repos, numbers)
 	if err != nil {
-		return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
+		return nil, fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
 	}
 	for rows.Next() {
 		var k pullRequestKey
@@ -259,13 +265,13 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		if err := rows.Scan(&k.repo, &k.number, &row.issue, &row.headRepo, &row.unread, &row.readAt,
 			&row.followed, &row.owner.repo, &row.owner.issue); err != nil {
 			rows.Close()
-			return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
+			return nil, fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
 		}
 		again[k] = row
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
+		return nil, fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
 	}
 	for i := range judged {
 		j := &judged[i]
@@ -290,7 +296,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			}
 		}
 	}
-	return nil
+	return owners, nil
 }
 
 func decideStoredWrites(judged []storedJudgement) {

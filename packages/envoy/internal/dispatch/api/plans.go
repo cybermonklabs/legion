@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -196,6 +197,14 @@ func (input planRecordInput) planForm(tasks []workflowstore.PlanTask) (textEdit,
 }
 
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
+	if _, err := restartOnNewOwners(func() (struct{}, error) {
+		return struct{}{}, s.putIssuePlanRound(w, r, input, unchanged)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) putIssuePlanRound(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) (ownersChanged error) {
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
@@ -342,6 +351,11 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		pullReads.eventOwners, err = pullReads.freedOwners(ctx, tx, key)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		owners := []store.Owner{store.IssueOwner(key)}
 		if holder.TeamIssue != "" && holder.TeamIssue != key {
 			owners = append(owners, store.IssueOwner(holder.TeamIssue))
@@ -362,6 +376,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				owners = append(owners, store.IssueOwner(*notice.IssueKey))
 			}
 		}
+		owners = append(owners, issueOwners(pullReads.eventOwners)...)
 		err = store.LockOwnersAndRead(ctx, tx, owners,
 			`select project_key from issues where key = $1`, []any{key}, &project)
 		if err == nil {
@@ -487,6 +502,8 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		eligibility = nil
 	}
 	switch {
+	case errors.Is(err, delivery.ErrEventOwnersChanged):
+		return errEvidenceOwnersChanged
 	case errors.Is(err, workflowstore.ErrPlanInput):
 		writeError(w, r, apicode.PlanInput, err.Error())
 		return
@@ -516,6 +533,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
 	}, record, eligibility...)
+	return nil
 }
 
 type planDispositionWrite struct {

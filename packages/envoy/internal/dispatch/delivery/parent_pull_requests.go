@@ -309,6 +309,12 @@ func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate,
 }
 
 func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
+	return retryEventOwners(func() (bool, error) {
+		return r.moveParentRowAttempt(ctx, row)
+	})
+}
+
+func (r *Reconcile) moveParentRowAttempt(ctx context.Context, row parentRowCandidate) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
@@ -334,6 +340,13 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
 		return false, nil
 	}
+	owners, err := parentMoveOwners(ctx, tx, r.events, row)
+	if err != nil {
+		return false, failed(err)
+	}
+	if err := owners.lock(ctx, tx); err != nil {
+		return false, failed(err)
+	}
 	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
 		return false, failed(err)
 	}
@@ -350,7 +363,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 	} else {
-		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
+		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, owners); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `

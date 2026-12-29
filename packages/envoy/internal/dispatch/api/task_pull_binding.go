@@ -24,6 +24,7 @@ type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
 	inherited     string
 	callerProject string
+	eventOwners   []string
 }
 
 func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue string, tasks []workflowstore.PlanTask) (inherited string, until int, err error) {
@@ -137,6 +138,19 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 		repositories, numbers)
 }
 
+func (reads taskPullReads) freedOwners(ctx context.Context, tx pgx.Tx, issue string) ([]string, error) {
+	var owners []string
+	for ref, observed := range reads.observed {
+		keys, err := delivery.TaskPullEventOwners(ctx, tx, ref.Repository, ref.Number, issue, observed)
+		if err != nil {
+			return nil, err
+		}
+		owners = append(owners, keys...)
+	}
+	slices.Sort(owners)
+	return slices.Compact(owners), nil
+}
+
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {
 	if reads.inherited != "" {
 		repository, err := refs.IssueRepository(ctx, tx, plan.Issue)
@@ -223,7 +237,7 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if err := reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask); err != nil {
 		return err
 	}
-	return delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue)
+	return delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue, reads.eventOwners)
 }
 
 func unknownTaskPull(task workflowstore.PlanTask, repository string) error {

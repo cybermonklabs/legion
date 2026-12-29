@@ -333,11 +333,10 @@ func markHeadNotStored(err error) error {
 // itself, with one update.
 //
 // Every write, applied or refused by the event-time guard, ends the holds of its head commit:
-// right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
-// rows of head.HeadSHA in head.Repo, the repository compared without case (endCommitPullReads).
-// The delete takes the rows of one pair before any owner lock this write takes, so two head writes
-// cannot each hold an owner lock while waiting on the other's rows. A refused write costs at most
-// one more ask of GitHub, and a transaction that fails rolls the delete back with the write.
+// it deletes the commit_pull_reads rows of head.HeadSHA in head.Repo, the repository compared
+// without case (endCommitPullReads). Before this delete it takes every issue owner its events
+// can name. A refused write costs at most one more ask of GitHub, and a transaction that fails
+// rolls the delete back with the write.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
@@ -428,22 +427,22 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 }
 
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (headWritten, error) {
+	return retryEventOwners(func() (headWritten, error) {
+		return upsertPullRequestHeadAttempt(ctx, pool, broker, head)
+	})
+}
+
+func upsertPullRequestHeadAttempt(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return headWritten{}, fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
-		if err != nil {
-			return headWritten{}, fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
-		}
-		return headWritten{}, nil
-	}
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
-	if err != nil {
+	if err != nil || written.repo == "" {
 		return headWritten{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -472,6 +471,19 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
+	owners, err := headEventOwners(ctx, tx, broker, head)
+	if err != nil {
+		return headWritten{}, markHeadNotStored(fmt.Errorf("read the issues that the head of %s#%d owes events on: %w", head.Repo, head.Number, err))
+	}
+	if err := owners.lock(ctx, tx); err != nil {
+		return headWritten{}, markHeadNotStored(err)
+	}
+	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+		if err != nil {
+			return headWritten{}, markHeadNotStored(fmt.Errorf("record the delivery of the head of %s#%d: %w", head.Repo, head.Number, err))
+		}
+		return headWritten{}, nil
+	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
@@ -481,11 +493,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	var moved []model.Event
 	if repo != head.Repo {
-		var writes *string
-		if records {
-			writes = head.IssueKey
-		}
-		dropped, err := rekeyAndDropHead(ctx, tx, broker, head.Repo, repo, head.Number, writes)
+		dropped, err := rekeyAndDropHead(ctx, tx, broker, head.Repo, repo, head.Number, owners)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -571,7 +579,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove, owners); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -729,7 +737,7 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 }
 
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool, owners issueEventOwners,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	var joined []string
@@ -747,10 +755,8 @@ func writeHeadAttributionAndLinkRead(
 		}
 		changes = append(changes, finalized...)
 	}
-	if len(changes) > 0 {
-		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
-			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
-		}
+	if !owners.holds(changes) {
+		return nil, ErrEventOwnersChanged
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range changes {
@@ -1065,14 +1071,14 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 	return applied, nil
 }
 
-func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
+func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, owners issueEventOwners) ([]model.Event, error) {
 	if err := lockHeadLinkReadOf(ctx, tx, survivingRepo, number); err != nil {
 		return nil, err
 	}
 	var moved []model.Event
 	if broker != nil {
 		var err error
-		if moved, err = dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number, writes); err != nil {
+		if moved, err = dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number, owners); err != nil {
 			return nil, err
 		}
 	}
@@ -1085,7 +1091,7 @@ func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dro
 	return moved, nil
 }
 
-func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
+func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, owners issueEventOwners) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `
 		select repo, issue_key, attribution_source, url from pull_request_heads
 		where number = $1 and repo in ($2, $3)
@@ -1119,12 +1125,8 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 	}
 	moved := attributionMoveEvents(survivingRepo, number, kept.url, left.issue, kept.issue, kept.source,
 		"the head row stored as "+dropped+" was dropped for the one stored as "+survivingRepo)
-	owners := moved
-	if writes != nil {
-		owners = append(moved[:len(moved):len(moved)], model.Event{IssueKey: writes})
-	}
-	if err := broker.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, err
+	if !owners.holds(moved) {
+		return nil, ErrEventOwnersChanged
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range moved {
@@ -2045,12 +2047,11 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // own URL names no row. A closed row is left as it is, since no pass reads one, and so is a row
 // already unread.
 //
-// The caller writes this after the issue write commits, not inside its transaction. That
-// transaction holds the issue's owner lock, and a head write that moves an attribution locks the
-// row first and the owners after it (UpsertPullRequestHead), so a row locked under the owner lock
-// could make each wait for the other. A process that stops between the commit and this write
-// loses the mark, and the link then reaches the row at the pull request's next event, as the
-// attribution inputs no write reaches do; the window's read, owed in the transaction, is not lost.
+// The caller writes this after the issue write commits, not inside its transaction: this mark
+// takes the head's advisory lock, which a head writer takes before issue owners. A process that
+// stops between the commit and this write loses the mark, and the link then reaches the row at
+// the pull request's next event, as the attribution inputs no write reaches do; the window's
+// read, owed in the transaction, is not lost.
 // The mark commits in a transaction of the shared pool of its own, which takes no commit step a
 // keyed request's context carries (store.WithoutBeforeCommit): it is the reconcile's bookkeeping of
 // a write that has committed and marked its request's Idempotency-Key, and no part of that write.

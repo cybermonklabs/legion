@@ -122,8 +122,9 @@ func (a *Attributor) ReadOpeningGitHubKind(ctx context.Context, client *githubap
 
 const taskPullAttributionReason = "the selected plan binds this pull request to its original task"
 
-// RecordTaskPullAttribution records the binding's source while the selecting transaction holds the pull and issue locks.
-func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string) error {
+// RecordTaskPullAttribution records the binding's source while the selecting transaction holds
+// the pull and every issue owner returned by TaskPullEventOwners before its first write.
+func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, owners []string) error {
 	left, found, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return err
@@ -139,7 +140,7 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 		repo, number, issue, head.AttributionSource).Scan(&head.URL, &head.State); err != nil {
 		return err
 	}
-	if _, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, broker != nil && left == nil); err != nil {
+	if _, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, broker != nil && left == nil, eventOwnersOf(owners)); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)

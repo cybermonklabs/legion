@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,10 +26,12 @@ type PullRequestFinalizedEventPayload struct {
 	Protected  bool   `json:"protected"`
 }
 
-const finalizedRowsQuery = `
+const finalizedRowsOf = `
 	select h.repo, h.number, h.issue_key, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, coalesce(h.base_ref, ''),
 		judged.protected
-	from pull_request_heads h
+	from `
+
+const finalizedRowsJudged = ` h
 	` + store.PullRequestDefaultBranchJoins + `
 	cross join lateral (select ` + store.ProtectedPullRequestMerge + ` as protected) judged
 	left join lateral (
@@ -43,6 +46,8 @@ const finalizedRowsQuery = `
 		and not exists (
 			select 1 where previous.protected = judged.protected::text)`
 
+const finalizedRowsQuery = finalizedRowsOf + `pull_request_heads` + finalizedRowsJudged
+
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
 const finalizedWrittenHeads = finalizedRowsQuery + `
@@ -53,6 +58,8 @@ const finalizedCorrections = `
 	from (` + finalizedRowsQuery + `
 		and lower(h.repo) = lower($1) and previous.protected is not null) corrections
 	order by lower(repo), number, issue_key, state, repo collate "C"`
+
+var finalizedCorrectionsTo = strings.ReplaceAll(finalizedCorrections, store.RepositoryDefaultBranch, "$2::text")
 
 func finalizedEvents(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) ([]model.Event, error) {
 	return readFinalizedEvents(ctx, tx, finalizedWrittenHeads, repos, numbers)
@@ -132,7 +139,7 @@ func queueJoinedDeliveryRankWakes(batch *store.WriteBatch, joined []string) {
 	}
 }
 
-func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement) ([]model.Event, error) {
+func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, owners issueEventOwners) ([]model.Event, error) {
 	if broker == nil {
 		return nil, nil
 	}
@@ -146,10 +153,10 @@ func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if len(repos) == 0 {
 		return nil, nil
 	}
-	return appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, repos, numbers)
+	return appendFinalizedEvents(ctx, tx, broker, owners, finalizedWrittenHeads, repos, numbers)
 }
 
-func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, query string, args ...any) ([]model.Event, error) {
+func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, owners issueEventOwners, query string, args ...any) ([]model.Event, error) {
 	finalized, err := readFinalizedEvents(ctx, tx, query, args...)
 	if err != nil || len(finalized) == 0 {
 		return nil, err
@@ -158,8 +165,8 @@ func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if err != nil {
 		return nil, err
 	}
-	if err := broker.LockOwners(ctx, tx, finalized...); err != nil {
-		return nil, fmt.Errorf("lock the owners of finalized pull requests: %w", err)
+	if !owners.holds(finalized) {
+		return nil, ErrEventOwnersChanged
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range finalized {

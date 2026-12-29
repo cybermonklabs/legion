@@ -183,6 +183,15 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 ) error {
 	ctx, cancel := context.WithTimeout(ctx, repositoryBranchWriteLimit)
 	defer cancel()
+	_, err := retryEventOwners(func() (struct{}, error) {
+		return struct{}{}, writeRepositoryBranchAttempt(ctx, pool, broker, repo, branch, readAt, writeWindow)
+	})
+	return err
+}
+
+func writeRepositoryBranchAttempt(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, readAt time.Time,
+	writeWindow func(context.Context, pgx.Tx) (bool, error),
+) error {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
@@ -193,6 +202,13 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 	}
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
 		from (values ($1::text)) named(repo)`, repo); err != nil {
+		return err
+	}
+	owners, err := repositoryBranchOwners(ctx, tx, broker, repo, branch)
+	if err != nil {
+		return err
+	}
+	if err := owners.lock(ctx, tx); err != nil {
 		return err
 	}
 	var changed bool
@@ -208,7 +224,7 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 	}
 	var corrected []model.Event
 	if broker != nil && (changed || windowChanged) {
-		corrected, err = appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, repo)
+		corrected, err = appendFinalizedEvents(ctx, tx, broker, owners, finalizedCorrections, repo)
 		if err != nil {
 			return err
 		}

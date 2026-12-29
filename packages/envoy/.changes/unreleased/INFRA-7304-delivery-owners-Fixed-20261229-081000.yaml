@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Recording a deployed pull request and moving another pull request's issue attribution no
+  longer make each other fail. Delivery writes take the locks of every issue or project whose
+  timeline they update before they write their rows. This also covers the issues that a merge
+  frees, including a merge bound by a saved plan and corrections to a repository's default branch.
+time: 2026-12-29T08:10:00Z
+custom:
+    Issue: INFRA-7304

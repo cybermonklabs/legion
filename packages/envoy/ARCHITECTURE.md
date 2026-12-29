@@ -188,6 +188,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
+  Delivery, the merge bot and the merge window take the owner locks of their issue and project events before their first write or row lock, but for the lease's row, which a job under a lease locks as its transaction begins (`duty.BeginFenced`).
+  They take delivery evidence, repository, pull request and owner locks in that order, omitting locks a path does not need.
+  A finalization reads its events again after the write and starts a new transaction if those events name an owner outside the captured set.
+  A plan's pull-request bindings include the issues that their merges free in the plan's first owner set.
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/routes_table.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 

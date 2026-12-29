@@ -1,0 +1,139 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func deployIssueWindowEvent(issue string, deploy displaymodel.Deploy) model.Event {
+	return model.Event{IssueKey: &issue, Type: "deploy.recorded", Actor: deploy.RecordedBy, Payload: struct {
+		Repo       string    `json:"repo"`
+		Program    string    `json:"program"`
+		Commit     string    `json:"commit"`
+		DeployedAt time.Time `json:"deployed_at"`
+		Source     string    `json:"source"`
+	}{deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.Source}}
+}
+
+func TestDeployFanOutWaitsForEveryIssueOwnerWithoutXID(t *testing.T) {
+	t.Parallel()
+	for _, wrapper := range []string{"batch", "all"} {
+		for _, held := range []int{0, 1} {
+			t.Run(fmt.Sprintf("%s/owner=%d", wrapper, held), func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				issues := []string{seedLiveCheck(t, ctx, pool, 2704, ""), seedLiveCheck(t, ctx, pool, 2705, "renderer")}
+				if _, err := pool.Exec(ctx, `update issues set repo = 'acme/widgets' where key = $1`, issues[1]); err != nil {
+					t.Fatal(err)
+				}
+				deploy, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1))
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := issueWindowEvents(t, pool)
+				runIssueOwnerWindow(t, pool, issues[held], func(writer *store.Pool) error {
+					if wrapper == "all" {
+						_, err := FanOutDeploys(ctx, writer, events.NewBroker())
+						return err
+					}
+					_, _, err := fanOutBatch(ctx, writer, events.NewBroker())
+					return err
+				})
+				requireIssueWindowEvents(t, pool, before, deployIssueWindowEvent(issues[0], deploy), deployIssueWindowEvent(issues[1], deploy))
+				var finished bool
+				if err := pool.QueryRow(ctx, `select fanned_out_at is not null and fan_out_cursor is null from deploys where id = $1`, deploy.ID).Scan(&finished); err != nil || !finished {
+					t.Fatalf("fanout finished = %v, %v", finished, err)
+				}
+			})
+		}
+	}
+}
+
+type issueCapturePause struct {
+	fragment string
+	once     sync.Once
+	paused   chan struct{}
+	release  chan struct{}
+}
+
+type issueCapturePauseKey struct{}
+
+func (p *issueCapturePause) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, p.fragment) {
+		return context.WithValue(ctx, issueCapturePauseKey{}, true)
+	}
+	return ctx
+}
+
+func (p *issueCapturePause) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(issueCapturePauseKey{}) != nil {
+		p.once.Do(func() { close(p.paused); <-p.release })
+	}
+}
+
+func TestConcurrentDeployFanOutRevalidatesItsCursor(t *testing.T) {
+	t.Parallel()
+	for name, count := range map[string]int{"the cursor moved": DeployFanOutBatch + 10, "the deploy was finished": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := make([]string, count)
+			first := min(count, DeployFanOutBatch)
+			for i := range issues {
+				issues[i] = seedLiveCheck(t, ctx, pool, 2900+i, "")
+			}
+			deploy, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := issueWindowEvents(t, pool)
+			pause := &issueCapturePause{fragment: "where i.key in (select key from subjects)", paused: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(pause.release) })
+			t.Cleanup(release)
+			writer := storetest.Traced(t, pool, pause, nil)
+			done := make(chan error, 1)
+			go func() { _, err := FanOutDeploys(ctx, writer, events.NewBroker()); done <- err }()
+			defer release()
+			testwait.Receive(t, "the first fanout's captured recipients", pause.paused)
+			if appended, worked, err := fanOutBatch(ctx, pool, events.NewBroker()); err != nil || !worked || appended != first {
+				t.Fatalf("the competing fanout = %d, %v, %v; want a committed batch of %d", appended, worked, err, first)
+			}
+			var cursor, want *string
+			if count > first {
+				want = &issues[first-1]
+			}
+			if err := pool.QueryRow(ctx, `select fan_out_cursor from deploys where id = $1`, deploy.ID).Scan(&cursor); err != nil || !sameText(cursor, want) {
+				t.Fatalf("cursor after the competing commit = %v, %v; want %v", cursor, err, want)
+			}
+			release()
+			if err := testwait.Receive(t, "the first fanout after the competing commit", done); err != nil {
+				t.Fatal(err)
+			}
+			var added []model.Event
+			for _, issue := range issues {
+				added = append(added, deployIssueWindowEvent(issue, deploy))
+			}
+			requireIssueWindowEvents(t, pool, before, added...)
+			if got, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil || got != 0 {
+				t.Fatalf("the next pass = %d, %v; want no repeated recipient", got, err)
+			}
+			var finished bool
+			if err := pool.QueryRow(ctx, `select fanned_out_at is not null and fan_out_cursor is null from deploys where id = $1`, deploy.ID).Scan(&finished); err != nil || !finished {
+				t.Fatalf("final cursor state = %v, %v", finished, err)
+			}
+		})
+	}
+}

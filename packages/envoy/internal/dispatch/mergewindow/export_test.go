@@ -5,6 +5,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -42,6 +44,10 @@ func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
 }
 
 var StoreStackLending = storeStackLending
+
+func FinishPass(e *Evaluator, lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int, lending []deliveryrank.StackLending) time.Time {
+	return e.finishPass(lease, repo, fingerprint, complete, due, failures, false, lending)
+}
 
 const (
 	PostSendBy  = postSendBy
