@@ -652,6 +652,8 @@ const stepModelsStall = 30 * time.Second
 
 const stepModelsWait = 30 * time.Second
 
+const stepModelsProbeInterval = time.Second
+
 var stepModelsTitles = map[string]string{
 	"A": "Alpha widget counts its clicks",
 	"B": "Second gadget drops stale caches",
@@ -919,6 +921,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	proof.cfg.AdmissionCap = 4
 	proof.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleTester: runtime.BackendClaude}
 	proof.cfg.Models = stepModelsPlanModels()
+	proof.cfg.ProbeInterval = stepModelsProbeInterval
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
@@ -954,6 +957,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		t.Fatalf("make the evidence directory %s: %v", r.evidence, err)
 	}
 	r.note("the run writes its evidence to %s", r.evidence)
+	r.note("probe_interval_seconds %d: the daemon writes a stopped worker's end to Dispatch at its next probe; the wait for each stopped launch's retirement keeps its bound of %s", int(stepModelsProbeInterval/time.Second), stepModelsWait)
 	for _, binary := range []string{omp, claudeCode} {
 		version, err := exec.Command(binary, "--version").Output()
 		if err != nil {
@@ -1867,14 +1871,23 @@ type stepModelsTaskLaunches struct {
 
 func (r *stepModelsLive) stopLeftNoLaunch() {
 	r.t.Helper()
-	for _, stop := range r.stops {
-		var snapshot stepModelsTaskLaunches
-		r.workflowOf(stop.issue, &snapshot)
-		r.stopLaunchesHeld(stop, snapshot, "")
+	began := time.Now()
+	until := began.Add(2 * stepModelsProbeInterval)
+	for {
+		last := !time.Now().Before(until)
+		for _, stop := range r.stops {
+			var snapshot stepModelsTaskLaunches
+			r.workflowOf(stop.issue, &snapshot)
+			r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s, two probe intervals, after the wait for the retirement, ", time.Since(began).Round(time.Second)), last)
+		}
+		if last {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
-func (r *stepModelsLive) stopLaunchesHeld(stop stepModelsStop, snapshot stepModelsTaskLaunches, where string) {
+func (r *stepModelsLive) stopLaunchesHeld(stop stepModelsStop, snapshot stepModelsTaskLaunches, where string, note bool) {
 	r.t.Helper()
 	attempts, launches := 0, 0
 	for _, attempt := range snapshot.Attempts {
@@ -1894,7 +1907,9 @@ func (r *stepModelsLive) stopLaunchesHeld(stop stepModelsStop, snapshot stepMode
 		r.fails("the stopped task's launches", "%safter the stop of %s's task %s, Dispatch holds %d attempts of it and %d launches of the stopped attempt %s; want %d attempts and the one stopped launch, no launch after the stop",
 			where, stop.issue.key, stop.task, attempts, launches, stop.attempt, want)
 	}
-	r.note("%sthe stop of %s's task %s left %d attempts and the one launch of attempt %s: the stop started no launch", where, stop.issue.key, stop.task, attempts, stop.attempt)
+	if note {
+		r.note("%sthe stop of %s's task %s left %d attempts and the one launch of attempt %s: the stop started no launch", where, stop.issue.key, stop.task, attempts, stop.attempt)
+	}
 }
 
 func (r *stepModelsLive) stopOf(issue *stepModelsIssue, token claim.Token) (stepModelsStop, bool) {
@@ -2250,7 +2265,7 @@ func (r *stepModelsLive) compareWorkflowFiles() [][2]string {
 				if err := json.Unmarshal(snapshot, &launches); err != nil {
 					r.fails("the workflow", "decode the workflow of %s in %s: %v", issue.key, name, err)
 				}
-				r.stopLaunchesHeld(stop, launches, "in "+name+", the workflow the comparator reads, ")
+				r.stopLaunchesHeld(stop, launches, "in "+name+", the workflow the comparator reads, ", true)
 			}
 		}
 		r.compareWorkflows, r.compareEvents = workflows, logs
