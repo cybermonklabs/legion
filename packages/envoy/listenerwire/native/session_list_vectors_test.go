@@ -55,6 +55,10 @@ func plainListAnswer(a native.SessionCallAnswer[native.SessionListResult]) map[s
 		}
 		fields["list"] = list
 	}
+	set(fields, "context_id", a.Result.ContextID)
+	if l := a.Result.Lacks; l != nil {
+		fields["lacks"] = map[string]any{"projects": l.Projects, "others": l.Others}
+	}
 	if a.Result.Status == native.SessionListStatusStored {
 		refused := []any{}
 		for _, r := range a.Result.Refused {
@@ -124,6 +128,11 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	replaced := func(r native.SessionReplaced) *native.SessionListResult {
 		return &native.SessionListResult{Status: native.SessionListStatusStored, List: list, Replaced: map[string]native.SessionReplaced{"ses_b": r}}
 	}
+	leftOut := func(sessions, since uint64) *native.SessionList {
+		l := *list
+		l.LeftOut, l.LeftOutSince = sessions, since
+		return &l
+	}
 	for _, r := range []native.SessionReplaced{
 		{Status: native.SessionReplacedStatusHeld, By: "ses_c"},
 		{Status: native.SessionReplacedStatusTryAgain, RetryAfterMs: 1},
@@ -132,18 +141,39 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 			t.Fatalf("%+v: %v", r, err)
 		}
 	}
+	rights, lacks := strings.Repeat("5e", 32), &native.SessionListLacks{Others: true}
+	changed := func(change func(*native.SessionListResult)) *native.SessionListResult {
+		r := &native.SessionListResult{Status: native.SessionListStatusChanged, List: list, ContextID: rights, Lacks: lacks}
+		change(r)
+		return r
+	}
+	for name, result := range map[string]*native.SessionListResult{
+		"another change":           changed(func(*native.SessionListResult) {}),
+		"no list":                  {Status: native.SessionListStatusNoList, Lacks: lacks},
+		"a list that is not there": {Status: native.SessionListStatusEnded},
+	} {
+		if _, err := native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: sessionCallID, Result: result}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
 	for name, result := range map[string]*native.SessionListResult{
 		"neither a result nor a refusal":         nil,
 		"a stored change without its list":       {Status: native.SessionListStatusStored},
 		"a list beside no_list":                  {Status: native.SessionListStatusNoList, List: list},
 		"a list beside ended":                    {Status: native.SessionListStatusEnded, List: list},
-		"added topics beside changed":            {Status: native.SessionListStatusChanged, List: list, Added: []string{"a"}},
-		"refused topics beside changed":          {Status: native.SessionListStatusChanged, List: list, Refused: []native.SessionTopicRefusal{{Topic: "a", Reason: "b"}}},
-		"topics for later beside another change": {Status: native.SessionListStatusChanged, List: list, Later: &native.SessionTopicsLater{RetryAfterMs: 1}},
-		"a time of sessions left out alone":      {Status: native.SessionListStatusChanged, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l", ListSeq: 1}, ListID: "s1", LeftOutSince: 1}},
-		"sessions left out without their time":   {Status: native.SessionListStatusChanged, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l", ListSeq: 1}, ListID: "s1", LeftOut: 1}},
-		"a saved move beside another change":     {Status: native.SessionListStatusChanged, List: list, PathChangeSaved: "7.m"},
-		"replaced sessions beside changed":       {Status: native.SessionListStatusChanged, List: list, Replaced: map[string]native.SessionReplaced{}},
+		"another change without rights":          changed(func(r *native.SessionListResult) { r.ContextID = "" }),
+		"rights beside a stored change":          {Status: native.SessionListStatusStored, List: list, ContextID: rights},
+		"what was left out beside stored":        {Status: native.SessionListStatusStored, List: list, Lacks: lacks},
+		"rights beside no_list":                  {Status: native.SessionListStatusNoList, ContextID: rights},
+		"rights beside ended":                    {Status: native.SessionListStatusEnded, ContextID: rights},
+		"what was left out beside ended":         {Status: native.SessionListStatusEnded, Lacks: lacks},
+		"added topics beside changed":            changed(func(r *native.SessionListResult) { r.Added = []string{"a"} }),
+		"refused topics beside changed":          changed(func(r *native.SessionListResult) { r.Refused = []native.SessionTopicRefusal{{Topic: "a", Reason: "b"}} }),
+		"topics for later beside another change": changed(func(r *native.SessionListResult) { r.Later = &native.SessionTopicsLater{RetryAfterMs: 1} }),
+		"a time of sessions left out alone":      changed(func(r *native.SessionListResult) { r.List = leftOut(0, 1) }),
+		"sessions left out without their time":   changed(func(r *native.SessionListResult) { r.List = leftOut(1, 0) }),
+		"a saved move beside another change":     changed(func(r *native.SessionListResult) { r.PathChangeSaved = "7.m" }),
+		"replaced sessions beside changed":       changed(func(r *native.SessionListResult) { r.Replaced = map[string]native.SessionReplaced{} }),
 		"a held session without the one that is": replaced(native.SessionReplaced{Status: native.SessionReplacedStatusHeld}),
 		"a session to try again without a wait":  replaced(native.SessionReplaced{Status: native.SessionReplacedStatusTryAgain}),
 		"the holder of a session that is taken":  replaced(native.SessionReplaced{Status: native.SessionReplacedStatusTaken, By: "ses_c"}),
