@@ -17,6 +17,7 @@ import {
   ROLE_AUTHORITY_HEADER,
   type SessionListChange,
   type SessionMailPage,
+  type SessionMailPageGap,
   type SessionPlace,
   type SessionReceiptRequest,
   type SessionRefuseReason,
@@ -38,9 +39,9 @@ export {
   HOUR,
   lost,
   numbers,
+  openLost,
   Program,
   rightsTo,
-  rules,
   SESSION,
   START,
   TRY_AGAIN,
@@ -66,6 +67,10 @@ const lost = (since: number, last?: number, mailbox_id = "mailbox-1") => ({
   mailbox_id,
   since: START + since,
   ...(last === undefined ? {} : { last_lost: BigInt(last) }),
+});
+const openLost = (atMs: number, last?: number, mailbox_id = "mailbox-1"): SessionMailPageGap => ({
+  ...lost(atMs - 72 * HOUR, last, mailbox_id),
+  open_start: true,
 });
 
 function rightsTo(...projects: readonly string[]): CanonicalScope {
@@ -206,21 +211,31 @@ class Program {
     return answer;
   }
 
-  receiptBody(change: Partial<SessionReceiptRequest> & { readonly place?: SessionPlace }): string {
-    const { place, ...rest } = change;
+  receiptBody(
+    change: Omit<Partial<SessionReceiptRequest>, "gaps"> & {
+      readonly place?: SessionPlace;
+      readonly gaps?: readonly SessionMailPageGap[];
+    }
+  ): string {
+    const { place, gaps = [], ...rest } = change;
     return encodeSessionReceiptRequest({
       request_id: this.id(),
       mailbox_id: "mailbox-1",
       log_id: "log-1",
       places: new Map(place === undefined ? [] : [[SESSION, place]]),
       handled: null,
-      gaps: [],
+      gaps: gaps.map(({ open_start: _, ...name }) => name),
       given_again: [],
       ...rest,
     });
   }
 
-  async receipt(change: Partial<SessionReceiptRequest> & { readonly place?: SessionPlace }) {
+  async receipt(
+    change: Omit<Partial<SessionReceiptRequest>, "gaps"> & {
+      readonly place?: SessionPlace;
+      readonly gaps?: readonly SessionMailPageGap[];
+    }
+  ) {
     const answer = decodeSessionReceiptAnswer(await this.ask("receipt", this.receiptBody(change)));
     return "result" in answer ? answer.result.places.get(SESSION) : answer.refusal;
   }
@@ -278,4 +293,3 @@ function bench() {
 }
 
 const numbers = (page: SessionMailPage) => page.copies.map(({ seq }) => Number(seq));
-const rules = (service: SessionService) => service.broken.map(({ rule }) => rule);

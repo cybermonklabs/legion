@@ -75,8 +75,13 @@ export class Calls {
     if ("end" in request) {
       if (!this.ledger.settle(session)) return fail({ code: "unavailable", retry_after_ms: 1_000 });
       const current = this.ledger.current(session);
-      if (current !== undefined && !current.ended && current.list.list_id === request.list_id)
-        this.ledger.write(session, { ...current.list, topics: [] }, current, true);
+      if (
+        current !== undefined &&
+        !current.ended &&
+        current.list.list_id === request.list_id &&
+        this.ledger.write(session, { ...current.list, topics: [] }, current, true) === undefined
+      )
+        return fail({ code: "unavailable", retry_after_ms: 1_000 });
       return encodeSessionListAnswer({ request_id, result: { status: "ended" } });
     }
     const base = this.ledger.base(session, request.base);
@@ -101,7 +106,7 @@ export class Calls {
     ) {
       if (!this.ledger.state.settings.canNoteGaps)
         return fail({ code: "unavailable", retry_after_ms: 1_000 });
-      this.ledger.note(session);
+      this.ledger.note(session, { open_start: true });
     }
     const answer = this.lists.change(session, request, context, rights);
     return "code" in answer
@@ -117,8 +122,9 @@ export class Calls {
       return fail({ code: "unavailable", retry_after_ms: 1_000 });
     if (request.mailbox_id !== undefined && request.mailbox_id !== this.ledger.state.mailboxes.id)
       return fail({ code: "other_mailbox", mailbox_id: this.ledger.state.mailboxes.id });
-    const current = this.ledger.current(connection.session);
+    const { current, isOutOfPlace } = this.ledger.view(connection.session);
     if (current === undefined || current.ended) return fail({ code: "no_list" });
+    if (isOutOfPlace) return fail({ code: "unavailable", retry_after_ms: 1_000 });
     return encodeSessionMailAnswer({
       request_id,
       result: this.mailbox.page(
@@ -193,19 +199,19 @@ export class Calls {
   }
 
   #mailPart(connection: Connection, unknown?: number): HeartbeatMail {
-    if (unknown !== undefined || !this.ledger.settle(connection.session))
+    const { session } = connection;
+    if (unknown !== undefined || !this.ledger.settle(session) || !this.lists.takeOff(session))
       return { state: "unknown", retry_after_ms: unknown ?? 1_000 };
-    this.lists.takeOff(connection.session);
-    const current = this.ledger.current(connection.session);
-    const record = this.ledger.record(connection.session);
+    const { record, current, isOutOfPlace, takenOff } = this.ledger.view(session);
     const { state } = this.ledger;
     return {
       state: "known",
       mailbox_id: state.mailboxes.id,
       log_id: state.log.id,
       list_seq: current === undefined || current.ended ? null : current.list.list_seq,
-      newest: new Map([[connection.session, this.ledger.newest(connection.session)?.seq ?? 0n]]),
-      taken_off: current?.list.taken_off ?? new Map(),
+      list_read: current !== undefined && !current.ended && !isOutOfPlace,
+      newest: new Map([[session, this.ledger.newest(session)?.seq ?? 0n]]),
+      taken_off: takenOff,
       gaps: record.gaps.length > 0,
       given_again: false,
       replaces_wanted: record.stated_records_id !== state.records.id,
