@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -14,7 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
+
+var outboxSendBuckets = func() []float64 {
+	var bounds []float64
+	for bound := 0.001; bound < 0.05; bound *= 1.25 {
+		bounds = append(bounds, bound)
+	}
+	return append(bounds, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5, 5)
+}()
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	closeStream = func() {}
@@ -29,10 +39,15 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 	boot, env, envoyConfig, runner := state.boot, state.env, state.envoyConfig, &state.runner
 	var natsClient *bus.Client
+	var replyPath *bus.ReplyPath
 	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else if runner.allows(jobNATSStreamPresence) {
+		var outboxDialed <-chan outboxDial
+		if runner.allows(jobOutboxPublisher) {
+			outboxDialed = state.startOutboxDial()
+		}
 		var err error
 		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
 		if boot.StreamKeepPeriod > 0 {
@@ -54,6 +69,25 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
 		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
+		if outboxDialed != nil {
+			outbox := <-outboxDialed
+			if outbox.err != nil {
+				slog.Error("dispatch: connect the outbox's reply path", "error", outbox.err)
+				natsClient.Close()
+				state.exitBoot()
+			}
+			replyPath = outbox.path
+			closePublisher := closeNATS
+			closeNATS = func() {
+				outboxClosed := make(chan struct{})
+				go func() {
+					defer close(outboxClosed)
+					closeNATSOnExit(clk, "outbox", replyPath.Close)
+				}()
+				closePublisher()
+				<-outboxClosed
+			}
+		}
 	}
 
 	if runner.allows(jobPprof) && boot.PprofAddr != "" {
@@ -95,11 +129,43 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient
+	state.replyPath = replyPath
 	state.presence = presence
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
+}
+
+type outboxDial struct {
+	path *bus.ReplyPath
+	err  error
+}
+
+func (state *startupState) startOutboxDial() <-chan outboxDial {
+	sends := state.met.NewHistogram("envoy_dispatch_outbox_publish_round_trip_seconds",
+		"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
+	inbox, laneWindow := outboxReplies(state.boot.MachineID, state.boot.OutboxLaneWindow)
+	state.outboxLaneWindow = laneWindow
+	dialed := make(chan outboxDial, 1)
+	go func() {
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) })
+		dialed <- outboxDial{path, err}
+	}()
+	return dialed
+}
+
+func outboxReplies(machineID string, laneWindow int) (inbox string, window int) {
+	if machineID != "" {
+		return natsgrant.DispatchOutboxInbox(machineID), laneWindow
+	}
+	slog.Warn("dispatch: " + machineIDSetting + " is unset, so the outbox takes NATS's answers under _INBOX. and sends one publish at a time, with no fast batch")
+	return bus.SharedInbox(), 1
+}
+
+func dialOutbox(urls []string, lookup func(string) (string, bool), inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
+	options := append(serverClient(bus.WithEnvironment(lookup), bus.WithName("dispatch-outbox")), extra...)
+	return bus.DialReplyPath(urls, inbox, observe, options...)
 }
 
 func serverBus() []bus.DialOption {

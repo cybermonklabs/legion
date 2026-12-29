@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -16,28 +17,29 @@ const SendTimeMetric = "envoy_dispatch_outbox_send_seconds"
 const EventsPublishedMetric = "envoy_dispatch_outbox_events_published_total"
 
 const (
-	sendOwnerTopic  = "owner_topic"
-	sendSession     = "session"
-	sendRoleForward = "role_forward"
-	sendRoleKept    = "role_kept"
+	sendOwnerTopic     = "owner_topic"
+	sendSession        = "session"
+	sendTaskDependency = "task_dependency"
+	sendRoleForward    = "role_forward"
+	sendRoleKept       = "role_kept"
 )
 
 // SendTimes is SendTimeMetric's series, one for each destination kind (Deps.SendTimes). A nil one
 // observes nothing.
 type SendTimes struct {
-	ownerTopic, session, roleForward, roleKept *metrics.HistogramSeries
+	ownerTopic, session, taskDependency, roleForward, roleKept *metrics.HistogramSeries
 }
 
 // NewSendTimes registers SendTimeMetric on registry.
 func NewSendTimes(registry *metrics.Registry) *SendTimes {
 	histogram := registry.NewHistogram(SendTimeMetric,
-		"The time from an event's created_at, the start of the transaction that wrote it, to the moment the outbox reads that a send of it reached a destination, by the destination's kind: owner_topic, session, role_forward (a forward to a role's holder, a kept copy's handover among them) or role_kept (a copy kept on a role's kept lane). What the transaction took to commit is in it, and it is never below 0.",
+		"The time from an event's created_at, the start of the transaction that wrote it, to the moment the outbox reads that a send of it reached a destination, by the destination's kind: owner_topic, session, task_dependency (the wake of an issue whose task depends on the event's), role_forward (a forward to a role's holder, a kept copy's handover among them) or role_kept (a copy kept on a role's kept lane). What the transaction took to commit is in it, and it is never below 0.",
 		metrics.LimitBuckets)
 	series := func(kind string) *metrics.HistogramSeries {
 		return histogram.Series([2]string{"destination", kind})
 	}
 	return &SendTimes{
-		ownerTopic: series(sendOwnerTopic), session: series(sendSession),
+		ownerTopic: series(sendOwnerTopic), session: series(sendSession), taskDependency: series(sendTaskDependency),
 		roleForward: series(sendRoleForward), roleKept: series(sendRoleKept),
 	}
 }
@@ -48,6 +50,8 @@ func (s *SendTimes) series(kind string) *metrics.HistogramSeries {
 		return s.ownerTopic
 	case sendSession:
 		return s.session
+	case sendTaskDependency:
+		return s.taskDependency
 	case sendRoleForward:
 		return s.roleForward
 	default:
@@ -56,10 +60,14 @@ func (s *SendTimes) series(kind string) *metrics.HistogramSeries {
 }
 
 func plainSendKind(subject string) string {
-	if destinationKey(subject) == ownerTopicKey {
+	switch key := destinationKey(subject); {
+	case key == ownerTopicKey:
 		return sendOwnerTopic
+	case strings.HasPrefix(key, dispatchTopicPrefix):
+		return sendTaskDependency
+	default:
+		return sendSession
 	}
-	return sendSession
 }
 
 func (d Deps) observeSend(kind string, created, read time.Time) {
