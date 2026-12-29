@@ -557,7 +557,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	restartReview := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
-		binding.PullRequest > 0 && reviewTask
+		binding.PullRequest > 0 && reviewTask && binding.Revision == c.ReviewLaunchHead
 	if readyProcess && replaceSession == "" && !restartReview {
 		binding.Session = c.Session
 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
