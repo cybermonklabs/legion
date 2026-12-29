@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -945,7 +946,11 @@ func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) er
 		if read.pull != pull || !read.launch {
 			return errReportStale
 		}
-		placement.RepositoryID, placement.PullID = read.id.RepositoryID, read.id.PullID
+		repositoryID, pullID := cmp.Or(read.id.RepositoryID, placement.RepositoryID), cmp.Or(read.id.PullID, placement.PullID)
+		if !(report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}).MatchesIdentity(repositoryID, pullID) {
+			return errReportStale
+		}
+		placement.RepositoryID, placement.PullID = repositoryID, pullID
 		return nil
 	}
 	return &runReportPullRead{pull: pull, launch: true}
@@ -1095,10 +1100,12 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 		if latest.Number != 1 || latest.Retired || latest.Placement == nil {
 			return nil, errReportStale
 		}
-		// The first confirmation of a task that produces work adds GitHub's ids, which an import does not send.
 		confirmed := *latest.Placement
-		if prepared.RepositoryID == 0 && prepared.PullID == 0 {
-			confirmed.RepositoryID, confirmed.PullID = 0, 0
+		if prepared.RepositoryID == 0 {
+			confirmed.RepositoryID = 0
+		}
+		if prepared.PullID == 0 {
+			confirmed.PullID = 0
 		}
 		if confirmed != *prepared {
 			return nil, errReportStale
@@ -1114,8 +1121,8 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 		current.InRepository == nil || !*current.InRepository ||
 		prepared.RepositoryID != 0 && prepared.RepositoryID != current.RepositoryID ||
 		prepared.PullID != 0 && prepared.PullID != current.PullRequestID ||
-		current.Identified() && placement.RepositoryID != 0 &&
-			(placement.RepositoryID != current.RepositoryID || placement.PullID != current.PullRequestID)) {
+		current.RepositoryID != 0 && placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID ||
+		current.PullRequestID != 0 && placement.PullID != 0 && placement.PullID != current.PullRequestID) {
 		return nil, errReportStale
 	}
 	return placement, nil
