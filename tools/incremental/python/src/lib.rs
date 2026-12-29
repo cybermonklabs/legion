@@ -328,7 +328,7 @@ type Told = (String, String, Reason);
 enum Reason {
     Text(String),
     Why(Why),
-    /// The outputs that a run puts back.
+    /// The outputs that a run puts back, or put back.
     Restores {
         restores: Vec<String>,
     },
@@ -402,10 +402,12 @@ fn whole(
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
     let told = if asked.does_run {
-        drive(&mut engine, &asked.wanted, asked.jobs)?
-            .into_iter()
-            .map(|(unit, end)| ended(unit, end))
-            .collect()
+        let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
+        let told = |(unit, end): (String, End)| {
+            let restores = engine.restored(&unit);
+            ended(unit, end, restores)
+        };
+        ends.into_iter().map(told).collect()
     } else {
         let now = status(&mut engine, &asked.wanted)?;
         if asked.saves {
@@ -787,10 +789,11 @@ fn told(how: &str, unit: String, why: String) -> Told {
     (how.to_owned(), unit, Reason::Text(why))
 }
 
-fn ended(unit: String, end: End) -> Told {
+/// `restores` has the outputs that the run put back, where it did.
+fn ended(unit: String, end: End, restores: Vec<String>) -> Told {
     match end {
         End::Kept(by) => told("kept", unit, seen(by).to_owned()),
-        End::Restored(by) => told("restored", unit, seen(by).to_owned()),
+        End::Restored(_) => ("restored".to_owned(), unit, Reason::Restores { restores }),
         End::Ran(why, None) => told("ran", unit, because(&why)),
         End::Ran(why, Some(word)) => told("ran", format!("{unit} ({word})"), because(&why)),
         End::Failed(why, word) => told(
