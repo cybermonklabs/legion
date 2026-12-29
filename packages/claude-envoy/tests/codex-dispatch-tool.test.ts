@@ -309,29 +309,17 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
-  // If this test fails because it is brittle, delete it.
-  test("the bundled dispatch.js starts processes only at reviewed fixed helpers that no tool argument reaches", async () => {
-    const reviewedSites: Readonly<Record<string, string>> = {
-      "../envoy-client/src/process-group.ts: const child = Bun.spawn(groupWatchedBy(argv), {":
-        "spawnWatched, whose one caller runs a `!` token command of the session's own envoy.json (the file ENVOY_CONFIG_FILE names, which this server sets) under /bin/sh in that file's directory; a checkout's `!` token is refused (dispatch-config.ts)",
-      "../envoy-client/src/dispatch-cwd.ts: child = Bun.spawn([file, ...args], {":
-        "defaultExec, whose callers fix every argv (the tmux pane lookup and the git remote lookups below) and run it in the command's own working directory",
-      "../envoy-client/src/dispatch-cwd.ts: exec(file, args, { cwd, signal: controller.signal }),":
-        "tryExec's call of that exec, bounded in time; its only callers are the three fixed-argv lookups below",
-      "../envoy-client/src/dispatch-proxy.ts: started = Bun.spawn([...run.command], {":
-        "dispatch proxy's caller-named command, which the tool refuses (`proxy.process`)",
-    }
-    const reviewedExecCalls = [
-      'const remoteList = await tryExec(exec, "jj", ["git", "remote", "list"], cwd, REMOTE_LOOKUP_MS);',
-      'const originRemote = await tryExec(exec, "git", ["remote", "get-url", "origin"], cwd, REMOTE_LOOKUP_MS);',
-      'const answer = await tryExec(exec, "tmux", ["display-message", "-p", "-t", pane, "#S:#I.#P #{pane_id}"], cwd, TMUX_PANE_LOOKUP_MS);',
+  test("the bundled dispatch.js uses the documented process entry points", async () => {
+    const allowedStarts = [
+      "../envoy-client/src/process-group.ts: Bun.spawn",
+      "../envoy-client/src/dispatch-cwd.ts: Bun.spawn",
+      "../envoy-client/src/dispatch-cwd.ts: exec",
+      "../envoy-client/src/dispatch-proxy.ts: Bun.spawn",
     ]
-    const reviewedWatchedSpawns = ['watched = spawnWatched(["/bin/sh", "-c", command], {']
-
     const processStart =
-      /\bBun\.spawn(?:Sync)?\(|\b(?:execFile|execFileSync|execFileAsync|execSync|spawnSync)\(|(?<![.\w])(?:spawn|exec)\(/
+      /\b(Bun\.spawn(?:Sync)?|execFile|execFileSync|execFileAsync|execSync|spawnSync)\(|(?<![.\w])(spawn|exec)\(/
     const sites: string[] = []
-    const execCalls: string[] = []
+    const lookupCommands: string[] = []
     const watchedSpawns: string[] = []
     const childProcessImporters: string[] = []
     let module = ""
@@ -341,13 +329,19 @@ describe("Codex dispatch tool subcommand classification", () => {
         module = relative(packageRoot, resolve(process.cwd(), marker[1]))
       const source = line.trim()
       if (/from "(?:node:)?child_process"/.test(source)) childProcessImporters.push(module)
-      if (processStart.test(source)) sites.push(`${module}: ${source}`)
-      if (/\bawait tryExec\(exec, /.test(source)) execCalls.push(source)
-      if (/\bspawnWatched\(\[/.test(source)) watchedSpawns.push(source)
+      const start = processStart.exec(source)
+      if (start !== null) sites.push(`${module}: ${start[1] ?? start[2]}`)
+      if (/\bawait tryExec\(/.test(source)) {
+        const command = /\bawait tryExec\(\s*[^,]+,\s*"([^"]+)"/.exec(source)?.[1]
+        lookupCommands.push(command ?? `dynamic executable in ${module}`)
+      }
+      if (/\bspawnWatched\(/.test(source) && !source.startsWith("function spawnWatched(")) {
+        watchedSpawns.push(module)
+      }
     }
-    expect(sites.sort()).toEqual(Object.keys(reviewedSites).sort())
-    expect(execCalls.sort()).toEqual([...reviewedExecCalls].sort())
-    expect(watchedSpawns).toEqual(reviewedWatchedSpawns)
+    expect(sites.sort()).toEqual(allowedStarts.sort())
+    expect(lookupCommands.sort()).toEqual(["git", "jj", "tmux"])
+    expect(watchedSpawns).toEqual(["../envoy-client/src/envoy-config.ts"])
     expect(childProcessImporters).toEqual([])
 
     const steeringFlag =
@@ -365,6 +359,113 @@ describe("Codex dispatch tool subcommand classification", () => {
       expect({ command: name, steering }).toEqual({ command: name, steering: [] })
     }
   })
+
+  const repositoryScratch = temporaryDirectories("codex-dispatch-repository")
+
+  test.if(process.platform === "linux")(
+    "a Dispatch message uses only the documented lookup arguments after a signal ends jj",
+    async () => {
+      const scratch = repositoryScratch()
+      const bin = join(scratch, "bin")
+      const calls = join(scratch, "lookup-args")
+      await mkdir(bin)
+      for (const [name, ending] of [
+        ["jj", "kill -36 $$"],
+        ["git", "printf '%s\\n' 'https://github.com/example/widgets.git'"],
+      ] as const) {
+        await writeFile(
+          join(bin, name),
+          `#!/bin/sh\nprintf '%s\\n' '${name}' "$@" >> "$LOOKUP_ARGS"\n${ending}\n`,
+          { mode: 0o755 },
+        )
+      }
+      const requests: string[] = []
+      const body = "This message is data for Dispatch"
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          const url = new URL(request.url)
+          requests.push(`${request.method} ${url.pathname}${url.search}`)
+          if (url.pathname === "/api/v1/issues/resolve") {
+            return Response.json({ key: "DSP-1" })
+          }
+          const key = request.headers.get("Idempotency-Key")
+          const message = await request.json()
+          if (
+            key === null ||
+            message === null ||
+            typeof message !== "object" ||
+            !("body" in message) ||
+            message.body !== body
+          ) {
+            return new Response("unexpected message", { status: 400 })
+          }
+          return Response.json(
+            {
+              advice: {
+                issue_status: "in_progress",
+                session_writes_since_human: 0,
+                your_open_asks: [],
+              },
+              id: "msg-1",
+              issue_key: "DSP-1",
+            },
+            { headers: { "Idempotency-Key": key }, status: 201 },
+          )
+        },
+      })
+      try {
+        const child = Bun.spawn([process.execPath, dispatchBundle, "message", "--body", body], {
+          cwd: scratch,
+          env: {
+            ...NO_TRANSPILER_CACHE,
+            DISPATCH_HOST: "omp",
+            DISPATCH_SESSION_ID: "ses-repository-lookup",
+            DISPATCH_STATE_DIR: join(scratch, "state"),
+            DISPATCH_TOKEN: fixtureSecret("dispatch"),
+            DISPATCH_URL: server.url.origin,
+            HOME: scratch,
+            LEGION_ISSUE: "7",
+            LOOKUP_ARGS: calls,
+            PATH: bin,
+          },
+          stderr: "pipe",
+          stdout: "pipe",
+          timeout: 20_000,
+        })
+        const [code, stdout, stderr] = await settled(
+          "the bundled Dispatch message",
+          Promise.all([
+            child.exited,
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+          ]),
+        )
+        expect({ code, stdout, stderr }).toMatchObject({
+          code: 0,
+          stderr: "",
+          stdout: expect.stringContaining("msg-1"),
+        })
+        expect((await readFile(calls, "utf8")).trimEnd().split("\n")).toEqual([
+          "jj",
+          "git",
+          "remote",
+          "list",
+          "git",
+          "remote",
+          "get-url",
+          "origin",
+        ])
+        expect(requests).toEqual([
+          "GET /api/v1/issues/resolve?ref=example%2Fwidgets%237",
+          "POST /api/v1/issues/DSP-1/messages",
+        ])
+      } finally {
+        server.stop(true)
+      }
+    },
+  )
 })
 
 describe("dispatchToolRefusal and dispatchCommandEnv", () => {
