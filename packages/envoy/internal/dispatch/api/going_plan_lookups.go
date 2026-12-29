@@ -49,7 +49,7 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	b := &planBackend{server: s, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		writer: issueWriter{actor: person, credential: credential}, issues: make(map[string]model.Issue)}
 	b.lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
-		Read: b.read, Document: b.documentIDs}
+		Read: b.read, Document: b.documentIDs, Words: b.words}
 	return b, nil
 }
 
@@ -95,6 +95,13 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 				return goingPlanPermission(err)
 			}
 		}
+	case "dispatch_comment", "dispatch_send_to_agent":
+		var raw map[string]any
+		if err := json.Unmarshal(change.Arguments, &raw); err != nil {
+			return goingplan.Refusal{Reason: "the change's arguments do not match its operation"}
+		}
+		_, err := b.words(ctx, change.Tool, raw)
+		return err
 	case "dispatch_follow", "dispatch_unfollow":
 		if b.lookups.SessionID == "" {
 			return goingplan.Refusal{Reason: "following an ask needs the caller's bound session"}
