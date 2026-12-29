@@ -117,8 +117,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "platform stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "platform stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "platform stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver$", desc: "platform stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver/", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "platform stands below going"}
@@ -332,8 +332,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "github stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "github stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "github stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver$", desc: "github stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver/", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "github stands below going"}
