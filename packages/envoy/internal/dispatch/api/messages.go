@@ -243,6 +243,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 }
 
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, stored []byte) {
+	r = asMessageRoute(r, true)
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
@@ -256,6 +257,7 @@ func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 }
 
 func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+	r = asMessageRoute(r, false)
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
@@ -269,6 +271,7 @@ func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string
 }
 
 func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+	r = asMessageRoute(r, true)
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return

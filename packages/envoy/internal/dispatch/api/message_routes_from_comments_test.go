@@ -1234,10 +1234,11 @@ func TestAReplyThatNamesNobodyTakesTheModeOfTheNewestDeliveryToItsThreadsTarget(
 // TestASessionsAnswerNamesThePartyOfThePostItAnswers: at the message routes a session's answer to an
 // attempt names the target of that attempt, as the release before stored it: the reply's own answer,
 // a repeat of it, under its key or with none, and a follow-up do, on a post to a session and on one
-// to a role, and so does the answer as its thread lists it and as an edit answers it. A person's
-// Retry of the answer opens its attempt 1 at that target. A session's own post in the thread, which
-// answers no attempt, names nobody. The comment route says who the answer mentions: nobody, until
-// the Retry.
+// to a role, and so does the answer as its thread lists it and as an edit answers it, first and when
+// the edit is repeated under its key. A person's Retry of the answer opens its attempt 1 at that
+// target. A session's own post in the thread, which answers no attempt, names nobody. The comment
+// route says who the answer mentions: nobody, until the Retry. A reread of a kept answer that is not
+// marked as a message route's names nobody.
 func TestASessionsAnswerNamesThePartyOfThePostItAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRouteRig(t)
@@ -1274,8 +1275,16 @@ func TestASessionsAnswerNamesThePartyOfThePostItAnswers(t *testing.T) {
 					sessionAnswerOf(directSession, "And more.")), http.StatusCreated, target)
 				plain := requireTarget("S's own post", bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages",
 					map[string]any{"body": "A post of its own.", "in_reply_to": root.ID, "actor": sessionActorOf(directSession)}), http.StatusCreated, "")
-				requireTarget("S's edit of its answer", bearerRequest(t, rig.handler, http.MethodPatch, fmt.Sprintf(edit, answer),
-					map[string]any{"body": "The better answer.", "actor": sessionActorOf(directSession)}), http.StatusOK, target)
+				better, editKey := map[string]any{"body": "The better answer.", "actor": sessionActorOf(directSession)}, uuid.NewString()
+				keyedEdit := func() *httptest.ResponseRecorder {
+					return rig.sendUnderKey(t, rig.sessionToken(directSession, false), http.MethodPatch, fmt.Sprintf(edit, answer), editKey, better)
+				}
+				requireTarget("S's edit of its answer", keyedEdit(), http.StatusOK, target)
+				again := keyedEdit()
+				requireTarget("S's repeat of the edit under its key", again, http.StatusOK, target)
+				if !replayed(again) {
+					t.Errorf("S's repeat of the edit ran again: %s", again.Body.String())
+				}
 				listed := decodeBody[messageRead](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/messages/"+answer, nil, "alice"))
 				got := map[string]string{}
 				for _, reply := range listed.Replies {
