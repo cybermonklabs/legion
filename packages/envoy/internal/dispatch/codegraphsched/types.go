@@ -223,6 +223,7 @@ type Result struct {
 type Ports interface {
 	Head(context.Context, Source) (string, error)
 	ReadState(context.Context, Chain) ([2]BucketState, error)
+	ReadSeedReceipts(context.Context, Chain) (map[string]string, error)
 	ListJobs(context.Context) (map[string]struct{}, error)
 	PrepareProbe(context.Context, JobRequest) (JobRequest, error)
 	RenderJob(JobRequest) (json.RawMessage, error)

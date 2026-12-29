@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -57,7 +58,10 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		return FixturePublication{}, fmt.Errorf("engine row hash %q does not match sealed generation engine %s", row.Hash, hash)
 	}
 	var engine Engine
-	for _, region := range c.Buckets.Regions() {
+	var sequenceFloor int64
+	regions := c.Buckets.Regions()
+	published := make(map[string]bool, len(regions))
+	for _, region := range regions {
 		index, _, err := c.Objects.ReadIndex(ctx, c.Buckets[region], repo, manifest.RepositoryID, hash)
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			continue
@@ -71,8 +75,18 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 			return FixturePublication{}, errors.New("regional indexes disagree on the fixture engine row")
 		}
 		for _, earlier := range index.Entries {
-			if earlier.RunSequence >= entry.RunSequence {
-				entry.RunSequence = earlier.RunSequence + 1
+			sequenceFloor = max(sequenceFloor, earlier.RunSequence)
+			if earlier.Generation == generation {
+				if earlier.Commit != entry.Commit || earlier.Tree != entry.Tree {
+					return FixturePublication{}, fmt.Errorf("generation %s has different published contents in %s", generation, region)
+				}
+				published[region] = true
+			}
+		}
+		for _, retired := range index.Retired {
+			sequenceFloor = max(sequenceFloor, retired.RunSequence)
+			if retired.Generation == generation {
+				published[region] = true
 			}
 		}
 	}
@@ -85,6 +99,10 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	if engine.Release == "" || engine.Settings == nil {
 		return FixturePublication{}, errors.New("fixture engine row requires a release and settings object")
 	}
+	if sequenceFloor == math.MaxInt64 {
+		return FixturePublication{}, errors.New("fixture run sequence is exhausted")
+	}
+	entry.RunSequence = sequenceFloor + 1
 	publication := FixturePublication{Generation: generation, Engine: hash, Repo: repo, Buckets: make(map[string]string, len(c.Buckets))}
 	archive, err := PrepareGeneration(ctx, dir)
 	if err != nil {
@@ -92,15 +110,95 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	}
 	defer archive.Close()
 	var failures []error
-	for _, region := range c.Buckets.Regions() {
+	for _, region := range regions {
 		bucket := c.Buckets[region]
-		result, _, err := c.Objects.PublishPreparedGeneration(ctx, bucket, repo, engine, entry, archive, nil)
+		result := "skipped"
+		var err error
+		if !published[region] {
+			result, _, err = c.Objects.PublishPreparedGeneration(ctx, bucket, repo, engine, entry, archive, nil)
+		}
+		if err == nil && (result == "ok" || published[region]) {
+			err = c.Objects.writeSeedReceipt(ctx, bucket, repo, entry.RepositoryID, hash, generation)
+			if err != nil {
+				result = "upload"
+			}
+		}
 		publication.Buckets[region] = result
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
 		}
 	}
 	return publication, errors.Join(failures...)
+}
+
+type seedReceipt struct {
+	Repo         string `json:"repo"`
+	RepositoryID int64  `json:"repositoryId"`
+	Engine       string `json:"engine"`
+	Generation   string `json:"generation"`
+}
+
+func seedReceiptPrefix(repo string, repositoryID int64, engine string) (string, error) {
+	prefix, err := engineObjectPrefix(repo, repositoryID, engine)
+	if err != nil {
+		return "", err
+	}
+	return prefix + "seed-receipts/", nil
+}
+
+func (s Store) writeSeedReceipt(ctx context.Context, bucket, repo string, repositoryID int64, engine, generation string) error {
+	prefix, err := seedReceiptPrefix(repo, repositoryID, engine)
+	if err != nil {
+		return err
+	}
+	name := prefix + generation + ".json"
+	want := seedReceipt{Repo: repo, RepositoryID: repositoryID, Engine: engine, Generation: generation}
+	err = s.writeStoreJSON(ctx, bucket, name, generationCondition(0), want)
+	if !storePreconditionFailed(err) {
+		return err
+	}
+	existing, _, err := readStoreJSON[seedReceipt](ctx, s, bucket, name)
+	if err != nil {
+		return err
+	}
+	if existing != want {
+		return fmt.Errorf("%w: seed receipt gs://%s/%s has a different identity", ErrObjectIntegrity, bucket, name)
+	}
+	return nil
+}
+
+// ReadSeedReceipts returns the generation named by each durable fixture receipt.
+func (s Store) ReadSeedReceipts(ctx context.Context, bucket, repo string, repositoryID int64, engine string) (map[string]string, error) {
+	prefix, err := seedReceiptPrefix(repo, repositoryID, engine)
+	if err != nil {
+		return nil, err
+	}
+	receipts := make(map[string]string)
+	objects := s.Client.Bucket(bucket).Objects(ctx, &storage.Query{Prefix: prefix})
+	for {
+		attrs, err := objects.Next()
+		if errors.Is(err, iterator.Done) {
+			return receipts, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list seed receipts under gs://%s/%s: %w", bucket, prefix, err)
+		}
+		name := "gs://" + bucket + "/" + attrs.Name
+		leaf, underPrefix := strings.CutPrefix(attrs.Name, prefix)
+		generation, jsonFile := strings.CutSuffix(leaf, ".json")
+		if !underPrefix || !jsonFile || !ValidGeneration(generation) || attrs.Generation <= 0 {
+			return nil, fmt.Errorf("%w: invalid seed receipt key or version for %s", ErrObjectIntegrity, name)
+		}
+		receipt, _, err := readStoreJSONVersion[seedReceipt](ctx, s, bucket, attrs.Name, attrs.Generation)
+		if err != nil {
+			return nil, err
+		}
+		want := seedReceipt{Repo: repo, RepositoryID: repositoryID, Engine: engine, Generation: generation}
+		if receipt != want {
+			return nil, fmt.Errorf("%w: seed receipt %s has a different identity", ErrObjectIntegrity, name)
+		}
+		receipts[name] = generation
+	}
 }
 
 // WithdrawFixture marks a named test generation in each authorized test bucket.

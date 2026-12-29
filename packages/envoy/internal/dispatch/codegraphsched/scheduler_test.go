@@ -40,6 +40,8 @@ type fakePorts struct {
 	jobs              map[string]Job
 	results           map[string]*Result
 	indexes           map[string]*[2][]Entry
+	retired           [2][]Entry
+	seedReceipts      map[string]string
 	withdrawn         map[string]*[2][]string
 	missing           map[string]bool
 	created           []JobRequest
@@ -71,6 +73,10 @@ func (f *fakePorts) Head(_ context.Context, _ Source) (string, error) {
 	return head, nil
 }
 
+func (f *fakePorts) ReadSeedReceipts(context.Context, Chain) (map[string]string, error) {
+	return f.seedReceipts, nil
+}
+
 func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, error) {
 	var state [2]BucketState
 	entries := f.indexes[chain.ID]
@@ -82,6 +88,10 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 		state[i].Readable = true
 		if marks != nil {
 			state[i].Withdrawn = marks[i]
+		}
+		for _, retired := range f.retired[i] {
+			state[i].Generations = append(state[i].Generations, retired.Generation)
+			state[i].HighestRunSequence = max(state[i].HighestRunSequence, retired.RunSequence)
 		}
 		if entries == nil {
 			state[i].Empty = true
@@ -1132,5 +1142,47 @@ func TestSeededChainWaitsForBothBucketsBeforeAllocatingASequence(t *testing.T) {
 	f.tick()
 	if got := f.latest(); got.Kind != KindUpdate || got.Predecessor != "west-parent" || got.RunSequence != 43 {
 		t.Fatalf("after both buckets became readable, got %+v; want update from west-parent at sequence 43", got)
+	}
+}
+
+func TestSeededChainWaitsForAnUnjoinedReceipt(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	var chainID string
+	requireOK(t, f.db.QueryRow(f.ctx, `select chain_id::text from codegraph_chains where test`).Scan(&chainID))
+	const seed = "8c4476c4-c498-450e-ae26-900d2a755e5b"
+	receipt := "gs://test-west/seed-receipts/" + seed + ".json"
+	f.ports.seedReceipts = map[string]string{receipt: seed}
+	f.ports.indexes[chainID] = &[2][]Entry{
+		{{Generation: "west-parent", Commit: commitB, RunSequence: 40}},
+		{},
+	}
+	f.ports.withdrawn[chainID] = &[2][]string{{seed}, {}}
+	f.ports.blind[1] = true
+	f.tick()
+	if got := f.ports.failureSnapshot; len(got) != 1 || got[0].Reason != "" {
+		t.Fatalf("incomplete index read diagnosed a missing join: %+v", got)
+	}
+	f.ports.blind[1] = false
+	err := f.scheduler().Tick(f.ctx)
+	var sequence int64
+	requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains where chain_id = $1`, chainID).Scan(&sequence))
+	if got := f.ports.builds(); len(got) != 0 || sequence != 0 {
+		t.Fatalf("unjoined seed receipt allocated sequence %d and %d build Jobs", sequence, len(got))
+	}
+	if err == nil || !strings.Contains(err.Error(), "seed-receipt-unjoined") || !strings.Contains(err.Error(), receipt) {
+		t.Fatalf("missing seed receipt join diagnostic for %s: %v", receipt, err)
+	}
+	if got := f.ports.failureSnapshot; len(got) != 1 || got[0].Reason != "seed-receipt-unjoined" {
+		t.Fatalf("unjoined receipt did not mark the chain failing: %+v", got)
+	}
+
+	f.ports.retired[1] = []Entry{{Generation: seed, RunSequence: 52}}
+	f.tick()
+	if got := f.latest(); got.Kind != KindUpdate || got.Predecessor != "west-parent" || got.RunSequence != 53 {
+		t.Fatalf("after the retired seed record arrived, got %+v; want update from west-parent at sequence 53", got)
+	}
+	if got := f.ports.failureSnapshot; len(got) != 1 || got[0].Reason != "" {
+		t.Fatalf("verified receipt did not clear the chain failure: %+v", got)
 	}
 }

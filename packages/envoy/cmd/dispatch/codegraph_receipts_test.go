@@ -366,6 +366,27 @@ func TestCodegraphSequenceFloorIncludesRetiredEntriesAndRefusesMalformedIndex(t 
 	}
 }
 
+func TestCodegraphSeedReceiptInventoryRequiresBothRegions(t *testing.T) {
+	f := newReceiptStorage(t)
+	request := receiptRequest()
+	chain := codegraphsched.Chain{Source: request.Source, Engine: request.Engine}
+	f.refuseCentralSeedPage = true
+	receipts, err := f.backend.ReadSeedReceipts(t.Context(), chain)
+	if err == nil || !strings.Contains(err.Error(), "seed receipt page refused") || receipts != nil {
+		t.Fatalf("failed second page yielded a partial seed inventory: %+v, %v", receipts, err)
+	}
+
+	f.refuseCentralSeedPage = false
+	receipts, err = f.backend.ReadSeedReceipts(t.Context(), chain)
+	want := map[string]string{
+		"gs://" + receiptWest + "/" + receiptIndexRoot + "seed-receipts/" + receiptGenWest + ".json":     receiptGenWest,
+		"gs://" + receiptCenter + "/" + receiptIndexRoot + "seed-receipts/" + receiptGenCenter + ".json": receiptGenCenter,
+	}
+	if err != nil || !reflect.DeepEqual(receipts, want) {
+		t.Fatalf("seed receipt inventory = %+v, %v; want both exact receipts %+v", receipts, err, want)
+	}
+}
+
 func TestCodegraphHeadRequiresTheEnrolledRepositoryIdentity(t *testing.T) {
 	for _, row := range []struct {
 		name, fullName string
@@ -428,6 +449,7 @@ type receiptStorage struct {
 	centralIndexEmpty                                      bool
 	centralIndexEntriesField                               string
 	centralRetired                                         []codegraphbases.RetiredEntry
+	refuseCentralSeedPage                                  bool
 }
 
 func newReceiptStorage(t *testing.T) *receiptStorage {
@@ -459,6 +481,31 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 			if err := json.NewEncoder(w).Encode(value); err != nil {
 				t.Error(err)
 			}
+		}
+		seedPrefix := receiptIndexRoot + "seed-receipts/"
+		seedObject := seedPrefix + generation + ".json"
+		if path == "" && r.URL.Query().Get("prefix") == seedPrefix {
+			if central && r.URL.Query().Get("pageToken") == "" {
+				write(map[string]any{"nextPageToken": "seed-page"})
+				return
+			}
+			if central && f.refuseCentralSeedPage {
+				w.WriteHeader(http.StatusForbidden)
+				write(map[string]any{"error": map[string]string{"message": "seed receipt page refused"}})
+				return
+			}
+			write(map[string]any{"items": []map[string]string{{"name": seedObject, "generation": fmt.Sprint(number)}}})
+			return
+		}
+		if path == "/"+seedObject && r.URL.Query().Get("alt") == "media" {
+			if r.URL.Query().Get("generation") != fmt.Sprint(number) {
+				t.Errorf("seed receipt was read without its listed object generation: %s", r.URL)
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("X-Goog-Generation", fmt.Sprint(number))
+			write(map[string]any{"repo": receiptRepo, "repositoryId": receiptRepoID, "engine": receiptEngine, "generation": generation})
+			return
 		}
 		object := f.prefix + pod + ".json"
 		if path == "" {
