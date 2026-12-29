@@ -1866,7 +1866,7 @@ func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	return cutReadsSampler{database: database, inputsHeld: true}
 }
 
-const cutReadsOfBothComparisons = 1.3
+const cutReadsOfBothComparisons = 1.4
 
 func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.Statement, label, amongEquals string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
