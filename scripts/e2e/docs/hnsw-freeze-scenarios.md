@@ -43,7 +43,7 @@ The cases check:
 - c: PostgreSQL cancels a slowed ordinary autovacuum when the freeze requests its lock; the worker exits without an autovacuum completion and the freeze completes.
 
 - d: a slowed wraparound autovacuum, forced with the table's `autovacuum_freeze_max_age=100000`, remains alive after the freeze's lock timeout passes; a later pass succeeds after it finishes and the table is aged again.
-  This driver leaves its servers production's real 30-second lock timeout, and the case judges the `lock_not_taken` wait against the timeout its servers run with.
+  This driver sets no lock wait, so its servers keep production's real 30-second lock timeout, and the case judges the `lock_not_taken` wait against its own figure for that wait (`freezetest.productionLockWait`), not against the product's constant. A case that sets a shorter wait (`freezetest.Harness.LockWait`) is judged against that wait, and the case refuses a wait above 7 seconds, which keeps a case from waiting production's timer out again.
 
 - e: a repeatable-read snapshot bounds the removable cutoff and actual frozen xid; another completed pass under that snapshot may omit the new-xid line.
 

@@ -1,7 +1,6 @@
 package freezetest
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	// productionLockWait is what a deployment's freeze waits behind another session's lock on a
+	// heap. This proof holds its own figure rather than reading hnswfreeze.LockTimeout, so that a
+	// change of the product's constant cannot move the wait this proof judges.
+	productionLockWait = 30 * time.Second
+	// testLockWaitCap bounds the wait a case may set for itself (Harness.LockWait). A case exists
+	// to judge the freeze's behaviour behind a lock, not to wait out production's timer.
+	testLockWaitCap = 7 * time.Second
 )
 
 type Process struct {
@@ -39,7 +48,8 @@ type Harness struct {
 	CheckpointBeforePass bool
 	// LockWait, when positive, is the freeze's lock timeout in the servers the cases start
 	// (DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT), and case d judges its lock_not_taken wait against
-	// it; zero leaves the servers production's hnswfreeze.LockTimeout. Only a test sets it.
+	// it; it must be at most testLockWaitCap. Zero leaves the servers production's wait, which case
+	// d then judges against productionLockWait. Only a test sets it.
 	LockWait time.Duration
 }
 
@@ -624,7 +634,14 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}); err != nil {
 		return err
 	}
-	wait := cmp.Or(h.LockWait, hnswfreeze.LockTimeout)
+	wait := productionLockWait
+	if h.LockWait > 0 {
+		if h.LockWait > testLockWaitCap {
+			return failed("lock_timeout", "the case sets a lock wait of %s, above %s: a case judges the freeze behind a lock, it does not wait out production's %s timer",
+				h.LockWait, testLockWaitCap, productionLockWait)
+		}
+		wait = h.LockWait
+	}
 	bounded, cancel := context.WithTimeout(ctx, wait+5*time.Second)
 	line, runErr := h.run(bounded, p, "freeze_proof.first", "lock_not_taken", 0)
 	cancel()
