@@ -169,7 +169,7 @@ func TestTheVersionInForceGivenAgainIsTakenWhateverNamesItsRowsHold(t *testing.T
 	key, gen := root.Key, root.Generation
 	version1 := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer"))
 	mustTake(t, "version 1", apply(planID(key, gen, 1), version1))
-	if _, err := pool.Exec(t.Context(), `update plan_steps set agent = '' where issue = $1 and role = 'tester'`, key); err != nil {
+	if _, err := pool.Exec(t.Context(), `update retained_roles set agent = '' where issue = $1 and role = 'tester'`, key); err != nil {
 		t.Fatalf("leave the tester with no name: %v", err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into plan_key_names (issue, name, agent_key, generation) values ($1, 'tester', 'k', $2)`, key, int64(gen)); err != nil {
