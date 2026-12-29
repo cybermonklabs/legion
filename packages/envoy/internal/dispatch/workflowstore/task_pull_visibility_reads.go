@@ -290,15 +290,14 @@ func (w *TaskWorkflow) answerDependencyInputs() []report.TaskDependencyResult {
 
 // DaemonHoldsAttempt uses custody rather than a caller-supplied task or team name.
 func (w *TaskWorkflow) DaemonHoldsAttempt(project string, attempt *report.TaskAttempt) bool {
-	if project == w.Project {
-		return true
-	}
-	if project == "" || attempt == nil || !attempt.Current || attempt.TeamProject != project || w.RevokedByFold(attempt) {
+	return project == w.Project || project != "" && attempt != nil && attempt.TeamProject == project && w.TeamHoldsAttempt(attempt)
+}
+
+// TeamHoldsAttempt says whether the attempt's team still has its task.
+func (w *TaskWorkflow) TeamHoldsAttempt(attempt *report.TaskAttempt) bool {
+	if !attempt.Current || w.RevokedByFold(attempt) {
 		return false
 	}
 	slot := w.Slot(attempt.TaskKey)
-	if slot == nil || slot.Attempt != attempt.ID || slot.ClosedAt != nil || slot.Cancelled || slot.ReleaseRequired {
-		return false
-	}
-	return true
+	return slot != nil && slot.Attempt == attempt.ID && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired
 }

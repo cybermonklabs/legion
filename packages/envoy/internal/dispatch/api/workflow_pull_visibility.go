@@ -83,34 +83,40 @@ func workflowDaemonReader(ctx context.Context, q store.Queryer, writer issueWrit
 			if !workflow.DaemonHoldsAttempt(writer.callerProject, attempt) {
 				continue
 			}
-			if err := taskAttemptTeamCurrent(ctx, q, workflow.Issue, attempt); err != nil {
-				var refusal *apiError
-				if errors.As(err, &refusal) {
-					continue
-				}
+			var err error
+			if allowed[attempt.ID], err = taskTeamWorks(ctx, q, workflow.Issue, attempt); err != nil {
 				return cut, nil, err
 			}
-			teamIssue := attempt.TeamIssue
-			if teamIssue == "" {
-				teamIssue = workflow.Issue
-			}
-			var stopped bool
-			if err := q.QueryRow(ctx, `select coalesce((
-				select stops_work from (
-					select seq, stops_work from workflow_task_issue_lifecycle where issue_key = $1
-					union all
-					select seq, true from events where issue_key = $1 and
-						(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled')
-				) lifecycle order by seq desc limit 1
-			), false)`, teamIssue).Scan(&stopped); err != nil {
-				return cut, nil, err
-			}
-			allowed[attempt.ID] = !stopped
 		}
 	}
 	return cut, func(attempt *report.TaskAttempt) bool {
 		return own || attempt != nil && allowed[attempt.ID]
 	}, nil
+}
+
+// taskTeamWorks says whether the attempt's team run is still its issue's current one, and that issue not stopped.
+func taskTeamWorks(ctx context.Context, q store.Queryer, issue string, attempt *workflowstore.TaskAttempt) (bool, error) {
+	if err := taskAttemptTeamCurrent(ctx, q, issue, attempt); err != nil {
+		var refusal *apiError
+		if errors.As(err, &refusal) {
+			return false, nil
+		}
+		return false, err
+	}
+	teamIssue := attempt.TeamIssue
+	if teamIssue == "" {
+		teamIssue = issue
+	}
+	var stopped bool
+	err := q.QueryRow(ctx, `select coalesce((
+		select stops_work from (
+			select seq, stops_work from workflow_task_issue_lifecycle where issue_key = $1
+			union all
+			select seq, true from events where issue_key = $1 and
+				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled')
+		) lifecycle order by seq desc limit 1
+	), false)`, teamIssue).Scan(&stopped)
+	return !stopped, err
 }
 
 func (answer *issueWorkflowSnapshot) cutHiddenPulls(cut workflowstore.PullCut, holds func(*report.TaskAttempt) bool) {

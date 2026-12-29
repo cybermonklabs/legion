@@ -230,6 +230,63 @@ func (c PullCut) Confirmation(input report.Confirmation, daemon bool) report.Con
 	return input
 }
 
+// TaskPulls lists the pulls that the daemon's exception covers for the attempts that holds admits. holds(nil) asks for the
+// issue's own daemon, which gets the pulls of every task.
+func (c PullCut) TaskPulls(input report.TaskWorkflow, holds func(*report.TaskAttempt) bool) []PullReference {
+	pulls, _, _ := c.taskPulls(input, holds)
+	return slices.Collect(maps.Keys(pulls))
+}
+
+func (c PullCut) taskPulls(input report.TaskWorkflow, holds func(*report.TaskAttempt) bool) (pulls map[PullReference]bool, readReports, heldAttempts map[string]bool) {
+	pulls, readReports, heldAttempts = make(map[PullReference]bool), make(map[string]bool), make(map[string]bool)
+	if holds == nil {
+		return pulls, readReports, heldAttempts
+	}
+	add := func(repository string, number int) {
+		ref := PullReference{repository, number}.normalized()
+		if c.bound[ref] {
+			pulls[ref] = true
+		}
+	}
+	if holds(nil) {
+		for ref, bound := range c.bound {
+			if bound {
+				pulls[ref] = true
+			}
+		}
+	}
+	for i := range input.Attempts {
+		a := &input.Attempts[i]
+		if !holds(a) {
+			continue
+		}
+		heldAttempts[a.ID] = true
+		for _, source := range input.Attempts {
+			// A repair names no pull itself, only the attempts of its task before it do.
+			sameTask := source.ID == a.ID || a.TaskKey != "" && source.TaskKey == a.TaskKey
+			if sameTask {
+				add(source.Definition.Repository, source.Definition.PullRequest)
+				if p := source.PreparedPlacement; p != nil {
+					add(p.Repository, p.PullRequest)
+				}
+				for _, launch := range source.Launches {
+					if p := launch.Placement; p != nil {
+						add(p.Repository, p.PullRequest)
+					}
+				}
+			}
+			if !sameTask && !slices.ContainsFunc(a.Inputs, func(edge report.AttemptInput) bool { return edge.Attempt == source.ID }) {
+				continue
+			}
+			readReports[source.ID] = true
+			if source.Report != nil && source.Report.PullRequest != nil {
+				add(source.Report.PullRequest.Repository, source.Report.PullRequest.Number)
+			}
+		}
+	}
+	return pulls, readReports, heldAttempts
+}
+
 // Workflow preserves custody and standings and removes only the answer's evidence.
 // holds(nil) identifies the issue's own daemon; other daemon grants are attempt-local.
 func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAttempt) bool) report.TaskWorkflow {
@@ -247,50 +304,8 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 			}
 		}
 	}
-	c.retained = make(map[PullReference]bool)
-	readReports, heldAttempts := make(map[string]bool), make(map[string]bool)
-	retain := func(repository string, number int) {
-		ref := PullReference{repository, number}.normalized()
-		if c.bound[ref] {
-			c.retained[ref] = true
-		}
-	}
-	if own {
-		for ref, bound := range c.bound {
-			if bound {
-				c.retained[ref] = true
-			}
-		}
-	}
-	for i := range input.Attempts {
-		a := &input.Attempts[i]
-		if holds == nil || !holds(a) {
-			continue
-		}
-		heldAttempts[a.ID] = true
-		for _, source := range input.Attempts {
-			// A repair names no pull itself, only the attempts of its task before it do.
-			sameTask := source.ID == a.ID || a.TaskKey != "" && source.TaskKey == a.TaskKey
-			if sameTask {
-				retain(source.Definition.Repository, source.Definition.PullRequest)
-				if p := source.PreparedPlacement; p != nil {
-					retain(p.Repository, p.PullRequest)
-				}
-				for _, launch := range source.Launches {
-					if p := launch.Placement; p != nil {
-						retain(p.Repository, p.PullRequest)
-					}
-				}
-			}
-			if !sameTask && !slices.ContainsFunc(a.Inputs, func(edge report.AttemptInput) bool { return edge.Attempt == source.ID }) {
-				continue
-			}
-			readReports[source.ID] = true
-			if source.Report != nil && source.Report.PullRequest != nil {
-				retain(source.Report.PullRequest.Repository, source.Report.PullRequest.Number)
-			}
-		}
-	}
+	retained, readReports, heldAttempts := c.taskPulls(input, holds)
+	c.retained = retained
 	input.Tasks = slices.Clone(input.Tasks)
 	for i := range input.Tasks {
 		input.Tasks[i] = c.slot(input.Tasks[i])

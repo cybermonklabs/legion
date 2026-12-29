@@ -1,0 +1,108 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+func TestOnlyATasksOwnAgentRecordsAtItsHiddenPullRequest(t *testing.T) {
+	const (
+		own, other, linked = settlementPull, settlementPull + 1, settlementPull + 2
+		tester, elsewhere  = "session-hidden-tester", "session-hidden-elsewhere"
+	)
+	former, otherHead, linkedHead := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	f := newTaskSettlementFixture(t, graphTask("work"), graphTask("second"))
+	bind := func(t *testing.T, number int, task string) {
+		t.Helper()
+		seedExec(t, f.database, "bind a pull request to "+task, `insert into workflow_task_pull_requests
+			(repo, number, issue_key, task_key) values ($1, $2, $3, $4)`, settlementRepo, number, f.issue.Key, "default/"+task)
+	}
+	writeHead(t, f.database, settlementRepo, other, otherHead, "open", f.issue.Key)
+	writeHead(t, f.database, settlementRepo, linked, linkedHead, "open", f.issue.Key)
+	bind(t, own, "work")
+	seedExec(t, f.database, "an earlier head of the task's pull request", `insert into pull_request_former_heads
+		(repo, number, head_sha, event_at) values ($1, $2, $3, now())`, settlementRepo, own, former)
+	publish := func(t *testing.T, rig taskWorkflowRig, holders ...map[string]any) {
+		t.Helper()
+		wantStatus(t, "the daemon publishes the role holders of "+rig.issue.Key, rig.call(t, http.MethodPut, "/role-holder-session-set",
+			rig.daemon, map[string]any{"holders": holders}), http.StatusOK)
+	}
+	holder := func(role, session string) map[string]any { return map[string]any{"role": role, "session": session} }
+	publish(t, f.taskWorkflowRig, holder("tester", tester))
+
+	taker, team := activeTaskTeam(t, f.routeTour)
+	grant := decodeBody[taskTakeResult](t, wantStatus(t, "another project's team takes the second task", f.call(t, http.MethodPost, "/tasks/second/take",
+		taker.daemon, outsideTaskTakeBody(taker.issue.Key, team, f.revision(t, "second"), settlementRepo, "implementer")), http.StatusOK))
+	wantStatus(t, "that team launches its agent", f.call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+durableReportBind, taker.daemon, map[string]any{
+		"team_run": team, "session": elsewhere, "binding_id": uuid.NewString(), "agent_key": elsewhere,
+		"readiness_revision": f.launchRevision(t, grant.Attempt),
+	}), http.StatusOK)
+	publish(t, taker, holder("architect", "session-architect"), holder("implementer", elsewhere))
+	bind(t, other, "second")
+	seedExec(t, f.database, "put its pull request in the attempt", `update workflow_task_attempts
+		set task = task || jsonb_build_object('repository', $3::text, 'pull_request', $4::int)
+		where issue_key = $1 and id = $2`, f.issue.Key, grant.Attempt, settlementRepo, other)
+	seedExec(t, f.database, "launch its agent on a pull request that the issue only links", `update workflow_run_launches
+		set placement = coalesce(placement, '{"workspace": "worktree", "place_key": "default"}'::jsonb) ||
+			jsonb_build_object('repository', $3::text, 'pull_request', $4::int, 'revision', $5::text)
+		where issue_key = $1 and run_id = $2`, f.issue.Key, grant.Attempt, settlementRepo, linked, linkedHead)
+
+	pull := func(number int) workflowstore.PullReference {
+		return workflowstore.PullReference{Repository: settlementRepo, Number: number}
+	}
+	sight := workflowPullSight{Hidden: []workflowstore.PullReference{pull(own), pull(other), pull(linked)}}
+	f.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+		return sight, nil
+	}
+	t.Cleanup(func() { f.served.workflowPullVisibility = nil })
+
+	proven := func(session string) model.Actor { return model.Actor{Kind: "session", ID: session, Proven: true} }
+	want := func(t *testing.T, name string, agent model.Actor, repository string, commits ...string) {
+		t.Helper()
+		got, err := f.served.taskAgentPullRepository(t.Context(), f.database.Pool, f.issue.Key, agent, commits...)
+		if err != nil || got != repository {
+			t.Errorf("%s: taskAgentPullRepository = %q, %v, want %q", name, got, err, repository)
+		}
+	}
+	want(t, "the task's tester at the head", proven(tester), settlementRepo, taskWorkflowHead)
+	want(t, "the task's tester at an earlier head", proven(tester), settlementRepo, former)
+	want(t, "the task's tester carries a result", proven(tester), settlementRepo, former, taskWorkflowHead)
+	want(t, "the tester carries a result to another pull request", proven(tester), "", taskWorkflowHead, otherHead)
+	want(t, "the tester at the head of a pull request that the issue only links", proven(tester), "", linkedHead)
+	want(t, "the tester at a commit that heads nothing", proven(tester), "", strings.Repeat("d", 40))
+	want(t, "a call that only names the tester's session", model.Actor{Kind: "session", ID: tester}, "", taskWorkflowHead)
+	want(t, "another session", proven("session-hidden-stranger"), "", taskWorkflowHead)
+	want(t, "a person", model.Actor{Kind: "user", ID: "alice", Proven: true}, "", taskWorkflowHead)
+	want(t, "the other team's agent at the head of its task", proven(elsewhere), settlementRepo, otherHead)
+	want(t, "the other team's agent at the head of another task", proven(elsewhere), "", taskWorkflowHead)
+	want(t, "the other team's agent at the head of a pull request that the issue only links", proven(elsewhere), "", linkedHead)
+	want(t, "the other team's architect, whom it launched for no task here", proven("session-architect"), "", otherHead)
+
+	sight = workflowPullSight{SourceHidden: []workflowstore.PullReference{pull(own)}}
+	want(t, "the tester where the repository itself is closed", proven(tester), "", taskWorkflowHead)
+	sight = workflowPullSight{Hidden: []workflowstore.PullReference{pull(own), pull(other)}}
+
+	seedExec(t, f.database, "a role that no daemon's credential proves", `update issue_role_session_holders set daemon_proven = false
+		where issue_key = $1`, f.issue.Key)
+	want(t, "a tester whose role is not proven", proven(tester), "", taskWorkflowHead)
+	publish(t, f.taskWorkflowRig, holder("tester", tester))
+	want(t, "the tester published again", proven(tester), settlementRepo, taskWorkflowHead)
+	publish(t, f.taskWorkflowRig, holder("reviewer", "session-hidden-reviewer"))
+	want(t, "the tester after its role ended", proven(tester), "", taskWorkflowHead)
+
+	publish(t, taker, holder("architect", "session-architect"))
+	want(t, "the other team's agent after its role ended", proven(elsewhere), "", otherHead)
+	publish(t, taker, holder("architect", "session-architect"), holder("implementer", elsewhere))
+	want(t, "the other team's agent published again", proven(elsewhere), settlementRepo, otherHead)
+	seedExec(t, f.database, "end the other team's hold", `update workflow_task_slots set cancelled = true
+		where issue_key = $1 and task_key = 'default/second'`, f.issue.Key)
+	want(t, "the other team's agent after its team lost the task", proven(elsewhere), "", otherHead)
+}
