@@ -185,10 +185,10 @@ func newParentedDocumentCloseRig(t *testing.T, project string) (verifiedCloseRig
 	t.Helper()
 	rig := newDocumentCloseRig(t, project)
 	rig.record(t, "d1", "pass", mergeCommit)
-	parent := issueInRepository(t, rig.handler, rig.project, closeRepo, "The parent of a verified close")
+	parent := createOutcomeIssue(t, rig.handler, rig.project, "The parent of a verified close")
 	wantStatus(t, "put the issue under its parent", dispatchRequest(t, rig.handler, http.MethodPatch,
-		"/api/v1/issues/"+rig.issue, map[string]any{"parent": parent.Key}, "alice"), http.StatusOK)
-	return rig, parent.Key
+		"/api/v1/issues/"+rig.issue, map[string]any{"parent": parent}, "alice"), http.StatusOK)
+	return rig, parent
 }
 
 func waitsOnACloseLock(t testing.TB, rig verifiedCloseRig) bool {
@@ -228,11 +228,11 @@ func writeDuringTheConfirmation(t *testing.T, rig verifiedCloseRig, write func(c
 		return nil
 	}
 	response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
-	if err := testwait.Receive(t, "the write started during the close", written); err != nil {
-		t.Fatalf("the write started during the close: %v", err)
-	}
 	if !started.Load() {
 		t.Fatalf("the close answered %d %s without confirming its read", response.Code, response.Body.String())
+	}
+	if err := testwait.Receive(t, "the write started during the close", written); err != nil {
+		t.Fatalf("the write started during the close: %v", err)
 	}
 	return response, waited.Load()
 }
