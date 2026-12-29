@@ -435,11 +435,12 @@ type CommitPullReread struct {
 // for good and answered a day or more ago, of commits with a result of their repository (or of no
 // named repository) recorded within CommitPullRereadHorizon, the answer read longest ago first. It
 // orders the picks by place, each account's oldest first, then each account's second, and so on,
-// and within a place takes first the accounts it took an answer of longest ago
-// (commit_pull_account_rereads, an account never taken first), so an account a turn did not reach
-// comes first at the next turn, also where a head stored since ended the answers it took of the
-// others. The caller reads each from GitHub and marks each as it begins to (MarkCommitPullReread).
-// Outside its hour it picks nothing.
+// and within a place takes first the accounts it has never taken, then the others by when it last
+// took an answer of each (commit_pull_account_rereads), oldest first, so an account comes before
+// every account at the same place taken more recently, also where a head stored since ended the
+// answers it took. A fixed set of accounts cannot keep an account taken before them out of every
+// turn; 30 or more never-taken accounts at every turn can. The caller reads each from GitHub and
+// marks each as it begins to (MarkCommitPullReread). Outside its hour it picks nothing.
 func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int) ([]CommitPullReread, error) {
 	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {
