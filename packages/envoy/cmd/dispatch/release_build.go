@@ -6,8 +6,10 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 )
@@ -48,28 +50,33 @@ const (
 	elfGoBuildIDSection = ".note.go.buildid"
 	elfGoBuildIDTag     = 4
 	elfNotesLimit       = 4096
+	elfHeadersWindow    = 32 * 1024
 )
 
 var elfGoNoteName = []byte("Go\x00\x00")
 
 func contentBuildID(exePath string) (string, bool, error) {
-	file, err := elf.Open(exePath)
+	exe, err := os.Open(exePath)
 	if err != nil {
 		return "", false, nil
 	}
-	id, ok := goBuildIDNote(file)
-	if err := file.Close(); err != nil {
+	id, ok := goBuildIDNote(exe)
+	if err := exe.Close(); err != nil {
 		return "", false, fmt.Errorf("close the release executable: %w", err)
 	}
 	return id, ok, nil
 }
 
-func goBuildIDNote(file *elf.File) (string, bool) {
+func goBuildIDNote(exe *os.File) (string, bool) {
+	file, err := elf.NewFile(exe)
+	if err != nil {
+		return "", false
+	}
 	id, ok := sectionGoBuildID(file)
 	if !ok {
 		return "", false
 	}
-	if segmentID, ok := segmentGoBuildID(file); !ok || segmentID != id {
+	if segmentID, ok := segmentGoBuildID(exe); !ok || segmentID != id {
 		return "", false
 	}
 	return id, true
@@ -87,7 +94,23 @@ func sectionGoBuildID(file *elf.File) (string, bool) {
 	return wellFormedGoBuildID(file.ByteOrder, note)
 }
 
-func segmentGoBuildID(file *elf.File) (string, bool) {
+func segmentGoBuildID(exe *os.File) (string, bool) {
+	headers := make([]byte, elfHeadersWindow)
+	if _, err := exe.ReadAt(headers, 0); err != nil && !errors.Is(err, io.EOF) {
+		return "", false
+	}
+	switch elf.Class(headers[elf.EI_CLASS]) {
+	case elf.ELFCLASS32:
+		clear(headers[32:36])
+		clear(headers[48:50])
+	case elf.ELFCLASS64:
+		clear(headers[40:48])
+		clear(headers[60:62])
+	}
+	file, err := elf.NewFile(bytes.NewReader(headers))
+	if err != nil {
+		return "", false
+	}
 	order := file.ByteOrder
 	for _, prog := range file.Progs {
 		if prog.Type != elf.PT_NOTE || prog.Filesz < 16 {
@@ -96,31 +119,57 @@ func segmentGoBuildID(file *elf.File) (string, bool) {
 		if prog.Filesz > elfNotesLimit {
 			return "", false
 		}
-		notes := make([]byte, prog.Filesz)
-		if _, err := io.ReadFull(prog.Open(), notes); err != nil {
+		notes, ok := progNotes(exe, headers, prog)
+		if !ok {
 			return "", false
 		}
-		for at := prog.Off; len(notes) >= 16; {
+		for filesz, at := prog.Filesz, prog.Off; filesz >= 16; {
 			if isGoBuildIDNote(order, notes) {
 				return wellFormedGoBuildID(order, notes)
 			}
-			next := at + 12 + (uint64(order.Uint32(notes[0:4]))+3)&^3 + (uint64(order.Uint32(notes[4:8]))+3)&^3
-			if prog.Align != 0 {
-				next = (next + prog.Align - 1) &^ (prog.Align - 1)
-			}
-			if next <= at || next-at >= uint64(len(notes)) {
+			size := uint64(12 + (order.Uint32(notes[0:4])+3)&^3 + (order.Uint32(notes[4:8])+3)&^3)
+			if filesz <= size {
 				break
 			}
-			notes, at = notes[next-at:], next
+			at += size
+			if prog.Align != 0 {
+				aligned := (at + prog.Align - 1) &^ (prog.Align - 1)
+				if aligned < at {
+					return "", false
+				}
+				size, at = size+aligned-at, aligned
+			}
+			if size == 0 || size >= filesz {
+				return "", false
+			}
+			filesz, notes = filesz-size, notes[size:]
 		}
 	}
 	return "", false
 }
 
+func progNotes(exe *os.File, headers []byte, prog *elf.Prog) ([]byte, bool) {
+	end := prog.Off + prog.Filesz
+	if end < prog.Off {
+		return nil, false
+	}
+	if end < uint64(len(headers)) {
+		return headers[prog.Off:end], true
+	}
+	if prog.Off > math.MaxInt64 {
+		return nil, false
+	}
+	notes := make([]byte, prog.Filesz)
+	if _, err := exe.ReadAt(notes, int64(prog.Off)); err != nil {
+		return nil, false
+	}
+	return notes, true
+}
+
 func isGoBuildIDNote(order binary.ByteOrder, note []byte) bool {
 	return len(note) >= 16 &&
 		order.Uint32(note[0:4]) == uint32(len(elfGoNoteName)) &&
-		16+uint64(order.Uint32(note[4:8])) <= uint64(len(note)) &&
+		16+order.Uint32(note[4:8]) <= uint32(len(note)) &&
 		order.Uint32(note[8:12]) == elfGoBuildIDTag &&
 		bytes.Equal(note[12:16], elfGoNoteName)
 }

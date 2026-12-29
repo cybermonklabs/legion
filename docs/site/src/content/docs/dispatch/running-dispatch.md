@@ -1614,13 +1614,19 @@ What most of the release passes leave, and how some of them fail:
   `.note.go.buildid` section and the first Go build ID note behind its `PT_NOTE` program headers
   (the note `go tool buildid` reads) hold the same ID, that ID has the four 20-character chunks a
   default `go build` or Bazel link derives from the linked bytes, and it is not rules_go's all-zero
-  placeholder; and otherwise the executable's SHA-256, as for an executable that is not ELF, keeps
-  its build ID elsewhere, holds the ID in only one of those two notes or two different IDs in them,
-  holds that placeholder, or was linked with `-buildid=redacted`. So an unstamped build is named by
-  the ID `go tool buildid` prints or by its SHA-256, never by another ID.
-  Two builds stamped with one commit share their receipts, and so do two unstamped builds linked
-  with one hand-set `-buildid` of that shape, and a binary and its `strip`ped copy, which keep one
-  build ID.
+  placeholder; and otherwise the executable's SHA-256. The reader walks the `PT_NOTE` headers as
+  `go tool buildid` walks them, with the same arithmetic and the same first 32 KiB of the file,
+  and it keeps the SHA-256 wherever that walk would read outside what it holds. So when an
+  unstamped build is named by a build ID, `go tool buildid` prints that ID for the same file. The
+  rule holds in that direction only: more files keep the SHA-256 than `go tool buildid` leaves
+  without an ID. An executable keeps its SHA-256 when it is not ELF, keeps its build ID elsewhere,
+  holds the ID in only one of those two notes or two different IDs in them, holds that
+  placeholder, was linked with `-buildid=redacted`, carries more than 4,096 bytes of notes behind
+  one `PT_NOTE` program header, or keeps its program header table past the first 32 KiB of the
+  file.
+  Two builds stamped with one commit share their receipts, and so do two unstamped builds that are
+  each named by one build ID: two links with one hand-set `-buildid` of that shape, and a binary
+  and its `strip`ped copy, which keep one build ID.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
   whether the earlier version has written more asks since; the serving server's decisions loop
   takes those asks once its gate opens. An image rollback leaves the receipts in place, and the
