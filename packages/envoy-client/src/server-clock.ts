@@ -1,4 +1,4 @@
-import type { EnvoyFetch } from "@legion/envoy-client/transport";
+import type { EnvoyFetch } from "./transport";
 
 export class ServerClock {
   readonly #now: () => number;
