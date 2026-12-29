@@ -645,16 +645,21 @@ describe("subagent repeat notes name the message, not its stream place", () => {
       await child.end("parked");
       await clock.steps(35_000, 500);
       if (back?.got.length !== 1) {
-        throw new Error(JSON.stringify({
-          reason: "the parked child's repeat did not reach its restarted conversation",
-          original: child.got,
-          restarted: back?.got,
-          wakes: parent.wakes,
-          listener: listener.events,
-          mail: listener.stored,
-          cards: parent.cards,
-          roster: testAgentRoster().map(({ id, session }) => ({ id, attached: session !== null })),
-        }));
+        throw new Error(
+          JSON.stringify({
+            reason: "the parked child's repeat did not reach its restarted conversation",
+            original: child.got,
+            restarted: back?.got,
+            wakes: parent.wakes,
+            listener: listener.events,
+            mail: listener.stored,
+            cards: parent.cards,
+            roster: testAgentRoster().map(({ id, session }) => ({
+              id,
+              attached: session !== null,
+            })),
+          })
+        );
       }
       expect(back.got[0]).toContain(MAY_BE_A_REPEAT);
       await back.written();
