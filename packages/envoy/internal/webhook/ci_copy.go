@@ -68,9 +68,9 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	if !copied {
 		return false, true
 	}
-	fields, err := githubbody.ProjectCICopy(input.Event, raw)
-	if err != nil {
-		failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project the CI copy: %w", err), failedOn{input.Delivery, input.Event, item.Topic})
+	fields, projectErr := githubbody.ProjectCICopy(input.Event, raw)
+	if projectErr != nil {
+		failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project the CI copy: %w", projectErr), failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
 	item.Payload = fields
