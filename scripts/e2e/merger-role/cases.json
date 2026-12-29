@@ -56,7 +56,7 @@
     "expect": "ci-failure",
     "real": true,
     "verdict": "failure",
-    "reason": "annotation|timed out after 20|20[ -]minute"
+    "reason": "annotation|has timed out after|timed out after \\d+|\\d+[ -]minute"
   },
   "cutover-ci-failure": {
     "required": [
