@@ -16,8 +16,9 @@ import {
   type HeartbeatMailRequest,
   ROLE_AUTHORITY_HEADER,
   type SessionListChange,
-  type SessionMailPage,
+  type SessionMailGap,
   type SessionMailPageGap,
+  type SessionMailPage,
   type SessionPlace,
   type SessionReceiptRequest,
   type SessionRefuseReason,
@@ -36,12 +37,14 @@ export {
   bench,
   C,
   digest,
+  gapName,
   HOUR,
   lost,
   numbers,
   openLost,
   Program,
   rightsTo,
+  rules,
   SESSION,
   START,
   TRY_AGAIN,
@@ -72,6 +75,10 @@ const openLost = (atMs: number, last?: number, mailbox_id = "mailbox-1"): Sessio
   ...lost(atMs - 72 * HOUR, last, mailbox_id),
   open_start: true,
 });
+function gapName(gap: SessionMailPageGap): SessionMailGap {
+  const { open_start: _, ...name } = gap;
+  return name;
+}
 
 function rightsTo(...projects: readonly string[]): CanonicalScope {
   return {
@@ -224,7 +231,7 @@ class Program {
       log_id: "log-1",
       places: new Map(place === undefined ? [] : [[SESSION, place]]),
       handled: null,
-      gaps: gaps.map(({ open_start: _, ...name }) => name),
+      gaps: gaps.map(gapName),
       given_again: [],
       ...rest,
     });
@@ -293,3 +300,4 @@ function bench() {
 }
 
 const numbers = (page: SessionMailPage) => page.copies.map(({ seq }) => Number(seq));
+const rules = (service: SessionService) => service.broken.map(({ rule }) => rule);

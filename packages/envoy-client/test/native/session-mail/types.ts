@@ -6,6 +6,7 @@ import type {
   SessionHandled,
   SessionList,
   SessionMailCopy,
+  SessionMailGap,
   SessionMailPageGap,
   SessionPlace,
   SessionRefuseReason,
@@ -53,16 +54,25 @@ export interface Call {
   readonly connection: string;
   readonly verb: Verb;
   readonly request: Frame;
+  refusal?: { readonly mailbox_id: string; readonly seq: bigint; readonly message_id?: string };
   readonly arrivals: number[];
   readonly answers: Delivery[];
+}
+export interface Broken {
+  readonly at: number;
+  readonly rule: string;
+  readonly connection: string;
+  readonly verb: Verb;
+  readonly seq?: bigint;
 }
 export interface Settings {
   isAway: boolean;
   unavailable?: number;
   canWritePresence: boolean;
   canNoteGaps: boolean;
-  isFanoutHeld: boolean;
   pageSize: number;
+  /** @internal How many calls the host may have open, 16 where it is not named. */
+  hostCalls?: number;
   seesUpTo?: bigint;
 }
 export type TopicRule =
@@ -74,8 +84,6 @@ export interface StoredList {
   list: SessionList;
   readonly write_id: string;
   readonly writtenLog: string;
-  /** @internal The records whose copy this is. Under another identity the same running number can be another list. */
-  readonly writtenRecords: string;
   count: bigint;
   ended: boolean;
   writtenAt: number;
@@ -111,9 +119,6 @@ export interface GapEntry extends SessionPlace {
   readonly first_at: number;
 }
 export type Entry = CopyEntry | GapEntry;
-export type LogEntry =
-  | { readonly kind: "list"; readonly session: string; readonly entry: StoredList }
-  | { readonly kind: "message"; readonly session: string; readonly message: Message };
 export interface LogStore {
   id: string;
   last: bigint;
@@ -121,13 +126,11 @@ export interface LogStore {
   recovery?: { readonly before: string; readonly at: number };
   lists: Map<string, StoredList>;
   messages: Map<string, Message>;
-  entries: LogEntry[];
 }
 export interface SessionRecord {
   mailbox_id: string;
   log_id: string;
   records_id: string;
-  fanout_id: string;
   stated_records_id: string;
   writtenAt: number;
   place: SessionPlace;
@@ -140,12 +143,11 @@ export interface SessionRecord {
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
-  /** @internal The list that the log lacks and whose loss has its gap. */
-  told_list?: { readonly log_id: string; readonly list_seq: bigint };
+  list_floor?: { readonly log_id: string; readonly list_seq: bigint };
   whole_wanted?: {
     readonly log_id: string;
     readonly above?: bigint;
-    readonly every?: true;
+    readonly below?: bigint;
     readonly since: number;
   };
 }
@@ -160,22 +162,26 @@ export interface MailboxStore {
   entries: Map<string, Entry[]>;
   recovery?: { readonly before: string; readonly through: bigint; readonly at: number };
 }
-/** @internal What fan-out has read of the log: how far, and for each session the list by which it copies. */
-export interface FanoutStore {
-  id: string;
-  place: { readonly log_id: string; readonly log_seq: bigint };
-  rows: Map<string, StoredList>;
-}
 export interface Moment {
   readonly log: LogStore;
   readonly records: RecordStore;
   readonly mailboxes: MailboxStore;
-  readonly fanout: FanoutStore;
 }
 export interface Presence {
   readonly presence: EnvoyPresence;
   readonly mail?: HeartbeatMailRequest;
   readonly at: number;
+}
+export interface ProgramState {
+  started: boolean;
+  context?: string;
+  firstList?: { readonly log_id: string; readonly list_seq: bigint };
+  whole: boolean;
+  waits: Partial<Record<Verb, number>>;
+  pageWait?: { readonly mailbox: string; readonly until: number };
+  refused: string[];
+  refusing: { readonly mailbox_id: string; readonly seq: bigint; readonly message_id?: string }[];
+  bad: Verb[];
 }
 export interface Connection {
   readonly session: string;
@@ -183,7 +189,26 @@ export interface Connection {
   readonly rights: CanonicalScope;
   readonly context: string;
   up: boolean;
+  mailbox?: string;
+  /** @internal The mailboxes that were there before. An id never comes again, so an answer that names one is old. */
+  left?: string[];
+  firstPage: boolean;
+  /** @internal The open reads that are older than one that has its page. What theirs say is left says nothing any more. */
+  overtaken: number[];
+  pageRest: boolean;
+  /** @internal The open reads that went out before the last sign-in. */
+  openAtSignIn: number[];
+  reading: bigint;
+  /** @internal A caller may use the page of a read that was open when it signed in again, and does not have to. So a
+   * receipt may go up to `reading`, and has to name what is handled up to here. */
+  owed: bigint;
+  outstanding: Partial<Record<Verb, Record<number, number>>>;
   liveAt: number;
+}
+export interface HostState {
+  open: string[];
+  handled: string[];
+  gaps: SessionMailGap[];
 }
 export type Pending =
   | {
@@ -206,11 +231,13 @@ export interface ServiceState extends Moment {
   log: LogStore;
   records: RecordStore;
   mailboxes: MailboxStore;
-  fanout: FanoutStore;
   settings: Settings;
   connections: Record<string, Connection>;
+  programs: Map<string, ProgramState>;
   presences: Map<string, Map<string, Presence>>;
+  hosts: Map<string, HostState>;
   asked: Call[];
+  broken: Broken[];
   output: Delivery[];
   pending: Pending[];
   faults: Partial<Record<Verb, Fault[]>>;

@@ -28,7 +28,7 @@ describe("a store set back to an earlier moment", () => {
     expect(service.gaps(SESSION)).toEqual([lost(0)]);
   });
 
-  test("the log under its own id: a list and mail wait for the old number, then the list goes above it", async () => {
+  test("the log under its own id: every call waits for the old number, then the list goes above it", async () => {
     const { service, program, store } = bench();
     const { log_id, list_seq } = await program.signIn();
     const earlier = service.moment();
@@ -38,9 +38,7 @@ describe("a store set back to an earlier moment", () => {
     const base = { log_id, list_seq: 3n };
     expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
     expect(await program.mail()).toEqual(TRY_AGAIN);
-    expect(await program.receipt({ place: at(1, 2) })).toEqual(at(1, 2));
-    expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true, gaps: true });
-    expect(service.moment().log.last).toBe(1n);
+    expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
     service.growLog(3n);
     expect(await program.list({ start: false, base })).toMatchObject({
       status: "changed",
@@ -55,6 +53,7 @@ describe("a store set back to an earlier moment", () => {
     store(1);
     await program.page();
     const earlier = service.moment();
+    service.hostHandled(SESSION, digest(1));
     await program.receipt({ place: at(1, 2) });
     await program.stored({ start: false, base: { log_id, list_seq }, add: [B] });
     service.restore({ records: earlier.records }, { records: "records-2" });
@@ -98,11 +97,9 @@ describe("a store set back to an earlier moment", () => {
     const { log, records } = service.moment();
     await program.stored({ start: false, base: { log_id, list_seq }, add: [B] });
     service.restore({ log, records });
-    expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: false, gaps: true });
+    expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: false });
     const base = { log_id, list_seq: 2n };
-    expect(await program.list({ base })).toEqual({ status: "no_list" });
-    expect((await program.page()).gaps).toEqual([openLost(0)]);
-    expect(await program.list({ whole: true, base, add: [A, B] })).toEqual(TRY_AGAIN);
+    expect(await program.list({ base })).toEqual(TRY_AGAIN);
     service.growLog(2n);
     expect(await program.list({ base })).toEqual({ status: "no_list" });
     expect(await program.list({ base })).toEqual({ status: "no_list" });
@@ -120,11 +117,11 @@ describe("a store set back to an earlier moment", () => {
     const { log_id, list_seq } = await program.signIn();
     const { log, records } = service.moment();
     service.restore({ log, records }, { log: "log-2", records: "records-2" });
-    expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 1n, gaps: true });
+    expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 2n, gaps: true });
     expect(await program.list()).toEqual({ status: "no_list" });
     expect(await program.list({ base: { log_id, list_seq } })).toEqual({ status: "no_list" });
     expect(await program.stored({ whole: true, add: [B] })).toMatchObject({
-      list: { log_id: "log-2", list_seq: 2n, topics: [B] },
+      list: { log_id: "log-2", list_seq: 3n, topics: [B] },
     });
     const other = new Program(service, clock, "program-2");
     expect(await other.list()).toMatchObject({ status: "changed", list: { topics: [B] } });
@@ -137,6 +134,7 @@ describe("a store set back to an earlier moment", () => {
     for (const n of [1, 2, 3]) store(n);
     const { mailboxes } = service.moment();
     await program.page();
+    for (const n of [1, 2, 3]) service.hostHandled(SESSION, digest(n));
     await program.receipt({ place: at(3, 4) });
     service.restore({ mailboxes }, { mailboxes: "mailbox-2" }, 2n);
     expect(numbers(await program.page())).toEqual([3]);
@@ -153,18 +151,20 @@ describe("a store set back to an earlier moment", () => {
     store(1);
     service.restore({ log: service.moment().log }, { log: "log-2" });
     await program.list({ base: { log_id, list_seq } });
-    await program.stored({ base: { log_id: "log-2", list_seq: 1n } });
+    await program.stored({ base: { log_id: "log-2", list_seq: 3n } });
     store(2);
     service.copyAgain(SESSION, digest(1));
     const { log_id: now, copies } = await program.page();
     expect(now).toBe("log-2");
     expect(copies).toMatchObject([
       { ...at(1, 2), message_id: digest(1) },
-      { ...at(2, 4, "log-2"), message_id: digest(2) },
+      { ...at(2, 5, "log-2"), message_id: digest(2) },
       { ...at(3, 2, "log-2"), message_id: digest(1), before: 2n },
     ]);
+    service.hostHandled(SESSION, digest(1));
     const handled = { log_id: "log-1", log_seq: 2n, message_id: digest(1) };
     expect(await program.receipt({ log_id: "log-2", place: at(1, 2), handled })).toEqual(at(1, 2));
+    expect(service.broken).toEqual([]);
   });
 
   test("the mailboxes take no old id, since the contract gives each loss a new one", () => {

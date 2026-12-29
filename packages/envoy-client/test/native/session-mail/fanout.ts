@@ -9,10 +9,8 @@ import {
 } from "@legion/contracts/envoy-native";
 import { contentOf } from "./copies";
 import type { Ledger } from "./ledger";
-import { growLog } from "./log";
 import type { StoredMessage } from "./mailbox";
-import { RETAIN_MS } from "./recovery-view";
-import type { Delivery, Entry, Message, StoredList } from "./types";
+import type { Delivery, Entry, Message } from "./types";
 
 const bytes = new TextEncoder();
 
@@ -29,42 +27,18 @@ export class Fanout {
       isDamaged: input.isDamaged ?? false,
       first_at: clock.now(),
       log_id: state.log.id,
-      log_seq: growLog(state, clock.now()),
+      log_seq: ++state.log.last,
       origin_subject:
         input.origin_subject ?? `notifications.dispatch.${input.project ?? "ACME"}-1.changed`,
       publisher: input.publisher ?? "dispatch",
     };
+    state.log.lastAt = message.first_at;
     state.log.messages.set(message.id, message);
-    state.log.entries.push({ kind: "message", session, message });
-    this.ledger.readLog();
-    return this.#copyOf(session, message.id);
-  }
-
-  #copyOf(session: string, id: string): Entry | undefined {
-    return this.ledger
-      .entries(session)
-      .find((entry) => entry.type === "copy" && entry.message.id === id);
-  }
-
-  /** @internal A message that the mailbox holds already is not copied again. */
-  read(session: string, message: Message): Entry | undefined {
-    return this.#copyOf(session, message.id) === undefined
-      ? this.copy(session, message)
-      : undefined;
-  }
-
-  /** @internal The list by which fan-out copies: the last one that it has read. */
-  #list(session: string): StoredList | undefined {
-    const { fanout, settings } = this.ledger.state;
-    if (settings.isFanoutHeld) throw new Error("fan-out is held back");
-    const row = fanout.rows.get(session);
-    return row !== undefined && this.ledger.clock.now() - row.writtenAt < RETAIN_MS
-      ? row
-      : undefined;
+    return this.copy(session, message);
   }
 
   copy(session: string, message: Message): Entry | undefined {
-    const current = this.#list(session);
+    const current = this.ledger.current(session);
     if (current === undefined) return undefined;
     const own = this.ledger.entries(session);
     const name = {
@@ -112,7 +86,7 @@ export class Fanout {
 
   gap(session: string, last_lost_log_seq?: bigint): Entry {
     const { state, clock } = this.ledger;
-    const current = this.#list(session);
+    const current = this.ledger.current(session);
     if (current === undefined) throw new Error("a gap entry needs a list");
     const own = this.ledger.entries(session);
     const before = own.at(-1);
@@ -176,7 +150,7 @@ export class Fanout {
 
   frames(session: string, entry: Entry): Delivery[] {
     const { state } = this.ledger;
-    const current = this.#list(session);
+    const current = this.ledger.current(session);
     if (current === undefined) return [];
     if (
       entry.type === "copy" &&
