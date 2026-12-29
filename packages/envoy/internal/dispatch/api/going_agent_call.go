@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,10 +22,10 @@ import (
 )
 
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
-	return a.callWith(ctx, request, false)
+	return a.callWith(ctx, request, goingTry{})
 }
 
-func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, final bool) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
+func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, try goingTry) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return answer, refusal
 	}
@@ -66,7 +67,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
-		answer, refusal = a.routeCall(ctx, request, caller, final)
+		answer, refusal = a.routeCall(ctx, request, caller, try)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
@@ -188,19 +189,23 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 
 func goingAgentReadRoute(pattern string) bool {
 	switch pattern {
-	case "/api/v1/whoami", "/api/v1/limits", "/api/v2/priorities", "/api/v1/agents",
+	case "/api/v1/whoami", "/api/v2/me", "/api/v1/limits", "/api/v2/priorities", "/api/v1/agents",
 		"/api/v2/issues", "/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
 		"/api/v2/projects/{key}/architecture",
 		"/api/v1/people", "/api/v2/projects", "/api/v2/projects/{key}/labels",
 		"/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}", "/api/v2/search-results":
 		return true
+	case "/api/v2/issues/{key}/asks", "/api/v2/issues/{key}/messages", "/api/v2/issues/{key}/handoffs",
+		"/api/v2/issues/{key}/events", "/api/v2/issues/{key}/artifacts", "/api/v2/asks",
+		"/api/v2/projects/{key}/artifacts", "/api/v2/artifacts/{id}/versions/{number}":
+		return true
 	}
 	return false
 }
 
-func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller, final bool) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller, try goingTry) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
-		return a.callApprovedRow(ctx, request, caller, final)
+		return a.callApprovedRow(ctx, request, caller, try)
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {
@@ -225,6 +230,8 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 		path = "/api/v2/priorities"
 	case agentwire.ReadRoster:
 		path = "/api/v1/agents"
+	case questionReadTool:
+		return questionReadPath(request.Arguments)
 	case agentwire.ReadProgress, agentwire.ReadArchitecture:
 		var args goingrun.Context
 		if len(request.Arguments) != 0 && json.Unmarshal(request.Arguments, &args) != nil {
@@ -287,7 +294,16 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	return nil
 }
 
+func noteRunReader(ctx context.Context, person model.Actor) {
+	if person.Credential != nil && person.Credential.TokenID != "" {
+		accesslog.NoteToken(ctx, accesslog.KindToken, person.ID, person.Credential.TokenID)
+		return
+	}
+	accesslog.Note(ctx, accesslog.KindUser, person.ID)
+}
+
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
+	caller.forRun = true
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {

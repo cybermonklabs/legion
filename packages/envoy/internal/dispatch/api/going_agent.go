@@ -28,6 +28,7 @@ import (
 
 const (
 	goingClaimWait      = 25 * time.Second
+	goingSignInHold     = 15 * time.Second
 	goingRenewWait      = 10 * time.Second
 	goingAgentFrameTime = 10 * time.Second
 	goingCallTime       = 60 * time.Second
@@ -53,6 +54,7 @@ type AgentListener struct {
 	runTime      time.Duration
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
+	stepsOnly    bool
 }
 
 func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, error) {
@@ -73,6 +75,7 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.lifetime))
 	a := &AgentListener{s: s, dir: dir, listener: listener, secret: secret, ctx: ctx,
 		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots)}
+	s.agentSockets.Add(1)
 	go a.accept()
 	return a, nil
 }
@@ -116,6 +119,7 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 
 func (a *AgentListener) accept() {
 	defer close(a.closed)
+	defer a.s.agentSockets.Add(-1)
 	defer os.Remove(a.dir)
 	defer a.wg.Wait()
 	for {
@@ -258,16 +262,26 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 	}
 	wait := time.NewTimer(goingClaimWait)
 	defer wait.Stop()
+	var held *agentwire.Error
 	for {
 		woken, done := a.s.goingRunEvents.wait("")
 		run, err := a.claimOne(ctx, request.Instance)
+		var refusal *agentwire.Error
+		if errors.As(err, &refusal) && refusal.Code == agentwire.CodeSignInUnavailable {
+			done()
+			held = refusal
+			continue
+		}
+		if run == nil && err == nil && held != nil {
+			done()
+			return agentwire.ClaimAnswer{}, held
+		}
 		if run != nil || err != nil {
 			done()
+			if refusal != nil {
+				return agentwire.ClaimAnswer{}, refusal
+			}
 			if err != nil {
-				var refusal *agentwire.Error
-				if errors.As(err, &refusal) {
-					return agentwire.ClaimAnswer{}, refusal
-				}
 				return agentwire.ClaimAnswer{}, goingAgentFailed(agentwire.CallClaim, err)
 			}
 			return agentwire.ClaimAnswer{Run: run}, nil
@@ -286,7 +300,11 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 }
 
 func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwire.ClaimedRun, error) {
-	run, err := goingrun.Claim(ctx, a.s.deps.Store.Pool, instance, a.leaseSlots.Load())
+	take := goingrun.Claim
+	if a.stepsOnly {
+		take = goingrun.ClaimSteps
+	}
+	run, err := take(ctx, a.s.deps.Store.Pool, instance, a.leaseSlots.Load())
 	if err != nil || run == nil {
 		return nil, err
 	}
@@ -295,7 +313,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	if refusal != nil {
 		return nil, a.finishRefusedClaim(ctx, run, refusal)
 	}
-	if len(run.History) != 0 {
+	if len(run.History) != 0 && !a.stepsOnly {
 		checked := make(map[string]bool)
 		for i := range run.History {
 			step := &run.History[i]
@@ -336,6 +354,9 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 					return nil, a.finishRefusedClaim(ctx, run, refusal)
 				}
 				roster = saved.Body
+			}
+			if saved, err := agentwire.ReadSavedResult(step.Body); err == nil && saved.Status/100 != 2 {
+				continue
 			}
 			if refusal := a.checkSavedRead(ctx, caller, run.ID, tool, args, roster, checked); refusal != nil {
 				return nil, a.finishRefusedClaim(ctx, run, refusal)
@@ -399,6 +420,8 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
 	case agentwire.CodeCallRefused:
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code})
+	case agentwire.CodeSignInUnavailable:
+		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
 	default:
 		err = goingrun.ReleaseClaim(ctx, pool, run.ID, run.LeaseToken)
 	}
@@ -447,6 +470,9 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	}
 	if len(req.Frames) == 0 || !goingFramesValid(req.Frames) {
 		return agentwire.FramesAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a frames call needs valid frames")
+	}
+	if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
+		return agentwire.FramesAnswer{}, refusal
 	}
 	seq, err := goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames))
 	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)

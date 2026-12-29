@@ -14,7 +14,7 @@ import (
 // rejecting it or by undoing all that it changed. A plan that made some of its changes and no new
 // issue, and failed at others, does not count as standing: planning it again finds the rest.
 type EarlierTurn struct {
-	Words, Reply     string
+	ID, Words, Reply string
 	Changed, Dropped bool
 }
 
@@ -23,6 +23,15 @@ func Replied(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	var replied bool
 	err := q.QueryRow(ctx, `select exists (select from going_run_events where run_id = $1::uuid and name = 'reply')`, id).Scan(&replied)
 	return replied, err
+}
+
+// Replies answers the words of all the run's replies, the oldest first and an empty line between
+// two of them, or "" when the run has given none. A reply may be a question.
+func Replies(ctx context.Context, q store.Queryer, id string) (string, error) {
+	var text string
+	err := q.QueryRow(ctx, `select coalesce(string_agg(data->>'text', E'\n\n' order by sequence), '') from going_run_events
+		where run_id = $1::uuid and name = 'reply' and jsonb_typeof(data->'text') = 'string' and data->>'text' <> ''`, id).Scan(&text)
+	return text, err
 }
 
 // OriginOf names who asked for run id and from which client, for the searches the run makes.
@@ -50,7 +59,8 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit 
 		      where p.run_id = r.id and p.plan = l.plan and p.state in ('failed', 'approved')))),
 		  coalesce((select p.state = 'rejected' from going_plans p where p.run_id = r.id order by p.plan desc limit 1), false)
 		    or (exists (select from going_plan_landings l where l.run_id = r.id and l.reversal is not null)
-		      and not exists (select from going_plan_landings l where l.run_id = r.id and l.effect is not null and l.reversal is null))
+		      and not exists (select from going_plan_landings l where l.run_id = r.id and l.effect is not null and l.reversal is null)),
+		  r.id::text
 		from chain join going_runs r on r.id = chain.id and r.author_login = $2
 		order by chain.back desc
 	`, id, login, limit)
@@ -59,7 +69,7 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit 
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (EarlierTurn, error) {
 		var turn EarlierTurn
-		err := row.Scan(&turn.Words, &turn.Reply, &turn.Changed, &turn.Dropped)
+		err := row.Scan(&turn.Words, &turn.Reply, &turn.Changed, &turn.Dropped, &turn.ID)
 		return turn, err
 	})
 }

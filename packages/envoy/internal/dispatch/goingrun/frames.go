@@ -13,6 +13,7 @@ import (
 
 const frameEnd = "end"
 const framePlan = "plan"
+const frameRow = "row"
 
 // Frame is an event and its stored sequence. Writers supply Name and Data; the store assigns Sequence.
 type Frame struct {
@@ -61,8 +62,8 @@ func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64
 
 func validateWorkerFrames(frames []Frame) error {
 	for _, frame := range frames {
-		if frame.Name == framePlan {
-			return fmt.Errorf("worker frame %q is reserved for stored plans", frame.Name)
+		if frame.Name == framePlan || frame.Name == frameRow {
+			return fmt.Errorf("worker frame %q is reserved for what the server stores", frame.Name)
 		}
 		if frame.Name == "" || frame.Name == frameEnd || strings.ContainsAny(frame.Name, "\r\n") || !json.Valid(frame.Data) {
 			return fmt.Errorf("invalid worker frame %q: it must have a non-terminal name and JSON data", frame.Name)

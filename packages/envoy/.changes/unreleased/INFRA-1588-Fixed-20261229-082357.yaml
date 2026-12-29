@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar's change planner starts only after the server has compared its list of private projects with the database, as the server's own requests wait for, so a plan can no longer show an issue of a project that turned private since a backup."
+time: 2026-12-29T08:23:57Z
+custom:
+  Issue: INFRA-1588

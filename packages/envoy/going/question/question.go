@@ -1,0 +1,120 @@
+// Package question answers a person's question in a command-bar run.
+//
+// Code and typed judgments choose what to read, and every read goes through the person's own
+// routes, so an answer can hold nothing the person may not see. Each number of a table, a chart or
+// a count comes from the server's chain of steps (going.Chain) run on what was read. The chat model
+// writes only the words of the answer, from the items it is given, and links each item it uses by a
+// reference the server resolves. An answer that says Dispatch holds nothing is written only after
+// the reads, and it links the closest items.
+package question
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
+)
+
+// Run is what an answer needs of the run it answers in. Every method acts as the run's person.
+type Run interface {
+	// Get reads path, a route that a run may read, saves the answer as a step of the run, and shows
+	// label as that step.
+	Get(ctx context.Context, label, path string) (Read, error)
+	// Decide asks the typed decision model a batch of questions about state.
+	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
+	// Write asks the chat model for words, and calls onText with each piece as it is written.
+	Write(ctx context.Context, system, input string, onText func(string) error) (string, error)
+	// Draw runs a block's chain on the run's saved reads, in the server, and shows the block.
+	Draw(ctx context.Context, block going.RunBlock) (going.BlockData, error)
+	// Show sends one frame of the run's stream.
+	Show(ctx context.Context, frame string, data any) error
+}
+
+// Read is what one route answered, and the step of the run that saved it.
+type Read struct {
+	Step   int
+	Status int
+	Body   []byte
+}
+
+// Request is the question, the page it was asked on, and the earlier turns of its conversation
+// that the person may still read, the oldest first. ThenPlan says a plan of the changes the same
+// words ask for comes after the answer. Shown says this run has already shown words or blocks for
+// the same question, as a run that starts again has, so the answer takes them back first.
+type Request struct {
+	Words    string
+	Issue    string
+	Project  string
+	Path     string
+	Earlier  []Turn
+	Now      time.Time
+	ThenPlan bool
+	Shown    bool
+}
+
+// Turn is an earlier question of the conversation and the answer it got. Withheld says the answer
+// used a read the person may no longer make, so it is not given.
+type Turn struct {
+	Words    string `json:"words"`
+	Answer   string `json:"answer,omitempty"`
+	Withheld bool   `json:"withheld,omitempty"`
+}
+
+// Outcome is the answer given: its words with each link resolved, the items it links, and the
+// blocks drawn beside it.
+type Outcome struct {
+	Answer string
+	Items  []Item
+	Blocks []going.BlockData
+}
+
+// Frames of the run's stream that an answer sends.
+const (
+	FrameStep    = "call"
+	FrameText    = "text"
+	FrameReplace = "replace"
+	FrameBlock   = "block"
+	FrameReply   = "reply"
+)
+
+// StepData is a step frame: one read or one computation, as it happens.
+type StepData struct {
+	Label string `json:"label"`
+}
+
+// TextData is a piece of the answer as the model writes it.
+type TextData struct {
+	Text string `json:"text"`
+}
+
+// ReplaceData is a replace frame: it takes back the words shown for this answer. Blocks is true
+// when it takes back the blocks shown for it as well, which a run that starts again does.
+type ReplaceData struct {
+	Blocks bool `json:"blocks,omitempty"`
+}
+
+// ReplyData is the whole answer, with each link resolved, and the items it links. Then is "plan"
+// when a plan of the changes the same words ask for comes after it in the run.
+type ReplyData struct {
+	Text  string `json:"text"`
+	Items []Item `json:"items"`
+	Then  string `json:"then,omitempty"`
+}
+
+// ThenPlan is ReplyData's Then for an answer that a plan follows.
+const ThenPlan = "plan"
+
+// ErrNoWords is a writer that answered nothing.
+var ErrNoWords = errors.New("question: the model wrote no answer")
+
+// Answer reads what the question needs and writes the answer, streaming it into the run.
+func Answer(ctx context.Context, run Run, request Request) (Outcome, error) {
+	a := newAnswer(run, request)
+	if err := a.gather(ctx); err != nil {
+		return Outcome{}, err
+	}
+	return a.write(ctx)
+}
