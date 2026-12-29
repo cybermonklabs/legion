@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -32,6 +33,7 @@ type scriptedDecisions struct {
 	picks map[string]string
 	held  chan struct{}
 	left  chan struct{}
+	seen  func(body []byte)
 }
 
 type scriptedTitles string
@@ -42,14 +44,30 @@ func (s scriptedTitles) Write(context.Context, string, string) (string, int, err
 
 func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, titles string, limit ...func(*AgentListener)) *atomic.Pointer[scriptedDecisions] {
 	t.Helper()
-	var current atomic.Pointer[scriptedDecisions]
+	current := scriptDecisions(t, served, first)
+	served.deps.ChangeWriter = scriptedTitles(titles)
+	runPlanner(t, served, limit...)
+	return current
+}
+
+// scriptDecisions makes served's decision model a stand-in that answers from the current script.
+func scriptDecisions(t *testing.T, served *server, first *scriptedDecisions) *atomic.Pointer[scriptedDecisions] {
+	t.Helper()
+	current := new(atomic.Pointer[scriptedDecisions])
 	current.Store(first)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		script := current.Load()
 		var asked struct {
 			Questions map[string]agentloop.Question
 		}
-		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+		body, err := io.ReadAll(r.Body)
+		if err == nil && script.seen != nil {
+			script.seen(body)
+		}
+		if err == nil {
+			err = json.Unmarshal(body, &asked)
+		}
+		if err != nil {
 			t.Errorf("decode the decision request: %v", err)
 		}
 		if script.held != nil {
@@ -97,7 +115,12 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}}
-	served.deps.ChangeWriter = scriptedTitles(titles)
+	return current
+}
+
+// runPlanner starts a planner of served, as a server starts one, and stops it at the test's end.
+func runPlanner(t *testing.T, served *server, limit ...func(*AgentListener)) *AgentListener {
+	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	planner := served.changePlanner(ctx)
@@ -112,7 +135,7 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 		stop()
 		testwait.ReceiveInCleanup(t, "the change planner to stop", stopped)
 	})
-	return &current
+	return planner
 }
 
 func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
