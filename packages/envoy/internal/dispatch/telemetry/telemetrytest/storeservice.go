@@ -1,15 +1,24 @@
 package telemetrytest
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,6 +35,75 @@ func serviceReplicas(t testing.TB, options Options) []Server {
 		{Name: "clickhouse-1", URL: http1, Native: options.replicaNative[0]},
 		{Name: "clickhouse-2", URL: http2, Native: options.replicaNative[1]},
 	}
+}
+
+var onCluster = regexp.MustCompile(`(?i)\bON\s+CLUSTER\b`)
+
+func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
+	t.Helper()
+	var initiator Server
+	var others []Server
+	for _, server := range s.servers {
+		if initiator.Name == "" && !s.down[server.Name] {
+			initiator = server
+			continue
+		}
+		others = append(others, server)
+	}
+	if initiator.Name == "" || len(others) == 0 {
+		t.Fatalf("apply the migrations on the store's replicas %v: no running server to send them to, or no other replica to wait for", s.Servers())
+	}
+	target, err := url.Parse(initiator.URL)
+	if err != nil {
+		t.Fatalf("apply the migrations on %s: its URL %s: %v", initiator.Name, initiator.URL, err)
+	}
+	setting, err := telemetry.NewClient(initiator.URL, Schema).Query(t.Context(), "SELECT getSetting('distributed_ddl_task_timeout') FORMAT TabSeparated")
+	if err != nil {
+		t.Fatalf("read the schema login's distributed_ddl_task_timeout: %v", err)
+	}
+	seconds, err := strconv.Atoi(strings.TrimSpace(setting))
+	if err != nil || seconds <= 0 {
+		t.Fatalf("the schema login's distributed_ddl_task_timeout is %q, and a two-replica store waits for the other replica only for a positive number of seconds (%v)", setting, err)
+	}
+	wait := time.Duration(seconds) * time.Second
+	forward := httputil.NewSingleHostReverseProxy(target)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		statement, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(statement)), int64(len(statement))
+		if onCluster.Match(statement) {
+			forward.ServeHTTP(w, r)
+			return
+		}
+		query := r.URL.Query()
+		query.Set("distributed_ddl_task_timeout", "0")
+		r.URL.RawQuery = query.Encode()
+		answer := httptest.NewRecorder()
+		forward.ServeHTTP(answer, r)
+		if answer.Code == http.StatusOK {
+			for _, other := range others {
+				synced, cancel := context.WithTimeout(r.Context(), wait)
+				err := telemetry.NewClient(other.URL, Admin).Exec(synced, "SYSTEM SYNC DATABASE REPLICA events")
+				cancel()
+				if err != nil {
+					var refused *telemetry.Error
+					if errors.As(err, &refused) {
+						w.Header().Set("X-ClickHouse-Exception-Code", strconv.Itoa(refused.Code))
+					}
+					http.Error(w, fmt.Sprintf("%s applied the statement, and %s did not apply it within %s, the schema login's distributed_ddl_task_timeout: %v", initiator.Name, other.Name, wait, err), http.StatusInternalServerError)
+					return
+				}
+			}
+		}
+		maps.Copy(w.Header(), answer.Header())
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
+	}))
+	t.Cleanup(front.Close)
+	return telemetry.NewClient(front.URL, Schema)
 }
 
 func serviceReplicaRequest(t testing.TB, name, action, signal string) {

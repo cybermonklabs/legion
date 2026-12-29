@@ -443,9 +443,23 @@ func (s *Store) Migrate(t testing.TB) []int {
 	return applied
 }
 
+// MigrateSchema applies the event store's migrations as the schema login. On a store of two
+// replicas, each statement is applied on both replicas before the next statement starts. For a
+// statement that the events database replicates, ClickHouse waits for every replica by polling
+// with a sleep of 50 ms more on each try, so it answers about 50 ms after both replicas applied the
+// statement, on each of some 350 statements. On such a store the statements therefore go through
+// replicatedDDL: a statement that the database replicates goes with distributed_ddl_task_timeout =
+// 0, and its answer comes back only when SYSTEM SYNC DATABASE REPLICA events returns on the other
+// replica, which wakes when that replica's log pointer moves. That wait ends, as ClickHouse's
+// does, after the schema login's distributed_ddl_task_timeout. A statement ON CLUSTER keeps
+// ClickHouse's own wait and the errors of its hosts.
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
-	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+	client := s.Client(Schema)
+	if s.managedReplicas {
+		client = s.replicatedDDL(t)
+	}
+	applied, err := telemetry.Migrate(t.Context(), client, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
