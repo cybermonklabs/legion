@@ -60,8 +60,7 @@ func (r *Runtime) projectSandbox(u *unstructured.Unstructured) runtime.ProjectSa
 	pod := r.storedPod(u.GetName())
 	if ownedBy(pod, u.GetUID()) && !terminal(pod) {
 		listed.PodUID = string(pod.UID)
-		_, drifted := imageDrift(pod, r.image)
-		listed.ConfiguredImage = !drifted
+		listed.ConfiguredImage = r.configuredImageDrift(pod) == nil
 	}
 	return listed
 }

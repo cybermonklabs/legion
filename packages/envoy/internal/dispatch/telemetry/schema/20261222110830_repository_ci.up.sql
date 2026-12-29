@@ -1,3 +1,5 @@
+-- replaces: 20261222110830_repository_ci.up.sql sha256:d102dbd361679119e665fe8eca9504a080ea93aafb7de647893b5aa52641ebd2
+
 -- Repository CI (R17): each job's steps, runner group and its repository's default branch, typed
 -- in events.ci_jobs from the workflow_job delivery it already reads; and the views that give R17's
 -- figures for one repository over a window [since, until): its runs and jobs, the wait of each
@@ -520,17 +522,15 @@ GROUP BY item;
 
 -- The runner-minutes and their price, by runner kind and price class: the jobs that ran and their
 -- minutes, each job's rounded up to a whole minute, and their dollars at the price of the class.
--- The class is read from the job's first label as theorem-labs/agent-infra's
--- spend/github-actions/load.sh (price_jq, at 9c136260ae77) reads it: a label that names its cores
--- (ubuntu-24.04-4core) is that larger runner, ubuntu-slim the 1-core runner, another ubuntu label
--- the standard 2-core runner, with arm, windows, gpu and macos apart. A self-hosted pool's minute
--- costs as a GitHub-hosted Linux runner with as many cores as the pool declares, or the next larger
--- size (INFRA-4858's R3); the pool's cores are read from its label's <N>cpu (linux-16cpu-ephemeral),
--- and a label that names none is the class unpriced:<label>, whose dollars are null: its pool's
--- cores are in agent-infra's cluster-grants, which the store does not hold. The prices, in
--- thousandths of a dollar a minute, are spend/github-actions/runner_prices.json at the same commit,
--- which GitHub's runner pricing page gave on 2026-10-28. GitHub's bill, which the store does not
--- hold, gives the dollars theorem-labs paid for its GitHub-hosted minutes.
+-- The class is read from the job's first label: a label that names its cores (ubuntu-24.04-4core)
+-- is that larger runner, ubuntu-slim the 1-core runner, another ubuntu label the standard 2-core
+-- runner, with arm, windows, gpu and macos apart. A self-hosted pool's minute costs as a
+-- GitHub-hosted Linux runner with as many cores as the pool declares, or the next larger size
+-- (INFRA-4858's R3); the pool's cores are read from its label's <N>cpu, and a label that names none
+-- is the class unpriced:<label>, whose dollars are null: the store does not hold the pool's
+-- configuration. The prices, in thousandths of a dollar a minute, are from GitHub's runner
+-- pricing page on 2026-10-28. GitHub's bill, which the store does not hold, gives the actual
+-- dollars paid for its GitHub-hosted minutes.
 CREATE OR REPLACE VIEW events.repository_ci_runner_minutes
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH map('linux-1core', 2, 'linux-2core', 6, 'linux-2core-arm', 5, 'windows-2core', 10, 'windows-2core-arm', 10, 'macos', 62,

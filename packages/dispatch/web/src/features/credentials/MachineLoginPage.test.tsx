@@ -3,13 +3,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { DecisionResponse, RecordResponse } from "../../api/types";
+import { pressIsArmedOwn } from "../../components/focus-place";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { MachineLoginPage } from "./MachineLoginPage";
@@ -47,7 +51,9 @@ function renderPage() {
   render(
     <MemoryRouter initialEntries={["/credentials/machine"]}>
       <QueryClientProvider client={queryClient}>
-        <MachineLoginPage />
+        <main>
+          <MachineLoginPage />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -91,6 +97,20 @@ test("a box-approve request shows its machine, its key and an unticked approve c
     expect(screen.getAllByRole("checkbox")).toHaveLength(1);
     expect(screen.getByRole("checkbox", { name: "Approve as you" })).not.toBeChecked();
     expect(screen.getByText(/Creates and approves no credential/)).toBeInTheDocument();
+  });
+});
+
+test("the approve choice ticks on its words and on Space, and not on Enter", async () => {
+  await lookUpBoxApprove(async (user) => {
+    const choice = screen.getByRole("checkbox", { name: "Approve as you" });
+    await user.click(screen.getByText("Approve as you"));
+    expect(choice).toBeChecked();
+    act(() => choice.focus());
+    await user.keyboard(" ");
+    expect(choice).not.toBeChecked();
+    await user.keyboard("{Enter}");
+    expect(choice).not.toBeChecked();
+    expect(choice).toHaveFocus();
   });
 });
 
@@ -188,13 +208,22 @@ test("Look up keeps the focus while the lookup runs", async () => {
   try {
     renderPage();
     const code = screen.getByLabelText("Code shown on the machine");
+    const button = screen.getByRole("button", { name: "Look up" });
+    const reason = "Enter the code shown on the machine.";
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAttribute("title", reason);
+    expect(button).toHaveAccessibleDescription(reason);
     await user.click(code);
     await user.keyboard("{Enter}");
     expect(lookup).not.toHaveBeenCalled();
     await user.paste("abcd1234");
-    const button = screen.getByRole("button", { name: "Look up" });
+    expect(button).not.toHaveAttribute("aria-disabled");
+    disarm();
+    expect(pressIsArmedOwn(button)).toBe(false);
     await pressHeld(user, button, { name: "Look up", sent: () => lookup.mock.calls.length });
+    expect(pressIsArmedOwn(button)).toBe(true);
     expect(button).toHaveTextContent("Looking up…");
+    expect(button).toHaveAttribute("aria-busy", "true");
     await user.clear(code);
     expect(button).toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Enter}");
@@ -234,7 +263,9 @@ test.each([
     const sent = () => approve.mock.calls.length + deny.mock.calls.length;
     await pressHeld(user, button, { name, sent });
     expect(button).toHaveTextContent(busy);
+    expect(button).toHaveAttribute("aria-busy", "true");
     expect(other).toHaveAttribute("aria-disabled", "true");
+    expect(other).toHaveAttribute("aria-busy", "true");
     await user.click(other);
     expect(sent()).toBe(1);
   } finally {
@@ -243,6 +274,37 @@ test.each([
       denial.resolve({ state: "denied" });
     });
     cleanup();
+    lookup.mockRestore();
+    logins.mockRestore();
+    approve.mockRestore();
+    deny.mockRestore();
+  }
+});
+
+test.each(["Approve", "Deny"])("%s hands the focus on once its decision lands", async (name) => {
+  const user = userEvent.setup();
+  const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+    credential_id: "cred-9",
+    state: "approved",
+  });
+  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    renderPage();
+    await user.click(screen.getByLabelText("Code shown on the machine"));
+    await user.paste("abcd1234");
+    await user.click(screen.getByRole("button", { name: "Look up" }));
+    const pressed = await screen.findByRole("button", { name });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Look up" })).toHaveFocus();
+  } finally {
+    cleanup();
+    stopFixup();
     lookup.mockRestore();
     logins.mockRestore();
     approve.mockRestore();
@@ -304,10 +366,8 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const person = (await screen.findByRole("checkbox", {
-      name: "Act as you",
-    })) as HTMLInputElement;
-    expect(person.checked).toBe(true);
+    const person = await screen.findByRole("checkbox", { name: "Act as you" });
+    expect(person).toBeChecked();
     expect(
       screen.getByText(
         "Whatever is ticked, approving lets this session or tool write in Dispatch and work on Envoy as its own session within your projects, and it reads no secret; Act as you adds acting as you."
@@ -315,6 +375,7 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
     ).toBeDefined();
 
     await user.click(person);
+    expect(person).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() =>
       expect(approveCredentialRecord).toHaveBeenCalledWith(
@@ -348,10 +409,7 @@ test("a Dispatch sign-in requesting only issue-create offers and approves only C
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const createIssues = await screen.findByRole<HTMLInputElement>("checkbox", {
-      name: "Create issues",
-    });
-    expect(createIssues.checked).toBe(true);
+    expect(await screen.findByRole("checkbox", { name: "Create issues" })).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Act as you" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "Set P0" })).toBeNull();
 
@@ -492,12 +550,10 @@ test("a Dispatch sign-in's unknown scope shows as its word, unticked, and is sen
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const person = (await screen.findByRole("checkbox", {
-      name: "Act as you",
-    })) as HTMLInputElement;
-    const triage = screen.getByRole("checkbox", { name: "triage" }) as HTMLInputElement;
-    expect(person.checked).toBe(true);
-    expect(triage.checked).toBe(false);
+    const person = await screen.findByRole("checkbox", { name: "Act as you" });
+    const triage = screen.getByRole("checkbox", { name: "triage" });
+    expect(person).toBeChecked();
+    expect(triage).not.toBeChecked();
     expect(
       screen.getByText("This page does not know what this scope allows: tick it only if you do.")
     ).toBeDefined();
@@ -539,10 +595,10 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const p0 = (await screen.findByRole("checkbox", { name: "Set P0" })) as HTMLInputElement;
-    const person = screen.getByRole("checkbox", { name: "Act as you" }) as HTMLInputElement;
-    expect(p0.checked).toBe(false);
-    expect(person.checked).toBe(true);
+    const p0 = await screen.findByRole("checkbox", { name: "Set P0" });
+    const person = screen.getByRole("checkbox", { name: "Act as you" });
+    expect(p0).not.toBeChecked();
+    expect(person).toBeChecked();
     expect(
       screen.getByText("Makes work P0: sets P0, or moves, clears or files work under a P0 issue.")
     ).toBeDefined();
@@ -584,9 +640,9 @@ test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approv
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const p0 = (await screen.findByRole("checkbox", { name: "Set P0" })) as HTMLInputElement;
+    const p0 = await screen.findByRole("checkbox", { name: "Set P0" });
     await user.click(p0);
-    expect(p0.checked).toBe(true);
+    expect(p0).toBeChecked();
 
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() =>
@@ -698,7 +754,9 @@ async function stoppedPage(
   render(
     <MemoryRouter initialEntries={["/credentials/machine"]}>
       <QueryClientProvider client={queryClient}>
-        <MachineLoginPage />
+        <main>
+          <MachineLoginPage />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );

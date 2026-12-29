@@ -41,7 +41,10 @@ type busRig struct {
 
 func newBusRig(t *testing.T) *busRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
+	return newBusRigOn(newLiveProofOn(t, workflowNATS(t)))
+}
+
+func newBusRigOn(proof liveProof) *busRig {
 	proof.board.parkedListing = true
 	rt := fake.NewRuntime()
 	rt.InPod = true

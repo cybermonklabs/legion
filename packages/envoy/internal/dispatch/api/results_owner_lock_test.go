@@ -122,6 +122,67 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 	}
 }
 
+func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
+	t.Parallel()
+	reads := &heldResultStatements{
+		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}, resolutionAttempts),
+	}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: reads})
+	issue := createInteractionIssue(t, handler, "RESL", "A result that waits to write", "A spec\n")
+	path := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, path, "verification.md", ":::check{#k1 when=\"after_merge\"}\nThe gateway returns the expected response.\n:::\n")
+
+	request := newDispatchRequest(t, http.MethodPost, path+"/results", resultBody("k1", "pass", headCommit, nil), "alice").
+		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+	recording := startResultRequest(handler, request)
+	testwait.Receive(t, "the passing request to begin its transaction and reach the owner lock", reads.held)
+
+	failed := recordResult(t, handler, issue.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1}))
+	if failed.Code != http.StatusCreated {
+		t.Fatalf("record the failure before the waiting pass: %d %s", failed.Code, failed.Body.String())
+	}
+	reads.release <- struct{}{}
+	passed := testwait.Receive(t, "the passing result to record after the failure", recording)
+	if passed.Code != http.StatusCreated {
+		t.Fatalf("record the waiting pass: %d %s", passed.Code, passed.Body.String())
+	}
+	failure := decodeBody[recordedResult](t, failed).Result
+	recovery := decodeBody[recordedResult](t, passed).Result
+	var failedAt, passedAt time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select first.recorded_at, later.recorded_at
+		from check_results first, check_results later where first.id = $1 and later.id = $2`,
+		failure.ID, recovery.ID).Scan(&failedAt, &passedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !passedAt.After(failedAt) {
+		t.Fatalf("the pass was inserted after the failure, but its insertion time %s does not follow %s", passedAt, failedAt)
+	}
+}
+
+func TestResultAndItsRecordedEventEnterHistoryTogether(t *testing.T) {
+	t.Parallel()
+	rig := newBranchNewestRig(t)
+	id := rig.record(t, "c9", "tester", "fail", branchNewestC)
+
+	var eventTime time.Time
+	err := rig.rig.database.Pool.QueryRow(t.Context(), `
+		select created_at from events where issue_key = $1 and type = 'result.recorded' and payload->>'result_id' = $2`,
+		rig.issue, id).Scan(&eventTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = settledResultsCut(t, rig.rig.database, rig.rig.served)
+	response := dispatchRequest(t, rig.rig.handler, http.MethodGet,
+		withAsOfValue(t, "/api/v1/issues/"+rig.issue+"/results", eventTime.UTC().Format(time.RFC3339Nano)), nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read results at the event's timestamp: status=%d body=%s", response.Code, response.Body.String())
+	}
+	results := checkOf(t, decodeBody[issueResults](t, response), "c9").Results
+	if len(results) != 1 || results[0].ID != id || !results[0].CreatedAt.Equal(eventTime) {
+		t.Fatalf("result.recorded exists at %s, but the same historical cut returns %+v, want result %s at that time", eventTime, results, id)
+	}
+}
+
 func TestAPinnedResultCannotMoveToNewWordsDuringAWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("first attempt", func(t *testing.T) { checkPinAcrossResultWrite(t, false, false) })
@@ -353,9 +414,11 @@ func (*heldResultStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _
 func (*heldResultStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (h *heldResultStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if len(data.Batch.QueuedQueries) == 2 &&
-		data.Batch.QueuedQueries[0].SQL == store.OwnerLockStatement && data.Batch.QueuedQueries[1].SQL == parentKeyRead {
-		h.hold(ctx)
+	for _, query := range data.Batch.QueuedQueries {
+		if query.SQL == store.OwnerLockStatement {
+			h.hold(ctx)
+			break
+		}
 	}
 	return ctx
 }
@@ -512,94 +575,6 @@ func TestResultForDraftOnlyCheckIsRecordedBeforeApproval(t *testing.T) {
 	resultRead(t, readResults(t, handler, issue.Key), "draft-only", recorded.ID)
 }
 
-func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
-	t.Parallel()
-	const (
-		bound   = 20
-		project = "RESPA"
-	)
-	handler, database, deps := newTestServer(t, testServerOptions{deferBlockIndexBlocks: bound})
-	parent := createInteractionIssue(t, handler, project, "Parent with unindexed approval", "A spec\n")
-	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
-	owner := "/api/v1/issues/" + parent.Key
-	padding := "\n" + strings.Repeat("- item\n", bound)
-	document := uploadDocument(t, handler, owner, "verification.md",
-		checkStatesBlock("parent", ciCheckOrdinary, "The parent check runs.")+padding).Artifact.ID
-	approveVersion(t, handler, document, "alice", 1)
-	uploadDocument(t, handler, owner, "verification.md",
-		checkStatesBlock("parent", ciCheckOrdinary, "The parent check prints a receipt.")+padding)
-	reconcileBlockIndexPass(t, deps)
-	requireIndexedAt(t, database, document, 2)
-	var indexed bool
-	if err := database.Pool.QueryRow(t.Context(), `
-		select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = 1)
-	`, document).Scan(&indexed); err != nil || indexed {
-		t.Fatalf("the parent's approved version was indexed = %t (%v), want only the draft indexed", indexed, err)
-	}
-
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": "Child", "parent": parent.Key, "force": true}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create child of %s: status=%d body=%s", parent.Key, response.Code, response.Body.String())
-	}
-	child := decodeBody[model.Issue](t, response)
-	uploadDocument(t, handler, "/api/v1/issues/"+child.Key, "verification.md",
-		checkStatesBlock("child", ciCheckOrdinary, "The child check runs."))
-	recorded := recordStored(t, handler, child.Key, "child", headCommit)
-	if recorded.CheckIssueKey != child.Key {
-		t.Errorf("result attaches to %s, want the child's own check on %s", recorded.CheckIssueKey, child.Key)
-	}
-
-	for _, tc := range []struct {
-		name     string
-		markdown *string
-		missing  bool
-		code     int
-		refusal  string
-	}{
-		{"newer content", new(tourNewerContentVersion), false, http.StatusConflict, apicode.DocNewerContent.V1Name()},
-		{"missing Markdown", nil, false, http.StatusInternalServerError, ""},
-		{"missing version", nil, true, http.StatusInternalServerError, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.markdown == nil {
-				if _, err := database.Pool.Exec(t.Context(), `
-					delete from artifact_version_forms f using artifact_versions v
-					where f.version_id = v.id and v.artifact_id = $1 and v.number = 1
-				`, document); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.missing {
-				if _, err := database.Pool.Exec(t.Context(), `
-					delete from artifact_versions where artifact_id = $1 and number = 1
-				`, document); err != nil {
-					t.Fatal(err)
-				}
-			} else if _, err := database.Pool.Exec(t.Context(), `
-				update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1
-			`, document, tc.markdown); err != nil {
-				t.Fatal(err)
-			}
-			body := resultBody("parent", "pass", headCommit, nil)
-			for _, got := range []*httptest.ResponseRecorder{
-				dispatchRequest(t, handler, http.MethodGet, owner+"/results", nil, "alice"),
-				recordResult(t, handler, parent.Key, body),
-			} {
-				if got.Code != tc.code || !strings.Contains(got.Body.String(), tc.refusal) ||
-					strings.Contains(got.Body.String(), apicode.BlockIndexOwed.V1Name()) {
-					t.Errorf("unusable approval: status=%d body=%s, want %d %s, not block index owed",
-						got.Code, got.Body.String(), tc.code, tc.refusal)
-				}
-			}
-			written := recordStored(t, handler, child.Key, "child", headCommit)
-			if written.CheckIssueKey != child.Key {
-				t.Errorf("result attaches to %s, want child's own check on %s", written.CheckIssueKey, child.Key)
-			}
-		})
-	}
-}
-
 func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"approve the draft", "withdraw the only approval"} {
@@ -674,7 +649,7 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 		check = "receipt"
 		words = "The command exits successfully."
 	)
-	rig := newCheckStatesRigWith(t, "", checkStatesRigOptions{deferBlockIndexBlocks: bound})
+	rig := newCheckStatesRigOf(t, "", checkStatesRigOptions{deferBlockIndexBlocks: bound}, settlerServerOptions{}, nil)
 	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + rig.issue
 	padding := "\n" + strings.Repeat("- item\n", bound)

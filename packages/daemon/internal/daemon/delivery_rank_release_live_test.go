@@ -16,8 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/fixtureenv"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -131,7 +132,7 @@ func (p *deliveryRankProof) mixed() {
 	a.newWinner(high)
 	a.wait("base OMP stand-in registered and readied "+high.Key+"'s architect", func(s api.State) bool {
 		architect := s.Issues[high.Key].Architect
-		return architect != nil && architect.Session != "" && supervise.SaidReady(supervise.ClaimState(architect.State))
+		return architect != nil && architect.Session != "" && baseSaidReady(architect.State)
 	})
 	a.stored("base daemon's later state message", func(b rankStoredBlock) bool {
 		return b.Admission != nil && slices.Equal(b.Admission.Active, []string{high.Key}) && len(b.Admission.Rank) == 0
@@ -139,57 +140,8 @@ func (p *deliveryRankProof) mixed() {
 	b.line()
 }
 
-func (p *deliveryRankProof) firstRead() {
-	board := p.board()
-	b := board.project("B", 1)
-	b.cfg.EnvoyURL = p.stateListener()
-	proxy := b.board.dispatchProxy(nil)
-	b.cfg.DispatchURL = proxy.url
-	held := proxy.hold(p.t)
-	b.boot()
-	p.snapshot(held)
-	p.requireUnreadBoot(b)
-	cli := p.cliRank(b)
-	if !p.rankIsFirst(cli) {
-		p.t.Fatalf("legion state --json before first read: %s", cli)
-	}
-	p.note("branch legion state --json before the first read: %s", cli)
-	deny, reads := b.stateOnlyOnce()
-	isFirst := func(block rankStoredBlock) bool {
-		if block.Admission == nil || len(block.Admission.Rank) == 0 {
-			return false
-		}
-		return p.rankIsFirst(block.Admission.Rank)
-	}
-	b.stored("whole-state read before B's first decision", func(block rankStoredBlock) bool { return reads.Load() > 0 && isFirst(block) })
-	deny.Store(true)
-	first := b.file("First start", 2, nil)
-	second := b.file("Second start", 2, nil)
-	b.todo(first)
-	b.stored("state message before B's first decision", func(block rankStoredBlock) bool {
-		return isFirst(block) && slices.Contains(block.Admission.Waiting, first.Key)
-	})
-	held.open()
-	b.newWinner(first)
-	b.todo(second)
-	b.line(second)
-	b.stored("state message after B's decision", func(block rankStoredBlock) bool {
-		if block.Admission == nil {
-			return false
-		}
-		rank := rankDecode(p, block.Admission.Rank)
-		return rank.Setting == record.BoardRankAlone && rank.ReadAt != nil && rank.Unread == nil && slices.Equal(rank.Order, []string{second.Key})
-	})
-}
-
-func (p *deliveryRankProof) rankIsFirst(raw json.RawMessage) bool {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return false
-	}
-	rank := rankDecode(p, raw)
-	return len(fields["setting"]) == 0 && string(fields["order"]) == "[]" &&
-		string(fields["readAt"]) == "null" && rank.Unread != nil
+func baseSaidReady(state string) bool {
+	return state == string(api.ClaimRunning) || supervise.SaidReady(supervise.ClaimState(state))
 }
 
 func rankDecode(p *deliveryRankProof, body json.RawMessage) api.AdmissionRankView {
@@ -215,7 +167,11 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 		b.line()
 		b.legionSetting(b.stateProxy(&atomic.Bool{}, &atomic.Int64{}))
 		b.stored("current reader block", func(block rankStoredBlock) bool {
-			return block.ObservedAt != nil && block.Admission != nil && rankDecode(p, block.Admission.Rank).ReadAt != nil
+			if block.ObservedAt == nil || block.Admission == nil {
+				return false
+			}
+			rank := rankDecode(p, block.Admission.Rank)
+			return rank.Setting == record.BoardRankAlone && rank.Unread == nil
 		})
 		return b
 	}

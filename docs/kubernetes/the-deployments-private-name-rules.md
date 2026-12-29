@@ -21,7 +21,7 @@ It checks `pr create`, `pr edit`, `pr comment`, `pr review`, `pr revert`, `issue
 It also checks REST writes that upload or delete repository contents, create Git blobs, trees, commits, tags or refs, or write merge commit text.
 It decodes base64 contents, blobs, and file additions in `createCommitOnBranch`, including additions supplied as arrays of fields.
 For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
-It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
+It runs no GitHub CLI alias, so name the command itself.
 For duplicate keys in a GraphQL JSON body, the wrapper uses the last value to select the operation and resolve its destinations, as GitHub does.
 It follows graphql-ruby's block delimiters and whitespace rules.
 It keeps backslashes, carriage returns within lines, and tabs after common leading spaces are removed.

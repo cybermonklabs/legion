@@ -83,6 +83,11 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 		s.refuseRead(reads, w, r, call{grant: grant, host: host, caller: user}, "enrollment", err)
 		return
 	}
+	if !bound && onBoundOnlyPort(r.Context()) {
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeHostNotBound,
+			"this airlock port carries only hosts a grant binds: refusing a tunnel to "+target)
+		return
+	}
 	// The addresses this name has, read and checked once: the tunnel below dials these and
 	// resolves nothing of its own, and a bound host's requests are checked and dialled the
 	// same way by the transport they go out on (dialChecked). A private destination's bound

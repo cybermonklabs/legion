@@ -70,7 +70,7 @@ func storedCheckResultRow(t *testing.T, database *store.Store, id string) string
 	return row
 }
 
-func TestEachResultWriterRequiresANegativeControlOnlyBeforeMerge(t *testing.T) {
+func TestEachResultWriterRefusesAPassWithNoNegativeControl(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
@@ -152,6 +152,7 @@ func TestAFailWithNoNegativeControlIsStillRecorded(t *testing.T) {
 		}
 	}
 }
+
 func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -188,10 +189,17 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 		}
 
 		for _, check := range negativeControlCheckBlocks[2:] {
-			for _, control := range controls {
-				route.requireAccepted(t, route.send(t, negativeControlBody(check.id, "pass", control, nil)),
-					route.prefix+"a pass of "+check.what+" with "+control.name+" on a closed issue", "pass", control)
+			rowsBefore := checkResultRowsOf(t, database, check.id)
+			for _, control := range emptyNegativeControls {
+				route.requireRefused(t, route.send(t, negativeControlBody(check.id, "pass", control, nil)),
+					route.prefix+"a pass of "+check.what+" with "+control.name+" on a closed issue", check.id)
 			}
+			if rows := checkResultRowsOf(t, database, check.id); rows != rowsBefore {
+				t.Errorf("%sthe refused passes of %s on a closed issue took its rows from %d to %d, want none stored",
+					route.prefix, check.what, rowsBefore, rows)
+			}
+			route.requireAccepted(t, route.send(t, negativeControlBody(check.id, "pass", stated, nil)),
+				route.prefix+"a pass of "+check.what+" stating its negative control on a closed issue", "pass", stated)
 		}
 	}
 }
@@ -268,7 +276,7 @@ func requireTheRouteRefusesAPassWithNoNegativeControl(t *testing.T, database *st
 		}
 	}
 	stored := 0
-	for _, check := range negativeControlCheckBlocks[:2] {
+	for _, check := range negativeControlCheckBlocks {
 		rowsBefore := checkResultRowsOf(t, database, check.id)
 		for _, control := range emptyNegativeControls {
 			route.requireRefused(t, route.send(t, negativeControlBody(check.id, "pass", control, nil)),
@@ -291,24 +299,8 @@ func requireTheRouteRefusesAPassWithNoNegativeControl(t *testing.T, database *st
 				route.prefix, check.what, rowsBefore, rows, want)
 		}
 	}
-	for _, check := range negativeControlCheckBlocks[2:] {
-		rowsBefore := checkResultRowsOf(t, database, check.id)
-		for _, control := range emptyNegativeControls {
-			route.requireAccepted(t, route.send(t, negativeControlBody(check.id, "pass", control, nil)),
-				route.prefix+"a pass of "+check.what+" with "+control.name, "pass", control)
-			if route.stores {
-				stored++
-			}
-		}
-		want := rowsBefore
-		if route.stores {
-			want += len(emptyNegativeControls)
-		}
-		if rows := checkResultRowsOf(t, database, check.id); rows != want {
-			t.Errorf("%sthe passes of %s took its rows from %d to %d, want %d", route.prefix, check.what, rowsBefore, rows, want)
-		}
-	}
 	if events := resultEventsOn(t, database, issueKey); events != eventsBefore+stored {
-		t.Errorf("%s%s holds %d result.recorded events after all passes, want %d", route.prefix, issueKey, events, eventsBefore+stored)
+		t.Errorf("%s%s holds %d result.recorded events after the passes, want %d",
+			route.prefix, issueKey, events, eventsBefore+stored)
 	}
 }

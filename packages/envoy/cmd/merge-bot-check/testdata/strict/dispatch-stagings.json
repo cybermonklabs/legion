@@ -1,0 +1,122 @@
+{
+  "stagings": [
+    {
+      "id": "019b0000-0000-7000-8000-000000000001",
+      "group_id": "019b0000-0000-7000-8000-0000000000a1",
+      "half_of": null,
+      "base_sha": "1111111111111111111111111111111111111111",
+      "sha": "2222222222222222222222222222222222222222",
+      "tree": "3333333333333333333333333333333333333333",
+      "started_at": "2026-12-24T10:00:00Z",
+      "ended_at": "2026-12-24T10:40:00Z",
+      "verdict": "passed",
+      "tester": "build",
+      "members": [{ "number": 101, "head": "4444444444444444444444444444444444444444", "rank": 1 }],
+      "cancels": [{ "work": "plan", "count": 0 }],
+      "retried": [],
+      "left": [],
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "automation/merge-bot-build/019b0000/1",
+          "reason": "first",
+          "intended_at": "2026-12-24T10:01:00Z",
+          "sent_at": "2026-12-24T10:01:02Z",
+          "run": 0,
+          "run_url": "",
+          "retry": [],
+          "base_runs": [{ "run": 900, "attempt": 1 }],
+          "main_runs": [{ "run": 901, "attempt": 1 }],
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-019b0000-1-k9x0qa-plan-q7x2k",
+                "run": "mbb-019b0000-1-k9x0qa-plan",
+                "role": "plan",
+                "part": 0,
+                "arch": "x86_64",
+                "token": "e3b0c44298fc1c14",
+                "manager_uid": "11111111-1111-4111-8111-111111111111",
+                "worker": "mbb-019b0000-1-k9x0qa-plan-worker",
+                "worker_uid": "22222222-2222-4222-8222-222222222222",
+                "end": "complete",
+                "lost_reason": "",
+                "manifest_digest": "sha256:aa",
+                "group_exit": "",
+                "pods": [
+                  {
+                    "name": "mbb-019b0000-1-k9x0qa-plan-q7x2k-pod",
+                    "uid": "33333333-3333-4333-8333-333333333333",
+                    "owner_uid": "22222222-2222-4222-8222-222222222222",
+                    "phase": "Succeeded",
+                    "ended_at": "2026-12-24T10:10:00Z",
+                    "ended": [{ "name": "test", "exit_code": 0, "message": "" }]
+                  }
+                ],
+                "objects": [
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 1766570000000001,
+                    "size": 412,
+                    "sha256": "ab"
+                  },
+                  {
+                    "name": "plan.json",
+                    "generation": 1766570000000002,
+                    "size": 96,
+                    "sha256": "cd"
+                  }
+                ]
+              },
+              {
+                "name": "mbb-019b0000-1-k9x0qa-p1-m4z1w",
+                "run": "mbb-019b0000-1-k9x0qa-p1",
+                "role": "part",
+                "part": 1,
+                "arch": "x86_64",
+                "token": "da39a3ee5e6b4b0d",
+                "manager_uid": "44444444-4444-4444-8444-444444444444",
+                "worker": "mbb-019b0000-1-k9x0qa-p1-worker",
+                "worker_uid": "55555555-5555-4555-8555-555555555555",
+                "end": "complete",
+                "lost_reason": "",
+                "manifest_digest": "sha256:bb",
+                "group_exit": "0",
+                "pods": [
+                  {
+                    "name": "mbb-019b0000-1-k9x0qa-p1-m4z1w-pod",
+                    "uid": "66666666-6666-4666-8666-666666666666",
+                    "owner_uid": "55555555-5555-4555-8555-555555555555",
+                    "phase": "Succeeded",
+                    "ended_at": "2026-12-24T10:30:00Z",
+                    "ended": [{ "name": "test", "exit_code": 0, "message": "" }]
+                  }
+                ],
+                "objects": [
+                  {
+                    "name": "bep.json",
+                    "generation": 1766570000000003,
+                    "size": 20480,
+                    "sha256": "ef"
+                  },
+                  {
+                    "name": "group.exit",
+                    "generation": 1766570000000004,
+                    "size": 2,
+                    "sha256": "01"
+                  }
+                ]
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "reason": "",
+              "recorded_at": "2026-12-24T10:35:00Z",
+              "base_runs": [{ "staging": "019b0000-0000-7000-8000-000000000000", "push": 1 }]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

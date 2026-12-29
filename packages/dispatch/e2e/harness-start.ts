@@ -9,7 +9,12 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 
 import { type HarnessListener, targetedListeners } from "./harness-listeners";
 import { harnessPorts, harnessVariables } from "./harness-ports";
-import { type DispatchProcess, dispatchProcesses } from "./harness-processes";
+import {
+  type DispatchProcess,
+  dispatchProcesses,
+  harnessProcessCount,
+  serversHaveTestHooks,
+} from "./harness-processes";
 import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
 import {
   announceWait,
@@ -106,8 +111,7 @@ function watch(
     running,
     log,
     (line) => {
-      const match = port === undefined ? listener.report.exec(line) : null;
-      if (match !== null) port = Number(match[1]);
+      port ??= listener.report(line);
     },
     copy
   );
@@ -245,6 +249,11 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const kept = new Map<HarnessListener, Kept>();
   const processes: Watched[] = [];
   const managedByTarget: Partial<Record<DispatchProcess, ManagedProcess>> = {};
+  const controlsOneServer = harnessProcessCount === 1 && !serversHaveTestHooks;
+  const controlledAs = (key: HarnessListener["key"]): DispatchProcess | undefined => {
+    if (key === "dispatchA" || (controlsOneServer && key === "dispatch")) return "a";
+    return key === "dispatchB" ? "b" : undefined;
+  };
   try {
     for (const listener of listeners) {
       if (listener.heldAhead === undefined || given[listener.key].port !== 0) continue;
@@ -258,34 +267,54 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       kept.set(listener, held);
       env[harnessVariables[listener.key]] = String(held.port);
     }
+    const groups: HarnessListener[][] = [];
     for (const listener of listeners) {
-      const held = kept.get(listener);
-      const heldInputs =
-        listener.heldAhead === undefined
-          ? {}
-          : held === undefined
-            ? { [listener.heldAhead.portEnv]: String(given[listener.key].port) }
-            : { [listener.heldAhead.keeperEnv]: held.socket };
-      const baseEnv: NodeJS.ProcessEnv = {
-        ...environment,
-        ...env,
-        ...listener.env,
-        ...heldInputs,
-      };
-      const running = supervisor.startPiped(listener.name, listener.argv, dispatchPackage, baseEnv);
-      const watched = watch(running, listener, options.logDir, options.processLogDir);
-      processes.push(watched);
-      env[harnessVariables[listener.key]] = String(
-        await serving(watched, given[listener.key].port, supervisor, who)
-      );
-      if (listener.key === "dispatchA" || listener.key === "dispatchB") {
-        managedByTarget[listener.key === "dispatchA" ? "a" : "b"] = {
-          baseEnv,
-          current: watched,
-          givenPort: given[listener.key].port,
-          listener,
-          overrides: {},
+      const last = groups.at(-1);
+      if (listener.startsWithPrevious && last !== undefined) last.push(listener);
+      else groups.push([listener]);
+    }
+    for (const group of groups) {
+      const started = group.map((listener) => {
+        const held = kept.get(listener);
+        const heldInputs =
+          listener.heldAhead === undefined
+            ? {}
+            : held === undefined
+              ? { [listener.heldAhead.portEnv]: String(given[listener.key].port) }
+              : { [listener.heldAhead.keeperEnv]: held.socket, [listener.heldAhead.portEnv]: "" };
+        const baseEnv: NodeJS.ProcessEnv = {
+          ...environment,
+          ...env,
+          ...listener.env,
+          ...heldInputs,
         };
+        const running = supervisor.startPiped(
+          listener.name,
+          listener.argv,
+          dispatchPackage,
+          baseEnv
+        );
+        const watched = watch(running, listener, options.logDir, options.processLogDir);
+        processes.push(watched);
+        return { baseEnv, listener, watched };
+      });
+      const ports = await Promise.all(
+        started.map(({ listener, watched }) =>
+          serving(watched, given[listener.key].port, supervisor, who)
+        )
+      );
+      for (const [index, { baseEnv, listener, watched }] of started.entries()) {
+        env[harnessVariables[listener.key]] = String(ports[index]);
+        const target = controlledAs(listener.key);
+        if (target !== undefined) {
+          managedByTarget[target] = {
+            baseEnv,
+            current: watched,
+            givenPort: given[listener.key].port,
+            listener,
+            overrides: {},
+          };
+        }
       }
     }
   } catch (error) {
@@ -297,10 +326,12 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
 
   const proxyPort = env[harnessVariables.dispatch];
   const processControl: HarnessProcessControl | undefined =
-    proxyPort !== undefined && managedByTarget.a !== undefined && managedByTarget.b !== undefined
+    proxyPort !== undefined &&
+    managedByTarget.a !== undefined &&
+    (controlsOneServer || managedByTarget.b !== undefined)
       ? createProcessControl(
-          { a: managedByTarget.a, b: managedByTarget.b },
-          `http://127.0.0.1:${proxyPort}`,
+          managedByTarget,
+          controlsOneServer ? undefined : `http://127.0.0.1:${proxyPort}`,
           supervisor,
           processes,
           options.logDir,
@@ -319,8 +350,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
 }
 
 function createProcessControl(
-  managed: Record<DispatchProcess, ManagedProcess>,
-  proxyOrigin: string,
+  managed: Partial<Record<DispatchProcess, ManagedProcess>>,
+  proxyOrigin: string | undefined,
   supervisor: Supervisor,
   processes: Watched[],
   logDir: string | undefined,
@@ -337,7 +368,16 @@ function createProcessControl(
     return next;
   };
 
+  const managedAs = (target: DispatchProcess): ManagedProcess => {
+    const state = managed[target];
+    if (state === undefined) {
+      throw new Error(`This stack runs no Dispatch ${target.toUpperCase()}.`);
+    }
+    return state;
+  };
+
   const notifyProxy = async (action: "stopped" | "started", target: DispatchProcess) => {
+    if (proxyOrigin === undefined) return;
     const response = await fetch(`${proxyOrigin}/_proxy/${action}/${target}`, { method: "POST" });
     if (!response.ok) {
       throw new Error(
@@ -348,15 +388,15 @@ function createProcessControl(
   };
 
   const isAlive = (target: DispatchProcess): boolean => {
-    const { current } = managed[target];
+    const { current } = managedAs(target);
     return (
       current !== undefined && current.child.exitCode === null && current.child.signalCode === null
     );
   };
 
   const stopUnlocked = async (target: DispatchProcess, kill = false): Promise<void> => {
+    const state = managedAs(target);
     await notifyProxy("stopped", target);
-    const state = managed[target];
     if (state.current !== undefined) {
       const running = state.current;
       state.current = undefined;
@@ -369,7 +409,7 @@ function createProcessControl(
     target: DispatchProcess,
     startOptions?: StartProcessOptions
   ): Promise<void> => {
-    const state = managed[target];
+    const state = managedAs(target);
     const overrides = startOptions ?? {};
     const { webDist, binary, settleDelayMs } = overrides;
     if (isAlive(target)) {
@@ -409,8 +449,8 @@ function createProcessControl(
     kill: (target) => serialized(() => stopUnlocked(target, true)),
     restore: () =>
       serialized(async () => {
-        for (const target of dispatchProcesses) {
-          const state = managed[target];
+        for (const target of dispatchProcesses.slice(0, harnessProcessCount)) {
+          const state = managedAs(target);
           if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
             await startUnlocked(target, undefined);
           }

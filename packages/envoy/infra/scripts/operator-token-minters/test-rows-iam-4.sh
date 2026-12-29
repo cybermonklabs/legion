@@ -23,6 +23,7 @@ uid_unread_reason() {
     garbage) printf '%s\n' "$why the API server's answer to the list of ServiceAccounts named secrets-broker in secrets-broker could not be read: " ;;
     empty) printf '%s\n' "$why the API server's answer to the list of ServiceAccounts named secrets-broker in secrets-broker could not be read: the answer was empty" ;;
     object) printf '%s\n' "$why the API server's answer to the list of ServiceAccounts named secrets-broker in secrets-broker could not be read: the answer is JSON, but not one object with a list of items" ;;
+    other) printf '%s\n' "$why the list of ServiceAccounts named secrets-broker in secrets-broker answered 1 items, not that one ServiceAccount" ;;
     default) printf '%s\n' "$why its metadata.uid on cluster operator-cluster is no UUID, as every Kubernetes UID is" ;;
   esac
 }
@@ -53,7 +54,7 @@ if row ub; then
   passed "(ub) the broker's name member and its member by UID on the broker's account exit 0, the broker, gsa and signing steps each passing"
 fi
 
-if row uc; then
+if row uc ud; then
   uid_world
   uid_workload "$uid_U"
   run
@@ -62,37 +63,25 @@ if row uc; then
   for step in "$uid_broker_step" "$uid_gsa_step" "$uid_signing_step"; do
     want_text "PASS $step: " "the broker's member by UID alone"
   done
+  for step in "$uid_gsa_step" "$uid_signing_step"; do
+    chains="$(uid_chains "$step")"
+    [[ $chains =~ ^[0-9]+$ ]] && [ "$chains" -ge 1 ] ||
+      fail "the chain through the broker's member by UID: the step $step did not pass counting an impersonation chain"
+  done
   passed "(uc) the broker's member by UID alone on the broker's account exits 0, the broker step taking it as its witness"
+  passed "(ud) the gsa and signing steps pass, counting the chain through the broker's member by UID as designed"
 fi
 
-uid_chain_row() {
-  local chains step
+if row ud; then
   uid_world
   uid_workload "$uid_U"
-  case "$1" in
-    designed)
-      run
-      want_status 0 "the chain through the broker's member by UID"
-      want_lines "the chain through the broker's member by UID" "FINDING UNKNOWN"
-      for step in "$uid_gsa_step" "$uid_signing_step"; do
-        chains="$(uid_chains "$step")"
-        [[ $chains =~ ^[0-9]+$ ]] && [ "$chains" -ge 1 ] ||
-          fail "the chain through the broker's member by UID: the step $step did not pass counting an impersonation chain"
-      done
-      ;;
-    control)
-      sa_uid operator-cluster secrets-broker secrets-broker "$other_uid"
-      run
-      want_status 1 "the chain through a member by UID that names another UID"
-      mapfile -t want < <(uid_bgk "$uid_U")
-      want_lines "the chain through a member by UID that names another UID" "FINDING UNKNOWN" "${want[@]}" \
-        "UNKNOWN $uid_broker_step: the analysis lists neither $uid_N nor $uid_U2, one of which holds a permission on it by design, so it cannot be read as complete"
-      ;;
-  esac
-}
-if row ud; then
-  each uid_chain_row designed control
-  passed "(ud) the gsa and signing steps pass, counting the chain through the broker's member by UID as designed, and print it as a finding once the broker's UID is another"
+  sa_uid operator-cluster secrets-broker secrets-broker "$other_uid"
+  run
+  want_status 1 "the chain through a member by UID that names another UID"
+  mapfile -t want < <(uid_bgk "$uid_U")
+  want_lines "the chain through a member by UID that names another UID" "FINDING UNKNOWN" "${want[@]}" \
+    "UNKNOWN $uid_broker_step: the analysis lists neither $uid_N nor $uid_U2, one of which holds a permission on it by design, so it cannot be read as complete"
+  passed "(ud) the chain through the broker's member by UID is a finding once the broker's UID is another"
 fi
 
 if row ue; then
@@ -142,11 +131,13 @@ if row ug; then
 fi
 
 uid_unread_row() {
-  local dir reason line
+  local dir reason line member="$uid_U"
   if [ "$1" = default ]; then base_world; else uid_world; fi
   dir="$world/clusters/operator-cluster"
-  uid_workload "$uid_N" "$uid_U"
+  [ "$1" != other ] || member="$uid_U2"
+  uid_workload "$uid_N" "$member"
   case "$1" in
+    other) echo "$other_uid" >"$dir/other-serviceaccount" ;;
     refused) : >"$dir/refuse-serviceaccount-read" ;;
     missing) edit "$dir/serviceaccounts.json" 'map(select(.namespace != "secrets-broker" or .name != "secrets-broker"))' ;;
     garbage | empty | object | emptylist) : >"$dir/$1-serviceaccount" ;;
@@ -160,16 +151,16 @@ uid_unread_row() {
     while IFS= read -r line; do
       awk -v p="$line" 'index($0, p) == 1 { found = 1 } END { exit !found }' <<<"$output" ||
         fail "the broker's UID unread ($1): no line starting '$line'"
-    done < <(uid_bgk_unknown "$uid_U" "$reason")
+    done < <(uid_bgk_unknown "$member" "$reason")
   else
-    mapfile -t want < <(uid_bgk_unknown "$uid_U" "$reason")
+    mapfile -t want < <(uid_bgk_unknown "$member" "$reason")
     want_lines "the broker's UID unread ($1)" "FINDING UNKNOWN" "${want[@]}"
   fi
   ! has_prefix "PASS $uid_broker_step: " || fail "the broker's UID unread ($1): the broker step passed"
 }
-if row uh; then
-  each uid_unread_row refused missing garbage empty object emptylist default
-  passed "(uh) with the broker's UID unread (refused, missing, an answer that is no list, a UID that is no UUID), its member by UID reads UNKNOWN on the broker, gsa and signing steps, naming why, and exits 2"
+if matrix uh; then
+  each uid_unread_row refused missing garbage empty object emptylist default other
+  passed "(uh) with the broker's UID unread (refused, missing, an answer that is no list or names another ServiceAccount, a UID that is no UUID), its member by UID reads UNKNOWN on the broker, gsa and signing steps, naming why, and exits 2"
 fi
 
 if row ui; then

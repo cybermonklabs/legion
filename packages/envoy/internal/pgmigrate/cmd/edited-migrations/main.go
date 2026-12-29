@@ -24,6 +24,7 @@ var stores = []struct {
 	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false},
 	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false},
 	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", pgmigrate.ReplacesRule, true},
+	{"login", "packages/envoy/internal/cipher/logindb/migrations", "", pgmigrate.ReplacesRule, true},
 }
 
 const forwardNames = "*.up.sql"
@@ -107,7 +108,7 @@ func readChangeBase(stateFile string) (*changeBase, error) {
 	case "none":
 		return nil, nil
 	case "unset":
-		return nil, errors.New("no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads. CI's test legs export it (.github/scripts/ci-leg.sh); outside CI, run LEGION_BASE_SHA=<commit> bazel test //packages/envoy:edited_migrations")
+		return nil, errors.New("no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads. Run bazel test --repo_env=LEGION_BASE_SHA=<commit> //packages/envoy:edited_migrations")
 	default:
 		return nil, fmt.Errorf("the change-base repository's state file %s holds %q, not base, none or unset", stateFile, state)
 	}

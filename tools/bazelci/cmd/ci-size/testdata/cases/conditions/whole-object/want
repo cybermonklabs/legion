@@ -1,2 +1,0 @@
-exit 1
-FAIL	ci.yaml:check/gated	(toJSON(env) != '{}')	cannot resolve a whole object

@@ -12,7 +12,9 @@ import (
 
 const launchReplaySource = "supervise"
 
-const launchSeed = `update claims set state = 'retired' where token = 'legion-other-other-2-implementer';
+const launchSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('OTHER-2', 'OTHER-2', 'other', 'an issue of project other that left the workflow done', 'done', 1, 'done', 'other-000002', 0);
+update claims set state = 'queued' where token = 'legion-other-other-2-implementer';
 insert into claim_launches (claim, generation, role_profile) select token, 1, 'default' from claims;
 insert into processed_events (source, event_id) select 'supervise', 'launch-started:' || token || ':1' from claims;
 insert into claim_launches (claim, generation, role_profile) values
@@ -21,7 +23,7 @@ insert into claim_launches (claim, generation, role_profile) values
 	('legion-legion-legion-1001-tester', 2, 'next'),
 	('legion-other-other-1-implementer', 2, 'next'),
 	('legion-other-other-2-implementer', 2, 'next');
-insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, started_at, run, record, entry, branch, role)
 	select issue, 1, 'a', 'step', 1, 1, claim, timestamptz '2026-12-09T10:00:00Z', run,
 		jsonb_build_object('task', 'a', 'kind', 'step', 'step', 1, 'generation', 1), 0, 'legion/' || issue, role
 	from (values

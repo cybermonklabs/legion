@@ -24,14 +24,10 @@ func (s *server) controllerNoticeRead(w http.ResponseWriter, r *http.Request) {
 		field{"grantId", req.GrantID}, field{"key", req.Key}) {
 		return
 	}
-	id, createdAt, ok := record.ParseOutboxKey(req.Key)
+	id, createdAt, _, ok := record.ParseOutboxKey(req.Key)
 	if !ok {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_KEY", "key must be an outbox key, legion-outbox:<id>:<created_at>")
 		return
-	}
-	timedKey := ""
-	if !createdAt.IsZero() {
-		timedKey = req.Key
 	}
 	grant, ok := s.redeem(w, r, req.GrantID)
 	if !ok {
@@ -41,11 +37,15 @@ func (s *server) controllerNoticeRead(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", "a controller notice's read-back requires a controller grant")
 		return
 	}
-	notice, found, err := store.PublishedControllerNotice(r.Context(), s.pool, s.dispatchProject, id, timedKey, s.now())
+	notice, found, err := store.PublishedControllerNotice(r.Context(), s.pool, s.dispatchProject, id, s.now())
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read a published controller notice", "key", req.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "NOTICE_READ_FAILED", err.Error())
 		return
+	}
+	if found && !createdAt.IsZero() {
+		_, kept, _, read := record.ParseOutboxKey(notice.Key)
+		found = read && kept.Equal(createdAt)
 	}
 	if !found {
 		s.writeFailure(w, r, http.StatusNotFound, "NOTICE_NOT_FOUND",

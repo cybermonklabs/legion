@@ -30,7 +30,7 @@ import { ownerCasesPanels } from "./owner-cases-panels";
 import { ownerCases, ownerCasesArmLines } from "./owner-cases-score";
 import type { PlanTask } from "./plan-tasks";
 import type { PartEnd } from "./run-files";
-import { OWNER_CASES } from "./run-names";
+import { OWNER_CASES } from "./run-names/run-names";
 import { clauseOf, planOf } from "./scored-run-fixtures";
 import {
   type ApprovalPath,

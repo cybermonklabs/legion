@@ -249,7 +249,7 @@ async function scrollListBy(
 
 for (const [width, scroller, phone] of [
   [WIDE.width, "box", false],
-  [1000, "page", false],
+  [1000, "page", true],
   [700, "auto", true],
 ] as const) {
   // SLOW(>=2s): 400 threads seeded and dismissed, and the window scrolled down and back.

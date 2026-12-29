@@ -18,9 +18,10 @@ func verdictAppID(env settingValues) (string, error) {
 }
 
 const (
-	gitHubReadProfileSetting    = "DISPATCH_GITHUB_READ_BROKER_PROFILE"
-	gitHubReadRepositorySetting = "DISPATCH_GITHUB_READ_REPOSITORY"
-	gitHubReadServiceSetting    = "DISPATCH_GITHUB_READ_BROKER_SERVICE"
+	gitHubReadProfileSetting          = "DISPATCH_GITHUB_READ_BROKER_PROFILE"
+	gitHubReadRepositorySetting       = "DISPATCH_GITHUB_READ_REPOSITORY"
+	gitHubReadServiceSetting          = "DISPATCH_GITHUB_READ_BROKER_SERVICE"
+	mergeWindowContentsProfileSetting = "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -36,13 +37,15 @@ var _ = declareSettingGroup(settingGroup{
 				" Without an App key Dispatch still starts, but the GitHub proxy returns `503 GITHUB_TOKEN_UNAVAILABLE` and saving a project's architecture source returns `409 SOURCE_ACCESS` for the missing key. Architecture import, webhook redelivery, legacy CI reconcile and verify, and CI-results repair cannot use the App without the key." +
 				" With `DISPATCH_DEV_SIGNIN=1`, use only a throwaway key from this setting and a loopback `DISPATCH_GITHUB_API_BASE`; a key in `app.json` is refused."},
 		{Name: gitHubReadProfileSetting, Required: "no",
-			Description: "Secrets broker profile used only for GitHub repository reads that attribute or compare check results. Select a direct installations release with Metadata, Pull requests and Contents read. Requires `DISPATCH_AGENT_SECRETS_URL`, the repository and service settings, and a readable projected broker token file. Cannot be used with a GitHub App private key. Dispatch checks the local file at startup and asks the broker on the first read."},
+			Description: "Secrets broker profile for repository-scoped GitHub reads. Select a direct installations release with read permissions only: Metadata, Pull requests and Contents for check comparisons, plus Checks, Commit statuses and Actions for delivery and merge window reads that use those APIs. With `DISPATCH_MERGE_WINDOW_REPOS` set to this repository, Dispatch runs delivery intake and the merge window's reconciler and conflict checks without writing to GitHub. Requires `DISPATCH_AGENT_SECRETS_URL`, the repository and service settings, and a readable projected broker token file. Cannot be used with a GitHub App private key. Dispatch checks the local file at startup and asks the broker on the first read."},
 		{Name: gitHubReadRepositorySetting, Required: "when `DISPATCH_GITHUB_READ_BROKER_PROFILE` is set",
-			Description: "The one GitHub repository (`owner/name`) that broker-backed comparisons can read. Each grant is narrowed to this exact repository."},
+			Description: "The one GitHub repository (`owner/name`) the broker-backed reader may read. Each grant is narrowed to this exact repository."},
 		{Name: gitHubReadServiceSetting, Required: "when `DISPATCH_GITHUB_READ_BROKER_PROFILE` is set",
 			Description: "The name `BROKER_SERVICE_LOGINS` assigns to Dispatch's projected Kubernetes service account. The broker verifies that account and pod before releasing a token."},
+		{Name: mergeWindowContentsProfileSetting, Required: "when the broker-backed GitHub reader runs a merge window",
+			Description: "Separate secrets broker profile for the conflict worker's Git fetches. Use a direct installations release restricted to Contents read and implicit Metadata read, for the repository the GitHub reader names. Dispatch gives the conflict worker only this profile's token."},
 		{Name: "DISPATCH_APP_ID", Required: "no",
-			Description: "The GitHub App's numeric ID. Set the listener's `ENVOY_MERGE_WINDOW_APP_ID` to the same value. Only the listener may first mark this App's `merge-window` runs as the merge window's own. Every writer preserves the stored mark for the same `CheckRunID`, including an absent mark. A run first found by Dispatch stays ordinary. `redeliver-webhooks` records its App's rate limits under this App's own scope when it is set, so a run for another App than the server's own never holds the server's calls; a limit the server recorded still holds the run, since a run for the server's own App is limited with it. Unset, it shares the server's scope."},
+			Description: "The GitHub App's numeric ID. Set the listener's `ENVOY_MERGE_WINDOW_APP_ID` to the same value. Only the listener marks this App's `merge-window` runs as the merge window's own. Dispatch's CI reconcile marks no run: it keeps this App's `merge-window` runs, and the `merge-bot` runs of the merge bot's App (5341240), out of a record's runs by App (`checks_by_app`). A record's newest run of a name keeps the mark it holds at every write of the same `CheckRunID`, an absent mark included, so such a run first found by Dispatch stays ordinary while it is the newest run of its name; an older run the record keeps beside it takes the mark from any copy that carries one. `redeliver-webhooks` records its App's rate limits under this App's own scope when it is set, so a run for another App than the server's own never holds the server's calls; a limit the server recorded still holds the run, since a run for the server's own App is limited with it. Unset, it shares the server's scope."},
 		{Name: "DISPATCH_VERDICT_APP_ID", Required: "no",
 			Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the merge window's view of a head's checks takes a `tester` or `architect` check run only from that App and no `legion-verdict` run from any App, as the listener does under `ENVOY_VERDICT_APP_ID`. Give it the listener's value so both programs accept `tester` and `architect` check runs from the same App. A value that is not a positive decimal number refuses startup. Unset or blank, the window takes no `tester` or `architect` run."},
 		{Name: "DISPATCH_APP_SLUG", Required: "no",

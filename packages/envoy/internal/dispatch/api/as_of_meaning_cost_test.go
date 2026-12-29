@@ -264,25 +264,37 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-func asOfMigrationIndex(t *testing.T, name string) string {
-	t.Helper()
+var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
-		t.Fatalf("list the migrations: %v", err)
+		return nil, fmt.Errorf("list the migrations: %w", err)
 	}
 	slices.Sort(files)
 	comment := regexp.MustCompile(`--[^\n]*`)
-	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
-	statement := ""
+	bodies := make([][]byte, 0, len(files))
 	for _, file := range files {
 		body, err := os.ReadFile(file)
 		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
+			return nil, fmt.Errorf("read %s: %w", file, err)
 		}
 		if pgmigrate.IsBaselineText(string(body)) {
 			continue
 		}
-		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
+		bodies = append(bodies, comment.ReplaceAll(body, nil))
+	}
+	return bodies, nil
+})
+
+func asOfMigrationIndex(t *testing.T, name string) string {
+	t.Helper()
+	bodies, err := asOfMigrationBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
+	statement := ""
+	for _, body := range bodies {
+		if found := creates.Find(body); found != nil {
 			statement = string(found)
 		}
 	}
@@ -790,9 +802,13 @@ func (c *asOfSyntheticCorpus) copyEvents(t *testing.T, database *store.Store) {
 		next++
 		return stream.row(int64(next), c.events[next-1])
 	})
-	copied, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"corpus", "events"},
-		[]string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "payload", "created_at"}, rows)
-	if err != nil {
+	var copied int64
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		copied, err = tx.CopyFrom(ctx, pgx.Identifier{"corpus", "events"},
+			[]string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "payload", "created_at"}, rows)
+		return err
+	}); err != nil {
 		t.Fatalf("write corpus.events: %v", err)
 	}
 	if copied != int64(len(c.events)) {

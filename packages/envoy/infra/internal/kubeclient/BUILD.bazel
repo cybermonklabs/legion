@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kubeclient",
+    srcs = ["client.go"],
+    importpath = "github.com/sjawhar/envoy/infra/internal/kubeclient",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = [
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//tools/clientcmd",
+    ],
+)
+
+go_test(
+    name = "kubeclient_test",
+    size = "small",  # keep
+    srcs = ["client_test.go"],
+    deadline = 60,  # keep
+    deps = [
+        ":kubeclient",
+        "@com_github_stretchr_testify//require",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+    ],
+)

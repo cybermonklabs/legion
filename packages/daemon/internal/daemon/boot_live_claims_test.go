@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -16,14 +18,20 @@ func TestABootBuildsMachinesForLiveClaimsOnly(t *testing.T) {
 	var run previousRun
 	for i := 1; i <= 20; i++ {
 		key := fmt.Sprintf("%s-%d", cfg.Project, i)
-		run.claims = append(run.claims, previousClaim(t, cfg, key, key, claim.RoleTester, supervise.StateSuspended))
+		run.claims = append(run.claims, previousClaim(t, cfg, key, key, claim.RoleTester, supervise.StateQueued))
 	}
 	live := run.claims
-	retiredKey := fmt.Sprintf("%s-21", cfg.Project)
-	retired := previousClaim(t, cfg, retiredKey, retiredKey, claim.RoleTester, supervise.StateRetired)
-	run.issues = append(run.issues, runningRoot(retiredKey, phase.Testing))
-	run.claims = append(run.claims, retired)
+	overKey := fmt.Sprintf("%s-21", cfg.Project)
+	done := runningRoot(overKey, phase.Done)
+	done.Status = record.DoneStatus
+	over := previousClaim(t, cfg, overKey, overKey, claim.RoleTester, supervise.StateQueued)
+	run.issues = append(run.issues, done)
+	run.claims = append(run.claims, over)
 	putPreviousRun(t, cfg, run)
+	if stored, found, err := openTestStore(t, cfg).ClaimOfProject(context.Background(), over.Project, over.Token); err != nil || !found || !supervise.ClaimOver(&stored) {
+		t.Fatalf("UNKNOWN: the claim of the done root %s reads state %s, over %t (found %t, %v), want it queued and over, so the boot cannot show it skips an over claim",
+			overKey, stored.State, stored.Over, found, err)
+	}
 	seedProjectHistory(t, cfg, false)
 	trace := &claimsTrace{}
 	type bootResult struct {
@@ -48,8 +56,8 @@ func TestABootBuildsMachinesForLiveClaimsOnly(t *testing.T) {
 			t.Errorf("boot did not supervise live claim %s", c.Token)
 		}
 	}
-	if _, ok := s.Machine(retired.Token); ok {
-		t.Errorf("boot supervised retired claim %s of an open tree", retired.Token)
+	if _, ok := s.Machine(over.Token); ok {
+		t.Errorf("boot supervised over claim %s of a done root", over.Token)
 	}
 	reads := claimsReads(t, boot.reads)
 	if n := countReads(reads, "internal/store Store.LiveClaimsTx 1"); n != 1 {

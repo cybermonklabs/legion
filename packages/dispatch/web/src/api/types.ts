@@ -108,12 +108,9 @@ export type {
   Definition,
   DefinitionAgent,
   DeliveryCapability,
-  DeliveryColorFacet,
-  DeliveryComponent,
   DeliveryDailyPoint,
   DeliveryDeployFlagCounts,
   DeliveryDeployJobTiming,
-  DeliveryFacet,
   DeliveryFailingJob,
   DeliveryFlagCounts,
   DeliveryJobTiming,
@@ -132,14 +129,9 @@ export type {
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
-  DeliveryLiveWindow,
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
   DeliveryPR,
   DeliveryRun,
-  DeliveryRunDetail,
   DeliveryRunJob,
-  DeliveryRunJobDetail,
   DeliveryRunProduction,
   DeliverySessionGroup,
   DeliverySettings,
@@ -151,7 +143,6 @@ export type {
   DeliveryTimingCell,
   DeliveryTimingDay,
   DeliveryUnownedIssue,
-  DeliveryWaitingPR,
   DispatchEvent,
   DispatchScope,
   DispatchTokenScope,
@@ -322,7 +313,7 @@ export type {
   WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
-export type { Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
+export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 

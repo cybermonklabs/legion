@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  The Dispatch v2 OpenAPI contract documents HTTP 503 `TASK_TAKE_FLEET_BEHIND` on
+  `POST /api/v2/issues/{key}/tasks/{task}/take`: a take of a task that needs another issue's work
+  while a Dispatch process below block schema 25 serves. Nothing is written; send the same take
+  again later.
+time: 2026-12-28T12:28:23Z
+custom:
+  Issue: INFRA-3570

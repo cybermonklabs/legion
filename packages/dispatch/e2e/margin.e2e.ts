@@ -2,6 +2,7 @@
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   acceptSuggestion,
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
@@ -26,6 +27,7 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
+import { nextFrames } from "./frames";
 import { commentWithBody } from "./margin-helpers";
 import { setCommentAuthorService } from "./seed";
 import { navigateInApp } from "./sends";
@@ -764,6 +766,61 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
   }
 });
 
+test("on Dashboard the margin shows an answered ask from its document's read and reads every ask only once the reader reaches for the margin", async ({
+  browser,
+}) => {
+  await createProject({ key: "DASH", name: "Dashboard margin" });
+  const issue = await createIssue({
+    project: "DASH",
+    spec: initialMarkdown,
+    title: "Answered ask on Dashboard",
+  });
+  const ask = await createAsk(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "brown" }, question: "Why brown?" },
+    session
+  );
+  await answerAsk(
+    ask.id,
+    { expected_edited_at: null, selected: [], text: "Because it is precise." },
+    { login: "alice" }
+  );
+  const bob = await asUser(browser, "bob");
+
+  try {
+    const page = await bob.newPage();
+    const everyAsk: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (
+        request.method() === "GET" &&
+        url.pathname === `/api/v1/issues/${issue.key}/asks` &&
+        url.searchParams.get("state") === "all" &&
+        !url.searchParams.has("document")
+      ) {
+        everyAsk.push(`${url.pathname}${url.search}`);
+      }
+    });
+    await page.goto(`/issues/${issue.key}`);
+    const dashboard = page.getByRole("tab", { exact: true, name: "Dashboard" });
+    await dashboard.click();
+    await expect(dashboard).toHaveAttribute("aria-selected", "true");
+    const margin = page.getByRole("complementary", { name: "Review margin" });
+    const card = marginCard(page, ask.id);
+    await expect(card).toContainText("Why brown?");
+    await expect(card).toContainText("Answered by alice");
+    await expect(card).toContainText("Because it is precise.");
+    await page.waitForLoadState("networkidle");
+    expect(everyAsk, "the margin read every ask before the reader reached for it").toEqual([]);
+
+    await margin.getByRole("tab", { name: "Comments" }).click();
+    await expect.poll(() => everyAsk.length).toBe(1);
+    await expect(card).toContainText("Answered by alice");
+  } finally {
+    await bob.close();
+  }
+});
+
 test("long option labels and descriptions wrap inside the margin ask card @phone", async ({
   browser,
 }, testInfo) => {
@@ -880,6 +937,59 @@ test("a comment a verified service token wrote names its service account in the 
     await alice.close();
   }
 });
+
+for (const [pressed, quotes] of [
+  ["the only comment's card", ["projected token"]],
+  ["the newest comment's card, which the document's order moves,", ["projected token", "new key"]],
+] as const) {
+  // SLOW(>=2s): the document is held back until the card is pressed, then drawn in full
+  test(`a press on ${pressed} opens it when the document arrives before the press ends`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "PRS", name: "Press" });
+    const issue = await createIssue({
+      project: "PRS",
+      spec: "Rotate the projected token.\n\nPublish the new key.",
+      title: "Press a card while the document loads",
+    });
+    const alice = await asUser(browser, "alice");
+
+    try {
+      const page = await alice.newPage();
+      const cards: Locator[] = [];
+      for (const quote of quotes) {
+        const comment = await createComment(issue.key, {
+          anchor: { artifact: "spec", quote },
+          body: `About the ${quote}.`,
+        });
+        cards.push(marginCard(page, comment.id));
+      }
+      const card = cards.at(-1);
+      if (card === undefined) throw new Error("no comment was made");
+      const transport = await documentTransport(page, { holding: true });
+      await page.goto(`/issues/${issue.key}/spec`);
+      for (const each of cards) await expect(each).toBeVisible();
+      const topOf = async (each: Locator) => (await each.boundingBox())?.y ?? Number.NaN;
+      const before = await card.boundingBox();
+      if (before === null) throw new Error("the card has no layout box");
+      for (const each of cards) expect(await topOf(each)).toBeGreaterThanOrEqual(before.y);
+      await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+      await page.mouse.down();
+      await transport.release();
+      await expect(page.locator(".ProseMirror")).toContainText("Publish the new key.");
+      await expect(connectedDot(page)).toHaveText("connected");
+      await nextFrames(page);
+      await page.mouse.up();
+      await expect(card).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .poll(() => topOf(card), { message: "the card has left the place where it was pressed" })
+        .toBeGreaterThan(before.y + before.height);
+      for (const each of cards) expect(await topOf(each)).toBeLessThanOrEqual(await topOf(card));
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 test("a browser reconnecting after an accept keeps the accepted text", async ({ browser }) => {
   await createProject({ key: "RCN", name: "Reconnect" });

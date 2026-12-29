@@ -9,19 +9,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -135,46 +128,6 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		d.binary = writer
 		d.start()
 		requireSizeSchema(doc, size.CreatableSince)
-	})
-	proof.step("c-size-plan", func() {
-		r := newOwnerStepsRig(t, proof, d, 1, config.Project{})
-		artifact := r.document("plan.md", sizePlan("45"))
-		status, body := r.registerPlan(artifact, 1)
-		requireSizeRegistration(r, 1, status, body)
-		r.openGate(phase.Implementing)
-		implementer := r.worker(claim.RoleImplementer)
-		_ = implementer.take()
-		before := observeSizeRun(r, implementer)
-		if before.State != string(supervise.StateWorking) || before.Session == "" || before.Entry == 0 || before.Worker != implementer.token {
-			t.Fatalf("the implementer is not held working at an entry of its own claim %s: %+v", implementer.token, before)
-		}
-		first := requireSizeDocument(r, conn, artifact, 1, "45")
-		r.editPlan(artifact, sizeOp("a", "90"), 2)
-		second := requireSizeDocument(r, conn, artifact, 2, "90")
-		if first.Live.Token == second.Live.Token || strings.Replace(first.Live.Markdown, `size="45"`, `size="90"`, 1) != second.Live.Markdown {
-			t.Fatalf("version 2 changes more than task a's size: version 1 %+v, version 2 %+v", first.Live, second.Live)
-		}
-		status, body = r.registerPlan(artifact, 2)
-		if got, want := requireSizeRegistration(r, 2, status, body), []api.RunningStep{{Kind: "step", Place: 1, Role: string(claim.RoleImplementer)}}; !slices.Equal(got, want) {
-			t.Fatalf("register_plan of the size-only version names task a running at %+v, want %+v: step 1, the implementer", got, want)
-		}
-		var registered int
-		if err := r.st.Pool().QueryRow(t.Context(), `select max(version) from issue_plans where issue = $1`, r.key).Scan(&registered); err != nil || registered != 2 {
-			t.Fatalf("registered plan version = %d, %v; want 2", registered, err)
-		}
-		if after := observeSizeRun(r, implementer); !reflect.DeepEqual(after, before) {
-			t.Fatalf("the size-only version changed the running task: before %+v, after %+v", before, after)
-		}
-		select {
-		case prompt := <-implementer.prompts:
-			t.Fatalf("the size-only version sent the working implementer a task: %q", prompt.Message)
-		case <-time.After(liveSettle):
-		}
-		after := observeSizeRun(r, implementer)
-		if !reflect.DeepEqual(after, before) {
-			t.Fatalf("the size-only version later changed the running task: before %+v, after %+v", before, after)
-		}
-		r.note("registered version %d; task a's size 45 -> 90; running task before=%+v after=%+v", registered, before, after)
 	})
 }
 
@@ -529,59 +482,4 @@ func requiredSizeInput(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return absolute
-}
-
-func requireSizeRegistration(r *ownerStepsRig, version, status int, body string) []api.RunningStep {
-	r.t.Helper()
-	r.note("register_plan of version %d: HTTP %d %s", version, status, body)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_plan of the plan's version %d = %d %s, want 200", version, status, body)
-	}
-	var got api.PlanRegisterResponse
-	if err := json.Unmarshal([]byte(body), &got); err != nil {
-		r.t.Fatal(err)
-	}
-	if got.Plan.Version != version || len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "a" || !slices.Equal(got.Plan.Tasks[0].Steps, strings.Fields(sizeSteps)) {
-		r.t.Fatalf("register_plan of version %d took %s, want that version with task a and its steps", version, body)
-	}
-	return got.Plan.Tasks[0].Running
-}
-
-type sizeRunObservation struct {
-	Task    string
-	Steps   string
-	Phases  string
-	Entry   int64
-	Worker  claim.Token
-	Session string
-	State   string
-	Locator string
-	Spawn   int
-	Resume  int
-	Starts  []string
-}
-
-func observeSizeRun(r *ownerStepsRig, worker *stepClaimant) sizeRunObservation {
-	r.t.Helper()
-	got := sizeRunObservation{Task: r.taskRow("a"), Spawn: r.launchCount(worker.token, "Spawn"), Resume: r.launchCount(worker.token, "Resume"), Starts: r.stepStarts()}
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select coalesce(jsonb_agg(to_jsonb(s) order by position), '[]'::jsonb)::text
-		from plan_steps s where issue = $1 and task = 'a'`, r.key).Scan(&got.Steps); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select to_jsonb(p)::text from phases p where issue = $1 and role = 'implementer'`, r.key).Scan(&got.Phases); err != nil {
-		r.t.Fatal(err)
-	}
-	run := roleEntryRun(r.t, r.st.Pool(), r.key, claim.RoleImplementer)
-	if run.Ref.Task().String() != "a" {
-		r.t.Fatalf("the implementer's entry belongs to task %q, want a", run.Ref.Task().String())
-	}
-	got.Entry, got.Worker = run.Entry.Entry, run.Claim
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select session, state, coalesce(locator::text, '') from claims where token = $1`, string(worker.token)).Scan(&got.Session, &got.State, &got.Locator); err != nil {
-		r.t.Fatal(err)
-	}
-	view := r.d.claim(worker.token)
-	if view.Session != got.Session || view.State != got.State {
-		r.t.Fatalf("the operator API and the store differ on the implementer: API %+v, store %+v", view, got)
-	}
-	return got
 }

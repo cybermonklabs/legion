@@ -33,15 +33,15 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 				}, nil); recorder.Code != http.StatusNoContent {
 					h.t.Fatalf("exit %s = %d; body %s", holder, recorder.Code, recorder.Body)
 				}
-				h.wantRecords(holder, supervise.StateRetired, "ses_holder")
+				h.wantRecords(holder, supervise.StateQueued, "ses_holder")
 			},
 		},
 		{
-			name:        "a suspended claim's id",
+			name:        "an ended claim's id",
 			holderIssue: "LEGION-901",
 			leave: func(h *harness, holder claim.Token, _ claim.RegisterResponse) {
-				h.suspend(holder)
-				h.wantRecords(holder, supervise.StateSuspended, "ses_holder")
+				h.end(holder)
+				h.wantRecords(holder, supervise.StateQueued, "ses_holder")
 			},
 		},
 		{
@@ -86,10 +86,10 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 		owner, boot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
 		h.readyAt(owner, "ses_first", h.registered(boot, "ses_first"))
 
-		boot = h.freshSession(owner, "ses_first", 2)
+		boot = h.freshSession(owner, 2)
 		h.readyAt(owner, "ses_second", h.registered(boot, "ses_second"))
 
-		boot = h.freshSession(owner, "ses_second", 3)
+		boot = h.freshSession(owner, 3)
 		h.registered(boot, "ses_first")
 		h.wantRecords(owner, supervise.StateRegistered, "ses_first")
 		if got := broker.enrolledAs(owner); strings.Join(got, ",") != "ses_first,ses_second,ses_first" {
@@ -150,24 +150,20 @@ func (h *harness) wantRecords(token claim.Token, state supervise.ClaimState, ses
 	}
 }
 
-func (h *harness) suspend(token claim.Token) {
+func (h *harness) end(token claim.Token) {
 	h.t.Helper()
 	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
-		h.t.Fatalf("suspend %s: %v", token, err)
+	if err := m.Handle(h.ctx, supervise.RequestEnd{Claim: token, Reason: "the daemon ended the session"}); err != nil {
+		h.t.Fatalf("end the session of %s: %v", token, err)
 	}
 }
 
-func (h *harness) freshSession(token claim.Token, session string, generation uint64) string {
+func (h *harness) freshSession(token claim.Token, generation uint64) string {
 	h.t.Helper()
-	h.suspend(token)
 	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: supervise.SuspendedByOperator}); err != nil {
-		h.t.Fatalf("forget %s's session %s: %v", token, session, err)
-	}
 	h.runtime.ScriptSpawn(fake.SpawnResult{Locator: podLocator(token, "pod-legion-901", generation)})
-	if err := m.Handle(h.ctx, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
-		h.t.Fatalf("resume %s: %v", token, err)
+	if err := m.Handle(h.ctx, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); err != nil {
+		h.t.Fatalf("fresh session of %s: %v", token, err)
 	}
 	h.hello(token, "pod-legion-901", "thumbprint-"+string(token))
 	return h.bootToken(token)

@@ -1,23 +1,14 @@
+import { Button, Tab, TabList, Tabs } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
+import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
-import {
-  activeTabIndicatorBorder,
-  activeTabIndicatorText,
-  dragHandleBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dragHandleBg, textPrimaryOnSurface } from "../../theme/classes";
+import { backdrop50, borderDefault, card, textMutedOnSurface } from "../../theme/shell-classes";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
@@ -37,6 +28,7 @@ import {
 import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
+import { useCardReturn } from "./useCardReturn";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
 import type {
@@ -54,7 +46,7 @@ type MarginDialog = "review" | "thread";
 export interface MarginSheetModel {
   readerNavigated: () => boolean;
   actions: {
-    closeComposer: (composer: MarginComposer) => void;
+    closeComposer: (composer: MarginComposer, returnToDocument?: boolean) => void;
     onAction: (id: string, action: MarginItemAction) => void;
     onComposerKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
     onEdit: SaveCommentEdit;
@@ -82,6 +74,7 @@ export interface MarginSheetModel {
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
     issueError: boolean;
+    issueFetching: boolean;
     owner: MarginOwner | undefined;
     issuePending: boolean;
     keptDrafts: readonly AwayDraft[];
@@ -117,6 +110,7 @@ export interface MarginSheetModel {
     closedByReader: (dialog: MarginDialog) => boolean;
     closeThread: () => void;
     expanded: boolean;
+    reach: () => void;
     replySending: boolean;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
@@ -135,6 +129,7 @@ const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
 
 interface MarginSheetProps {
   collapsed?: boolean;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   desktopControl?: ReactNode;
   drawer?: boolean;
   model: MarginSheetModel;
@@ -161,6 +156,7 @@ export function MarginSheet({
       marginRef,
       isClosed,
       issueError,
+      issueFetching,
       owner,
       issuePending,
       keptDrafts,
@@ -235,10 +231,17 @@ export function MarginSheet({
       marginDrawer?.closedByReader() === true ||
       model.readerNavigated()
   );
+  const threadCard = useCardReturn({
+    listShown: drawer ? drawerOpen : sheet.expanded,
+    margin: marginRef,
+    openThread: phoneThread?.key,
+    tab: tab.value,
+    withoutCard: () => (sheet.closedByReader("thread") ? commentsTab.current : null),
+  });
   const threadDialog = useDialog<HTMLElement>({
     onClose: sheet.closeThread,
     open: threadOpen,
-    restoreFocusTo: restoreThread,
+    restoreFocusTo: () => (restoreThread() === null ? null : threadCard.target()),
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
@@ -272,6 +275,7 @@ export function MarginSheet({
       {sheet.expanded && compactSheet ? (
         <div
           aria-hidden="true"
+          // biome-ignore lint/plugin: a numeric layer; the shared design's migration replaces it
           className={`fixed inset-0 z-[9] ${backdrop50}`}
           onClick={() => sheet.toggle(false)}
         />
@@ -282,8 +286,10 @@ export function MarginSheet({
         aria-modal={sheet.expanded && compactSheet ? true : undefined}
         className={
           drawer
-            ? "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
-            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
+            ? // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
+              "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
+            : // biome-ignore lint/plugin: numeric layers; the shared design's migration replaces them
+              `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
                 owner === undefined
                   ? "hidden"
                   : sheet.expanded
@@ -295,6 +301,9 @@ export function MarginSheet({
         data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
+        onFocusCapture={sheet.reach}
+        onPointerDownCapture={sheet.reach}
+        onWheelCapture={sheet.reach}
         ref={(element) => {
           dialog.containerRef.current = element;
           marginRef.current = element;
@@ -307,6 +316,7 @@ export function MarginSheet({
               aria-hidden="true"
               className={`mx-auto mb-1 h-1 w-10 rounded-full ${dragHandleBg}`}
             />
+            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
             <button
               aria-expanded={sheet.expanded}
               aria-label={reviewToggleLabel}
@@ -345,32 +355,26 @@ export function MarginSheet({
           {covered ? null : (
             <>
               <div className={`flex items-center justify-between border-b ${borderDefault}`}>
-                <div className="flex" role="tablist">
-                  {(owner?.kind === "document"
-                    ? (["comments"] as MarginTab[])
-                    : owner?.kind === "issue"
-                      ? (["comments", "pinned"] as MarginTab[])
-                      : []
-                  ).map((name) => (
-                    <button
-                      aria-selected={tab.value === name}
-                      className={
-                        tab.value === name
-                          ? `min-h-11 border-b-2 px-3 py-2 text-sm font-semibold ${activeTabIndicatorBorder} ${activeTabIndicatorText}`
-                          : `min-h-11 px-3 py-2 text-sm ${textSecondaryOnSurface}`
-                      }
-                      key={name}
-                      onClick={() => tab.set(name)}
-                      ref={name === "comments" ? commentsTab : undefined}
-                      role="tab"
-                      type="button"
-                    >
-                      {name === "comments" ? "Comments" : "Pinned"}
-                    </button>
-                  ))}
-                </div>
+                <Tabs onValueChange={(name: MarginTab) => tab.set(name)} value={tab.value}>
+                  <TabList activateOnFocus={false} className="border-b-0">
+                    {(owner?.kind === "document"
+                      ? (["comments"] as MarginTab[])
+                      : owner?.kind === "issue"
+                        ? (["comments", "pinned"] as MarginTab[])
+                        : []
+                    ).map((name) => (
+                      <Tab
+                        key={name}
+                        ref={name === "comments" ? commentsTab : undefined}
+                        value={name}
+                      >
+                        {name === "comments" ? "Comments" : "Pinned"}
+                      </Tab>
+                    ))}
+                  </TabList>
+                </Tabs>
                 {desktopControl === undefined ? null : (
-                  <span className="hidden xl:block">{desktopControl}</span>
+                  <span className="hidden xl:flex">{desktopControl}</span>
                 )}
               </div>
               {owner === undefined ? (
@@ -386,6 +390,8 @@ export function MarginSheet({
                   <QueryError
                     message="Could not load this issue's margin."
                     onRetry={actions.onRetryIssue}
+                    retryLabel={issueFetching ? "Retrying…" : "Retry"}
+                    retrying={issueFetching}
                   />
                 </div>
               ) : null}
@@ -400,16 +406,18 @@ export function MarginSheet({
               ) : null}
               {filter.blockId === undefined ? null : (
                 <div
-                  className={`mt-3 flex items-center justify-between gap-2 text-sm ${textMutedOnSurface}`}
+                  className={`mt-3 flex items-center justify-between gap-2 text-sm xl:any-pointer-coarse:mt-4 ${textMutedOnSurface}`}
                 >
                   <span>References for this block</span>
-                  <button
-                    className={`min-h-11 font-medium ${textPrimaryOnSurface}`}
-                    onClick={filter.clear}
-                    type="button"
+                  <Button
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      filter.clear();
+                    }}
+                    variant="ghost"
                   >
                     Clear filter
-                  </button>
+                  </Button>
                 </div>
               )}
             </>
@@ -427,9 +435,9 @@ export function MarginSheet({
                 composer={composer}
                 hidden={tab.value !== "comments"}
                 isClosed={isClosed}
-                onClose={(closed, byReader) => {
+                onClose={(closed, byReader, emptyEscape) => {
                   composeClosed.current = byReader;
-                  actions.closeComposer(closed);
+                  actions.closeComposer(closed, !byReader || emptyEscape);
                 }}
                 onKindChange={actions.onComposerKindChange}
                 onScreen={
@@ -480,7 +488,10 @@ export function MarginSheet({
               onRetryComments={actions.onRetryComments}
               onSelectCard={onSelectCard}
               onToggleResolved={actions.onToggleResolved}
-              onToggleThread={actions.onToggleThread}
+              onToggleThread={(key) => {
+                threadCard.pressed(key);
+                actions.onToggleThread(key);
+              }}
               pendingActionIds={pendingActionIds}
               resolvedThreads={resolvedThreads}
               foldedAskCount={foldedAskCount}
@@ -495,28 +506,26 @@ export function MarginSheet({
         phoneThread !== undefined &&
         owner !== undefined &&
         visibleArtifact !== undefined ? (
+          // biome-ignore lint/plugin: a native dialog section; the shared design's migration replaces it
           <section
             aria-label="Thread"
             aria-modal="true"
+            // biome-ignore lint/plugin: a numeric layer; the shared design's migration replaces it
             className={`fixed inset-0 z-20 flex flex-col ${card}`}
             role="dialog"
             ref={threadDialog.containerRef}
           >
             <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
-              <button
-                className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
-                disabled={sheet.replySending}
-                onClick={sheet.closeThread}
-                type="button"
-              >
+              <Button onClick={sheet.closeThread} pending={sheet.replySending} variant="ghost">
                 Back
-              </button>
+              </Button>
             </header>
             {}
             <div className="min-h-0 flex-1 overflow-y-auto px-4" tabIndex={-1}>
               <ThreadCard
                 actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
                 artifactSlug={visibleArtifact.slug}
+                // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
                 className="min-h-full pb-32"
                 composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                 expanded

@@ -1,4 +1,0 @@
-exit 1
-jobs	merge_group	2
-FAIL	ci.yaml:test-rig	-	the named rig job has no matrix: it holds one leg for each rig, from one rig axis whose values differ
-FAIL	ci.yaml:test-rig/Run every rig's tests	//packages/rig/...	runs Bazel on a target that is no suite test of this leg's rig: //<path>/${{ matrix.<rig axis> }}/..., or that package's :all or :<name>_test

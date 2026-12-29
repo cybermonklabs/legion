@@ -107,3 +107,45 @@ func TestAReadAtASHA256HeadAnswersACheckFromStoredCI(t *testing.T) {
 	}
 	github.requireNoCIRead(t, "the reads at a SHA-256 head")
 }
+
+func TestAReadAtASHA256HeadAnswersItsCheckCIProves(t *testing.T) {
+	t.Parallel()
+	github := newLegacyEachHeadGitHub()
+	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true}, github)
+	issue := issueInRepository(t, handler, "RESCI256", "acme/widgets", "A check CI proves at a SHA-256 head")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	writeHead(t, database, "acme/widgets", 70, sha256Head, "open", issue.Key)
+	github.set("acme/widgets", sha256Head, completedRun(81, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", 70, sha256Head)
+
+	want := &model.CheckCI{
+		Run: "go-checks", State: model.CIStatePass, Case: "success",
+		Detail: fmt.Sprintf("CI run go-checks concluded success at %s, the head of acme/widgets#70.", sha256Head),
+		Line:   fmt.Sprintf("- Check c1 (before_merge): pass at %s, from CI run go-checks. The server builds at the head.", sha256Head),
+		Commit: sha256Head, Repo: "acme/widgets", Result: ciResultIDPrefix + "81", URL: ciRunURL(81),
+	}
+	for _, read := range []struct {
+		what  string
+		check displaymodel.CheckBlock
+	}{
+		{"the read that names no commit", checkOf(t, readResults(t, handler, issue.Key), "c1")},
+		{"the /api/v1 read at the head", checkOf(t, readResultsAt(t, handler, issue.Key, sha256Head), "c1")},
+		{"the /api/v2 read at the head", checkOf(t, readChecksV2At(t, handler, issue.Key, sha256Head), "c1")},
+	} {
+		if !reflect.DeepEqual(read.check.CI, want) {
+			t.Errorf("%s answers ci %+v, want %+v", read.what, read.check.CI, want)
+		}
+		if read.check.PassStands.Answer != model.PassStandsYes {
+			t.Errorf("%s answers pass_stands %+v, want yes", read.what, read.check.PassStands)
+		}
+	}
+}
+
+func readChecksV2At(t *testing.T, handler http.Handler, issue, at string) issueResults {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/checks?at="+at, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/issues/%s/checks?at=%s: status=%d body=%s", issue, at, response.Code, response.Body.String())
+	}
+	return issueResults{Issue: issue, Checks: decodeBody[page[displaymodel.CheckBlock]](t, response).Items}
+}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `TestListenerAndCredentialFreeSessionsOnRealServers` no longer spends 5 seconds on
+  the listener's own timers. When its session missed a message, it waited for the
+  listener to give up on the receipt (3 s), pause (2 s) and send again. Its listener
+  is now a test build with shorter waits, and each of its subscriptions skips an
+  event that a late receipt makes the listener send twice. The test subscribes only
+  after the listener has paused the session's relay; before, a fast subscription
+  could receive the first copy, and the run then checked no second delivery. The
+  shipped listener's waits are unchanged.
+time: 2026-12-27T18:15:00Z
+custom:
+  Issue: INFRA-8088

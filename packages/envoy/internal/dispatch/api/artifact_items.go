@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+)
 
 func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request, deleted deletedDocument) (owner, bool) {
 	_, documentOwner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, deleted)
@@ -16,8 +20,15 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r, readsDeleted)
-	if !ok {
+	ctx := r.Context()
+	var first pgx.Batch
+	id, err := queueDocumentAskOwner(&first, r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	state, err := parseAskListState(r)
@@ -25,13 +36,13 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks, _, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state)
+	asks, _, err := s.readOwnerAskRows(ctx, who, documentOwner(id), state)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	if _, err := s.askFieldsAtTheCut(r.Context(), asks, elementsOf(""), trees); err != nil {
+	if err := s.readAskListDetails(ctx, nil, who, askReadPointers(asks), nil, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -41,10 +52,22 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, reads)
 }
 
-func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
+	id, err := seenArtifactID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return "", err
 	}
+	b.Queue(artifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
+		artifact, err := scanArtifactOrNotFound(row)
+		if err != nil {
+			return err
+		}
+		return refuseNoProjectDocument(r, artifact)
+	})
+	return id, nil
+}
+
+func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
@@ -53,20 +76,18 @@ func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	owner, ok := s.documentOwnerForHandler(w, r, readsDeleted)
 	if !ok {
 		return
 	}
-	s.answerCommentList(w, r, owner, "", r.PathValue("id"))
+	s.answerCommentList(w, r, who, owner, "", r.PathValue("id"))
 }
 
 func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
@@ -103,5 +124,5 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	if _, limited := restrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	WriteJSON(w, http.StatusOK, events)
+	WriteJSON(w, http.StatusOK, scopedEvents(events))
 }

@@ -7,12 +7,17 @@ import { MemoryRouter } from "react-router-dom";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
+import { issueDocumentAsksQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  installInboxIssueAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 
 beforeAll(async () => {
@@ -20,6 +25,7 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
+installInboxIssueAskReads("CORE-1");
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
@@ -171,6 +177,7 @@ function renderPane(
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
     client.setQueryData(["artifact", id, "blocks"], []);
     client.setQueryData(["artifact", id, "asks"], []);
+    client.setQueryData(issueDocumentAsksQuery("CORE-1", id).queryKey, []);
   }
   client.setQueryData(["asks", "CORE-1"], []);
   const tree = (row: MyReplyThreadRow) => (

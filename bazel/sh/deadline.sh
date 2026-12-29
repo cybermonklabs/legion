@@ -17,6 +17,7 @@ budget=$((seconds > lead ? seconds - lead : 1))
 export TEST_TIMEOUT=$budget
 LEGION_DEADLINE_END=$(($(date +%s) + budget))
 export LEGION_DEADLINE_END
+export LEGION_DEADLINE_BUDGET=$((seconds > lead ? seconds - lead : 1))
 
 start=$SECONDS
 timeout --signal=TERM --kill-after=30s "$seconds" "$@" <&0 &

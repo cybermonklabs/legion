@@ -349,7 +349,8 @@ func TestTheSettlerSetsNoListingRequest(t *testing.T) {
 // server lists the approval check's run, Legion verification of App 5341240, as a run Dispatch writes
 // (testServerOptions.dispatchChecks), and the CI checks map gives that name that App. At #70's head
 // the record holds go-checks' success, whole; lint's success in suite 82, which has not completed;
-// and the approval check's success, whole. The gate's read and each route's read go through the
+// and the approval check's success, whole. The issue's assignee accepted #70 at that head, so only
+// the checks keep the pull request out. The gate's read and each route's read go through the
 // counting reader, and the gate answers the results read with c2 and c3 failing: c1 (go-checks)
 // passes from run 81, as in the routes; c2 (lint), which the gap touches, reads record_undecided,
 // with a pass that stands unknown for that reason and the routes' detail, where the routes read it
@@ -387,6 +388,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 
 	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil),
 		github: &ciEachHeadGitHub{record: options.ciRecord, counter: github}, issue: issue, repo: repo}
+	recordAssigneeGateAcceptance(t, r, headCommit)
 	readsOf := func() int {
 		evidence.mu.Lock()
 		defer evidence.mu.Unlock()
@@ -440,6 +442,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 			t.Fatalf("%s: c3 reads %+v, want absent with the gate's detail %q", route.name, c3, gated["c3"].CI.Detail)
 		}
 	}
+	recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
 	if _, readiness := r.readinessAt(t, headCommit, 70); readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
 		t.Fatalf("the bot reads %+v, want the pull request left out for its issue's results", readiness)
 	}

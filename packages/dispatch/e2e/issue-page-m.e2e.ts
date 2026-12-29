@@ -12,7 +12,6 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
-import { referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -76,6 +75,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { PRESS_SQUARE } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -87,7 +87,7 @@ import {
   scrollOffsets,
   viewPlaces,
 } from "./frames";
-import { handTo as handCardTo } from "./hand-on";
+import { handTo as handCardTo, handOnPerson } from "./hand-on";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -97,7 +97,7 @@ import {
 } from "./history-scroll";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
-import { replyRowId } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
@@ -193,7 +193,7 @@ import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expectIssueReference } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
@@ -996,6 +996,112 @@ test("the history has one line per recorded handoff version", async ({ browser }
     }
     await expect(page.locator("[data-handoff-line]")).toHaveCount(2);
     await expect(historyPanel(page).locator('[data-history-entry^="event:"]')).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one load of
+// the issue page, which the press squares are read from
+test("on a touch screen the history's Reply and Hide fields are the shared button, and their press squares keep off the controls around them", async ({
+  browser,
+}) => {
+  const key = await seedHandoffs();
+  for (const body of [
+    "A note of the reviewer's, for an answer.",
+    "A second note, so that a turn stands right under the first.",
+  ]) {
+    await createComment(key, { body }, asReviewerAgent);
+  }
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    await gotoIssue(page, `/issues/${key}/activity`);
+    await expect(historyPanel(page)).toBeVisible();
+    await handoffLinesDrawn(page, key);
+    const replies = historyPanel(page).locator("[data-history-reply]");
+    await expect(replies, "the two notes draw no Reply each").toHaveCount(2);
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "UNKNOWN: the window has no coarse pointer, so no press square stands"
+    ).toBe(true);
+
+    const controls = [
+      ["Reply", replies.first()],
+      [
+        CONTROL_LABELS.hide_fields,
+        handoffLine(page, 2).getByRole("button", { name: CONTROL_LABELS.hide_fields }),
+      ],
+    ] as const;
+    for (const [name, control] of controls) {
+      await expect(control, `${name} is not one control`).toHaveCount(1);
+      await expect(control, `${name} is not the shared button`).toHaveAttribute(
+        "data-design-focus",
+        ""
+      );
+      await expect(control, `${name} does not draw in the page's palette`).toHaveAttribute(
+        "data-palette",
+        "page"
+      );
+      await control.scrollIntoViewIfNeeded();
+      const read = await control.evaluate((element, square) => {
+        const pressed = (one: Element) => {
+          const box = one.getBoundingClientRect();
+          const before = getComputedStyle(one, "::before");
+          const width = Number.parseFloat(before.width);
+          const height = Number.parseFloat(before.height);
+          if (before.content === "none" || before.position !== "absolute") return box;
+          if (!Number.isFinite(width) || !Number.isFinite(height)) return box;
+          return new DOMRect(
+            box.x + box.width / 2 - width / 2,
+            box.y + box.height / 2 - height / 2,
+            width,
+            height
+          );
+        };
+        const words = (one: Element) => one.textContent?.trim() ?? one.tagName;
+        const own = pressed(element);
+        const misses: string[] = [];
+        const over: string[] = [];
+        const middle = own.y + own.height / 2;
+        for (const away of [1 - square / 2, 0, square / 2 - 1]) {
+          const hit = document.elementFromPoint(own.x + own.width / 2, middle + away);
+          if (hit === null || !element.contains(hit)) {
+            misses.push(
+              `${Math.round(away)} px from its middle reads ${hit?.tagName ?? "nothing"}`
+            );
+          }
+        }
+        const panel = element.closest('[data-testid="issue-history"]');
+        if (panel === null) throw new Error("the control stands in no history panel");
+        let scanned = 0;
+        for (const other of panel.querySelectorAll("a, button")) {
+          if (other === element || other.contains(element) || element.contains(other)) continue;
+          const box = other.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) continue;
+          scanned += 1;
+          const near = pressed(other);
+          const across = Math.min(own.right, near.right) - Math.max(own.left, near.left);
+          const down = Math.min(own.bottom, near.bottom) - Math.max(own.top, near.top);
+          if (across > 0.5 && down > 0.5) {
+            over.push(`${words(other)} by ${Math.round(down)} px`);
+          }
+        }
+        return { high: Math.round(own.height), misses, over, scanned };
+      }, PRESS_SQUARE);
+      expect(read.high, `${name} holds no press area ${PRESS_SQUARE} px high`).toBe(PRESS_SQUARE);
+      expect(read.misses, `${name} answers no press over the whole of its square`).toEqual([]);
+      expect(read.over, `${name}'s press square covers a control beside it`).toEqual([]);
+      expect(
+        read.scanned,
+        `the history drew no control beside ${name} to read the square against`
+      ).toBeGreaterThan(0);
+    }
   } finally {
     await alice.close();
   }
@@ -2666,10 +2772,10 @@ function cardHandOn(card: Locator): Locator {
 
 async function handTo(control: Locator, login: string): Promise<void> {
   await control.click();
-  const person = control
-    .page()
-    .getByRole("listbox", { name: "Hand this question to options" })
-    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  const person = handOnPerson(
+    control.page().getByRole("listbox", { name: "Hand this question to options" }),
+    login
+  );
   await expect(person).toHaveCount(1);
   await expect(person).toHaveAttribute("aria-selected", "false");
   await person.click();
@@ -2733,9 +2839,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     aliceNew = await reader(browser, "alice");
     bobNew = await reader(browser, "bob");
     const alicePage = await alice.newPage();
-    await alicePage.setViewportSize({ height: 900, width: 1100 });
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const aliceIssue = await aliceNew.newPage();
     await aliceIssue.setViewportSize(DESKTOP);
     const aliceAgents = await alice.newPage();
@@ -2763,6 +2869,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
+    await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await selectRow(alicePage, moved.id);
     const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
     await expect(cardHandOn(rowCard)).toHaveCount(1);
@@ -2771,6 +2878,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
@@ -3022,7 +3130,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
 
 const SUBSCRIBER = "e2e-details-subscriber";
 
-test("the People section counts the subscribed agents and unsubscribes one after Confirm", async ({
+test("the People section counts the subscribed agents and requests the unsubscribe of one after Confirm", async ({
   browser,
 }) => {
   await phase(
@@ -3059,7 +3167,7 @@ test("the People section counts the subscribed agents and unsubscribes one after
       const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
       await expect(dialog, "Unsubscribe asked for no Confirm").toBeVisible();
       await expect(dialog).toContainText(
-        `Unsubscribe Worker (e2e) from ${key}? They will be told.`
+        `Unsubscribe Worker (e2e) from ${key}? The agent's program ends the subscription when it gets your request, and tells the agent.`
       );
       expect(
         (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER),
@@ -3067,7 +3175,10 @@ test("the People section counts the subscribed agents and unsubscribes one after
       ).toBe(false);
       await dialog.getByRole("button", { name: "Confirm" }).click();
 
-      await expect(details.getByRole("region", { name: "Subscribed agents" })).toHaveCount(0);
+      await expect(listed.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+      await expect(listed.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+      await expect(listed).toContainText("No released agent program can confirm this yet");
+      await expect(subscribers).toBeVisible();
       await expect
         .poll(async () =>
           (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER)
@@ -3125,7 +3236,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
         listed
           .getByRole("listitem")
           .filter({ hasText: title })
-          .getByRole("button", { name: "Unsubscribe" });
+          .getByRole("button", { name: /^(?:Unsubscribe|Requesting…)$/ });
       const leaving = unsubscribeOf(UNSUBSCRIBED.title);
       const staying = unsubscribeOf(STAYING.title);
       await expect(leaving).toBeVisible();
@@ -3133,7 +3244,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
 
       const write = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
+        new RegExp(`/api/v2/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
         { method: "DELETE" }
       );
       await leaving.focus();
@@ -5127,6 +5238,7 @@ test("what references the focused row names a task whose block opens with long a
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expect(tree(page)).toBeVisible();
+      await expectOpeningLanded(page);
       const facts = await focusedRowFacts(page, seeded.statement);
       const references = facts.locator("[data-node-references]");
       await references
@@ -7443,58 +7555,6 @@ test("at 390 px a press on the key of a link in Details' Referenced by to the is
   await pressLinkToItself(browser, 390, "key");
 });
 
-// SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
-test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => ({ key: await seedCitedIssue() }),
-    async (page, seeded) => {
-      const read = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
-      const desktopProject = test.info().project.name !== "iphone";
-      for (const width of desktopProject ? [1440, 390] : [390]) {
-        await page.setViewportSize(viewportAt(width));
-        const references = marginSection(page, "references");
-        const control = references.getByRole("button", {
-          name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
-        });
-        const zero = references.getByText(referencedByControlName(0), { exact: true });
-
-        await gotoIssue(page, `/issues/${seeded.key}`);
-        await openDetails(page);
-        await expect(
-          control,
-          `at ${width} px a cited issue draws no Referenced by button`
-        ).toBeVisible();
-        await expect(zero, `at ${width} px a cited issue draws the zero count`).toHaveCount(0);
-
-        await page.route(read, async (route) => {
-          const response = await route.fetch();
-          await route.fulfill({
-            json: { ...(await response.json()), referenced_by_count: 0 },
-            response,
-          });
-        });
-        try {
-          await gotoIssue(page, `/issues/${seeded.key}`);
-          await openDetails(page);
-          await expect(
-            zero,
-            `at ${width} px a count of 0 draws no Referenced by (0)`
-          ).toBeVisible();
-          await expect(
-            control,
-            `at ${width} px a count of 0 draws a Referenced by button`
-          ).toHaveCount(0);
-        } finally {
-          await page.unroute(read);
-        }
-      }
-    }
-  );
-});
-
 test("a reference in an approval question is linked in the history and when pinned", async ({
   browser,
 }) => {
@@ -7719,12 +7779,14 @@ for (const address of ["collaborators", "activity"] as const) {
       async (page, issue) => {
         await page.setViewportSize(PHONE);
         const readPath = `/api/v1/issues/${issue.key}`;
-        const first = await holdFirstRequest(page, new RegExp(`${readPath}(?:\\?.*)?$`), {
-          method: "GET",
-        });
+        const { held: outlineIssueRead } = await holdFirstRequest(
+          page,
+          new RegExp(`${readPath}(?:\\?.*)?$`),
+          { method: "GET" }
+        );
         await page.goto(`/issues/${issue.key}/${address}`);
         await expect(issuePage(page)).toHaveCount(1);
-        const held = await first.held;
+        const held = await outlineIssueRead;
         expect(new URL(held.request().url()).pathname, "the held read names another issue").toBe(
           readPath
         );
@@ -7775,8 +7837,7 @@ for (const address of ["collaborators", "activity"] as const) {
           const offsets = await scrollOffsets(page);
           const before = await offsets();
           const answered = page.waitForResponse(
-            (response) =>
-              new URL(response.url()).pathname === readPath && response.request().method() === "GET"
+            (response) => response.request() === held.request()
           );
           await held.continue();
           const response = await answered;

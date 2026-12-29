@@ -22,15 +22,73 @@ func goalJournalRowOf(t *testing.T, r *goalRecord, number int) int {
 	return -1
 }
 
-// On the no-queue route each merge on main binds to a receipt of the bot's journal: a confirmed row
-// whose action is a merge or a found-done merge, whose layer's commit is the squash commit, at the
-// pull request's number and merged head; then that receipt's staging and its exact-tree evidence
-// run. A merge the bot made that no receipt holds, or that two receipts hold, is UNKNOWN naming it;
-// so is a receipt at another head, one whose staging the record does not hold, and a row that is no
-// receipt, one not confirmed or of another action. A found-done receipt is the bot's own merge,
-// whatever merged_by reads. A passing week reads through the journal, and the evidence rule fails a
-// merged commit that adds a failed test, found through the receipt. Each row is week with its base
-// edit, nil for none, and its own edit, replayed.
+func goalStagingJobs(ci job) []job {
+	return []job{
+		{ID: 41, Name: "prepare-packages", HeadSHA: ci.HeadSHA, Status: "completed", Conclusion: "skipped"},
+		ci,
+		{ID: 42, Name: "package-part", HeadSHA: ci.HeadSHA, Status: "completed", Conclusion: "skipped"},
+	}
+}
+
+func TestGoalReplaysStagingCIWithSkippedPackages(t *testing.T) {
+	t.Parallel()
+	run := workflowRun{ID: 101, Event: "push", HeadBranch: "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1", HeadSHA: oneJobFixtureSHA, Path: ciWorkflowPath, Attempt: 1, Status: "completed", Conclusion: "success"}
+	ci := job{ID: 31, Name: "ci", HeadSHA: run.HeadSHA, Status: "completed", Conclusion: "success"}
+	for _, tc := range []struct {
+		name string
+		edit func(*runEvidence)
+		pass bool
+	}{
+		{"ci first", func(e *runEvidence) { e.Jobs[0], e.Jobs[1] = e.Jobs[1], e.Jobs[0] }, true},
+		{"ci last", func(e *runEvidence) { e.Jobs[2], e.Jobs[1] = e.Jobs[1], e.Jobs[2] }, true},
+		{"pull request", func(e *runEvidence) { e.Run.Event = "pull_request" }, false},
+		{"main push", func(e *runEvidence) { e.Run.HeadBranch = "main" }, false},
+		{"another workflow", func(e *runEvidence) { e.Run.Path = mainCacheWorkflowPath }, false},
+		{"missing run head", func(e *runEvidence) { e.Run.HeadSHA = "" }, false},
+		{"all jobs on another head", func(e *runEvidence) { e.Run.HeadSHA = "other" }, false},
+		{"one sibling on another head", func(e *runEvidence) { e.Jobs[2].HeadSHA = "other" }, false},
+		{"a package job ran", func(e *runEvidence) { e.Jobs[0].Conclusion = "success" }, false},
+		{"no ci", func(e *runEvidence) { e.Jobs = slices.Delete(e.Jobs, 1, 2) }, false},
+		{"ci-ok instead of ci", func(e *runEvidence) { e.Jobs[1].Name = "ci-ok" }, false},
+		{"additional ci-ok", func(e *runEvidence) { e.Jobs = append(e.Jobs, job{Name: "ci-ok"}) }, false},
+		{"a sole ci on another head", func(e *runEvidence) {
+			e.Jobs = []job{ci}
+			e.Run.HeadSHA = "other"
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := runEvidence{Run: run, Jobs: goalStagingJobs(ci)}
+			tc.edit(&evidence)
+			var out result
+			goalCheckEvidence(&goalRecord{}, landedRecord{Evidence: evidence}, "the landing", nil, &out)
+			if len(out.failures) != 0 || (len(out.unknown) == 0) != tc.pass {
+				t.Fatalf("replayed evidence = %+v, want pass %v", out, tc.pass)
+			}
+			evidence.Run.Conclusion = "failure"
+			for index := range evidence.Jobs {
+				if evidence.Jobs[index].Name == "ci" {
+					evidence.Jobs[index].Conclusion = "failure"
+				}
+			}
+			if knownFailedCI(evidence) != tc.pass {
+				t.Fatalf("want known CI failure %v for %+v", tc.pass, evidence)
+			}
+		})
+	}
+}
+
+func TestGoalKeepsCIOKOnTheSplitRoute(t *testing.T) {
+	t.Parallel()
+	evidence := runEvidence{Jobs: []job{{Name: "checks"}, {Name: "ci-ok"}}}
+	if ci, err := goalCIJob(evidence); err != nil || ci != nil {
+		t.Fatalf("got ci %+v, error %v; want split evidence", ci, err)
+	}
+	evidence.Jobs[0].Name = "ci"
+	if _, err := goalCIJob(evidence); err == nil {
+		t.Fatal("accepted both ci and ci-ok")
+	}
+}
+
 func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 	t.Parallel()
 	const staging = "019b0234-1234-7000-8000-000000000001"
@@ -104,6 +162,8 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			fixtureCase{"attempt 0", 3, "is not the staging's run 201 completed at attempt 1"}},
 		{"an evidence run at another commit", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.HeadSHA = "other-c" },
 			fixtureCase{"another commit", 3, "its staging run 201 ran at other-c, not at the staging's commit staged-c"}},
+		{"a pull request run is not staging evidence", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.Event = "pull_request" },
+			fixtureCase{"pull request run", 3, `its staging run 201 has event "pull_request", not push`}},
 		{"a last commit whose tree is not the run's", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].EvidenceTree = "tree-other" },
 			fixtureCase{"tree differs", 3, `its last commit landed-c has tree "tree-c", and its staging run's tree is "tree-other"`}},
 		{"a tree that is not the staging's", nil, func(t *testing.T, r *goalRecord) { r.Stagings[0].Tree = "tree-other" },
@@ -143,11 +203,6 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 	}
 }
 
-// The report names a group that landed in part as partial, with the staging run it is judged on and
-// its merged members, and names a person's merge that matches no receipt as outside the failed-test
-// rule. A merge the receipts bind is judged whatever merged_by reads. Where the week's failed-test
-// rule is UNKNOWN for want of readable evidence, the waits, the floor, the backlog and the
-// cancellation rule are still computed and reported.
 // If this test fails because it is brittle, delete it.
 func TestGoalReportsPartialGroupsAndOtherIdentities(t *testing.T) {
 	t.Parallel()
@@ -193,9 +248,6 @@ func TestGoalReportsPartialGroupsAndOtherIdentities(t *testing.T) {
 	}
 }
 
-// A merge that matches no receipt and whose merged_by was not read is UNKNOWN: a reading that
-// cannot fail is no pass. So is one whose merged_by.type was not read: only a person's merge, type
-// User, leaves the failed-test rule, and an App's (merge-by-another-app) is UNKNOWN.
 func TestGoalRefusesAMergeItCannotAttribute(t *testing.T) {
 	t.Parallel()
 	r := goalWeekRecord(t)

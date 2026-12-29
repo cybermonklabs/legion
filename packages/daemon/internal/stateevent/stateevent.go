@@ -43,6 +43,8 @@ var (
 	GateClosed = json.RawMessage(`"closed"`)
 )
 
+const FieldInTurn Field = "inTurn"
+
 type FieldChange struct {
 	Field Field           `json:"field"`
 	Role  claim.Role      `json:"role,omitempty"`

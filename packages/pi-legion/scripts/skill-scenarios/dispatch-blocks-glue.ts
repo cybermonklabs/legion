@@ -1,5 +1,22 @@
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import path from "node:path";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import {
+  BUILD_ENVIRONMENT,
+  environmentOf,
+  envoyImportPrefix,
+  PROGRAM_ENVIRONMENT,
+  templateEnvoyImportPrefix,
+} from "./dispatch-blocks-environment";
 import {
   type ParserDeclarations,
   type ParserDocsGlue,
@@ -7,6 +24,7 @@ import {
   parserDocsGlue,
   parserGlue,
 } from "./scored-runs-contracts";
+import { PARSER_BUILD } from "./test-limit";
 
 const SOURCES = [
   ["cmd/dispatch-blocks/main.go", "dispatch-blocks.go"],
@@ -468,6 +486,42 @@ export const DOCUMENT_TEXT_GLUE = {
   refusal: namedRefusal("document-text glue"),
 } as const satisfies Glue;
 
+export const ADMITTED_CALLER_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_admitted_caller.go",
+  declarations: { admittedCallerKey: linesOf(/^type admittedCallerKey\b.*$/gm) },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-admitted-caller.go",
+      declares: { admittedCallerKey: /^type admittedCallerKey struct\{\}/ },
+    },
+    undeclared: { source: "dispatch-blocks-api-without-admitted-caller.go", declares: {} },
+  },
+  refusal: namedRefusal("admitted-caller glue"),
+} as const satisfies Glue;
+
+export const PREPARED_UPLOAD_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_prepared_upload.go",
+  declarations: {
+    prepareArtifactUpload: declaredFunction("server.prepareArtifactUpload"),
+    readPreparedArtifactUpload: declaredFunction("server.readPreparedArtifactUpload"),
+  },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-prepared-upload.go",
+      declares: {
+        prepareArtifactUpload:
+          /^func \(\w+ \*server\) prepareArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*artifactUploadPreparation, \w+ artifactUploadMedia\) \{/,
+        readPreparedArtifactUpload:
+          /^func \(\w+ \*server\) readPreparedArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*artifactUploadPreparation\) \(artifactUploadInput, bool\)/,
+      },
+    },
+    undeclared: { source: "dispatch-blocks-api-without-prepared-upload.go", declares: {} },
+  },
+  refusal: namedRefusal("prepared-upload glue"),
+} as const satisfies Glue;
+
 export const BLOCK_ID_GLUE = {
   reads: "pmdoc",
   placed: "internal/dispatch/pmdoc/skill_scenarios_block_ids.go",
@@ -518,6 +572,14 @@ export const COVERAGE_GLUE = {
     "EditOutcome.UnguardedBlocks": declaredMember("EditOutcome", "UnguardedBlocks"),
   },
   forms: {
+    working: {
+      source: "dispatch-blocks-docs-with-working-coverage.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string, \w+ stillWorking\) \(\w+ \[\]model\.EditBlockPrecondition, \w+ error\)/,
+        "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
+      },
+    },
     unguarded: {
       source: "dispatch-blocks-docs-with-unguarded-blocks.go",
       declares: {
@@ -552,6 +614,8 @@ type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
+type AdmittedCallerGlue = SourceOf<typeof ADMITTED_CALLER_GLUE>;
+type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
@@ -620,6 +684,22 @@ export function documentTextGlue(
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
 }
 
+export function admittedCallerGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module))
+): AdmittedCallerGlue {
+  return formSource(ADMITTED_CALLER_GLUE, module, commit, api);
+}
+
+export function preparedUploadGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module))
+): PreparedUploadGlue {
+  return formSource(PREPARED_UPLOAD_GLUE, module, commit, api);
+}
+
 export function blockIdGlue(
   module: string,
   commit: string,
@@ -656,6 +736,8 @@ const CHOSEN_GLUES: readonly Glue[] = [
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
   DOCUMENT_TEXT_GLUE,
+  ADMITTED_CALLER_GLUE,
+  PREPARED_UPLOAD_GLUE,
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
@@ -676,6 +758,8 @@ export type ParserBuildForms = {
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
   documentTextGlue: DocumentTextGlue;
+  admittedCallerGlue: AdmittedCallerGlue;
+  preparedUploadGlue: PreparedUploadGlue;
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
@@ -711,6 +795,8 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
       blankUploadGlue: blankUploadGlue(module, commit, code.api),
       documentTextGlue: documentTextGlue(module, commit, code.api),
+      admittedCallerGlue: admittedCallerGlue(module, commit, code.api),
+      preparedUploadGlue: preparedUploadGlue(module, commit, code.api),
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
@@ -719,12 +805,16 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
   };
 }
 
-export function parserOverlay(module: string, forms: ParserBuildForms): Record<string, string> {
+export function parserOverlay(
+  module: string,
+  forms: ParserBuildForms,
+  directory: string
+): Record<string, string> {
   const placed = (at: string, source: string): [string, string] => [
     path.join(module, at),
     path.join(import.meta.dir, source),
   ];
-  return Object.fromEntries([
+  const sources = Object.fromEntries([
     ...SOURCES.map(([at, source]) => placed(at, source)),
     placed(HANDLER_ERROR_GLUE.placed, HANDLER_ERROR_GLUE.forms[forms.glue].source),
     placed(DOCS_GLUE_PLACED, DOCS_GLUE_SOURCES[forms.docsGlue].source),
@@ -740,19 +830,78 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
+    placed(ADMITTED_CALLER_GLUE.placed, forms.admittedCallerGlue),
+    placed(PREPARED_UPLOAD_GLUE.placed, forms.preparedUploadGlue),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
   ]);
+  const templates = path.resolve(import.meta.dir, "../../../envoy");
+  if (existsSync(templates) && realpathSync(module) === realpathSync(templates)) return sources;
+  const from = templateEnvoyImportPrefix(path.resolve(import.meta.dir, "../../../.."));
+  const to = envoyImportPrefix(module);
+  if (from === to) return sources;
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const tool = path.join(directory, "target-go");
+  if (!existsSync(tool)) {
+    const main = path.join(directory, "target-go-main.go");
+    const rewriter = path.join(directory, "target-go-rewrite.go");
+    copyFileSync(IMPORT_REWRITER, rewriter);
+    copyFileSync(IMPORT_REWRITER_MAIN, main);
+    goOutputSync(["build", "-trimpath", "-buildvcs=false", "-o", tool, main, rewriter], {
+      cwd: directory,
+      env: {
+        ...environmentOf(BUILD_ENVIRONMENT),
+        GOWORK: "off",
+        GOFLAGS: "",
+        CGO_ENABLED: "0",
+      },
+      quiet: true,
+    });
+  }
+  const materialized = mkdtempSync(path.join(directory, "materialized-"));
+  const pairs: string[] = [];
+  const replacements = Object.fromEntries(
+    Object.entries(sources).map(([at, source]) => {
+      const output = path.join(materialized, path.basename(source));
+      pairs.push(source, output);
+      return [at, output];
+    })
+  );
+  const rewritten = spawnWithin(
+    { ...PARSER_BUILD, part: "materializing selected parser imports" },
+    [tool, "rewrite", from, to, ...pairs],
+    { cwd: directory, env: environmentOf(PROGRAM_ENVIRONMENT) }
+  );
+  if (rewritten.exitCode !== 0) {
+    throw new Error(
+      `parser import materialization from ${JSON.stringify(from)} to ${JSON.stringify(to)} exited ${rewritten.exitCode}: ${rewritten.stderr.toString()}`
+    );
+  }
+  return replacements;
 }
 
+export const IMPORT_REWRITER = path.resolve(
+  import.meta.dir,
+  "../../../../scripts/e2e/lib/target-go.go.txt"
+);
+
+export const IMPORT_REWRITER_MAIN = path.resolve(
+  import.meta.dir,
+  "../../../../scripts/e2e/lib/target-go-main.go.txt"
+);
+
 export const SOURCE_FILES = [
-  ...SOURCES.map(([, source]) => source),
-  ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
-  ...Object.values(ROLE_NAME_GLUE_SOURCES),
-  ...Object.values(UPLOAD_PRECONDITION_GLUE_SOURCES),
-  ...CHOSEN_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
-].map((source) => path.join(import.meta.dir, source));
+  ...[
+    ...SOURCES.map(([, source]) => source),
+    ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
+    ...Object.values(ROLE_NAME_GLUE_SOURCES),
+    ...Object.values(UPLOAD_PRECONDITION_GLUE_SOURCES),
+    ...CHOSEN_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
+  ].map((source) => path.join(import.meta.dir, source)),
+  IMPORT_REWRITER,
+  IMPORT_REWRITER_MAIN,
+];
 
 function apiPackage(module: string): string {
   return path.join(module, "internal", "dispatch", "api");
