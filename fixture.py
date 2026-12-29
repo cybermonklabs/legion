@@ -5,7 +5,7 @@ has 429,000 to 444,000 bytes on an issue with 329,061 events. All of it is older
 import datetime, json, re, subprocess, sys, urllib.parse as u, urllib.request as r
 dsn, port, scale = sys.argv[1], sys.argv[2], sys.argv[3]; small = scale != '1'; events = 9_000 if small else 329_061; LOW, HIGH = 429_000, 444_000; SPAN, OLDEST = 74 * 86_400, 2_462_568
 def sql(*texts):
-    done = subprocess.run(['psql', dsn, '-v', 'ON_ERROR_STOP=1', '-At', '-F', '\t', *[a for t in texts for a in ('-c', t)]], capture_output=True, text=True)
+    done = subprocess.run(['psql', dsn, '-X', '-v', 'ON_ERROR_STOP=1', '-At', '-F', '\t'], input='\n;\n'.join(texts) + '\n;\n', capture_output=True, text=True)  # on standard input: an argument holds 128 KiB at most
     if done.returncode: sys.exit(f'PROVES NOTHING: {done.stderr[:400]} in {texts[-1][:160]}')
     return [line.split('\t') for line in done.stdout.splitlines()]
 newest, oldest = sql("select extract(epoch from max(created_at)), extract(epoch from min(created_at)) from public.events")[0]
