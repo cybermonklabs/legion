@@ -336,7 +336,8 @@ impl Drop for Child {
 /// Waits for this very process. Another recorder in the same program waits for its own.
 pub fn wait(pid: i32) -> i32 {
     // A wait also shows each stop of a process that the guard traces, and would take it from the guard. So this one comes only
-    // once the process has ended. Before Linux 5.3 there is no such descriptor, and no guard.
+    // once the process has ended. There is no such descriptor where the guard has heard of the end already, nor before Linux
+    // 5.3, where there is no guard.
     let end = unsafe { syscall(SYS_pidfd_open, pid, 0) } as c_int;
     if end >= 0 {
         let mut poll = pollfd { fd: end, events: POLLIN, revents: 0 };
@@ -353,7 +354,7 @@ pub fn wait(pid: i32) -> i32 {
             Some(status) => break Some(status),
             None if error == Some(EINTR) => {}
             // The guard has it, and says it in a moment.
-            None if error == Some(ECHILD) && end >= 0 && tries < 10_000 => {
+            None if error == Some(ECHILD) && tries < 10_000 => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_micros(100));
             }

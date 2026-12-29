@@ -96,7 +96,10 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
                 Err(_) => world.blind("a stopped call could not be read".to_owned()),
             },
             EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
-            0 => deliver = signal,
+            0 => {
+                deliver = signal;
+                crate::guard::spare(tid, signal, |_| false);
+            }
             _ => {}
         }
         unsafe { ptrace(how, tid, 0, deliver as c_ulong) };
