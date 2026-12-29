@@ -27,6 +27,9 @@
 //   m                      a directory that was made, after the call, where it was
 //   g                      a file or directory that was removed, or the old name of a rename, after the call, where it
 //                          worked
+//   i <directory>/<module>
+//                          a module that a started Python looked for in a place of sys.path; importlib.metadata as the
+//                          module: it looked there for the packages that are installed
 //   n <directory>\0<entries>
 //                          the names in a directory, before a call that gives one there or takes one away, where nobody
 //                          changed them since the stage began. An entry is d (a directory), l (a link) or f, then its
@@ -350,10 +353,14 @@ static int is_seen(uint64_t hash) {
 // The interpreter's own calls. In the process that called watch_begin, Python's hooks hear a call that Python announces by
 // an audit event: the event marks the thread, and the next call of its kind from the interpreter there is left out. A look
 // from the interpreter is left out always. Where Python has no audit hooks, so is each call from it. In a started Python,
-// a listing by the import system is left out: one that os.listdir announces from code whose file begins with
-// "<frozen importlib". Where a function of Python that tells it is missing, the listing is noted.
+// a listing that os.listdir announces is left out where the code that asks is the import system's (its file begins with
+// "<frozen importlib"), and noted as i <directory>/importlib.metadata where it is that of importlib.metadata or of its
+// backport, which list each place of sys.path for the packages that are installed there. Where a function of Python that
+// tells it is missing, the listing is noted.
 
-enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128 };
+enum announced {
+    OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128, PACKAGES = 256
+};
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
@@ -373,14 +380,25 @@ static struct {
     void (*clear)(void);
 } python;
 
-// Whether the Python code that runs now is the import system's. Not where an error was pending before.
-static int asked_by_import(void) {
+// Who asks for a listing, by the file of its code: LISTS for the import system, LISTS | PACKAGES for importlib.metadata.
+static unsigned asker(const char *file, size_t size) {
+    static const char *const packages[] = {"/importlib/metadata/__init__.py", "/importlib_metadata/__init__.py"};
+    if (size >= 17 && !memcmp(file, "<frozen importlib", 17)) return LISTS;
+    for (int i = 0; i < 2; i++) {
+        size_t end = strlen(packages[i]);
+        if (size >= end && !memcmp(file + size - end, packages[i], end)) return LISTS | PACKAGES;
+    }
+    return 0;
+}
+
+// Who in Python asks now, as `asker` tells it. Not where an error was pending before.
+static unsigned asked_by_import(void) {
     if (!python.clear || python.failed()) return 0;
     void *frame = python.frame(), *code = frame ? python.code_of(frame) : NULL;
     void *file = code ? python.attribute(code, "co_filename") : NULL;
     ssize_t size = 0;
     const char *text = file ? python.text(file, &size) : NULL;
-    int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);
+    unsigned found = text ? asker(text, (size_t)size) : 0;
     if (file) python.drop(file);
     if (code) python.drop(code);
     if (python.failed()) python.clear();
@@ -395,7 +413,7 @@ static int hear_python(const char *event, void *args, void *data) {
         if (!strcmp(event, "open")) now = OPENS;
         else if (event[1] == 's' && event[2] == '.') {
             const char *rest = event + 3;
-            if (!strcmp(rest, "listdir")) now = in_stage || asked_by_import() ? LISTS : 0;
+            if (!strcmp(rest, "listdir")) now = in_stage ? LISTS : asked_by_import();
             else if (!strcmp(rest, "scandir")) now = SCANS;
             else if (!strcmp(rest, "mkdir")) now = MAKES;
             else if (!strcmp(rest, "rename")) now = RENAMES;
@@ -448,13 +466,14 @@ static int from_interpreter(const void *from) {
     return 0;
 }
 
+// 1 where the call is left out, 2 where it is a listing for the packages that are installed, else 0.
 static int left_out(unsigned what, int dir, const void *from) {
     if (!what || interpreters <= 0 || !from_interpreter(from)) return 0;
     unsigned had = announced;
     if (!in_stage) {
         if (!(what & LISTS) || !(had & LISTS)) return 0;
-        announced = had & ~LISTS;
-        return dir == AT_FDCWD;
+        announced = had & ~(LISTS | PACKAGES);
+        return dir != AT_FDCWD ? 0 : had & PACKAGES ? 2 : 1;
     }
     if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;
     if (had & what) announced = had & ~what;
@@ -490,13 +509,18 @@ static int in_scanned(int dir, const char *path, const void *from) {
 // A note of a path that was named, made whole, once in a process. `from` is who called, `what` the kind of call for
 // left_out.
 static void note_at(char kind, unsigned what, int dir, const char *path, const void *from) {
-    if (!listening() || !path || !*path || left_out(what, dir, from)) return;
+    if (!listening() || !path || !*path) return;
+    int out = left_out(what, dir, from);
+    if (out == 1) return;
+    const char *more = out == 2 ? "/importlib.metadata" : "";
+    if (out == 2) kind = 'i';
     int before = errno;
     uint64_t hash = 1469598103934665603u ^ (unsigned char)kind;
     char *room = *path == '/' || kind == 'v' ? NULL : take_room();
     long size = !room ? (*path == '/' || kind == 'v' ? (long)strnlen(path, PATH_MAX) : -2) : whole_path(dir, path, room);
     const char *whole = room ? room : path;
-    if (size >= 0 && !seen_before(hash_of(hash, whole, (size_t)size))) put(kind, &(struct part){whole, (size_t)size}, 1);
+    if (size >= 0 && !seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more))))
+        put(kind, (struct part[]){{whole, (size_t)size}, {more, strlen(more)}}, 1 + (out == 2));
     else if (size == -1) lose();
     if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);
     give_room(room);

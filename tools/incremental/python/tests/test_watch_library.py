@@ -1122,6 +1122,14 @@ POOL = (
     "        pool.map({module}.same, [1])\n"
 )
 
+# As a library asks for its version, and one that looks for its plug-ins: importlib.metadata lists each place of sys.path.
+PACKAGES = """import importlib.metadata
+try:
+    importlib.metadata.version("a-package-that-is-not-there")
+except importlib.metadata.PackageNotFoundError:
+    list(importlib.metadata.distributions())
+"""
+
 # case: (the program's file, its code, the directory of the project that it lists, the module that it reads)
 STARTED_PYTHON = {
     "tool": ("tool.py", "import helper\n", None, "helper.py"),
@@ -1142,6 +1150,9 @@ STARTED_PYTHON = {
         ".",
         None,
     ),
+    "installed-packages": ("tool.py", "import helper\n" + PACKAGES, None, "helper.py"),
+    "installed-packages-of-the-backport": ("tool.py", "import importlib_metadata\n", None, None),
+    "listdir-after-installed-packages": ("tool.py", PACKAGES + "import os\nos.listdir('.')\n", ".", None),
 }
 
 
@@ -1157,6 +1168,8 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     (root / "lib/__init__.py").write_text("")
     (root / "lib/helpers.py").write_text("def same(x):\n    return x\n")
     (root / "lister.py").write_text(f"__import__('os').listdir({str(root)!r})\n")
+    (root / "importlib_metadata").mkdir()
+    (root / "importlib_metadata/__init__.py").write_text("__import__('os').listdir('.')\n")
     (root / name).write_text(code.format(root=str(root)))
     stage.run(sys.executable, name, cwd=root)
     project = [
@@ -1164,6 +1177,20 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     ]
     assert project == ([] if listed is None else [os.path.normpath(root / listed)])
     assert read is None or str(root / read) in stage.kinds("r")
+
+
+@pytest.mark.parametrize("code", [PACKAGES, "import importlib_metadata\n"], ids=["stdlib", "backport"])
+@uses("opendir")
+def test_a_started_python_that_looks_for_the_installed_packages_notes_each_place(
+    code: str, stage: Stage, tmp_path: pathlib.Path
+):
+    """The reader compares what looks like a package there, and nothing else of the listing."""
+    (tmp_path / "importlib_metadata").mkdir()
+    (tmp_path / "importlib_metadata/__init__.py").write_text("__import__('os').listdir('.')\n")
+    (tmp_path / "tool.py").write_text(code)
+    stage.run(sys.executable, "tool.py", cwd=tmp_path)
+    assert f"{tmp_path}/importlib.metadata" in stage.kinds("i")
+    assert str(tmp_path) not in stage.kinds("d")
 
 
 STAGE_WITH_A_PYTHON = """
