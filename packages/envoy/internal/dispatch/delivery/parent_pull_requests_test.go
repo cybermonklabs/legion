@@ -937,9 +937,6 @@ func TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID(t *testing.T
 	}
 }
 
-// A move of a parent's row that finds no survivor takes no owner lock, so it is the delivery
-// evidence lock, which it takes shared, that keeps it out of a checked commit's reads: a committing
-// close takes that lock exclusive, and the move waits until the close commits.
 func TestAParentRowMoveWaitsUntilACheckedCommitCommits(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
