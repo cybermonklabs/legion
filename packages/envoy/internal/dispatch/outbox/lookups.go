@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -381,7 +382,6 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 }
 
 var (
-	followersQuery              = recipients.Followers("$1::uuid[]")
 	rootCommentAuthorsQuery     = recipients.RootCommentAuthors("$1::uuid[]")
 	threadLeavesQuery           = recipients.Leaves("$1::uuid[]")
 	messageAuthorsQuery         = recipients.MessageAuthors("$1::uuid[]")
@@ -392,17 +392,14 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, followersQuery, ids)
+	followers, err := asks.FollowersOfEachUnchecked(ctx, db, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
-	var askID, sessionID string
-	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID}, func() error {
-		found.asks[askID] = append(found.asks[askID], sessionID)
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("load the batch's ask followers: %w", err)
+	for askID, sessions := range followers {
+		for _, follower := range sessions {
+			found.asks[askID] = append(found.asks[askID], follower.SessionID)
+		}
 	}
 	return nil
 }
