@@ -1,11 +1,22 @@
 import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { ApiError } from "../../../api/client";
 import { useWrites } from "../../writes/write-store";
 import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
 import type { RunBusy, RunPhase } from "./PlanCard";
-import { approveHeld, changedRows, reviewOf, setTick, type Ticks } from "./plan-review";
+import {
+  approveHeld,
+  type Choices,
+  changedRows,
+  choicePlan,
+  choicesFit,
+  choicesOn,
+  type NotKept,
+  reviewOf,
+  setTick,
+  type Ticks,
+} from "./plan-review";
 import type { RowEdits } from "./plan-rows";
 import {
   type ChangePlan,
@@ -22,17 +33,16 @@ import {
   unanswered,
   undoChangeRun,
 } from "./run-api";
+import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 
 export interface RunLocal {
   readonly approved: ChangePlan | undefined;
   readonly busy: RunBusy | undefined;
-  readonly edits: RowEdits;
   readonly id: string | undefined;
   readonly note: string | undefined;
   readonly reply: string | undefined;
   readonly steps: readonly string[];
   readonly stuck: StuckWay | undefined;
-  readonly ticks: Ticks;
   readonly undo: UndoAnswer | undefined;
 }
 
@@ -40,13 +50,11 @@ function freshLocal(id: string | undefined): RunLocal {
   return {
     approved: undefined,
     busy: undefined,
-    edits: {},
     id,
     note: undefined,
     reply: undefined,
     steps: [],
     stuck: undefined,
-    ticks: {},
     undo: undefined,
   };
 }
@@ -65,6 +73,12 @@ const BOUND_CODES: Readonly<Record<string, true>> = {
 };
 
 const NOTHING_CHANGED: ReadonlySet<number> = new Set();
+
+const NO_TICKS: Ticks = {};
+
+const NO_EDITS: RowEdits = {};
+
+const NOTHING_LOST: readonly NotKept[] = [];
 
 export function errorWords(error: unknown, whenSilent: string): string {
   if (!(error instanceof ApiError)) return whenSilent;
@@ -180,12 +194,15 @@ function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefine
 export interface Run extends Phase {
   readonly approve: () => void;
   readonly changed: ReadonlySet<number>;
+  readonly choices: Choices | undefined;
   readonly edit: (row: number, words: string) => void;
+  readonly edits: RowEdits;
   readonly endBeforeNext: () => Promise<boolean>;
   readonly fresh: boolean;
   readonly gone: boolean;
   readonly local: RunLocal;
   readonly lost: boolean;
+  readonly notKept: readonly NotKept[];
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
   readonly plan: ChangePlan | undefined;
   readonly readable: boolean;
@@ -193,6 +210,7 @@ export interface Run extends Phase {
   readonly reread: () => void;
   readonly run: ChangeRun | undefined;
   readonly stop: () => void;
+  readonly ticks: Ticks;
   readonly toggle: (row: number, tick: boolean) => void;
   readonly undoRun: () => void;
 }
@@ -297,6 +315,21 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const phase = phaseOf(run);
   const plan = run?.plan;
   const rows = plan?.rows ?? [];
+  const stored = useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
+  const choices = useMemo(() => choicesOn(stored, plan), [stored, plan]);
+  useEffect(() => {
+    if (id !== undefined && choices !== undefined) keepChoices(id, choices);
+  }, [choices, id]);
+  const fits = choices !== undefined && plan !== undefined && choicesFit(choices, plan);
+  const ticks = fits ? choices.ticks : NO_TICKS;
+  const edits = fits ? choices.edits : NO_EDITS;
+  const choose = (change: (now: Choices) => Partial<Choices>) => {
+    if (id === undefined || plan === undefined) return;
+    const now: Choices = fits
+      ? choices
+      : { edits: NO_EDITS, notKept: NOTHING_LOST, on: choicePlan(plan), ticks: NO_TICKS };
+    keepChoices(id, { ...now, ...change(now) });
+  };
   const reread = () => {
     if (id !== undefined)
       void queryClient.invalidateQueries({ exact: true, queryKey: ["going-run", id] });
@@ -350,7 +383,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
 
   const approve = () => {
     if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
-    if (approveHeld(rows, local.ticks, local.edits) !== undefined) return;
+    if (approveHeld(rows, ticks, edits) !== undefined) return;
     if (!readable) return;
     const shownPlan = plan;
     patchOf(id, () => ({
@@ -359,7 +392,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       note: undefined,
       stuck: undefined,
     }));
-    reviewChangePlan(writes, id, reviewOf(plan, local.ticks, local.edits)).then(
+    reviewChangePlan(writes, id, reviewOf(plan, ticks, edits)).then(
       (next) => {
         if (next !== null) {
           queryClient.setQueryData<ChangeRun>(["going-run", id], (old) =>
@@ -444,15 +477,15 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     ...phase,
     approve,
     changed: changedOf(plan, local.approved),
-    edit: (at, words) => {
-      if (id !== undefined)
-        patchOf(id, (current) => ({ edits: { ...current.edits, [at]: words } }));
-    },
+    choices,
+    edit: (at, words) => choose((now) => ({ edits: { ...now.edits, [at]: words } })),
+    edits,
     endBeforeNext,
     fresh,
     gone,
     local,
     lost,
+    notKept: fits ? choices.notKept : NOTHING_LOST,
     patch: (change) => {
       if (id !== undefined) patchOf(id, change);
     },
@@ -462,10 +495,8 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     reread,
     run,
     stop,
-    toggle: (at, tick) => {
-      if (id !== undefined)
-        patchOf(id, (current) => ({ ticks: setTick(rows, current.ticks, at, tick) }));
-    },
+    ticks,
+    toggle: (at, tick) => choose((now) => ({ ticks: setTick(rows, now.ticks, at, tick) })),
     undoRun,
   };
 }

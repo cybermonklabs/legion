@@ -353,9 +353,9 @@ test("a correction whose new plan has no row for an unticked one says so in one 
       "run-2"
     );
     expect(ticks().map((one) => one.getAttribute("aria-checked"))).toEqual(["true", "true"]);
-    expect(runView().querySelector("[data-plan-carried]")?.textContent).toContain(
-      "so your untick was not kept."
-    );
+    const said = "Not kept: you had unticked “Move ‘Export the board as CSV’ DEMO-15”.";
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(said);
+    expect(within(runView()).getByRole("status").textContent).toContain(said);
   } finally {
     bar.restore();
   }

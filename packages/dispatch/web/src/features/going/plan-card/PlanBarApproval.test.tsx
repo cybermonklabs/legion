@@ -87,7 +87,7 @@ test("a row unticked and a title edited stay so after the bar closes and opens, 
   }
 });
 
-test("a plan that changed while the bar was closed keeps the unticked rows, and drops the edited title", async () => {
+test("a plan that changed while the bar was closed keeps the untick and the edited title on the same changes", async () => {
   const bar = openBar();
   bar.answers.set(`PUT ${REVIEW}`, () => changePlan(threeRows, { state: "approved" }));
   try {
@@ -113,7 +113,8 @@ test("a plan that changed while the bar was closed keeps the unticked rows, and 
     ]);
     expect(
       within(runView()).getByRole<HTMLInputElement>("textbox", { name: NEW_TITLE }).value
-    ).toBe("Parse footnotes");
+    ).toBe("Parse all footnotes");
+    expect(runView().querySelector("[data-plan-carried]")).toBeNull();
   } finally {
     bar.restore();
   }

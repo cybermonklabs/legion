@@ -112,49 +112,137 @@ export function changedRows(shown: ChangePlan, next: ChangePlan): ReadonlySet<nu
   );
 }
 
-function sameKeys(rows: readonly PlanRow[]): ReadonlyMap<number, string> {
-  const seen = new Map<string, number>();
+const NEW_ISSUE_REFERENCE = /^\$(\d+)$/u;
+
+function newTitles(rows: readonly PlanRow[]): ReadonlyMap<number, unknown> {
   return new Map(
-    rows.map((row) => {
-      const key = [row.tool, row.item, [...(row.fields ?? [])].sort().join(",")].join("\u0000");
-      const count = seen.get(key) ?? 0;
-      seen.set(key, count + 1);
-      return [row.row, `${key}\u0000${count}`];
-    })
+    rows
+      .filter((row) => row.class === "create_plain")
+      .map((row) => [row.row, (row.after as Readonly<Record<string, unknown>> | null)?.title])
   );
 }
 
-export interface Carried {
+function named(value: unknown, titles: ReadonlyMap<number, unknown>): unknown {
+  if (typeof value === "string") {
+    const at = NEW_ISSUE_REFERENCE.exec(value)?.[1];
+    return at === undefined ? value : { newIssue: titles.get(Number(at)) ?? null };
+  }
+  if (Array.isArray(value)) return value.map((inner: unknown) => named(inner, titles));
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, inner]) => [key, named(inner, titles)])
+    );
+  }
+  return value;
+}
+
+function changeOf(row: PlanRow, titles: ReadonlyMap<number, unknown>, edit?: string): string {
+  const edited = EDITED[row.class]?.key;
+  const after =
+    edit === undefined || edited === undefined
+      ? row.after
+      : { ...(row.after as Readonly<Record<string, unknown>> | null), [edited]: edit };
+  const item = named(row.item, titles);
+  if (row.class === "create_plain") {
+    return stable([row.tool, row.class, item, (after as Readonly<Record<string, unknown>>).title]);
+  }
+  return stable([row.tool, row.class, [...(row.fields ?? [])].sort(), item, named(after, titles)]);
+}
+
+export interface Placed {
   readonly edits: Readonly<Record<number, string>>;
   readonly missed: readonly PlanRow[];
   readonly ticks: Ticks;
 }
 
-export function carryReview(
-  shown: ChangePlan,
+export function placeChoices(
+  from: readonly PlanRow[],
   ticks: Ticks,
   edits: Readonly<Record<number, string>>,
-  next: ChangePlan
-): Carried {
-  const rows = next.rows ?? [];
-  const before = sameKeys(shown.rows ?? []);
-  const after = new Map([...sameKeys(rows)].map(([row, key]) => [key, row]));
-  const byRow = new Map(rows.map((row) => [row.row, row]));
+  next: readonly PlanRow[]
+): Placed {
+  const fromTitles = newTitles(from);
+  const nextTitles = newTitles(next);
+  const fromCount = new Map<string, number>();
+  for (const row of from) {
+    const change = changeOf(row, fromTitles);
+    fromCount.set(change, (fromCount.get(change) ?? 0) + 1);
+  }
+  const open = next.filter(inReview).map((row) => ({ change: changeOf(row, nextTitles), row }));
+  const chosen = from.filter((row) => ticks[row.row] === false || edits[row.row] !== undefined);
+  const found = new Map<number, PlanRow>();
+  const reached = new Map<number, number>();
+  for (const row of chosen) {
+    const own = changeOf(row, fromTitles);
+    const edit = edits[row.row]?.trim();
+    const changes = new Set([own]);
+    if (edit !== undefined && edit !== "") changes.add(changeOf(row, fromTitles, edit));
+    const same = open.filter((candidate) => changes.has(candidate.change));
+    const [only] = same;
+    if (fromCount.get(own) !== 1 || same.length !== 1 || only === undefined) continue;
+    found.set(row.row, only.row);
+    reached.set(only.row.row, (reached.get(only.row.row) ?? 0) + 1);
+  }
   const missed: PlanRow[] = [];
-  let carriedTicks: Ticks = {};
-  const carriedEdits: Record<number, string> = {};
-  for (const row of shown.rows ?? []) {
-    const unticked = ticks[row.row] === false;
-    const edit = edits[row.row];
-    if (!unticked && edit === undefined) continue;
-    const to = after.get(before.get(row.row) ?? "");
-    const target = to === undefined ? undefined : byRow.get(to);
-    if (target === undefined || !inReview(target)) {
+  let placedTicks: Ticks = {};
+  const placedEdits: Record<number, string> = {};
+  for (const row of chosen) {
+    const target = found.get(row.row);
+    if (target === undefined || reached.get(target.row) !== 1) {
       missed.push(row);
       continue;
     }
-    if (unticked) carriedTicks = setTick(rows, carriedTicks, target.row, false);
-    if (edit !== undefined && target.class === row.class) carriedEdits[target.row] = edit;
+    if (ticks[row.row] === false) placedTicks = setTick(next, placedTicks, target.row, false);
+    const edit = edits[row.row];
+    if (edit !== undefined) placedEdits[target.row] = edit;
   }
-  return { edits: carriedEdits, missed, ticks: carriedTicks };
+  return { edits: placedEdits, missed, ticks: placedTicks };
+}
+
+export type ChoicePlan = Pick<ChangePlan, "plan" | "rows" | "run" | "titles" | "version">;
+
+export interface NotKept {
+  readonly edit: string | undefined;
+  readonly on: ChoicePlan;
+  readonly row: PlanRow;
+  readonly untick: boolean;
+}
+
+export interface Choices {
+  readonly edits: Readonly<Record<number, string>>;
+  readonly notKept: readonly NotKept[];
+  readonly on: ChoicePlan;
+  readonly ticks: Ticks;
+}
+
+export function choicePlan({ plan, rows, run, titles, version }: ChangePlan): ChoicePlan {
+  return { plan, rows, run, titles, version };
+}
+
+export function choicesFit(choices: Choices, plan: ChangePlan): boolean {
+  return (
+    choices.on.run === plan.run &&
+    choices.on.plan === plan.plan &&
+    choices.on.version === plan.version
+  );
+}
+
+export function choicesOn(
+  stored: Choices | undefined,
+  plan: ChangePlan | undefined
+): Choices | undefined {
+  if (stored === undefined || plan === undefined || plan.state !== "waiting") return stored;
+  if (choicesFit(stored, plan)) return stored;
+  const placed = placeChoices(stored.on.rows ?? [], stored.ticks, stored.edits, plan.rows ?? []);
+  return {
+    edits: placed.edits,
+    notKept: placed.missed.map((row) => ({
+      edit: stored.edits[row.row],
+      on: stored.on,
+      row,
+      untick: stored.ticks[row.row] === false,
+    })),
+    on: choicePlan(plan),
+    ticks: placed.ticks,
+  };
 }

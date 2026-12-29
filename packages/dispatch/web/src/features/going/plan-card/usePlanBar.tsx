@@ -24,11 +24,10 @@ import {
   TurnView,
   undoneWords,
 } from "./PlanCard";
-import { carryReview, type Ticks } from "./plan-review";
-import { partsText, planCount, type RowEdits, rowView } from "./plan-rows";
+import type { Choices, NotKept } from "./plan-review";
+import { partsText, planCount, rowView } from "./plan-rows";
 import {
   type ChangePlan,
-  type PlanRow,
   type RunContext,
   runEnded,
   startChangeRun,
@@ -36,10 +35,9 @@ import {
 } from "./run-api";
 import {
   forgetRun,
+  keepChoices,
   keepDraft,
-  keepReview,
   keepRun,
-  keptReview,
   keptRuns,
   type KeptRun as StoredRun,
   subscribeKeptRuns,
@@ -104,15 +102,8 @@ interface Ticket {
   readonly words: string;
 }
 
-interface Carry {
-  readonly edits: RowEdits;
-  readonly plan: ChangePlan;
-  readonly ticks: Ticks;
-}
-
 interface Shown {
-  readonly carried: string | undefined;
-  readonly carry: Carry | undefined;
+  readonly choices: Choices | undefined;
   readonly earlier: readonly string[];
   readonly error: string | undefined;
   readonly id: string | undefined;
@@ -122,7 +113,7 @@ interface Shown {
 }
 
 interface Start {
-  readonly carry?: Carry;
+  readonly choices?: Choices;
   readonly continues: string | undefined;
   readonly earlier: readonly string[];
   readonly key?: string;
@@ -143,14 +134,15 @@ function statusOf(
   phase: RunPhase,
   plan: ChangePlan | undefined,
   local: RunLocal,
-  failure: string | undefined
+  failure: string | undefined,
+  notKept?: string
 ): string {
   if (local.note !== undefined) return local.note;
   switch (phase) {
     case "working":
       return "Working";
     case "review":
-      return `Plan: ${planCount(plan?.rows ?? [])}`;
+      return [`Plan: ${planCount(plan?.rows ?? [])}`, notKept].filter(Boolean).join(". ");
     case "landing":
       return "Making the changes";
     case "result":
@@ -167,19 +159,25 @@ function statusOf(
   }
 }
 
-function unticksOf(ticks: Ticks): Ticks {
-  return Object.fromEntries(Object.entries(ticks).filter(([, tick]) => !tick));
+function choiceName({ on, row }: NotKept): string {
+  const title = (row.after as Readonly<Record<string, unknown>> | null)?.title;
+  return row.class === "create_plain"
+    ? `the new issue “${typeof title === "string" ? title : ""}”`
+    : `“${partsText(rowView(row, on, {}).sentence)
+        .replaceAll("“", "‘")
+        .replaceAll("”", "’")}”`;
 }
 
-function missedWords(missed: readonly PlanRow[], carry: Carry): string | undefined {
-  const [row] = missed;
-  if (row === undefined) return undefined;
-  if (missed.length > 1) {
-    return `The new plan has no rows for ${missed.length} rows you unticked or edited, so those choices were not kept.`;
-  }
-  const sentence = partsText(rowView(row, carry.plan, carry.edits).sentence);
-  const what = carry.ticks[row.row] === false ? "untick" : "edit";
-  return `The new plan has no row for “${sentence}”, so your ${what} was not kept.`;
+function notKeptWords(notKept: readonly NotKept[]): string | undefined {
+  if (notKept.length === 0) return undefined;
+  const said = notKept.map((one) => {
+    const name = choiceName(one);
+    if (one.untick) return `you had unticked ${name}`;
+    return one.row.class === "create_plain"
+      ? `you had changed the title of ${name} to “${one.edit ?? ""}”`
+      : `you had changed the words of ${name}`;
+  });
+  return `Not kept: ${said.join("; ")}.`;
 }
 
 function undoOpenOf(live: Run): boolean {
@@ -195,7 +193,7 @@ function restingModel(live: Run, login: string | undefined, toBox: () => void): 
     carried: undefined,
     changed: live.changed,
     edit: live.edit,
-    edits: local.edits,
+    edits: live.edits,
     ended: live.ended,
     failure: undefined,
     hint: undefined,
@@ -209,7 +207,7 @@ function restingModel(live: Run, login: string | undefined, toBox: () => void): 
     reply: local.reply,
     status: statusOf(live.phase, plan, local, undefined),
     steps: local.steps,
-    ticks: local.ticks,
+    ticks: live.ticks,
     toBox,
     toggle: live.toggle,
     undo: local.undo,
@@ -245,7 +243,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   draftNow.current = draft;
   const [waitShown, setWaitShown] = useState(false);
   const firstShown = useRef<string | undefined>(undefined);
-  const restoredFor = useRef<string | undefined>(undefined);
   const [shown, setShown] = useState<Shown | undefined>(undefined);
   const stored = useSyncExternalStore(subscribeKeptRuns, keptRuns);
   const mine =
@@ -289,44 +286,26 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       input.inputRef.current?.focus();
     }
   }, [input.inputRef, phase]);
-  useEffect(() => {
-    if (id === undefined || plan === undefined || !live.fresh || restoredFor.current === id) {
-      return;
-    }
-    restoredFor.current = id;
-    const review = keptReview(id);
-    if (review !== undefined && review.plan === plan.plan) {
-      live.patch(() =>
-        review.version === plan.version
-          ? { edits: review.edits, ticks: review.ticks }
-          : { ticks: unticksOf(review.ticks) }
-      );
-      return;
-    }
-    const carry = shown?.carry;
-    if (carry === undefined || plan.state !== "waiting") return;
-    const carried = carryReview(carry.plan, carry.ticks, carry.edits, plan);
-    live.patch(() => ({ edits: carried.edits, ticks: carried.ticks }));
-    const said = missedWords(carried.missed, carry);
-    setShown((current) => (current?.id === id ? { ...current, carried: said } : current));
-  });
-  useEffect(() => {
-    if (id === undefined || plan === undefined || restoredFor.current !== id) return;
-    keepReview(id, {
-      edits: local.edits,
-      plan: plan.plan,
-      ticks: local.ticks,
-      version: plan.version,
-    });
-  }, [id, local.edits, local.ticks, plan]);
   const waits = waitShown && (phase === "landing" || local.busy !== undefined);
   if (waitShown && !waits) setWaitShown(false);
 
-  const start = ({ carry, continues, earlier, key = newSendKey(), line, typed, words }: Start) => {
+  const carryable = (): Choices | undefined => {
+    if (shown?.id === undefined) return shown?.choices;
+    return plan !== undefined && plan.state !== "waiting" ? undefined : live.choices;
+  };
+
+  const start = ({
+    choices,
+    continues,
+    earlier,
+    key = newSendKey(),
+    line,
+    typed,
+    words,
+  }: Start) => {
     const ticket: Ticket = { cancelled: false, continues, key, line, typed, words };
     setShown({
-      carried: undefined,
-      carry,
+      choices,
       earlier,
       error: undefined,
       id: undefined,
@@ -340,6 +319,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           void stopChangeRun(made.id, input.login).catch(() => undefined);
           return;
         }
+        if (choices !== undefined) keepChoices(made.id, choices);
         if (input.login !== undefined) {
           keepRun({ draft: draftNow.current, id: made.id, login: input.login, typed });
         }
@@ -388,6 +368,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       if (shown.error === undefined) return;
       setDraft("");
       start({
+        choices: shown.choices,
         continues: shown.ticket.continues,
         earlier: shown.earlier,
         line: "do",
@@ -396,12 +377,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       });
       return;
     }
-    const carry =
-      phase === "review" && plan !== undefined
-        ? { edits: local.edits, plan, ticks: local.ticks }
-        : undefined;
     setDraft("");
-    next({ carry, continues: gone ? undefined : shown.id, line: "do", words }, () =>
+    next({ choices: carryable(), continues: gone ? undefined : shown.id, line: "do", words }, () =>
       setDraft((current) => (current === "" ? words : current))
     );
   };
@@ -420,8 +397,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const open = (kept: StoredRun) => {
     setShown({
-      carried: undefined,
-      carry: undefined,
+      choices: undefined,
       earlier: [],
       error: undefined,
       id: kept.id,
@@ -520,7 +496,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             label: ACTION_LABELS.retry,
             run: () =>
               start({
-                carry: shown.carry,
+                choices: shown.choices,
                 continues: ticket.continues,
                 earlier: shown.earlier,
                 key: shown.retryKey,
@@ -544,6 +520,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                       label: ACTION_LABELS[failure.action],
                       run: () =>
                         next({
+                          choices: carryable(),
                           continues: failure.action === "new" ? undefined : id,
                           line: ticket.line,
                           words: run?.words ?? ticket.words,
@@ -552,14 +529,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
               text: failure.text,
             };
   const shownPhase: RunPhase = startFailed !== undefined || gone ? "failure" : phase;
+  const notKept = notKeptWords(live.notKept);
   const model: RunModel = {
     approve,
     asker: input.login,
     busy: local.busy,
-    carried: shown.carried,
+    carried: notKept,
     changed: live.changed,
     edit: live.edit,
-    edits: local.edits,
+    edits: live.edits,
     ended,
     failure: shownFailure,
     hint: waits
@@ -572,7 +550,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         ? {
             label: ACTION_LABELS.new,
             run: () =>
-              next({ continues: undefined, line: ticket.line, words: run?.words ?? ticket.words }),
+              next({
+                choices: carryable(),
+                continues: undefined,
+                line: ticket.line,
+                words: run?.words ?? ticket.words,
+              }),
           }
         : local.stuck === "leave"
           ? { label: "Leave this run", run: leave }
@@ -584,9 +567,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     readable: live.readable,
     reject,
     reply: local.reply,
-    status: statusOf(shownPhase, plan, local, shownFailure?.text),
+    status: statusOf(shownPhase, plan, local, shownFailure?.text, notKept),
     steps: local.steps,
-    ticks: local.ticks,
+    ticks: live.ticks,
     toBox,
     toggle: live.toggle,
     undo: local.undo,

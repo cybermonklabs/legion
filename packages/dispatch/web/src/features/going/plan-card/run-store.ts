@@ -1,18 +1,9 @@
-import type { Ticks } from "./plan-review";
-import type { RowEdits } from "./plan-rows";
-
-export interface KeptReview {
-  readonly edits: RowEdits;
-  readonly plan: number;
-  readonly ticks: Ticks;
-  readonly version: string;
-}
+import type { Choices } from "./plan-review";
 
 export interface KeptRun {
   readonly draft?: string;
   readonly id: string;
   readonly login: string;
-  readonly review?: KeptReview;
   readonly typed: string;
 }
 
@@ -48,12 +39,16 @@ export function keepRun(run: KeptRun): void {
   told([run, ...kept.filter((one) => one.id !== run.id)]);
 }
 
-export function keptReview(id: string): KeptReview | undefined {
-  return keptRun(id)?.review;
+let choices: ReadonlyMap<string, Choices> = new Map();
+
+export function keptChoices(id: string | undefined): Choices | undefined {
+  return id === undefined ? undefined : choices.get(id);
 }
 
-export function keepReview(id: string, review: KeptReview): void {
-  changed(id, (run) => ({ ...run, review }));
+export function keepChoices(id: string, kept: Choices): void {
+  if (choices.get(id) === kept) return;
+  choices = new Map([...choices, [id, kept]]);
+  for (const listener of listeners) listener();
 }
 
 export function keepDraft(id: string, draft: string): void {
@@ -65,5 +60,6 @@ export function forgetRun(id: string): void {
 }
 
 export function resetKeptRun(): void {
+  choices = new Map();
   told(NONE);
 }
