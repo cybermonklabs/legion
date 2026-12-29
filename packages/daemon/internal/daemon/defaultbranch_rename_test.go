@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,9 +15,12 @@ import (
 
 func TestTheDefaultBranchOfARecordUsesTheRepositoryAndAppInstallationGitHubServes(t *testing.T) {
 	t.Parallel()
+	const installationsPath = "/app/installations/"
 	for _, tc := range transferStates {
 		t.Run(tc.name, func(t *testing.T) {
-			var exchanges atomic.Int32
+			installation := map[string]string{"sjawhar/legion": "101", "cybermonklabs/legion": "202"}[tc.want]
+			var requestsMu sync.Mutex
+			var installationRequests []string
 			tokens, _ := appTokensWith(t, func(w http.ResponseWriter, r *http.Request, app string, _ int) {
 				if r.Method != http.MethodGet || app != "1" {
 					t.Errorf("installation discovery used %s and App %q, want GET and the implement App 1", r.Method, app)
@@ -35,20 +38,29 @@ func TestTheDefaultBranchOfARecordUsesTheRepositoryAndAppInstallationGitHubServe
 				}
 				fmt.Fprintf(w, "[%s]", strings.Join(installations, ","))
 			}, func(w http.ResponseWriter, r *http.Request) bool {
-				if !strings.HasSuffix(r.URL.Path, "/access_tokens") {
+				endpoint, installationRequest := strings.CutPrefix(r.URL.Path, installationsPath)
+				if !installationRequest && !strings.HasSuffix(r.URL.Path, "/access_tokens") {
 					return false
 				}
-				exchanges.Add(1)
-				if app := jwtIssuer(t, r); r.Method != http.MethodPost || app != "1" {
-					t.Errorf("installation token exchange used %s and App %q, want POST and the implement App 1", r.Method, app)
-					w.WriteHeader(http.StatusUnauthorized)
-					return true
+				app := ""
+				if jwt, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && strings.Count(jwt, ".") == 2 {
+					app = jwtIssuer(t, r)
 				}
-				switch r.URL.Path {
-				case "/app/installations/101/access_tokens":
-					mintedToken(w, "implement-installation-101", exchangeBody(t, r))
-				case "/app/installations/202/access_tokens":
-					mintedToken(w, "implement-installation-202", exchangeBody(t, r))
+				requestsMu.Lock()
+				installationRequests = append(installationRequests, r.Method+" "+r.URL.RequestURI()+" App "+app)
+				requestsMu.Unlock()
+
+				switch endpoint {
+				case "101", "202":
+					fmt.Fprintf(w, `{"id":%s,"permissions":{"actions":"write","checks":"write","contents":"write","metadata":"read","pull_requests":"write","statuses":"write","workflows":"write"}}`, endpoint)
+				case "101/access_tokens", "202/access_tokens":
+					if r.Method != http.MethodPost || app != "1" {
+						t.Errorf("installation token exchange used %s and App %q, want POST and the implement App 1", r.Method, app)
+						w.WriteHeader(http.StatusUnauthorized)
+						return true
+					}
+					id := strings.TrimSuffix(endpoint, "/access_tokens")
+					mintedToken(w, "implement-installation-"+id, exchangeBody(t, r))
 				default:
 					githubtest.Unexpected(t, w, r)
 				}
@@ -64,13 +76,21 @@ func TestTheDefaultBranchOfARecordUsesTheRepositoryAndAppInstallationGitHubServe
 			if err != nil || got.Name.String() != tc.want || got.DefaultBranch != "main" {
 				t.Errorf("the default branch of the recorded repository = %s@%s, %v; want %s@main", got.Name, got.DefaultBranch, err, tc.want)
 			}
-			bearer := map[string]string{"sjawhar/legion": "implement-installation-101", "cybermonklabs/legion": "implement-installation-202"}[tc.want]
-			want := []string{"GET /repos/" + tc.want + " Bearer " + bearer}
+			credential := "implement-installation-" + installation
+			want := []string{"GET /repos/" + tc.want + " Bearer " + credential}
 			if got := github.requests(); !slices.Equal(got, want) {
-				t.Errorf("GitHub repository requests = %q, want %q", got, want)
+				t.Errorf("GitHub made %d repository requests, want exactly GET /repos/%s authenticated for installation %s", len(got), tc.want, installation)
 			}
-			if got := exchanges.Load(); got != 1 {
-				t.Errorf("installation token exchanges = %d, want one", got)
+
+			wantInstallationRequests := []string{
+				"GET " + installationsPath + installation + " App 1",
+				"POST " + installationsPath + installation + "/access_tokens App 1",
+			}
+			requestsMu.Lock()
+			gotInstallationRequests := slices.Clone(installationRequests)
+			requestsMu.Unlock()
+			if !slices.Equal(gotInstallationRequests, wantInstallationRequests) {
+				t.Errorf("installation requests = %q, want one permissions read followed by one token exchange %q", gotInstallationRequests, wantInstallationRequests)
 			}
 		})
 	}
