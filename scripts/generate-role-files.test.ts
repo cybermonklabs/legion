@@ -734,9 +734,11 @@ describe("per-role staging isolation", () => {
           ],
           { stdout: "pipe", stderr: "pipe" }
         );
-        jobs.push(proc.exited.then((exitCode) => {
-          expect(exitCode).toBe(0);
-        }));
+        jobs.push(
+          proc.exited.then((exitCode) => {
+            expect(exitCode).toBe(0);
+          })
+        );
       }
     }
     await Promise.all(jobs);
@@ -828,9 +830,11 @@ describe("per-role staging isolation", () => {
           ],
           { stdout: "pipe", stderr: "pipe" }
         );
-        jobs.push(proc.exited.then((exitCode) => {
-          expect(exitCode).toBe(0);
-        }));
+        jobs.push(
+          proc.exited.then((exitCode) => {
+            expect(exitCode).toBe(0);
+          })
+        );
       }
     }
     await Promise.all(jobs);
@@ -900,9 +904,11 @@ describe("per-role staging isolation", () => {
         ],
         { stdout: "pipe", stderr: "pipe" }
       );
-      jobs.push(proc.exited.then((exitCode) => {
-        expect(exitCode).toBe(0);
-      }));
+      jobs.push(
+        proc.exited.then((exitCode) => {
+          expect(exitCode).toBe(0);
+        })
+      );
     }
     await Promise.all(jobs);
 
@@ -1015,9 +1021,11 @@ describe("per-role staging isolation", () => {
           ],
           { stdout: "pipe", stderr: "pipe" }
         );
-        jobs.push(proc.exited.then((exitCode) => {
-          expect(exitCode).toBe(0);
-        }));
+        jobs.push(
+          proc.exited.then((exitCode) => {
+            expect(exitCode).toBe(0);
+          })
+        );
       }
     }
     await Promise.all(jobs);
@@ -1551,9 +1559,11 @@ describe("launch-time activation", () => {
           "--target",
           target,
         ]);
-        jobs.push(proc.exited.then((exitCode) => {
-          expect(exitCode).toBe(0);
-        }));
+        jobs.push(
+          proc.exited.then((exitCode) => {
+            expect(exitCode).toBe(0);
+          })
+        );
       }
     }
     await Promise.all(jobs);
