@@ -1,0 +1,49 @@
+kind: Added
+body: |-
+  Session mail has pure rules for list changes and recovery, topics, moves, gaps,
+  contiguous pages, receipts, refusal reservations, handovers and operator reports.
+  List writes wait above every known number under the same log identity. A list
+  lost from both stores asks for the host's whole list while its older topics count.
+  Each sending checks the current log identity first; a changed identity requires
+  recovery and a gap even when the saved entry still stands at the same number.
+  A retained entry adopts the new identity only after its record stores that gap.
+  Under the same identity, a finished entry replayed at a higher number notes
+  its loss before the copy takes that number.
+  Bases identify their first writing as well as their number. Equal-number
+  replacements and missing lower lists open a loss before deciding whether a list
+  counts. Lower bases require a leader read; absence requires all three servers,
+  age alone proves no loss, and unreadable evidence returns unavailable.
+  Recovery retains the previous identity through its recorded boundary and
+  otherwise checks the writing id. A base loss widens an already-open gap.
+  Implausibly high bases count as null and request an alarm on every call. A sign-in without
+  a whole list notes a gap only when no lost gap is open.
+  Distinct losses keep separate gap names. A base loss joins the latest open loss
+  of its mailbox; ordinary overflow joins the last-noted eligible losses.
+  Joined losses use new receipt names and keep later-noted unrelated gaps ahead.
+  Durable mailbox evidence suppresses repeats; an unjoinable overflow requests a retry.
+  Joined gaps retain the highest lost mailbox number and either open start.
+  An open start is not part of a receipt's gap name.
+  A lost writing notes its gap before waiting. An unanswered whole-list request
+  keeps the older in-force number in the heartbeat and renews its topics.
+  A whole list replaces the older one where its saved base asks for the whole list.
+  An own end, an end by a move and an empty handover count as no list, but do not
+  hide a higher lost base. Handovers answer with the number of the list they repeat.
+  Only a finished program list proved by its pending writing clears the mark.
+  Service writes and unproved takeovers keep it. The mark keeps unknown-current-log
+  recovery separate from the highest lost number, so finding one does not erase the other.
+  A lower base hears that the list changed; no automatic merge hides differences.
+  Changed and no-list answers name missing rights, including projects restored
+  since the caller's last list. Entries retain up to sixteen returned project names
+  and an overflow word; those numbers reset under a new log identity. Before the
+  first list of a stay, no-list answers omit missing rights, and the first list
+  starts without returned-rights history from the previous stay.
+  Stored and changed lists retain their service-owned stay number; no-list answers
+  give the number that the first list of the new stay will carry.
+  Mailbox identity recovery clips all copy evidence with its gap in one update.
+  A replaced mailbox stays unfinished while its present-stay behind mark stands
+  or cannot be read, even after the slice place reaches every handover.
+  The rules take store facts and time as values and open no connection or clock.
+  The service does not serve session mail yet.
+time: 2026-12-29T07:00:00Z
+custom:
+  Issue: INFRA-8632

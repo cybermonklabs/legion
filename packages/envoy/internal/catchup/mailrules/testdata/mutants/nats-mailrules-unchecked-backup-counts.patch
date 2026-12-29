@@ -1,0 +1,10 @@
+# nats-mailrules-unchecked-backup-counts: a restored copy counts before its current-identity comparison.
+# package: ./internal/catchup/mailrules/
+# must fail: TestListsFromABackup
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -103,3 +103,3 @@
+-	if !f.RowKnown || !f.AllSlicesPlaced || (!f.RecordsCurrent && !f.BackupReached) {
++	if !f.RowKnown || !f.AllSlicesPlaced {
+ 		return ReconcileDecision{Status: "later"}
+ 	}

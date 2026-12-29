@@ -1,0 +1,15 @@
+# nats-mailrules-joined-gap-forgets-known-number: an unnumbered loss makes an already-told mailbox number count as new.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAJoinedGapKeepsEitherOpenStartAndItsKnownLostNumber
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -130,4 +130,8 @@
+ 	newer.Since = min(older.Since, newer.Since) - 1
+-	newer.LastLost = max(older.LastLost, newer.LastLost)
++	if older.LastLost == 0 || newer.LastLost == 0 {
++		newer.LastLost = 0
++	} else {
++		newer.LastLost = max(older.LastLost, newer.LastLost)
++	}
+ 	newer.OpenStart = older.OpenStart || newer.OpenStart
+ 	for slices.ContainsFunc(open, func(gap Gap) bool { return sameGapName(gap, newer) }) {

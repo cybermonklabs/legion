@@ -1,0 +1,10 @@
+# nats-mailrules-base-expires-first-number: a missing entry at the first retained number is mistaken for age alone.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALowerBaseUsesLeaderAndAllThreeServerEvidence/first_retained_number_missing
+--- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
+@@ -23,3 +23,3 @@
+-	if base.LogSeq < read.First {
++	if base.LogSeq <= read.First {
+ 		return "expired"
+ 	}

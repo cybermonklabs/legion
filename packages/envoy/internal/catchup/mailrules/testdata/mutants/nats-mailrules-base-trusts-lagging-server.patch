@@ -1,0 +1,11 @@
+# nats-mailrules-base-trusts-lagging-server: a follower's answer substitutes for the required leader read.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALowerBaseUsesLeaderAndAllThreeServerEvidence/lagging_server
+--- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
+@@ -16,4 +16,4 @@
+ func readListBase(logID string, base LogPosition, write string, read *ListBaseRead) string {
+-	if read == nil || read.LogID != logID || read.Number != base.LogSeq || !read.Leader {
++	if read == nil || read.LogID != logID || read.Number != base.LogSeq {
+ 		return "read_base"
+ 	}

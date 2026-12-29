@@ -1,0 +1,10 @@
+# nats-mailrules-no-list-without-lacks: no_list omits missing rights from the entry that stands there.
+# package: ./internal/catchup/mailrules/
+# must fail: TestNoListAfterAnOwnEndNamesTheRightsMissingInBetween
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -116,3 +116,3 @@
+-			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy, Gap: base.Gap, OpenStart: base.OpenStart}
++			return ListDecision{Status: "no_list", CameBy: cameBy, Gap: base.Gap, OpenStart: base.OpenStart}
+ 		}
+ 		current = nil

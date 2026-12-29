@@ -1,0 +1,11 @@
+# nats-mailrules-joined-gap-moves-after-later-gaps: overflow moves a joined loss behind later noted gaps.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAJoinedGapStaysAtTheLaterMembersPlace
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -109,3 +109,4 @@
+-			out[newer] = joined
++			out = slices.Delete(out, newer, newer+1)
+ 			out = slices.Delete(out, older, older+1)
++			out = append(out, joined)
+ 			return GapDecision{Gaps: out, Write: true}

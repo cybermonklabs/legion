@@ -1,0 +1,10 @@
+# nats-mailrules-gap-ignores-open-loss: a restarted reader reports a loss already covered by an open gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestPersistedLossEvidencePreventsAnotherGapAfterRestart/same_open_loss
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -66,3 +66,3 @@
+-		if gap.Kind == "lost" && gap.Session == f.Session && gap.MailboxID == f.MailboxID {
++		if false {
+ 			through = max(through, gap.LastLost)
+ 		}

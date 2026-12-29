@@ -1,0 +1,13 @@
+# nats-mailrules-old-every-hides-another-restore: an every mark restored from backup hides a new identity's gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestABothStoreRestoreDoesNotReuseAnOldMarkOrRepeatItsRecordGap
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -224,6 +224,6 @@
+ 			out.WholeWanted = &WholeWanted{Every: true, Since: f.Now}
+ 		}
+-		out.Status, out.Gap = "no_list", f.RecordLogID != f.LogID
++		out.Status, out.Gap = "no_list", f.WholeWanted == nil || !f.WholeWanted.Every
+ 		return out
+ 	}
+ 	if out.WholeWanted != nil && out.WholeWanted.Every && (f.Base == nil || f.Base.LogID != f.LogID || f.Base.LogSeq == 0) && (selected == nil || selected.LogID == f.LogID) {

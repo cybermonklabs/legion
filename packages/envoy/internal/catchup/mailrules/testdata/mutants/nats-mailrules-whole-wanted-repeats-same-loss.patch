@@ -1,0 +1,13 @@
+# nats-mailrules-whole-wanted-repeats-same-loss: each showing of the same lost number notes another gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestWholeWantedDoesNotRepeatTheSameOrLowerLoss
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -201,6 +201,6 @@
+ 		if newest == nil || f.Finished == nil || newest.Count <= f.Finished.Count || baseLost {
+ 			out.WholeWanted = keepWholeWanted(mark, lost, f.Now)
+-			out.Gap = f.WholeWanted == nil || f.WholeWanted.Above.LogID != f.LogID || lost.LogSeq > f.WholeWanted.Above.LogSeq
++			out.Gap = true
+ 			switch {
+ 			case baseLost || selected == nil || (out.WholeWanted.Every && (f.Base == nil || f.Base.LogID != f.LogID || f.Base.LogSeq == 0)):
+ 				out.Status = "no_list"

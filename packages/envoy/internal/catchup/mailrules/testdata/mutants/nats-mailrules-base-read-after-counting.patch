@@ -1,0 +1,10 @@
+# nats-mailrules-base-read-after-counting: an own end hides a lost lower base before the log read.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALowerBaseIsReadBeforeAnEndCanAnswerNoList/session_end
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -89,3 +89,3 @@
+-	if base != nil && base.LogSeq < number {
++	if base != nil && base.LogSeq < number && listCounts(entry) {
+ 		switch status := readListBase(f.LogID, *base, f.BaseWrite, f.AtBase); status {
+ 		case "read_base", "unavailable":

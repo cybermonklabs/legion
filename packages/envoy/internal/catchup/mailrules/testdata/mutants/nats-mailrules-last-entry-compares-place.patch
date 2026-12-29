@@ -1,0 +1,12 @@
+# nats-mailrules-last-entry-compares-place: a physically later renewal counts as newer.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHigherBaseReadsTheLastEntryBeforeCountingLoss
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -65,5 +65,5 @@
+-		if last := f.Last; last != nil && last.LogID == f.LogID && (entry == nil || last.Count > entry.Count) {
++		if last := f.Last; last != nil && last.LogID == f.LogID && (entry == nil || last.Number > entry.Number) {
+ 			entry, out.Entry = last, last
+ 			number = listName(*entry)
+ 			higher = base.LogSeq > number
+ 		}

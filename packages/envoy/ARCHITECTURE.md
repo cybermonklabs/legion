@@ -24,6 +24,11 @@ The three share one module, which pins their dependency versions, and one image;
   The hub ends each login after at most 10 minutes, so a replica signs in anew before that and leaves the old logins only once the new ones take heartbeats.
   `cmd/catchup/README.md` holds its settings, metrics, logs and lifecycle.
 
+- `internal/catchup/mailrules` holds the rules for session mail as functions of store facts and of a time that the caller supplies; it opens no store, connection or clock.
+  A list has the id of its writing beside its number, and a number that a program names counts only under its log identity and with that id.
+  A loss is recorded before the list or the place that it explains changes, and a store fact that cannot be read permits no answer that says that nothing waits.
+  The `subject-order` check enforces the package's import allow-list.
+
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
   It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.

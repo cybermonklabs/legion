@@ -1,0 +1,10 @@
+# nats-mailrules-joined-gap-loses-open-start: overflow forgets the older gap's open start.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAJoinedGapKeepsEitherOpenStartAndItsKnownLostNumber
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -130,3 +130,3 @@
+ 	newer.LastLost = max(older.LastLost, newer.LastLost)
+-	newer.OpenStart = older.OpenStart || newer.OpenStart
++	newer.OpenStart = newer.OpenStart
+ 	for slices.ContainsFunc(open, func(gap Gap) bool { return sameGapName(gap, newer) }) {

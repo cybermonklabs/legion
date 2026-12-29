@@ -1,0 +1,13 @@
+# nats-mailrules-fanout-gap-uses-log-number: a fan-out gap compares a log number with mailbox evidence.
+# package: ./internal/catchup/mailrules/
+# must fail: TestPersistedLossEvidencePreventsAnotherGapAfterRestart/fanout_mailbox_number
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -57,6 +57,6 @@
+ 	last := f.LostThrough
+ 	if f.Fanout != nil {
+-		last = f.Fanout.Seq
++		last = f.Fanout.LogSeq
+ 	}
+ 	if last == 0 {
+ 		return false
