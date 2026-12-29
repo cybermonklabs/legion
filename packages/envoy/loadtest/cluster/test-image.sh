@@ -6,6 +6,11 @@ part_image_tenfold_seed() {
 local envimg oldimg mix_args incluster_args seed_fake_args image=$tmp/loadtest-image
 tenfold_seed_setup
 loadtest_image_tree "$image" || fail "could not lay out the files of docker/loadtest.Dockerfile in $image"
+(
+  source "$image/usr/local/bin/cluster.sh"
+  [ -n "$COPY_READY_GRAPHS_SQL" ] && [ -n "$COPY_READY_RESIDENCY_SQL" ] && [ -n "$COPY_READY_SEARCH_SQL" ] &&
+    [ -s "$image/usr/local/bin/readiness-retirement.sql" ]
+) || fail "the image's file list omits a readiness query the shell and Go gates share"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-image-tenfold-seed FAKE_FAST_SLEEP="15 $replay_fast_sleep" FAKE_COPY_SOURCE=seed
 export "${pod_dsn_env[@]}"
