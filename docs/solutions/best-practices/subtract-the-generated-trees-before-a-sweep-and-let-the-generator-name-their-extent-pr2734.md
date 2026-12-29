@@ -6,7 +6,7 @@ tags:
   - sweep
   - generated-files
 date: 2026-11-04
-status: active
+status: superseded in part by cybermonklabs/legion#15086 — CONTRIBUTING.md:58-59 asks for a fragment, in each changed package that .github/changelog-packages lists, only for a change worth a changelog line, so staying in the changed-package set no longer makes a fragment owed, and the pr2354 note cited for that rule is superseded in that part; cybermonklabs/legion#2816 (8683e788a7a) removed main's Rebuild Claude Envoy plugin workflow, the tracked packages/claude-envoy/dist/ and legion/, and the package's check-dist script, which the evidence and the cited pr2423 note describe, and packages/claude-envoy/AGENTS.md now says nothing commits dist/ or legion/ and the release builds them; subtracting tracked generated trees before a sweep stands
 module: repository-wide
 related_issues:
   - "cybermonklabs/legion#2734"

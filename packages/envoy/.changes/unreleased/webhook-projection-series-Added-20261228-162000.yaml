@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `/metrics` gains the time from a GitHub webhook to its pull request's head row and to its
+  check-state marks.
+time: 2026-12-28T16:20:00Z
+custom:
+  Issue: INFRA-7297
