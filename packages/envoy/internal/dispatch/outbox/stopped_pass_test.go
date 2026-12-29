@@ -717,6 +717,26 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			sent:    []int64{},
 		},
 		{
+			name: "a relay whose message the role service may have stored, with no loss before it",
+			chains: func(p *stoppedPass) []*chain {
+				p.beforeTurn = map[string]model.IntentOutcome{"first": {Retry: true, Error: "Envoy could not take it", AwaitsRoleService: true}}
+				return []*chain{p.relayChain("T-1", "first")}
+			},
+			want:    [][]sendState{{failed}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="role_service"} 1`},
+			sent:    []int64{1},
+		},
+		{
+			name: "a relay that waits for the role service and made no send, with no loss before it",
+			chains: func(p *stoppedPass) []*chain {
+				p.beforeTurn = map[string]model.IntentOutcome{"first": {Retry: true, Error: "Envoy could not take it", AwaitsRoleService: true, Unsent: true}}
+				return []*chain{p.relayChain("T-1", "first")}
+			},
+			want:    [][]sendState{{failed}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="role_service"} 1`},
+			sent:    []int64{},
+		},
+		{
 			name:    "a window refusal at the run's preflight, the pin finding no connection",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
 			refusal: unsentFor(pinFailed),
