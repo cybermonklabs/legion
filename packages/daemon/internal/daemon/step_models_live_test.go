@@ -646,9 +646,9 @@ const stepModelsTask = "a"
 
 const stepModelsCheckTask = "t"
 
-const stepModelsChainBound = 25 * time.Minute
+const stepModelsChainBound = 75 * time.Second
 
-const stepModelsStall = 8 * time.Minute
+const stepModelsStall = 30 * time.Second
 
 const stepModelsWait = 3 * time.Minute
 
@@ -999,7 +999,11 @@ func (r *stepModelsLive) serveStandins() {
 }
 
 func stepModelsBriefOf(task, issue string, role claim.Role) string {
-	return fmt.Sprintf("Work on task %s of %s as %s.", task, issue, role)
+	return fmt.Sprintf("Work on task %s of %s as %s.", stepModelsTaskKey(task, issue), issue, role)
+}
+
+func stepModelsTaskKey(task, issue string) string {
+	return fmt.Sprintf("%s/plan-md#%s@1", issue, task)
 }
 
 func (r *stepModelsLive) ompStandins() []*modelStandin {
