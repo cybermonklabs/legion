@@ -231,6 +231,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
+	{natsgrant.KindBrokerWake, "broker-wake/-/*", natscred.ServiceUser, bus.BrokerWakeInbox},
 	{natsgrant.KindDaemon, "daemon/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindMeasure, "measure/-/*", natscred.ServiceUser, natsgrant.MeasureInbox},
 	{natsgrant.KindJSRead, "jsread/-/*", natscred.ServiceUser, natsgrant.JSReadInbox},
@@ -247,6 +248,8 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
+	{natsgrant.KindCatchupStore, "catchup-store/-/*", natscred.CatchupStoreUser, natsgrant.CatchupStoreInbox},
+	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, ""},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 }
 
@@ -288,12 +291,17 @@ type rigCallout struct {
 	sessions   *rigSessionsRoute
 }
 
-func (h *rigHub) startCallout(t *testing.T, urls []string, phase string) *rigCallout {
+func (h *rigHub) startCallout(t *testing.T, urls []string, phase string, services ...rigServiceEntry) *rigCallout {
 	t.Helper()
+	if len(services) == 0 {
+		services = rigServices
+	}
 	tokens := t.TempDir()
 	var entries []string
-	for _, s := range rigServices {
-		entries = append(entries, s.entry+"="+rigAccountOf(s.kind))
+	for _, s := range services {
+		if s.entry != "" {
+			entries = append(entries, s.entry+"="+rigAccountOf(s.kind))
+		}
 		require.NoError(t, os.WriteFile(filepath.Join(tokens, rigAccountOf(s.kind)), []byte(rigTokenOf(s.kind)+"\n"), 0o600))
 	}
 	clickHouse, err := nkeys.CreateAccount()
