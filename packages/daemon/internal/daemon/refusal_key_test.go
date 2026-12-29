@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2032,8 +2033,9 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 // three refusals stored on its row, goes out under its key with :r3 after it. refusalRows holds
 // every kind the lanes run that publishes to one role (record.OutboxKind.WaitsForRole), so a kind
 // added to that list fails this test until somebody gives it a row, which
-// TestEachSendAfterARefusalTakesANewKey then runs too. The state lane's message is no role send,
-// and keeps its head's own key whatever count the head holds.
+// TestEachSendAfterARefusalTakesANewKey then runs too. So does a mark that gives a role message or
+// a notice a sender of its own, as Conflict does. The state lane's message is no role send, and
+// keeps its head's own key whatever count the head holds.
 func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2080,6 +2082,39 @@ func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 			t.Fatalf("state publishes = %+v, want the one message under %s, its head's own key", published, want)
 		}
 	})
+	for kind, stored := range map[record.OutboxKind]reflect.Type{
+		record.OutboxKindRoleMessage: reflect.TypeFor[record.RoleMessage](),
+		record.OutboxKindNotice:      reflect.TypeFor[record.StoredNotice](),
+	} {
+		t.Run("each mark of a stored "+string(kind), func(t *testing.T) {
+			t.Parallel()
+			marked := map[string]bool{}
+			for _, row := range refusalRows {
+				if row.kind != kind {
+					continue
+				}
+				runner, id, _ := row.queue(t, newListenerStandIn(t, 0, ""))
+				queued, ok := outboxRowOf(t, runner.pool, id)
+				if !ok {
+					t.Fatalf("%s: row %d is gone before it ran", row.name, id)
+				}
+				payload := reflect.New(stored)
+				if err := json.Unmarshal(queued.Payload, payload.Interface()); err != nil {
+					t.Fatalf("%s: read row %d: %v", row.name, id, err)
+				}
+				for i := range stored.NumField() {
+					if field := payload.Elem().Field(i); field.Kind() == reflect.Pointer && !field.IsNil() {
+						marked[stored.Field(i).Name] = true
+					}
+				}
+			}
+			for i := range stored.NumField() {
+				if field := stored.Field(i); field.Type.Kind() == reflect.Pointer && !marked[field.Name] {
+					t.Errorf("a %s marked %s has a sender of its own, and no row of refusalRows carries that mark: give it a row", kind, field.Name)
+				}
+			}
+		})
+	}
 	held := map[record.OutboxKind]bool{}
 	for _, row := range refusalRows {
 		held[row.kind] = true

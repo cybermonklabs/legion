@@ -26,7 +26,7 @@ Such a message ends undelivered, as one above the listener's own limit does.
 
 4. Run every replica of the role service on a release that answers who holds a role, also for a role that a listener still serves.
    It asks a listener for such a role, so run the stack's listeners on a release that answers it.
-   Until both are done, the service answers `unavailable` for each role that a listener serves, and the daemon holds back its notices to the controller, its merge-conflict notices and its merge-queue messages.
+   Until both are done, the service answers `unavailable` for each role that a listener serves, and the daemon holds back its notices to the controller and its merge-conflict notices.
 
    Then put the daemon's row into the role service's `ENVOY_ROLE_TRUSTED_SCOPES`.
    The row for the project `ACME` is:
@@ -39,7 +39,10 @@ Such a message ends undelivered, as one above the listener's own limit does.
    The scope names that token in upper case.
    The daemon states the same scope from its project alone, so nothing else has to be set there.
 
-5. Send the `LEGION FLEET ALERT` lines of the four cases below to a person, since the daemon only writes them to its log.
+5. Run every listener of the stack on a release that, before it refuses a daemon's message for a role that nobody holds, looks for the copy of it that a listener already kept.
+   Without that, a prompt can come twice at the change of the setting.
+
+   Send the `LEGION FLEET ALERT` lines of the four cases below to a person, since the daemon only writes them to its log.
    Then set `role_service: true`, before the group of roles that holds the Legion roles moves to the role service.
 
    Read the daemon's log after that start.

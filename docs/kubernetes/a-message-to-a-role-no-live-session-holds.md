@@ -59,8 +59,8 @@ What the daemon's own messages do on a stack whose listener serves the roles:
   The workflow writes one for an attestation: the attested head of an input task to the implementation task that reads it, and a rejected review to its reviewer or to the implementation tasks it failed.
   It ends with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no comment on the issue;
 
-- a merge-queue removal message, which tells a merger that GitHub took its pull request out of the merge queue at the head the record holds and that the daemon's read found no merge or could not be made, and a merge forward's message wait in their rows until the session of the role's current launch holds the role (`deliverHeld`, `internal/daemon/merge_queue_removal.go`), and end undelivered once the role's claim has failed to start.
-  The merge-queue removal message also ends once the issue has left `merging` at that head, and a merge forward's message once the merge forward no longer stands at the row's head;
+- a merge-conflict notice, which tells a role that its pull request conflicts with its base, waits in its row until the session of the role's current launch holds the role (`deliverHeld`, `internal/daemon/conflict_notice.go`).
+  It ends undelivered once the role's claim has failed to start, or once the workflow no longer owes it, as when the conflict is gone;
 
 - the daemon's informational role message (`outbox.roleMessage`: a head's `CI settled` message, a design gate's move, an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 
