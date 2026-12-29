@@ -13,6 +13,17 @@ export const SUBAGENT_PROGRESS = "task:subagent:progress";
 
 const PROGRESS_INTERVAL_MS = 1_000;
 
+export const PLAN_REREAD_MS = 100;
+
+export function endsEval(message: unknown): boolean {
+  const result = fields(message);
+  return result?.role === "toolResult" && result.toolName === "eval";
+}
+
+export function runsTodoCommand(input: string): boolean {
+  return /^\/todo[\s:]/.test(input);
+}
+
 const ENDS = new Map<unknown, AgentStreamSubagentState>([
   ["completed", "completed"],
   ["failed", "failed"],
@@ -44,19 +55,6 @@ function startsTurn(raw: unknown): boolean {
   return entry?.type === "message" && fields(entry.message)?.role === "user";
 }
 
-function newestSnapshot(branch: readonly unknown[]): {
-  readonly phases: readonly unknown[];
-  readonly followed: boolean;
-} {
-  let followed = false;
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const phases = snapshotPhases(branch[index]);
-    if (phases !== undefined) return { phases, followed };
-    followed ||= startsTurn(branch[index]);
-  }
-  return { phases: [], followed: false };
-}
-
 function planOf(phases: readonly unknown[]): AgentStreamPlanEntry[] {
   const entries: AgentStreamPlanEntry[] = [];
   for (const raw of phases) {
@@ -79,8 +77,19 @@ function planOf(phases: readonly unknown[]): AgentStreamPlanEntry[] {
   return entries;
 }
 
-export function latestPlan(branch: readonly unknown[]): AgentStreamPlanEntry[] {
-  return planOf(newestSnapshot(branch).phases);
+interface PlanSnapshot {
+  readonly plan: readonly AgentStreamPlanEntry[];
+  readonly followed: boolean;
+}
+
+export function latestPlan(branch: readonly unknown[]): PlanSnapshot {
+  let followed = false;
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const phases = snapshotPhases(branch[index]);
+    if (phases !== undefined) return { plan: planOf(phases), followed };
+    followed ||= startsTurn(branch[index]);
+  }
+  return { plan: [], followed: false };
 }
 
 function finished(plan: readonly AgentStreamPlanEntry[]): boolean {
@@ -210,17 +219,23 @@ export class SessionSubagents {
     this.#deps.publish(this.list());
   }
 }
+
+export type SessionWorkAction = "read" | "publish";
+
 export interface SessionWorkDeps {
   readonly publish: (
     plan: readonly AgentStreamPlanEntry[],
     subagents: readonly AgentStreamSubagent[]
   ) => void;
   readonly sessionFile: () => string | undefined;
+  readonly failed: (action: SessionWorkAction, error: unknown) => void;
 }
 
 export class SessionWork {
   readonly #deps: SessionWorkDeps;
   readonly #subagents: SessionSubagents;
+  readonly #failing = new Set<SessionWorkAction>();
+  #known: readonly AgentStreamPlanEntry[] = [];
   #plan: readonly AgentStreamPlanEntry[] = [];
   #clearedPlan: string | undefined;
   #switchReason: unknown;
@@ -234,27 +249,29 @@ export class SessionWork {
   }
 
   publish(): void {
-    this.#deps.publish(this.#plan, this.#subagents.list());
+    this.#attempt("publish", () => this.#deps.publish(this.#plan, this.#subagents.list()));
   }
 
   switching(reason: unknown): void {
     this.#switchReason = reason;
   }
 
-  restore(branch: readonly unknown[], moved: boolean): void {
+  restore(branch: () => readonly unknown[], moved: boolean): void {
     const kept = !moved || this.#switchReason === "fork";
     if (moved) this.#switchReason = undefined;
-    if (!kept) this.#clearedPlan = undefined;
-    const { phases, followed } = newestSnapshot(branch);
-    const plan = planOf(phases);
+    if (!kept) {
+      this.#clearedPlan = undefined;
+      this.#known = [];
+    }
+    const { plan, followed } = this.#latest(branch);
     if (followed && finished(plan)) this.#clearedPlan = JSON.stringify(plan);
     this.#show(plan);
     if (kept) this.publish();
     else this.#subagents.clear();
   }
 
-  refresh(branch: readonly unknown[]): void {
-    this.#show(latestPlan(branch));
+  refresh(branch: () => readonly unknown[]): void {
+    this.#show(this.#latest(branch).plan);
     this.publish();
   }
 
@@ -265,8 +282,8 @@ export class SessionWork {
     this.publish();
   }
 
-  turnStarted(branch: readonly unknown[]): void {
-    const plan = latestPlan(branch);
+  turnStarted(branch: () => readonly unknown[]): void {
+    const { plan } = this.#latest(branch);
     if (finished(plan)) this.#clearedPlan = JSON.stringify(plan);
     this.#show(plan);
     this.#subagents.turnStarted();
@@ -289,7 +306,25 @@ export class SessionWork {
     this.#subagents.stop();
   }
 
-  #show(plan: AgentStreamPlanEntry[]): void {
+  #latest(branch: () => readonly unknown[]): PlanSnapshot {
+    const read = this.#attempt("read", () => latestPlan(branch()));
+    return read ?? { plan: this.#known, followed: false };
+  }
+
+  #attempt<Result>(action: SessionWorkAction, run: () => Result): Result | undefined {
+    try {
+      const result = run();
+      this.#failing.delete(action);
+      return result;
+    } catch (error) {
+      if (!this.#failing.has(action)) this.#deps.failed(action, error);
+      this.#failing.add(action);
+      return undefined;
+    }
+  }
+
+  #show(plan: readonly AgentStreamPlanEntry[]): void {
+    this.#known = plan;
     const json = JSON.stringify(plan);
     if (json !== this.#clearedPlan) this.#clearedPlan = undefined;
     this.#plan = json === this.#clearedPlan ? [] : plan;

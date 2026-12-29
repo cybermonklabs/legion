@@ -1,0 +1,15 @@
+# nats-census-listens-on-without-a-seam: a census whose options set no Owed, as every caller outside the package sends it, listens again and again after its first request.
+# package: ./natscensus/
+# must fail: TestACensusWithPlainOptionsListensOnceForEachRequest
+# must fail: TestACensusWithPlainOptionsRefusesWhenNobodyAnswers
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -586,7 +586,7 @@ type seam struct {
+ }
+ 
+ func (s seam) owed(server, subject string, answers int) bool {
+-	return s.Owed != nil && s.Owed(server, subject, answers)
++	return s.Owed == nil || s.Owed(server, subject, answers)
+ }
+ 
+ func (s seam) beforePage(server string, page int, previous []Connection) {

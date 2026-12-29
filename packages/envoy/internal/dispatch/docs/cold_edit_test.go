@@ -143,10 +143,7 @@ func TestAColdForkIsTheDocumentItsLoadedUpdateDecodesTo(t *testing.T) {
 	requireSameDocument(t, "a cold fork", fork, want)
 	requireSameEdit(t, "a cold fork", fork, want)
 
-	head, deletes, err := service.readStoredHeadAndDeletes(ctx, artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	head, deletes := storedHeadAndDeletes(t, service, artifactID)
 	released := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), state: newRoomState()}
 	first, err := service.coldFork(ctx, released, head, deletes)
 	if err != nil {
@@ -260,14 +257,14 @@ func TestAColdForkIsTheDocumentItsLoadedUpdateDecodesTo(t *testing.T) {
 	}
 
 	storeParagraphPast(t, service, artifactID, atHead.Update)
-	loaded, judged, err := loadDecoded(ctx, service.persistence, artifactID, maxUpdateItems)
+	moved, judged, err := loadDecoded(ctx, service.persistence, artifactID, maxUpdateItems)
 	if err != nil || judged == nil {
 		t.Fatalf("the published write's load of the stored updates answered document %v (%v), want the one it read back", judged, err)
 	}
-	if bytes.Equal(loaded.Update, atHead.Update) {
+	if bytes.Equal(moved.Update, atHead.Update) {
 		t.Fatal("the stored head did not move past the room's previous load; nothing tells the two loads apart")
 	}
-	requireSameDocument(t, "the document a published write is judged on after the stored head moved", judged, storedDocument(t, loaded.Update))
+	requireSameDocument(t, "the document a published write is judged on after the stored head moved", judged, storedDocument(t, moved.Update))
 }
 
 // A cold fork through a store that wraps PgVersioned is a decode of the update the wrapper answers,
@@ -325,8 +322,8 @@ type rewritingLoads struct {
 	alsoLoad atomic.Pointer[string]
 }
 
-func (s *rewritingLoads) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	loaded, err := s.VersionedStore.Load(ctx, room)
+func (s *rewritingLoads) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err != nil {
 		return loaded, err
 	}
@@ -335,21 +332,27 @@ func (s *rewritingLoads) Load(ctx context.Context, room string) (persistence.Loa
 	}
 	if also := s.alsoLoad.Load(); also != nil && *also != room {
 		if _, err := s.VersionedStore.Load(ctx, *also); err != nil {
-			return persistence.LoadResult{}, err
+			return StoredLoad{}, err
 		}
 	}
 	return loaded, nil
 }
 
+func (s *rewritingLoads) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
+}
+
 func coldForkBeside(t *testing.T, service *Service, artifactID string, client crdt.ClientID) (fork, want *crdt.Doc) {
 	t.Helper()
 	ctx := context.Background()
-	head, deletes, err := service.readStoredHeadAndDeletes(ctx, artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	head, deletes := storedHeadAndDeletes(t, service, artifactID)
 	write := &liveWrite{artifactID: artifactID, clientID: client, state: newRoomState()}
-	if fork, err = service.coldFork(ctx, write, head, deletes); err != nil {
+	fork, err := service.coldFork(ctx, write, head, deletes)
+	if err != nil {
 		t.Fatalf("fork the stored document cold: %v", err)
 	}
 	if write.clientID != fork.ClientID() || !write.cold {
@@ -360,6 +363,20 @@ func coldForkBeside(t *testing.T, service *Service, artifactID string, client cr
 		t.Fatal(err)
 	}
 	return fork, decodedFork(t, "the stored document", client, loaded.Update)
+}
+
+func storedHeadAndDeletes(t *testing.T, service *Service, artifactID string) (historyHead, int64) {
+	t.Helper()
+	ctx := context.Background()
+	_, deletes, err := service.readStoredHeadAndDeletes(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := service.persistence.historyHead(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head, deletes
 }
 
 func decodedFork(t *testing.T, what string, client crdt.ClientID, update []byte) *crdt.Doc {
@@ -474,12 +491,23 @@ type insideFirstLoadStore struct {
 	during func()
 }
 
-func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom is the room's own load and the cold read behind a socket's admission, which is where
+// the window this store holds opens; Load, ygo's, runs through it so a cold write's read lands in
+// the same window.
+func (s *insideFirstLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil && room == s.room && s.armed.CompareAndSwap(true, false) {
 		s.during()
 	}
 	return result, err
+}
+
+func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
