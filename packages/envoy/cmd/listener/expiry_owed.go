@@ -46,8 +46,7 @@ func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.S
 }
 
 func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (bool, error) {
-	spent := func() bool { return !m.clk().Now().Before(c.until) }
-	if spent() {
+	if c.spent(m) {
 		return false, nil
 	}
 	if m.expirySkips(c.next, c.stream.MaxAge) {
@@ -65,7 +64,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	}
 	owe := func(owed []expiryRecipient) (bool, error) {
 		for i, recipient := range owed {
-			if i > 0 && spent() {
+			if i > 0 && c.spent(m) {
 				return false, nil
 			}
 			if err := m.recordOwed(ctx, recipient.record.SessionID, recipient.owed); err != nil {
@@ -83,7 +82,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 		}
 	}
 	for window := range slices.Chunk(unread, expiryWalkReadAhead) {
-		if spent() {
+		if c.spent(m) {
 			return false, nil
 		}
 		if err := m.readExpiryFloors(ctx, c.next.Sequence, window); err != nil {
@@ -106,6 +105,9 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	})
 	if len(unproven) == 0 {
 		return true, nil
+	}
+	if c.spent(m) {
+		return false, nil
 	}
 	exists, err := m.cfg.client.StoredMessageExists(ctx, c.next.Sequence)
 	if err != nil || exists {
@@ -232,13 +234,16 @@ func (m *sessionRelays) updateExpiry(ctx context.Context, sessionID string, chan
 	return err
 }
 
-func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string) error {
+func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string, term expiryTerm) error {
 	running := slices.DeleteFunc(m.cfg.known.UnsettledSessions(), func(sessionID string) bool {
 		entry, state := m.sessions.Lookup(sessionID)
 		return state != session.Live || entry.MachineID != m.machineID || m.expiryStarting(sessionID)
 	})
 	var failed []error
 	for window := range slices.Chunk(running, expiryPositionReadsAtOnce) {
+		if !term.current(m) {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failed, err)...)
 		}
@@ -310,7 +315,7 @@ func (m *sessionRelays) judgeExpiry(ctx context.Context, sessionID string) error
 
 func (m *sessionRelays) settleWithheld(sessionID, streamID string, sequence uint64) {
 	key := session.ExpiryKey{StreamID: streamID, Sequence: sequence}
-	m.expirySettled(sessionID, key)
+	m.expiryWaitsNoMore(sessionID, key)
 	record, held := m.cfg.known.Get(sessionID)
 	if !held || !record.Expiry.Owes(key) {
 		return
