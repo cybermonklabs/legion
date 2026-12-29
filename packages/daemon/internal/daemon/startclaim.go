@@ -21,6 +21,9 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	if !((payload.Phase != "" || payload.RetroRun > 0) && held.SessionOfAnotherAgent(work.Agent)) {
 		return false, nil
 	}
+	if held.RunsNothing() && row.ID >= held.LastStartRow {
+		return false, nil
+	}
 	custody, err := r.claimHoldsTask(ctx, held)
 	if err != nil {
 		return false, err
