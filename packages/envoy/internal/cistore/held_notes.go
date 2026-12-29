@@ -27,6 +27,8 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // cannot be served. A job's attempt is no fact a settlement names, so the write moves neither the
 // snapshot nor the quiet period; it lets a re-run suite count the job in its newest attempt
 // (suitesWhole). A job of attempt 1 is no write: the rule reads attempt 1 as a run placed nowhere.
+// Nor is a job a record's trim dropped, at or below the trimmed_through of the suite its workflow
+// run (job.RunID) or its check suite (job.SuiteID) names, so a late note cannot put it back.
 // Where the store holds no record of the commit, the attempt is kept in the commit's pending entry,
 // which a record of the commit takes in once it is made (notePending, takePendingJobs), and is then
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
@@ -42,6 +44,9 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 	id := checkRunID(job.JobID)
 	note := fmt.Sprintf("job %d in attempt %d", id, job.Attempt)
 	mutate := func(st *State) bool {
+		if st.trimmedRun(job.SuiteID, id) {
+			return false
+		}
 		if job.RunID != "" {
 			for idOfSuite, facts := range st.SuiteFacts {
 				if facts.RunID == job.RunID && st.trimmedRun(idOfSuite, id) {

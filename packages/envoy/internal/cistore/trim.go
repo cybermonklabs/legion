@@ -65,6 +65,11 @@ func trimSuperseded(st *State, verdictApp string) (suites, runs int) {
 		if ranSomething(run) {
 			job.conclusion = cmp.Or(job.conclusion, run.Conclusion)
 			job.conflictingConclusions = job.conflictingConclusions || job.conclusion != run.Conclusion
+		} else {
+			job.firstSkipped = min(cmp.Or(job.firstSkipped, run.CheckRunID), run.CheckRunID)
+			job.lastSkipped = max(job.lastSkipped, run.CheckRunID)
+		}
+		if completedRun(run) && ranSomething(run) {
 			if !g.hasRan || run.CheckRunID > g.ranRun.CheckRunID {
 				g.ranRun = run
 			}
@@ -72,9 +77,6 @@ func trimSuperseded(st *State, verdictApp string) (suites, runs int) {
 				g.ranSuite = suite
 			}
 			g.hasRan = true
-		} else {
-			job.firstSkipped = min(cmp.Or(job.firstSkipped, run.CheckRunID), run.CheckRunID)
-			job.lastSkipped = max(job.lastSkipped, run.CheckRunID)
 		}
 		g.jobs[run.SuiteID] = job
 	}
@@ -164,13 +166,15 @@ func trimSuperseded(st *State, verdictApp string) (suites, runs int) {
 }
 
 func trimmableRun(name string, run Check) bool {
-	return run.AppID == contracts.GithubActionsAppID && run.CheckRunID != 0 && run.Status == "completed" &&
-		cievidence.Conclusion(run.Conclusion).Class() != cievidence.ClassNotCompleted && !provesCIOK(name, run)
+	return run.AppID == contracts.GithubActionsAppID && run.CheckRunID != 0 && completedRun(run) && !provesCIOK(name, run)
+}
+
+func completedRun(run Check) bool {
+	return run.Status == "completed" && cievidence.Conclusion(run.Conclusion).Class() != cievidence.ClassNotCompleted
 }
 
 func ranSomething(run Check) bool {
-	return run.Status != "completed" || cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassNotCompleted ||
-		!cievidence.Conclusion(run.Conclusion).RanNothing()
+	return !completedRun(run) || !cievidence.Conclusion(run.Conclusion).RanNothing()
 }
 
 func ambiguousRunAttempts(runs []Check, attempts []Attempt, conflictingConclusions bool) bool {

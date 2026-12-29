@@ -237,7 +237,7 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, o
 		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound)) && answer.Attempt > 0 {
 			attemptErr := r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
 				Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
-				JobID: observation.CheckRunID, Attempt: answer.Attempt,
+				SuiteID: observation.SuiteID, JobID: observation.CheckRunID, Attempt: answer.Attempt,
 			})
 			if attemptErr != nil && (err == nil || !errors.Is(attemptErr, contracts.ErrCIRecordBound)) {
 				err = attemptErr
