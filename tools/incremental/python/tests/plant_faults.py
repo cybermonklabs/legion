@@ -5,9 +5,10 @@ the tests that are to see it: each of them has to fail. One line per fault and f
 
 from __future__ import annotations
 
+import pathlib
 import sys
 import time
-import pathlib
+import xml.etree.ElementTree as ElementTree
 
 from leave_out import SOURCE, TESTS, build, failed, pytest
 
@@ -255,11 +256,23 @@ FAULTS = {
         "removal_that_python_announces",
     ),
     "a path that was there before is not noted again": (
-        "    if (size >= 0) forget_the_other_side(kind, whole, (size_t)size);\n",
-        "    (void)forget_the_other_side;\n",
+        "    if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);\n",
+        "",
         "made_again",
     ),
+    "watch_note notes a path that was there before not again": (
+        "    forget_the_other_side(seed, kind, text, size);\n",
+        "",
+        "notes_a_path_again",
+    ),
 }
+
+
+def ran(report: pathlib.Path) -> int:
+    """How many of the tests in the report ran, that is were not skipped."""
+    return sum(
+        not list(case.iter("skipped")) for case in ElementTree.parse(report).iter("testcase")
+    )
 
 
 def main() -> int:
@@ -267,7 +280,7 @@ def main() -> int:
     scratch.mkdir(parents=True, exist_ok=True)
     source = SOURCE.read_text()
     chosen = sys.argv[2:] or list(FAULTS)
-    unseen = 0
+    unseen = not_run = 0
     for number, name in enumerate(chosen):
         old, new, tests = FAULTS[name]
         if source.count(old) != 1:
@@ -277,15 +290,20 @@ def main() -> int:
         build(source.replace(old, new), library)
         pytest(library, scratch / f"fault-{number}.xml", str(TESTS), "-k", tests)
         bad = failed(scratch / f"fault-{number}.xml")
-        unseen += not bad
-        print(
-            f"{name} ({time.monotonic() - started:.0f} s): {'SEEN' if bad else 'NOT SEEN'} by -k {tests!r}",
-            flush=True,
+        verdict = (
+            "SEEN"
+            if bad
+            else "NOT SEEN"
+            if ran(scratch / f"fault-{number}.xml")
+            else "NOT RUN (each test skipped)"
         )
+        unseen += verdict == "NOT SEEN"
+        not_run += verdict.startswith("NOT RUN")
+        print(f"{name} ({time.monotonic() - started:.0f} s): {verdict} by -k {tests!r}", flush=True)
         for test, message in sorted(bad.items()):
             print(f"    {test}: {message[:300]}", flush=True)
-    print(f"{len(chosen) - unseen} of {len(chosen)} faults seen")
-    return 1 if unseen else 0
+    print(f"{len(chosen) - unseen - not_run} of {len(chosen)} faults seen, {not_run} not run")
+    return 1 if unseen or not_run else 0
 
 
 if __name__ == "__main__":

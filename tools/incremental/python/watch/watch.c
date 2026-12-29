@@ -158,7 +158,6 @@ static int grow(struct place *p, uint64_t need) {
     uint64_t ready = atomic_load(&n->ready), want = ready * 2 > need ? ready * 2 : need;
     want = (want + CHUNK - 1) & ~(CHUNK - 1);
     if (want > p->length) want = p->length;
-    if (want < need) return 0;
     if (!fsize_allows(want)) want = need;
     if (!fsize_allows(want)) return 0;
     int fd = (int)K3(SYS_openat, AT_FDCWD, PATH_OF(p), O_RDWR | O_CLOEXEC);
@@ -338,9 +337,9 @@ static void forget(uint64_t hash) {
 }
 
 // A path that is made after it was taken away, or taken away after it was made, is noted again: the order counts.
-static void forget_the_other_side(char kind, const char *whole, size_t size) {
+static void forget_the_other_side(uint64_t seed, char kind, const char *whole, size_t size) {
     const char *other = kind == 'g' ? "wbm" : kind == 'w' || kind == 'b' || kind == 'm' ? "g" : "";
-    for (; *other; other++) forget(hash_of(1469598103934665603u ^ (unsigned char)*other, whole, size));
+    for (; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size));
 }
 
 static int is_seen(uint64_t hash) {
@@ -499,7 +498,7 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     const char *whole = room ? room : path;
     if (size >= 0 && !seen_before(hash_of(hash, whole, (size_t)size))) put(kind, &(struct part){whole, (size_t)size}, 1);
     else if (size == -1) lose();
-    if (size >= 0) forget_the_other_side(kind, whole, (size_t)size);
+    if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);
     give_room(room);
     errno = before;
 }
@@ -2093,15 +2092,17 @@ OUT void watch_end(void) {
     errno = before;
 }
 
-/// A note of any kind, as it is given: for Python's hooks in a forked child. Each kind and text is noted once in a process.
-/// These tell a new name before it is made.
+/// A note of any kind, as it is given: for Python's hooks in a forked child. Each kind and text is noted once in a process,
+/// but a path that was taken away (g) and is made again (w, b, m), or the other way round, is noted again. These tell a new
+/// name before it is made.
 OUT void watch_note(char kind, const char *text) {
     if (!listening() || !text) return;
     int before = errno;
     if (kind == 'w' || kind == 'b' || kind == 'm' || kind == 'g') names_before(AT_FDCWD, text, kind == 'w' || kind == 'g', NULL);
     size_t size = strlen(text);
-    if (!seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind ^ 0x5a00, text, size)))
-        put(kind, &(struct part){text, size}, 1);
+    uint64_t seed = 1469598103934665603u ^ 0x5a00;
+    if (!seen_before(hash_of(seed ^ (unsigned char)kind, text, size))) put(kind, &(struct part){text, size}, 1);
+    forget_the_other_side(seed, kind, text, size);
     errno = before;
 }
 

@@ -555,9 +555,9 @@ def test_a_relative_name_in_another_directory_is_another_file(
     for place in (tmp_path, tmp_path / "in"):
         place.mkdir(exist_ok=True)
         (place / "file.txt").write_text("")
-    stage.run(programs["calls"], function, "in", "file.txt", cwd=tmp_path)
+    assert stage.run(programs["calls"], function, "in", "file.txt", cwd=tmp_path).stdout == "0 0\n"
     opened = stage.kinds("r")
-    assert str(tmp_path / "in/file.txt") in opened and str(tmp_path / "file.txt") not in opened
+    assert str(tmp_path / "file.txt") in opened and str(tmp_path / "in/file.txt") in opened
 
 
 @uses("open")
@@ -595,6 +595,9 @@ def test_a_function_of_an_older_version_is_that_version(stage: Stage, programs, 
     assert (
         stage.run(programs["calls"], "old_realpath", "file.txt", cwd=tmp_path).stdout == "-1 22\n"
     )
+    found = stage.run(programs["calls"], "old_realpath-buffer", "file.txt", cwd=tmp_path)
+    assert found.stdout == "0 0\n"
+    assert stage.kinds("l") == [str(tmp_path / "file.txt")]
     for way in ("posix_spawn", "posix_spawnp"):
         found = stage.run(programs["calls"], f"old_{way}", "./script", cwd=tmp_path)
         assert found.stdout == "0 0\n"
@@ -989,6 +992,24 @@ def test_watch_note_takes_any_kind(library: str, tmp_path: pathlib.Path):
     ]
 
 
+@uses("watch_note")
+def test_watch_note_notes_a_path_again_after_its_removal(library: str, tmp_path: pathlib.Path):
+    path = str(tmp_path / "again")
+    (notes, _), _ = host(
+        library,
+        tmp_path,
+        f"""
+        child = os.fork()
+        if child == 0:
+            for kind in b"wgwgmgm":
+                lib.watch_note(bytes([kind]), {path!r}.encode())
+            os._exit(0)
+        os.waitpid(child, 0)
+        """,
+    )
+    assert [kind for kind, text in notes if text == path] == list("wgwgmgm")
+
+
 @uses("watch_keep", "posix_spawn")
 def test_watch_keep_keeps_the_answers_from_one_run_to_the_next(
     library: str, programs, tmp_path: pathlib.Path
@@ -1161,7 +1182,7 @@ LISTED_BESIDE_AN_IMPORT = {
 
 
 @pytest.mark.parametrize("case", sorted(LISTED_BESIDE_AN_IMPORT))
-@uses("opendir")
+@uses("opendir", "open64", "watch_note", "watch_keep", "watch_tables")
 def test_a_listing_of_the_project_counts_beside_an_import_from_it(
     case: str, library: str, tmp_path: pathlib.Path
 ):
@@ -1376,6 +1397,7 @@ def test_a_named_pipe_that_is_started_fails_as_without_the_library(
     stage: Stage, programs, tmp_path
 ):
     assert stage.run(programs["stress"], "fifo", tmp_path, timeout=20).stdout == "13\n"
+    assert stage.kinds("U") == []
     assert stage.kinds("X")[0].endswith(" " + str(tmp_path / "fifo"))
 
 
@@ -1427,6 +1449,16 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     ).stdout.strip()
     if not os.path.isabs(runtime):
         pytest.skip("no ThreadSanitizer here")
+    (tmp_path / "nothing.c").write_text("int main(void) { return 0; }\n")
+    nothing = compile_c(tmp_path / "nothing", "-fsanitize=thread", tmp_path / "nothing.c")
+    # Its runtime does not start where the kernel spreads addresses wider than it knows; fixed addresses may help.
+    ways = [[], *([["setarch", "-R"]] if shutil.which("setarch") else [])]
+    for way in ways:
+        tried = subprocess.run([*way, nothing], capture_output=True, text=True)
+        if tried.returncode == 0 and not tried.stderr:
+            break
+    else:
+        pytest.skip(f"ThreadSanitizer does not start here: {tried.stderr.strip()[-200:]}")
     flags = shlex.split((CRATE / "watch/cflags").read_text())
     built = tmp_path / "watch-tsan.so"
     subprocess.run(
@@ -1434,12 +1466,7 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     )
     compile_c(tmp_path / "stress", "-fsanitize=thread", "-pthread", PROGRAMS / "stress.c")
     command = ["env", f"LD_PRELOAD={runtime}:{built}", tmp_path / "stress", "threads", tmp_path]
-    found = stage.run(*command, "20", check=False)
-    # Its runtime does not start where the kernel spreads addresses wider than it knows.
-    if "unexpected memory mapping" in found.stderr:
-        found = stage.run("setarch", "-R", *command, "20", check=False)
-        if "failed to set personality" in found.stderr:
-            pytest.skip("ThreadSanitizer does not start here, and addresses cannot be fixed")
+    found = stage.run(*way, *command, "20", check=False)
     assert found.returncode == 0 and "ThreadSanitizer" not in found.stderr, found.stderr[-3000:]
     assert len([1 for text in stage.kinds("r") if "/thread-" in text]) == 20 * 20
 

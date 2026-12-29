@@ -170,6 +170,7 @@ int main(int count, char **a) {
     else if (IS("realpath")) r = realpath(p, b) ? 0 : -1;
     else if (IS("__realpath_chk")) r = __realpath_chk(p, b, sizeof b) ? 0 : -1;
     else if (IS("old_realpath")) r = old_realpath(p, NULL) ? 0 : -1;
+    else if (IS("old_realpath-buffer")) r = old_realpath(p, b) ? 0 : -1;
     else if (IS("canonicalize_file_name")) r = canonicalize_file_name(p) ? 0 : -1;
     else if (IS("mkdir")) r = mkdir(p, 0755);
     else if (IS("mkdirat")) r = mkdirat(here, p, 0755);
@@ -191,8 +192,8 @@ int main(int count, char **a) {
     else if (IS("symlinkat")) r = symlinkat(p, here, q);
     else if (IS("getenv")) r = getenv(p) ? 0 : -1;
     else if (IS("secure_getenv")) r = secure_getenv(p) ? 0 : -1;
-    else if (IS("chdir")) r = chdir(p) || open(q, O_RDONLY) < 0 ? -1 : 0;
-    else if (IS("fchdir")) r = fchdir(open(p, O_RDONLY | O_DIRECTORY)) || open(q, O_RDONLY) < 0 ? -1 : 0;
+    else if (IS("chdir")) r = open(q, O_RDONLY) < 0 || chdir(p) || open(q, O_RDONLY) < 0 ? -1 : 0;
+    else if (IS("fchdir")) r = open(q, O_RDONLY) < 0 || fchdir(open(p, O_RDONLY | O_DIRECTORY)) || open(q, O_RDONLY) < 0 ? -1 : 0;
     else if (IS("cwd-renamed")) r = chdir(p) || close(open("file.txt", O_RDONLY)) || rename(p, q) ? -1 : open("file.txt", O_RDONLY);
     else if (IS("cwd-removed")) r = chdir(p) || rmdir(p) ? -2 : open("file.txt", O_RDONLY);
     else if (IS("posix_spawn") || IS("old_posix_spawn")) r = spawned(IS("old_posix_spawn"), 0, p, NULL);
