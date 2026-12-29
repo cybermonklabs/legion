@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -87,7 +89,7 @@ func retractionEventsOn(t *testing.T, database *store.Store, key string) int {
 
 func TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	parent := createInteractionIssue(t, handler, "RETA", "Parent", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", twoChecks)
 	child := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -143,6 +145,47 @@ func TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson(t *testing.T) {
 	}
 	if len(results) != 3 || verdicts[own.ID] != "pass" || verdicts[fromChild.ID] != "fail" || verdicts[third.ID] != "pass" {
 		t.Fatalf("k1's results = %+v, want all three unchanged", results)
+	}
+
+	hidden := recordResultAsSession(t, handler, parent.Key, "ses-recorder", resultBody("k1", "pass", headCommit, nil))
+	claimed := recordResultAsSession(t, handler, child.Key, "ses-worker", resultBody("k1", "fail", headCommit, map[string]any{"failed": 1}))
+	accessWrite(t, database, "make RETA private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(context.Background(), tx, deps.Events, "RETA", "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(context.Background(), tx, deps.Events, "RETA", model.ProjectPrivate, by)
+		return err
+	})
+	retractOnV2 := func(session string) func(string) *httptest.ResponseRecorder {
+		return func(resultID string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodPut, "/api/v2/results/"+resultID+"/state", map[string]any{
+				"state": "retracted", "reason": "The run was against the wrong commit.",
+				"actor": map[string]any{"kind": "session", "id": session},
+			})
+		}
+	}
+	absent := uuid.NewString()
+	for _, unread := range []struct {
+		who, result string
+		retract     func(string) *httptest.ResponseRecorder
+	}{
+		{"the recording session on /api/v2", hidden.ID, retractOnV2("ses-recorder")},
+		{"the claimant on /api/v1", claimed.ID, func(resultID string) *httptest.ResponseRecorder {
+			return retractAsSession(t, handler, resultID, "ses-claimant", "The tester ran the wrong suite.")
+		}},
+		{"the claimant on /api/v2", claimed.ID, retractOnV2("ses-claimant")},
+	} {
+		refused, missing := unread.retract(unread.result), unread.retract(absent)
+		want := strings.ReplaceAll(missing.Body.String(), absent, unread.result)
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != "RESULT_NOT_FOUND" ||
+			refused.Code != missing.Code || refused.Body.String() != want {
+			t.Errorf("%s of a result whose check it may not read: %d %s, and of a result that does not exist: %d %s, want one 404 RESULT_NOT_FOUND",
+				unread.who, refused.Code, refused.Body.String(), missing.Code, missing.Body.String())
+		}
+		if _, stands := storedRetraction(t, database, unread.result); stands {
+			t.Errorf("%s of a result whose check it may not read wrote a retraction", unread.who)
+		}
 	}
 }
 

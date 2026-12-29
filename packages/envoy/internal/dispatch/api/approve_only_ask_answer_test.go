@@ -182,3 +182,40 @@ func TestAnApproveOnlyTokenIsRefusedAKeyedAnswerOfAnAskThatIsNoApprovalRequest(t
 		})
 	}
 }
+
+func TestAnApproveOnlyTokensKeyedAnswerKeepsVersionSpecificMalformedAskIDRefusals(t *testing.T) {
+	t.Parallel()
+	rig := newApproveOnlyRig(t, testServerOptions{})
+	for _, test := range []struct {
+		version approveOnlyVersion
+		status  int
+		code    string
+		message string
+	}{
+		{version: approveV1, status: http.StatusBadRequest, code: "ASK_ID_INPUT",
+			message: "ask id must be a whole uuid or a unique prefix of 8 characters or more"},
+		{version: approveV2, status: http.StatusNotFound, code: "ASK_NOT_FOUND",
+			message: "no ask has the id not-a-uuid"},
+	} {
+		t.Run(test.version.prefix, func(t *testing.T) {
+			key := "malformed-ask-answer-" + test.version.project
+			request := test.version.answering(t, rig, rig.approveOnly, "not-a-uuid", []string{"Approve"}, "")
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			answer := rig.serve(request)
+			requireRefused(t, answer, test.status, test.code)
+			if refusal := decodeBody[refusalAnswer](t, answer); refusal.Error != test.message {
+				t.Errorf("the malformed ask id refusal = %q, want %q", refusal.Error, test.message)
+			}
+			if held, replayed := answer.Header().Get(contracts.IdempotencyKeyHeader), answer.Header().Get(contracts.IdempotencyReplayedHeader); held != "" || replayed != "" {
+				t.Errorf("the malformed ask id refusal carries Idempotency-Key %q and Idempotency-Replayed %q, want neither", held, replayed)
+			}
+		})
+	}
+	var kept int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 0 {
+		t.Errorf("the malformed ask id refusals retained %d request keys, want none", kept)
+	}
+}
