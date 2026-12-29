@@ -121,6 +121,7 @@ type orderRule struct {
 	unchecked     bool
 	earlyIgnored  bool
 	waitsIgnored  bool
+	olderForgets  bool
 }
 
 type orderWalk struct {
@@ -799,6 +800,9 @@ func (w orderWalk) finishEarlier(s *orderState) {
 		w.judge(s, s.earlierFirst, &position, !s.earlierSame)
 	case 3:
 		note := w.records.notes[s.earlierNoted]
+		if w.rule.olderForgets {
+			w.write(s, func(e *KnownExpiry) { e.Judged = ExpiryKey{} })
+		}
 		w.writeNote(s, note, nil)
 		if w.answeredSince(*s, note) != 0 {
 			s.earlier = 4
@@ -1193,6 +1197,7 @@ func TestEachPartOfTheRuleIsNeeded(t *testing.T) {
 		{"a judgement's note counts mail as read that came after it", orderRule{noteReadsOn: true}, orderRow{mail: "aa", limit: 3, noted: true}},
 		{"a judgement is written more than an hour after its note, and the walk's place is not looked at", orderRule{lateWrite: true, earlyIgnored: true}, orderRow{mail: "aa", limit: 3, noted: true, opened: true}},
 		{"a note from before a sleep is written whole", orderRule{unchecked: true}, orderRow{mail: "aa", limit: 3, noted: true, opened: true, sleeps: 1}},
+		{"the older of two judgements puts back what the newer one has judged", orderRule{olderForgets: true}, orderRow{mail: "aa", old: 1, limit: 1, noted: true, twice: true}},
 		{"a set closes over mail that a walk ahead of time has passed", orderRule{earlyIgnored: true}, orderRow{mail: "aa", limit: 3, noted: true, opened: true, ahead: 2}},
 	} {
 		t.Run(control.name, func(t *testing.T) {
