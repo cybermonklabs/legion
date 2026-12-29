@@ -1253,8 +1253,14 @@
 #       prewarm-arm-<step>.json records the times and that exit. After the step, loadgen
 #       prewarm-report -step <its directory> -name <step> -restart-at <request time> -ready-at <ready
 #       time> -walkable graphs-warm-<step>.json -out prewarm-<step>.json in the runner, which
-#       job-files ships with the arm's record and graphs-warm-<step>.json. A replay running while
-#       Cloud SQL restarts meets failed requests: a prewarm step is never the judged window.
+#       job-files ships with the arm's record and graphs-warm-<step>.json. Then the step's other
+#       files go to the Job's log (loadgen job-files -tree) where their names are on the list of files
+#       that may (step_files.go); files.json names each other one with its bytes, its sha256 and why it
+#       stayed behind. A run that fails hands over the files that all its steps wrote the same way
+#       before its teardown, at most 16 MiB and 120 s for the runner's and as much for the Job's own; a
+#       handover that fails is said and stops nothing.
+#       A replay running while Cloud SQL restarts meets failed requests: a prewarm step is never the
+#       judged window.
 #       Each replay-mix step writes its name, one line, into the runner's /work/steps/current as it
 #       starts, which the campaign reads (kubectl -n NS exec <runner pod> -c runner -- cat
 #       /work/steps/current) before it touches a step's yield file, /work/steps/<step>/yield, when a
@@ -1285,12 +1291,13 @@
 #       has run --prewarm-duration (prewarm_end). Once the prewarm has ended, any end is prewarm_end.
 #       A graph wait still running then gets a SIGTERM. The step writes prewarm-end-<id>.json:
 #       {"ended": "prewarm_end"|"yield"|"fix_room"|"instance_life"|"hub_store", "at": RFC3339,
-#       "bytes_read": the
-#       prewarm log's read bytes as prewarm-rate reads them (0 where it wrote none), "bytes_left":
+#       "bytes_read": the prewarm log's read bytes as prewarm-rate reads them, "bytes_left":
 #       --prewarm-scope-bytes less those (at least 0), "projected_end": for a cut, at plus bytes_left
-#       at prewarm-rate's rate_bytes_per_s (null for prewarm_end or where it has no rate)}, which
-#       job-files ships with the step's files. Its prewarm-report takes -prewarm-rate
-#       prewarm-rate-<id>.json where prewarm-rate wrote one, and shape.json's prewarm_steps gives
+#       at prewarm-rate's rate_bytes_per_s (null for prewarm_end or where it has no rate)}; where
+#       prewarm-rate wrote no record, or one that cannot be read, the three are null and
+#       bytes_missing says why. job-files ships the record with the step's files. The step's
+#       prewarm-report takes -prewarm-rate prewarm-rate-<id>.json where prewarm-rate wrote one, and
+#       shape.json's prewarm_steps gives
 #       the step's past_60 {ended, at}. Its end at instance_life or hub_store (or a cut that came in
 #       its after-work) leaves every later prewarm step unrun as a yield does, so no replay follows a
 #       cut of the store watch, which stops nothing more of the run. A prewarm step that is not the
@@ -2482,6 +2489,9 @@ TRANSIENT_RETRY_SECONDS=5
 COPY_EXEC_SECONDS=300
 # The judge's input reads every line of a step's logs, 30 million where a warm-up lasts 2 hours.
 STEP_FILES_SECONDS=3600
+FILES_SAVE_SECONDS=120 FILES_SAVE_BYTES=16777216 JOB_LOG_FRAMES=job-files.txt
+# shellcheck disable=SC2016 # jq's variables
+ONE_DOCUMENT_JQ='def one($name): if length == 1 then .[0] else error("\($name) is lost: \(length) JSON documents, not one") end;'
 # kubectl exec ends with 0 where its connection drops: client-go reads an error stream that ends empty
 # as success. So a step with a time of its own (copy_exec -t) runs in its container apart from the
 # exec that starts it, with its output and its exit status in files there, and later execs look at them.
@@ -3792,7 +3802,7 @@ pg_disk_sample() {
       '{at: $at, size_bytes: $size, used_bytes: $used, free_bytes: $free}' >>"$file"
     return 0
   fi
-  jq -nc --arg at "$(utc_now)" --arg why "$out" '{at: $at, error: $why}' >>"$file"
+  jq -nc --arg at "$(utc_now)" --rawfile why <(printf '%s' "$out") '{at: $at, error: $why}' >>"$file"
   note "reading the Postgres data volume failed: $out"
   return 1
 }
@@ -3923,7 +3933,7 @@ hub_store_poll() {
   reserve=$(cat -- "$RUN_DIR/$HUB_STORE_RESERVE" 2>/dev/null) && [[ $reserve =~ ^[0-9]+$ ]] || reserve=0
   for pod in "${HUB_PODS[@]}"; do
     if ! out=$(hub_store_read "$pod"); then
-      jq -nc --arg at "$(utc_now)" --arg pod "$pod" --arg why "$out" '{at: $at, pod: $pod, error: $why}' >>"$file"
+      jq -nc --arg at "$(utc_now)" --arg pod "$pod" --rawfile why <(printf '%s' "$out") '{at: $at, pod: $pod, error: $why}' >>"$file"
       continue
     fi
     read -r size used <<<"$out"
@@ -5847,10 +5857,8 @@ stored_order_export() {
   if [ -n "$template" ]; then
     stored_order_forms start-artifact_version_forms.csv "$template"
   fi
-  jq -nc --arg a "$id" --argjson f "$files" \
-    --argjson e "$(printf '%s\n' "${errors[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
-    '{artifact: $a, files: $f, versions: ($ARGS.positional | map(tonumber))} + (if $e == [] then {} else {error: $e} end)' \
-    --args "${written[@]}"
+  jq -nc --arg a "$id" --argjson f "$files" --rawfile e <(printf '%s\n' "${errors[@]}") --slurpfile v <(printf '%s\n' "${written[@]}") \
+    '($e | split("\n") | map(select(. != ""))) as $e | {artifact: $a, files: $f, versions: $v} + (if $e == [] then {} else {error: $e} end)'
 }
 
 stored_order_evidence() {
@@ -5936,7 +5944,8 @@ stored_order_check() {
     note "step $name: the stored-order evidence export did not complete"
     evidence='[]'
   }
-  jq --argjson evidence "$evidence" '. + {evidence: $evidence}' "$dir/stored-order.json" >"$dir/stored-order.json.tmp"
+  jq --slurpfile evidence <(printf '%s' "$evidence") 'if ($evidence | length) == 1 then . + {evidence: $evidence[0]} else error("the stored-order evidence is lost") end' \
+    "$dir/stored-order.json" >"$dir/stored-order.json.tmp"
   mv -- "$dir/stored-order.json.tmp" "$dir/stored-order.json"
 }
 
@@ -6066,8 +6075,9 @@ typing_stop_at_exit() {
 
 typing_summary() {
   jq -Rn --arg commit "$(state '.browsertype.commit')" --argjson exit "$2" --argjson peers "$TYPING_PEERS" \
-    --argjson rate "$TYPING_RATE" --argjson planned "$TYPING_PLANNED" '
-    [inputs | capture("^artifact=[^ ]+ peer=[0-9]+ sent=(?<sent>[0-9]+) skipped=(?<skipped>[0-9]+) errors=(?<errors>[0-9]+) ") | map_values(tonumber)] as $l
+    --argjson rate "$TYPING_RATE" --slurpfile planned <(printf '%s' "$TYPING_PLANNED") "$ONE_DOCUMENT_JQ"'
+    ($planned | one("browsertype.json: planned_versions")) as $planned
+    | [inputs | capture("^artifact=[^ ]+ peer=[0-9]+ sent=(?<sent>[0-9]+) skipped=(?<skipped>[0-9]+) errors=(?<errors>[0-9]+) ") | map_values(tonumber)] as $l
     | {commit: $commit, docs: $ARGS.positional, planned_versions: $planned, peers: $peers, rate: $rate, exit: $exit}
       + (if $l == [] then {sent: null, skipped: null, errors: null}
         else {sent: ($l | map(.sent) | add), skipped: ($l | map(.skipped) | add), errors: ($l | map(.errors) | add)} end)' \
@@ -6608,9 +6618,10 @@ write_copy_meta() {
   cpu_p=$(cpu_model postgres-0 postgres)
   pods=$(jq -c '[.items[] | select(.metadata.deletionTimestamp == null)
     | {pod: .metadata.name, node: .spec.nodeName, containers: [.spec.containers[] | {name, image, resources}]}]' <<<"$COPY_PODS")
-  jq --arg version "$version" --arg sha "$sha" --arg cpu_d "$cpu_d" --arg cpu_p "$cpu_p" --argjson pods "$pods" \
-    --arg phase "$phase" --argjson reads "$reads" \
-    '{namespace, run_id: .run, phase: $phase, reads_only: $reads, dispatch_commit, production_repo, pg_major, images,
+  jq --arg version "$version" --arg sha "$sha" --arg cpu_d "$cpu_d" --arg cpu_p "$cpu_p" --slurpfile pods <(printf '%s' "$pods") \
+    --arg phase "$phase" --argjson reads "$reads" "$ONE_DOCUMENT_JQ"'
+    ($pods | one("the copy meta: pods")) as $pods
+    | {namespace, run_id: .run, phase: $phase, reads_only: $reads, dispatch_commit, production_repo, pg_major, images,
       postgres: {version: $version, settings_sha256: $sha, settings_file: "postgres-settings.txt", tier: .postgres.tier, cpu: .postgres.cpu, memory: .postgres.memory, volume: .postgres.volume, settings: .postgres.settings},
       node_cpu_model: {dispatch: $cpu_d, postgres: $cpu_p}, pods: $pods}' "$STATE" >"$file"
 }
@@ -8699,7 +8710,7 @@ disturbed_pods_json() {
   fi
   since=$(jq -r '.created // ""' "$STATE" 2>/dev/null) || since=""
   if ! record=$(jq -n --slurpfile listing "$listing" --slurpfile events "$events" --arg since "$since" --arg at "$at" \
-    --arg events_error "$why" --arg dl "$DEPLOYMENT_LABEL" --arg rl "$ROLE_LABEL" --argjson reasons "$DISTURBED_POD_REASONS" "$DISTURBED_PODS_JQ"); then
+    --rawfile events_error <(printf '%s' "$why") --arg dl "$DEPLOYMENT_LABEL" --arg rl "$ROLE_LABEL" --argjson reasons "$DISTURBED_POD_REASONS" "$DISTURBED_PODS_JQ"); then
     rm -f -- "$listing" "$events"
     note "$who: reading the run's pods and their events into $DISTURBED_PODS_FILE failed (above), so there is none: which pods the cluster preempted, evicted or lost is unmeasured"
     return 1
@@ -8721,15 +8732,13 @@ replay_disturbed_pods() {
 }
 
 replay_layout_json() {
-  local name=$1 dir=$2 pod pods='[]'
-  for pod in $REPLAY_LOG_SEEN; do
-    # shellcheck disable=SC2016 # $p and $d are jq's variables
-    pods=$(jq -c --arg p "$pod" --arg d "${REPLAY_POD_DEPLOYMENT[$pod]:-}" '. + [{pod: $p, deployment: $d}]' <<<"$pods")
-  done
-  # shellcheck disable=SC2016 # $seen is jq's variable
-  deployments_jq '{layout: (.layout // "all"), deployments: [deployments[] | {name, roles, replicas, cpu, memory, pools}]}
-    | .deployments as $d | . + {pods: [$seen[] | . as $p | . + {roles: ([$d[] | select(.name == $p.deployment) | .roles][0] // [])}]}' \
-    --argjson seen "$pods" >"$dir/layout.json"
+  local name=$1 dir=$2 pod
+  # shellcheck disable=SC2016 # $seen, $p and $d are jq's variables
+  for pod in $REPLAY_LOG_SEEN; do printf '%s\t%s\n' "$pod" "${REPLAY_POD_DEPLOYMENT[$pod]:-}"; done |
+    deployments_jq '{layout: (.layout // "all"), deployments: [deployments[] | {name, roles, replicas, cpu, memory, pools}]}
+      | .deployments as $d | . + {pods: [$seen | split("\n")[] | select(. != "") | split("\t") | {pod: .[0], deployment: .[1]} as $p
+        | $p + {roles: ([$d[] | select(.name == $p.deployment) | .roles][0] // [])}]}' \
+      --rawfile seen /dev/stdin >"$dir/layout.json"
 }
 
 replay_listing() {
@@ -8787,7 +8796,7 @@ replay_judge() {
   # shellcheck disable=SC2016 # $1 to $8, $@, $f and $c are the runner's sh's
   runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls copy.json census-*.md rank-*.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json replay-prepared.json pods-window-deleted.json effects-faults.json instance.json neighbour.json search-records.csv "$warm" "$log" "$rate" 2>/dev/null) "$@"' sh \
     "$name" "${RUN_NAME:-$RUN}" "$(step_file "$name" judge-input.json)" "$(step_file "$name" meta.json)" "$(step_file "$name" summary.json)" "$(prewarm_log_file "$name")" "$(prewarm_rate_file "$name")" \
-    "$(step_file "$name" graphs-warm.json)" "${own[@]}" ||
+    "$(step_file "$name" graphs-warm.json)" "${own[@]}" | job_log_keep ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -9836,6 +9845,11 @@ scratch_delete_exit() {
   replay_prewarm_stream_stop
   after_hour_streams_stop
   if [ -n "${RUN_TAKEN:-}" ]; then
+    if [ "$CMD" = shape ]; then
+      note "shape: exiting with status $rc; the files that its steps wrote go to the Job's log before the teardown"
+      isolated run_files_save
+      ((ISOLATED_RC == 0)) || note "shape: the handover of the steps' files ended with $ISOLATED_RC; the teardown goes on"
+    fi
     note "$CMD: exiting with status $rc; tearing run $RUN down"
     isolated down_run
     ((ISOLATED_RC == 0)) || note "$CMD: down failed; run: cluster.sh down --namespace $NS --run $RUN"
