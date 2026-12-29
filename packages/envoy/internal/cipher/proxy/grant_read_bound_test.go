@@ -464,7 +464,7 @@ func heldBeforeGrantReads(t *testing.T) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("the wake did not ask whether the person was held")
 	}
-	clk.Set(wake.Add(hold.AskTimeout - time.Millisecond))
+	clk.Set(wake.Add(hold.AskTimeout + time.Millisecond))
 	close(releaseAnswer)
 	select {
 	case <-grants.stalled:

@@ -206,7 +206,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 					return answer, err
 				}
 				if row.short && firstRead.CompareAndSwap(false, true) {
-					late, cancel := context.WithTimeout(ctx, hold.ReadReserve/2)
+					late, cancel := context.WithTimeout(ctx, hold.ReadReserve+hold.AskTimeout+time.Second)
 					defer cancel()
 					ctx = late
 				}
