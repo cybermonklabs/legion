@@ -102,7 +102,7 @@ description in its `SKILL.md`, as [Skills](/legion/legion/reference/skills/).
 ## Media
 
 The scripts that make screenshots and narrated walkthroughs live in `docs/site/media/`, and its
-README says how to run them. Screenshots are taken in CI before every site build and
+README says how to run and extend them. Screenshots are taken in CI before every site build and
 are not committed; videos are committed with their sources. Only their output goes in
 `docs/site/public/media/`, which the site publishes as it is. A file at `public/media/<path>` is
 published at `/legion/media/<path>`, so a page embeds a screenshot as
