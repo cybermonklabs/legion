@@ -3,12 +3,7 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { pageHairBorder } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
@@ -24,7 +19,8 @@ import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
-import { authorText, pageChrome } from "../issue-page/page-structure";
+import { PageButton } from "../issue-page/PageButton";
+import { authorText, pageChrome, pressLine } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
   EMPTY_STATE_LINES,
@@ -281,19 +277,15 @@ export function WaitingList({
         </ol>
       )}
       {left > 0 ? (
-        <button
-          className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
-          onClick={onMore}
-          type="button"
-          {...pageChrome}
-        >
-          {DASHBOARD_WORDS.next_five}
-          <span className={pageQuietText}>
-            {" · "}
-            <span {...authorText}>{left}</span>
-            {` ${DASHBOARD_WORDS.left}`}
-          </span>
-        </button>
+        <div className={`flex ${pressLine}`}>
+          <PageButton
+            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
+            onClick={onMore}
+            variant="secondary"
+          >
+            {DASHBOARD_WORDS.next_five}
+          </PageButton>
+        </div>
       ) : null}
     </section>
   );

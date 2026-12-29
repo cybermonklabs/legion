@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import type { IssueAskRow, IssueDetails } from "../../api/types";
+import { AUTHOR_TEXT_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
@@ -76,4 +77,46 @@ test("an open question whose words have not projected reads the word for an ask,
         COUNTED.map((ask) => (ask === first ? ask.question : NODE_TYPE_NAMES.ask))
       )
   );
+});
+
+test("a tile with more than 20 entries says how many are left, as a value in the page's own button, and a press shows them", async () => {
+  const [child] = ISSUE.children ?? [];
+  if (child === undefined) throw new Error("the fixture has no child");
+  const children = Array.from({ length: 23 }, (_, index) => ({
+    ...child,
+    key: `ACME-${index + 100}`,
+    status: "done" as const,
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <Tiles
+          asks={[]}
+          coverage={undefined}
+          issue={{ ...ISSUE, children }}
+          results={undefined}
+          viewer={READER}
+        />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    const user = userEvent.setup();
+    const name = DASHBOARD_WORDS.tiles.children;
+    await user.click(screen.getByRole("button", { name: new RegExp(`^${name}`, "u") }));
+    const entries = () => within(screen.getByRole("list", { name })).getAllByRole("listitem");
+    expect(entries()).toHaveLength(20);
+    const more = screen.getByRole("button", {
+      name: `${DASHBOARD_WORDS.next_twenty} · 3 ${DASHBOARD_WORDS.left}`,
+    });
+    const values = [...more.querySelectorAll(`[${AUTHOR_TEXT_ATTRIBUTE}]`)];
+    expect(values.map((value) => value.textContent)).toEqual(["3"]);
+    expect(more.getAttribute("data-palette")).toBe("page");
+    await user.click(more);
+    expect(entries()).toHaveLength(23);
+    expect(more.isConnected).toBe(false);
+  } finally {
+    view.unmount();
+  }
 });

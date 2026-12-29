@@ -3,10 +3,14 @@ import type { ReactNode } from "react";
 
 import { pageChrome } from "./page-structure";
 
-export function PageButton(props: Omit<ButtonProps, "icon" | "variant">): ReactNode {
+export type PageButtonProps = Omit<ButtonProps, "icon" | "variant"> & {
+  readonly variant?: "primary" | "secondary" | "secondary-small";
+};
+
+export function PageButton({ variant = "secondary-small", ...props }: PageButtonProps): ReactNode {
   return (
     <PaletteScope name="page">
-      <Button {...pageChrome} {...props} variant="secondary-small" />
+      <Button {...pageChrome} {...props} variant={variant} />
     </PaletteScope>
   );
 }
