@@ -81,8 +81,13 @@ func (b *listedProofBoard) EventsPage(_ context.Context, issue string, after int
 
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w, client, logged := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
 	w.dispatch = &listedProofBoard{eventLogDispatch: client}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the daemon's log:\n%s", logged.String())
+		}
+	})
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
 	}
