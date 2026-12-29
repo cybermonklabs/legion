@@ -273,8 +273,10 @@ func TestBiomeFormat(t *testing.T) {
 		dir := testrepo.Init(t, map[string]string{
 			"src/hello.ts": unformattedFile(),
 		})
-		outside := filepath.Join(t.TempDir(), "marker.json")
-		if err := os.WriteFile(outside, []byte(`{"marker":"PRIVATE_OUTSIDE_CONTENT"}`+"\n"), 0o644); err != nil {
+		outsideDir := t.TempDir()
+		marker := "PRIVATE_OUTSIDE_CONTENT_d3a8"
+		outside := filepath.Join(outsideDir, "marker.json")
+		if err := os.WriteFile(outside, []byte(fmt.Sprintf(`{"marker":%q}`, marker)+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		testrepo.Git(t, dir, "rm", "-q", "--cached", "--", ".")
@@ -307,6 +309,9 @@ func TestBiomeFormat(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "symbolic link") {
 			t.Fatalf("error should mention symbolic link: %v", err)
+		}
+		if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), outsideDir) {
+			t.Fatalf("error leaks private path or marker: %v", err)
 		}
 	})
 
@@ -389,8 +394,9 @@ func TestBiomeFormat(t *testing.T) {
 
 	t.Run("refuses extends target that is a symlink outside", func(t *testing.T) {
 		t.Parallel()
-		outside := filepath.Join(t.TempDir(), "marker.json")
-		if err := os.WriteFile(outside, []byte(`{"marker":"PRIVATE_LINK_TARGET"}`+"\n"), 0o644); err != nil {
+		outsideDir := t.TempDir()
+		marker := "PRIVATE_LINK_TARGET_e9f1"
+		if err := os.WriteFile(filepath.Join(outsideDir, "other.json"), []byte(fmt.Sprintf(`{"marker":%q}`, marker)+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		linkConfig := `{
@@ -404,7 +410,7 @@ func TestBiomeFormat(t *testing.T) {
 			"src/hello.ts": unformattedFile(),
 		})
 		otherPath := filepath.Join(dir, "other.json")
-		if err := os.Symlink(outside, otherPath); err != nil {
+		if err := os.Symlink(filepath.Join(outsideDir, "other.json"), otherPath); err != nil {
 			t.Fatal(err)
 		}
 		testrepo.Git(t, dir, "add", "-A")
@@ -428,15 +434,68 @@ func TestBiomeFormat(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected an error for symlink extends target, got nil")
 		}
-		if !strings.Contains(err.Error(), "symbolic link") {
-			t.Fatalf("error should mention symbolic link: %v", err)
+		if !strings.Contains(err.Error(), "outside the checkout") {
+			t.Fatalf("error should mention outside the checkout: %v", err)
+		}
+		if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), outsideDir) {
+			t.Fatalf("error leaks private path or marker: %v", err)
+		}
+	})
+
+	t.Run("refuses extends through symlinked parent directory", func(t *testing.T) {
+		t.Parallel()
+		outsideDir := t.TempDir()
+		marker := "PRIVATE_PARENT_LINK_a7c3"
+		if err := os.WriteFile(filepath.Join(outsideDir, "other.json"), []byte(fmt.Sprintf(`{"marker":%q}`, marker)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		parentConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["./lib/other.json"],
+  "formatter": { "enabled": true }
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   parentConfig,
+			"src/hello.ts": unformattedFile(),
+		})
+		if err := os.Symlink(outsideDir, filepath.Join(dir, "lib")); err != nil {
+			t.Fatal(err)
+		}
+		testrepo.Git(t, dir, "add", "-A")
+		testrepo.Git(t, dir, "commit", "-q", "--no-verify", "-m", "symlinked parent dir")
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000013-biome-parent-link",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"dest"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "dest"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for symlinked parent directory, got nil")
+		}
+		if !strings.Contains(err.Error(), "outside the checkout") {
+			t.Fatalf("error should mention outside the checkout: %v", err)
+		}
+		if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), outsideDir) {
+			t.Fatalf("error leaks private path or marker: %v", err)
 		}
 	})
 
 	t.Run("refuses extends with comma-bracket filename via jsonc", func(t *testing.T) {
 		t.Parallel()
-		outside := filepath.Join(t.TempDir(), "marker.json")
-		if err := os.WriteFile(outside, []byte(`{"marker":"PRIVATE_COMMA_BRACKET"}`+"\n"), 0o644); err != nil {
+		outsideDir := t.TempDir()
+		marker := "PRIVATE_COMMA_BRACKET_b4d2"
+		if err := os.WriteFile(filepath.Join(outsideDir, "with,].json"), []byte(fmt.Sprintf(`{"marker":%q}`, marker)+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		commaConfig := `{
@@ -447,7 +506,7 @@ func TestBiomeFormat(t *testing.T) {
 			"biome.jsonc":  commaConfig,
 			"src/hello.ts": unformattedFile(),
 		})
-		if err := os.Symlink(outside, filepath.Join(dir, "with,].json")); err != nil {
+		if err := os.Symlink(filepath.Join(outsideDir, "with,].json"), filepath.Join(dir, "with,].json")); err != nil {
 			t.Fatal(err)
 		}
 		testrepo.Git(t, dir, "add", "-A")
@@ -471,8 +530,47 @@ func TestBiomeFormat(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected an error for symlink extends target with comma-bracket filename, got nil")
 		}
-		if !strings.Contains(err.Error(), "symbolic link") {
-			t.Fatalf("error should mention symbolic link: %v", err)
+		if !strings.Contains(err.Error(), "outside the checkout") {
+			t.Fatalf("error should mention outside the checkout: %v", err)
+		}
+		if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), outsideDir) {
+			t.Fatalf("error leaks private path or marker: %v", err)
+		}
+	})
+
+	t.Run("refuses extends outside checkout via block comment jsonc", func(t *testing.T) {
+		t.Parallel()
+		blockConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["../../outside.json", /* trailing */ ],
+  "formatter": { "enabled": true }
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.jsonc":  blockConfig,
+			"src/hello.ts": unformattedFile(),
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000014-biome-block-comment",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for extends outside checkout via block comment jsonc, got nil")
+		}
+		if !strings.Contains(err.Error(), "outside the checkout") {
+			t.Fatalf("error should mention outside the checkout: %v", err)
 		}
 	})
 

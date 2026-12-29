@@ -151,6 +151,9 @@ func checkBiomeExtends(cleanRoot, root, configPath string, data []byte) error {
 	}
 	dir := filepath.Dir(configPath)
 	for _, p := range paths {
+		if strings.Contains(p, "://") {
+			continue
+		}
 		native := filepath.FromSlash(p)
 		if filepath.IsAbs(native) {
 			rel, _ := filepath.Rel(root, configPath)
@@ -161,22 +164,15 @@ func checkBiomeExtends(cleanRoot, root, configPath string, data []byte) error {
 			rel, _ := filepath.Rel(root, configPath)
 			return fmt.Errorf("biome_format: %s extends %q, which resolves outside the checkout", rel, p)
 		}
-		info, lstatErr := os.Lstat(resolved)
-		if lstatErr != nil {
-			continue
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			continue
-		}
 		real, err := filepath.EvalSymlinks(resolved)
 		if err != nil {
 			rel, _ := filepath.Rel(root, configPath)
-			return fmt.Errorf("biome_format: %s extends %q, which is an unresolvable symbolic link", rel, p)
+			return fmt.Errorf("biome_format: %s extends %q, which cannot be resolved", rel, p)
 		}
 		cleanReal := filepath.Clean(real)
 		if !strings.HasPrefix(cleanReal, cleanRoot) && cleanReal != filepath.Clean(root) {
 			rel, _ := filepath.Rel(root, configPath)
-			return fmt.Errorf("biome_format: %s extends %q, which is a symbolic link to %s outside the checkout", rel, p, cleanReal)
+			return fmt.Errorf("biome_format: %s extends %q, which resolves to a path outside the checkout", rel, p)
 		}
 	}
 	return nil
@@ -240,14 +236,26 @@ func stripJSONC(data []byte) []byte {
 			for k < len(data) && (data[k] == ' ' || data[k] == '\t' || data[k] == '\n' || data[k] == '\r') {
 				k++
 			}
-			if k+1 < len(data) && data[k] == '/' && data[k+1] == '/' {
-				k += 2
-				for k < len(data) && data[k] != '\n' {
+			for k+1 < len(data) && data[k] == '/' {
+				if data[k+1] == '/' {
+					k += 2
+					for k < len(data) && data[k] != '\n' {
+						k++
+					}
+				} else if data[k+1] == '*' {
+					k += 2
+					for k+1 < len(data) && !(data[k] == '*' && data[k+1] == '/') {
+						k++
+					}
+					if k+1 < len(data) {
+						k += 2
+					}
+				} else {
+					break
+				}
+				for k < len(data) && (data[k] == ' ' || data[k] == '\t' || data[k] == '\n' || data[k] == '\r') {
 					k++
 				}
-			}
-			for k < len(data) && (data[k] == ' ' || data[k] == '\t' || data[k] == '\n' || data[k] == '\r') {
-				k++
 			}
 			if k < len(data) && (data[k] == ']' || data[k] == '}') {
 				i++
