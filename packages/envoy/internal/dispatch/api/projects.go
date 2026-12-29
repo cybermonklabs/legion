@@ -120,7 +120,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginProjectWrite(r.Context(), input.Key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
