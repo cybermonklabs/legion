@@ -34,7 +34,8 @@ Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 
 Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
 Use the Actions settings in effect for the runs being audited.
-`workflow` is the filename under `.github/workflows/`, such as `verify.yml`.
+In that JSON, `workflow` is the filename under `.github/workflows/`, such as `verify.yml`.
+The `--workflow` flag of `required-set` takes the path instead, `.github/workflows/verify.yml`: a bare filename is refused.
 The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep` and `buildStep` as display names, and `setupSteps` and `singleSetupSteps` as arrays of display names.
 If a run records exactly one job and it matches `singleJob`, that job is the work job even when its name also matches `verdictJob`.
 
