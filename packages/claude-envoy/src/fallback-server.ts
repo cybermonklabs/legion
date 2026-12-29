@@ -101,6 +101,7 @@ export function createFallbackReader(
     []
   const conversationChangeWaiters: Array<{ resolve: () => void; reject: (e: Error) => void }> = []
   let busySignalCounter = 0
+  let conversationGeneration = 0
   let deliveryLock: Promise<void> = Promise.resolve()
   let watcher: ConversationWatcher | undefined
 
@@ -121,6 +122,7 @@ export function createFallbackReader(
   }
 
   const fireConversationChange = (): void => {
+    conversationGeneration++
     for (const w of conversationChangeWaiters.splice(0)) w.resolve()
   }
 
@@ -226,6 +228,7 @@ export function createFallbackReader(
             throw new Error("the conversation closed while waiting")
 
           const signalBefore = busySignalCounter
+          const generationBefore = conversationGeneration
           const result = await client.deliver(liveConversation, messageId, blocks)
 
           if (result.outcome === "confirmed") {
@@ -257,7 +260,7 @@ export function createFallbackReader(
 
           if (result.outcome === "refused" && result.code === "other-conversation") {
             warn(`message ${messageId} refused: other-conversation; waiting for new conversation`)
-            if (reader.conversation === liveConversation) {
+            if (conversationGeneration === generationBefore) {
               await waitForConversationChange()
               if (shuttingDown) throw new Error("the fallback reader shut down while waiting")
             }
@@ -266,14 +269,14 @@ export function createFallbackReader(
 
           if (result.outcome === "refused" && result.code === "not-open") {
             warn(`message ${messageId} refused: not-open; waiting for conversation to open`)
-            // Wait for the first conversation change if needed (close or switch).
-            if (reader.conversation === liveConversation || reader.conversation === undefined) {
+            // If no conversation change occurred during the RPC, wait for one.
+            if (conversationGeneration === generationBefore) {
               await waitForConversationChange()
               if (shuttingDown) throw new Error("the fallback reader shut down while waiting")
             }
             // If the conversation closed (gap between close and reopen), wait
             // for the next open. This bridges the gap without throwing, unlike
-            // the busy-close case which correctly rejects at line 225.
+            // the busy-close case which correctly rejects at line 228.
             while (reader.conversation === undefined) {
               await waitForConversationChange()
               if (shuttingDown) throw new Error("the fallback reader shut down while waiting")

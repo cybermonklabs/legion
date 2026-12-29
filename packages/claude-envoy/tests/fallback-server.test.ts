@@ -1465,6 +1465,183 @@ describe("FallbackReader", () => {
     await expect(delivering).rejects.toThrow("shutting down")
   })
 
+  test("not-open reopen-before-refusal: close+reopen during RPC does not stall", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
+
+    await openConversation(launcher, reader)
+
+    // Start a delivery — the RPC is in flight
+    const delivering = reader.deliver("msg-race-reopen", [{ type: "text", text: "race reopen" }])
+    const t1 = await launcher.nextRequest("turn")
+
+    // While the deliver RPC is unresolved, the watcher fires close+reopen(A)
+    launcher.sendConversationUpdate({ state: "not-open" })
+    await new Promise<void>((r) => setTimeout(r, 0))
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1", // same ID: reopened
+      cwd: "/work",
+    })
+
+    // NOW resolve the original deliver with refused/not-open
+    launcher.answer(t1.id, { state: "refused", code: "not-open" })
+
+    // The handler should see that the conversation changed during the RPC
+    // (generation advanced) and retry immediately — no stall.
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.conversation).toBe("conv-1")
+    expect(t2.message).toBe("msg-race-reopen")
+    launcher.answer(t2.id, { state: "started", turn: "turn-race-reopen", proof: "turn" })
+
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+
+    // Exactly 2 turn requests: original (refused) + 1 retry
+    expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(2)
+
+    reader.shutdown()
+  })
+
+  test("not-open reopen as B before refusal: different conversation during RPC", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    const delivering = reader.deliver("msg-reopen-b", [{ type: "text", text: "reopen B" }])
+    const t1 = await launcher.nextRequest("turn")
+
+    // Close and reopen as B while the RPC is in flight
+    launcher.sendConversationUpdate({ state: "not-open" })
+    await new Promise<void>((r) => setTimeout(r, 0))
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-B",
+      cwd: "/work",
+    })
+
+    launcher.answer(t1.id, { state: "refused", code: "not-open" })
+
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.conversation).toBe("conv-B")
+    expect(t2.message).toBe("msg-reopen-b")
+    launcher.answer(t2.id, { state: "started", turn: "turn-reopen-b", proof: "turn" })
+
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+
+    expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(2)
+
+    reader.shutdown()
+  })
+
+  test("not-open unchanged-open control: no change during RPC waits correctly", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    const delivering = reader.deliver("msg-unchanged", [{ type: "text", text: "unchanged" }])
+    const t1 = await launcher.nextRequest("turn")
+
+    // No watcher change — answer with not-open directly
+    launcher.answer(t1.id, { state: "refused", code: "not-open" })
+
+    // Yield several ticks — the reader should NOT retry (waiting for change)
+    for (let i = 0; i < 10; i++) {
+      await new Promise<void>((r) => setTimeout(r, 0))
+    }
+    expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(1)
+
+    // Now send the conversation change
+    launcher.sendConversationUpdate({ state: "not-open" })
+    await new Promise<void>((r) => setTimeout(r, 0))
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-changed",
+      cwd: "/work",
+    })
+
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.conversation).toBe("conv-changed")
+    launcher.answer(t2.id, { state: "started", turn: "turn-changed", proof: "turn" })
+
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
+  test("other-conversation reopen during RPC: generation detects the change", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    const delivering = reader.deliver("msg-other-conv", [{ type: "text", text: "other conv" }])
+    const t1 = await launcher.nextRequest("turn")
+
+    // Switch to a different conversation while the RPC is in flight
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-switched",
+      cwd: "/work",
+    })
+
+    launcher.answer(t1.id, { state: "refused", code: "other-conversation" })
+
+    // Generation advanced — the handler should retry immediately on the new conversation
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.conversation).toBe("conv-switched")
+    expect(t2.message).toBe("msg-other-conv")
+    launcher.answer(t2.id, { state: "started", turn: "turn-switched", proof: "turn" })
+
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
+  test("busy close+reopen: busy turn retries on reopened conversation", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
+
+    await openConversation(launcher, reader)
+
+    const delivering = reader.deliver("msg-busy-reopen", [{ type: "text", text: "busy reopen" }])
+    const t1 = await launcher.nextRequest("turn")
+    launcher.answer(t1.id, { state: "busy", turn: "turn-busy-reopen" })
+
+    // Close and reopen while waiting for the busy turn to end
+    launcher.sendConversationUpdate({ state: "not-open" })
+    await new Promise<void>((r) => setTimeout(r, 0))
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1", // reopen same
+      cwd: "/work",
+    })
+
+    // The close fires fireAllBusyEnded, which wakes the busy waiter.
+    // The loop retries on the reopened conversation.
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.conversation).toBe("conv-1")
+    expect(t2.message).toBe("msg-busy-reopen")
+    launcher.answer(t2.id, { state: "started", turn: "turn-after-busy-reopen", proof: "turn" })
+
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
   test("proof is preserved in confirmed delivery result", async () => {
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
