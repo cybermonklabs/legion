@@ -30,7 +30,7 @@ const (
 	goingClaimWait      = 25 * time.Second
 	goingRenewWait      = 10 * time.Second
 	goingAgentFrameTime = 10 * time.Second
-	goingCallTime       = 60 * time.Second
+	goingCallTime       = 12 * time.Second
 	goingCallSlots      = 16
 )
 

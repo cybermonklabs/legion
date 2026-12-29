@@ -699,6 +699,13 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 // The undo of a row is refused by a busy issue as the row is, and is sent again the same way.
 func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	t.Parallel()
+	for range 6 {
+		t.Run("again", undoOfARowOnABusyIssue)
+	}
+}
+
+func undoOfARowOnABusyIssue(t *testing.T) {
+	t.Parallel()
 	f := newCommandDocument(t)
 	registry := metrics.New()
 	f.db.Pool.RegisterTurnMetrics(registry)

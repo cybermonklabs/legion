@@ -357,7 +357,11 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, false, err
 			}
 			if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
-				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
+				var standing string
+				_ = pool.QueryRow(ctx, `select coalesce(string_agg(format('%s %s xact %s wait %s/%s: %s', pid, state, now() - xact_start, wait_event_type, wait_event, left(regexp_replace(query, '\s+', ' ', 'g'), 160)), ' || '), '') || ' LOCKS ' ||
+					(select coalesce(string_agg(format('%s %s %s/%s granted %s', pid, locktype, classid, objid, granted), ' || '), '') from pg_locks where locktype = 'advisory')
+					from pg_stat_activity where datname = current_database() and state <> 'idle' and pid <> pg_backend_pid()`).Scan(&standing)
+				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d) %s STANDING %s", l.Row, answer.Status, answer.Body, standing)
 			}
 		}
 		l.Reversal, err = receipt(ctx, pool)
