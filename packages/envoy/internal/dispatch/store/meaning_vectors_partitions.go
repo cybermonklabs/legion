@@ -21,9 +21,9 @@ const meaningVectorProjectHasPartition = `exists (
 const meaningVectorUncheckedSuffix = "_unchecked"
 
 const meaningVectorPartitionOwed = `(not ` + meaningVectorProjectHasPartition + `
-	or to_regclass('public.' || public.meaning_vectors_partition_name(p.key) || '` + meaningVectorUncheckedSuffix + `') is not null)`
+	or to_regclass('public.' || public.meaning_vectors_partition_name(p.key) || '` + meaningVectorUncheckedSuffix + `') is not null) and not ` + HiddenProjectSQL
 
-const meaningVectorReturnSlice = 5 * time.Second
+const meaningVectorMoveSlice = 5 * time.Second
 
 // EnsureMeaningVectorPartitions first takes away the partition of each project that is private or whose privacy
 // preparation stands, since every database login can read the names, bounds and constraints of all tables and those of
@@ -31,7 +31,7 @@ const meaningVectorReturnSlice = 5 * time.Second
 // of a project move, in either direction, a reader of meaning_vectors finds only those that stand in one of its
 // partitions at that moment.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
-	return (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorReturnSlice}).run(ctx)
+	return (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx)
 }
 
 type meaningVectorPass struct {
@@ -39,15 +39,17 @@ type meaningVectorPass struct {
 	batch   int
 	slice   time.Duration
 	stopped map[string]bool
+	outs    map[string]*meaningVectorWalk
 	returns map[string]*meaningVectorReturn
 }
 
 func (pass *meaningVectorPass) run(ctx context.Context) error {
 	for {
-		if err := pass.dropHidden(ctx); err != nil {
+		out, err := pass.dropHidden(ctx)
+		if err != nil {
 			return err
 		}
-		if unfinished, err := pass.attachMissing(ctx); err != nil || !unfinished {
+		if back, err := pass.attachMissing(ctx); err != nil || !out && !back {
 			return err
 		}
 	}
@@ -60,25 +62,32 @@ func (pass *meaningVectorPass) stop(key string) {
 	pass.stopped[key] = true
 }
 
-func (pass *meaningVectorPass) dropHidden(ctx context.Context) error {
+func (pass *meaningVectorPass) dropHidden(ctx context.Context) (unfinished bool, err error) {
 	rows, err := pass.store.Pool.Query(ctx, `select p.key from public.projects p where `+meaningVectorPartitionMustGo+` order by p.key`)
 	if err != nil {
-		return fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
+		return false, fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
 	}
 	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
+		return false, fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
 	}
+	outs := map[string]*meaningVectorWalk{}
 	for _, key := range keys {
 		if pass.stopped[key] {
 			continue
 		}
-		err := pass.store.dropMeaningVectorPartition(ctx, key, pass.batch)
+		walk := pass.outs[key]
+		if walk == nil {
+			walk = &meaningVectorWalk{}
+		}
+		outs[key] = walk
+		dropped, err := pass.store.dropMeaningVectorPartition(ctx, key, pass.batch, walk, time.Now().Add(pass.slice))
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		switch {
 		case err == nil:
+			unfinished = unfinished || !dropped
 		case errors.Is(err, errProjectNotHidden):
 			slog.Info("dispatch: meaning vector partition removal ended; the project gets its partition back", "project", key)
 		case errors.Is(err, errMeaningVectorPartitionsBusy):
@@ -89,12 +98,13 @@ func (pass *meaningVectorPass) dropHidden(ctx context.Context) error {
 			slog.Error("dispatch: meaning vector partition removal failed", "project", key, "error", err)
 		}
 	}
-	return nil
+	pass.outs = outs
+	return unfinished, nil
 }
 
 func (pass *meaningVectorPass) attachMissing(ctx context.Context) (unfinished bool, err error) {
 	rows, err := pass.store.Pool.Query(ctx, `select p.key, `+meaningVectorPartitionStands+`, `+meaningVectorProjectHasPartition+`
-		from public.projects p where `+meaningVectorPartitionOwed+` and not `+HiddenProjectSQL+` order by p.key`)
+		from public.projects p where `+meaningVectorPartitionOwed+` order by p.key`)
 	if err != nil {
 		return false, fmt.Errorf("list missing meaning vector partitions: %w", err)
 	}
@@ -133,7 +143,7 @@ func (pass *meaningVectorPass) attachMissing(ctx context.Context) (unfinished bo
 			unfinished = unfinished || !done
 		case errors.Is(err, errMeaningVectorPartitionsBusy):
 			pass.stop(p.Key)
-			slog.Info("dispatch: meaning vector partition attach timed out", "project", p.Key, "error", err)
+			slog.Info("dispatch: meaning vector partition attach stopped; a later pass goes on from there", "project", p.Key, "error", err)
 		default:
 			pass.stop(p.Key)
 			slog.Error("dispatch: meaning vector partition attach failed", "project", p.Key, "error", err)
@@ -156,9 +166,7 @@ const (
 type meaningVectorReturn struct {
 	key  string
 	step meaningVectorReturnStep
-
-	kind, id string
-	moved    int
+	walk meaningVectorWalk
 }
 
 func (back *meaningVectorReturn) run(ctx context.Context, s *Store, batch int, until time.Time) (done bool, err error) {
@@ -193,10 +201,12 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	if part.hidden || part.attached {
 		return listMeaningVectorsAgain, nil
 	}
+	more, err := moreMeaningVectorsWait(ctx, tx, key, batch)
+	if err != nil {
+		return attachMeaningVectors, err
+	}
 	var literal string
-	var more bool
-	if err := tx.QueryRow(ctx, `select quote_literal($1::text), not $2 and (select count(*) > $3 from (
-			select from public.meaning_vectors_default where project_key = $1 limit $3 + 1) waiting)`, key, part.stands, batch).Scan(&literal, &more); err != nil {
+	if err := tx.QueryRow(ctx, `select quote_literal($1::text)`, key).Scan(&literal); err != nil {
 		return attachMeaningVectors, err
 	}
 	if !part.stands {
@@ -213,6 +223,12 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	}
 	if _, err := tx.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
 		return attachMeaningVectors, err
+	}
+	if more, err = moreMeaningVectorsWait(ctx, tx, key, batch); err != nil {
+		return attachMeaningVectors, err
+	}
+	if more {
+		return fillMeaningVectors, nil
 	}
 	if _, err := tx.Exec(ctx, `with moved as (delete from public.meaning_vectors_default where project_key=$1
 		returning project_key, kind, id, owner_id, author_kind, model, embedding),
@@ -234,6 +250,12 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	}
 	_, err = tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+part.sql()+` for values in (`+literal+`)`)
 	return next, err
+}
+
+func moreMeaningVectorsWait(ctx context.Context, tx pgx.Tx, key string, batch int) (more bool, err error) {
+	err = tx.QueryRow(ctx, `select count(*) > $2 from (
+		select from public.meaning_vectors_default where project_key = $1 limit $2 + 1) waiting`, key, batch).Scan(&more)
+	return more, err
 }
 
 const meaningVectorNewerWins = `on conflict (project_key, kind, id) do update
@@ -259,7 +281,7 @@ func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int)
 			}
 		}
 	}
-	var moved int
+	var picked int
 	if err := tx.QueryRow(ctx, `with picked as materialized (
 			select ctid as at, kind, id from public.meaning_vectors_default where project_key = $1 and (kind, id) > ($2, $3)
 			order by kind, id limit $4 for update skip locked
@@ -271,18 +293,22 @@ func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int)
 			select * from moved `+meaningVectorNewerWins+`
 		)
 		select count(*), coalesce(max(kind), ''), coalesce(max(id) filter (where kind = (select max(kind) from picked)), '') from picked`,
-		back.key, back.kind, back.id, batch).Scan(&moved, &back.kind, &back.id); err != nil {
+		back.key, back.walk.kind, back.walk.id, batch).Scan(&picked, &back.walk.kind, &back.walk.id); err != nil {
 		return err
 	}
-	back.moved += moved
-	if moved == batch {
+	if picked != 0 {
+		back.walk.moved = true
 		return nil
 	}
-	if back.moved < batch {
+	more, err := moreMeaningVectorsWait(ctx, tx, back.key, batch)
+	if err != nil {
+		return err
+	}
+	through, err := back.walk.end(more)
+	if through {
 		back.step = attachMeaningVectors
 	}
-	back.kind, back.id, back.moved = "", "", 0
-	return nil
+	return err
 }
 
 func checkMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string, batch int) (next meaningVectorReturnStep, err error) {
@@ -293,26 +319,25 @@ func checkMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string,
 	if part.hidden || !part.attached || !part.unchecked {
 		return listMeaningVectorsAgain, nil
 	}
-	var kind, id, rows string
-	var picked int
-	if err := tx.QueryRow(ctx, `select kind, id from `+part.uncheckedSQL()).Scan(&kind, &id); err != nil {
+	var walk meaningVectorWalk
+	if err := tx.QueryRow(ctx, `select kind, id from `+part.uncheckedSQL()).Scan(&walk.kind, &walk.id); err != nil {
 		return checkMeaningVectors, err
 	}
-	if err := tx.QueryRow(ctx, `with picked as materialized (
-			select ctid as at, kind, id from `+part.sql()+` where (kind, id) > ($1, $2) order by kind, id limit $3
-		)
-		select coalesce(array_agg(at), '{}')::text, count(*), coalesce(max(kind), ''),
-			coalesce(max(id) filter (where kind = (select max(kind) from picked)), '') from picked`,
-		kind, id, batch).Scan(&rows, &picked, &kind, &id); err != nil {
+	rows, picked, err := walk.pick(ctx, tx, part, batch)
+	if err != nil {
 		return checkMeaningVectors, err
 	}
 	if picked == 0 {
 		_, err := tx.Exec(ctx, `drop table `+part.uncheckedSQL())
 		return endMeaningVectors, err
 	}
-	if err := queueMeaningVectorRepairs(ctx, tx, part, rows); err != nil {
+	_, held, err := tryMeaningVectorOwners(ctx, tx, part, rows)
+	if err != nil {
 		return checkMeaningVectors, err
 	}
-	_, err = tx.Exec(ctx, `update `+part.uncheckedSQL()+` set kind = $1, id = $2`, kind, id)
+	if err := queueMeaningVectorRepairs(ctx, tx, part, rows, held); err != nil {
+		return checkMeaningVectors, err
+	}
+	_, err = tx.Exec(ctx, `update `+part.uncheckedSQL()+` set kind = $1, id = $2`, walk.kind, walk.id)
 	return checkMeaningVectors, err
 }

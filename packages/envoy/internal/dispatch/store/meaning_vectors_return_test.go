@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -17,9 +18,7 @@ func (p partitionedProject) switchUnderItsLock(ctx context.Context, visibility s
 		if err := LockOwner(ctx, tx, ProjectOwner(p.key)); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `with changed as (update projects set visibility = $2 where key = $1)
-			insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-			values ($1, $3, $4, 'alice@example.test', now())`, p.key, visibility, revision, state)
+		_, err := tx.Exec(ctx, recordSwitchSQL, p.key, visibility, revision, state)
 		return err
 	})
 }
@@ -204,7 +203,8 @@ func TestAMoveQueuesARepairForTheOwnersThatChangedMeanwhileAlone(t *testing.T) {
 			} else {
 				p.record(t, "private", 1, "committed")
 				p.step(t)
-				p.stepOf(t, batch)
+				pastTheComment := &meaningVectorWalk{kind: "issue"}
+				p.stepFrom(t, batch, pastTheComment)
 			}
 			unreachable := p.rows(t, `select id from public.`+p.partition+` where kind = 'issue' order by id`)
 			reachable := p.rows(t, `select id from meaning_vectors_default where kind = 'issue' and project_key = $1 order by id`, p.key)
@@ -261,11 +261,67 @@ func TestAMoveQueuesARepairForTheOwnersThatChangedMeanwhileAlone(t *testing.T) {
 	}
 }
 
-func TestAMoveOutQueuesTheOwnerWhoseKeyAWriterHolds(t *testing.T) {
+func TestAMoveOutPassesOverTheOwnerWhoseKeyAWriterHolds(t *testing.T) {
+	t.Parallel()
+	for _, held := range []string{"MVHELD-1", "MVHELD-9"} {
+		for _, deletes := range []bool{true, false} {
+			t.Run(map[bool]string{true: "a writer deletes the source of ", false: "a writer writes "}[deletes]+held, func(t *testing.T) {
+				t.Parallel()
+				db := openLabelTestStore(t)
+				ctx := testwait.Context(t)
+				p := seedPartitionedProject(t, db, "MVHELD", 9)
+				p.attach(t)
+				p.record(t, "private", 1, "committed")
+				p.step(t)
+				writer, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
+				statement, want := `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = $1`, []string{held + " new"}
+				if deletes {
+					statement, want = `delete from embeddings where kind = 'issue' and id = $1`, nil
+				}
+				if _, err := writer.Exec(ctx, statement, held); err != nil {
+					t.Fatal(err)
+				}
+				for _, issue := range []string{"MVHELD-1", "MVHELD-2", "MVHELD-3", "MVHELD-4", "MVHELD-5", "MVHELD-6", "MVHELD-7", "MVHELD-8", "MVHELD-9"} {
+					if issue != held {
+						want = append(want, issue+" first")
+					}
+				}
+				slices.Sort(want)
+				pass := p.pass(2)
+				pass.slice = time.Hour
+				bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				if err := pass.run(bounded); err != nil {
+					t.Errorf("the pass beside the writer did not end by itself: %v", err)
+				}
+				if stays := p.rows(t, `select id from public.`+p.partition+` order by id`); !slices.Equal(stays, []string{held}) {
+					t.Errorf("beside the writer the detached partition keeps %q, want the vector whose owner's key the writer holds", stays)
+				}
+				if queued := p.queued(t); len(queued) != 0 {
+					t.Errorf("beside the writer the move queued %q, want nothing", queued)
+				}
+				if err := writer.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				p.runPass(t, 2)
+				p.holdsKey(t, "after the writer and the pass that comes next", false)
+				if vectors := p.rows(t, vectorStatesSQL, "MVHELD"); !slices.Equal(vectors, want) {
+					t.Errorf("after the writer and the next pass, before any repair, the vectors are %q, want %q", vectors, want)
+				}
+			})
+		}
+	}
+}
+
+func TestTheNewerVectorWinsAfterASwitchBackThatFindsAPassedOverOne(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
-	p := seedPartitionedProject(t, db, "MVHELD", 4)
+	p := seedPartitionedProject(t, db, "MVNEWER", 5)
 	p.attach(t)
 	p.record(t, "private", 1, "committed")
 	p.step(t)
@@ -274,20 +330,153 @@ func TestAMoveOutQueuesTheOwnerWhoseKeyAWriterHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-	readerSQL(t, writer, `delete from embeddings where kind = 'issue' and id = 'MVHELD-1'`)
-	p.stepOf(t, 4)
+	readerSQL(t, writer, `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = 'MVNEWER-1'`)
+	p.runPass(t, 5)
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if queued := p.queued(t); !slices.Equal(queued, []string{"issue/MVHELD-1"}) {
-		t.Errorf("the move queued %q, want the owner whose key the writer held", queued)
+	if older, newer := p.rowsIn(t, p.partition), p.rowsIn(t, "meaning_vectors_default"); older != 1 || newer != 5 {
+		t.Fatalf("before the switch back the detached partition holds %d vectors and the default partition %d, want the older one and all 5", older, newer)
 	}
-	if left := repairCount(t, db, `select count(*) from meaning_vectors where id = 'MVHELD-1'`); left != 1 {
-		t.Fatalf("the delete left %d moved copies, want the one that it could not see", left)
+	p.record(t, "public", 2, "cancelled")
+	p.runPass(t, 2)
+	p.requireVectors(t, "after the way back", p.partition, "MVNEWER-1", "")
+}
+
+func TestASourceDeletedWhileItsVectorIsDetached(t *testing.T) {
+	t.Parallel()
+	for _, step := range []struct {
+		name            string
+		back            bool
+		beforeTheRepair int
+	}{
+		{"a batch out leaves its vector out", false, 0},
+		{"the comparison after the attach finds its vector", true, 1},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			p := seedPartitionedProject(t, db, "MVGONE", 9)
+			if step.back {
+				p.startWayBack(t)
+				for range 3 {
+					p.takeSlice(t, 2)
+				}
+			} else {
+				p.attach(t)
+				p.record(t, "private", 1, "committed")
+				p.step(t)
+				p.step(t)
+			}
+			gone := p.rows(t, `select max(id) from public.`+p.partition)[0]
+			execFixture(t, ctx, db, "delete the source of a detached vector", `delete from embeddings where kind = 'issue' and id = $1`, gone)
+			p.runPass(t, 2)
+			if copies := repairCount(t, db, `select count(*) from meaning_vectors where id = $1`, gone); copies != step.beforeTheRepair {
+				t.Errorf("before any repair %d copies of the deleted source are left, want %d", copies, step.beforeTheRepair)
+			}
+			if vectors := repairCount(t, db, `select count(*) from meaning_vectors where project_key = $1 and id <> $2`, p.key, gone); vectors != 8 {
+				t.Errorf("before any repair %d other vectors are left, want 8", vectors)
+			}
+			if queued := p.queued(t); !slices.Contains(queued, "issue/"+gone) {
+				t.Errorf("the move queued %q, want the owner of the deleted source among them", queued)
+			}
+			p.repair(t)
+			if copies := repairCount(t, db, `select count(*) from meaning_vectors where id = $1`, gone); copies != 0 {
+				t.Errorf("after the repairs %d copies of the deleted source are left", copies)
+			}
+		})
 	}
-	p.repair(t)
-	if left := repairCount(t, db, `select count(*) from meaning_vectors where id = 'MVHELD-1'`); left != 0 {
-		t.Errorf("after the repair %d copies of the deleted source are left", left)
+}
+
+const vectorStatesSQL = `select id || ' ' || case embedding when array_fill(0.01::real, array[1536])::halfvec(1536) then 'first' else 'new' end
+	from public.meaning_vectors_default where project_key = $1 order by 1`
+
+func TestABatchOutWaitsForNoWriterOfTwoOwners(t *testing.T) {
+	t.Parallel()
+	const gateKey = "7815264099343"
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVPAIR", 4)
+	p.attach(t)
+	p.record(t, "private", 1, "committed")
+	p.step(t)
+	execFixture(t, ctx, db, "stop the writer between its two owners", `create function public.stop_the_writer() returns trigger language plpgsql as $$ begin
+			perform pg_advisory_xact_lock(`+gateKey+`);
+			return null;
+		end $$;
+		create trigger stop_the_writer after insert on public.meaning_vectors_default for each row when (new.id = 'MVPAIR-1') execute function public.stop_the_writer()`)
+	gate, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(context.WithoutCancel(ctx)) }()
+	readerSQL(t, gate, `select pg_advisory_xact_lock(`+gateKey+`)`)
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := db.Pool.Exec(ctx, `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id in ('MVPAIR-1', 'MVPAIR-2')`)
+		wrote <- err
+	}()
+	testwait.Until(t, "the writer to have written its first owner", func() (int, bool) {
+		return p.waitingFor(t, int(gate.Conn().PgConn().PID()))
+	})
+	p.stepOf(t, 4)
+	if stays := p.rows(t, `select id from public.`+p.partition+` order by id`); !slices.Equal(stays, []string{"MVPAIR-1"}) {
+		t.Errorf("beside the writer the detached partition keeps %q, want the vector that the writer has written", stays)
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the writer of both owners", wrote); err != nil {
+		t.Errorf("the writer of both owners: %v", err)
+	}
+	p.runPass(t, 4)
+	p.holdsKey(t, "after the pass that comes next", false)
+	if vectors, want := p.rows(t, vectorStatesSQL, "MVPAIR"), []string{"MVPAIR-1 new", "MVPAIR-2 new", "MVPAIR-3 first", "MVPAIR-4 first"}; !slices.Equal(vectors, want) {
+		t.Errorf("after the move the vectors are %q, want %q", vectors, want)
+	}
+}
+
+func TestALongWayOutHoldsUpNoOtherProject(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	long, short := seedPartitionedProject(t, db, "MVBIGOUT", 7), seedPartitionedProject(t, db, "MVSMALLOUT", 1)
+	long.attach(t)
+	long.record(t, "private", 1, "committed")
+	short.record(t, "private", 1, "committed")
+	execFixture(t, t.Context(), db, "note at each vector of the long way out whether the other partition is gone", `create table public.other_gone (gone boolean);
+		create function public.note_other() returns trigger language plpgsql as $$ begin
+			insert into public.other_gone values (to_regclass('public.meaning_vectors_p_mvsmallout') is null);
+			return null;
+		end $$;
+		create trigger note_other after insert on public.meaning_vectors_default for each row when (new.project_key = 'MVBIGOUT') execute function public.note_other()`)
+	long.runPass(t, 2)
+	if gone := repairCount(t, db, `select count(*) from public.other_gone where gone`); gone == 0 {
+		t.Error("the other private project kept its partition until the long way out had ended")
+	}
+	for _, p := range []partitionedProject{long, short} {
+		p.holdsKey(t, "after the pass", false)
+		p.requireVectors(t, "after the pass", "meaning_vectors_default", "", "")
+	}
+}
+
+func TestTheComparisonQueuesTheOwnerWhoseKeyAWriterHolds(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVKEYED", 5)
+	p.startWayBack(t)
+	for p.takeSlice(t, 2) && !p.attached(t) {
+	}
+	writer, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
+	readerSQL(t, writer, `select pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:issue/MVKEYED-3', 0))`)
+	p.runPass(t, 2)
+	if queued := p.queued(t); !slices.Equal(queued, []string{"issue/MVKEYED-3"}) {
+		t.Errorf("the comparison queued %q, want the owner whose key the writer holds", queued)
 	}
 }
 
@@ -410,8 +599,8 @@ func TestTheLastStepBackMovesOnlyWhatIsLeft(t *testing.T) {
 	for back.step == fillMeaningVectors {
 		step(fill)
 	}
-	if left := p.rowsIn(t, "meaning_vectors_default"); left >= 2 {
-		t.Errorf("%d vectors are left for the step that locks the default partition, want fewer than a batch of 2", left)
+	if left := p.rowsIn(t, "meaning_vectors_default"); left > 2 {
+		t.Errorf("%d vectors are left for the step that locks the default partition, want at most a batch of 2", left)
 	}
 	write("MVLAST-5")
 	step(func(tx pgx.Tx) error {
@@ -421,6 +610,171 @@ func TestTheLastStepBackMovesOnlyWhatIsLeft(t *testing.T) {
 	if newer := p.rows(t, `select id from public.`+p.partition+` where embedding = array_fill(0.02::real, array[1536])::halfvec(1536) order by id`); !slices.Equal(newer, []string{"MVLAST-1", "MVLAST-2", "MVLAST-3", "MVLAST-5"}) {
 		t.Errorf("the attached partition holds the newer vectors of %q, want those of 1, 2, 3 and 5", newer)
 	}
+}
+
+func (p partitionedProject) startWayBack(t *testing.T) {
+	t.Helper()
+	p.attach(t)
+	p.hide(t)
+	p.record(t, "public", 2, "cancelled")
+	execFixture(t, t.Context(), p.db, "note each vector that leaves the default partition", `create table public.moves_back (step xid8, exclusive boolean);
+		create function public.note_move() returns trigger language plpgsql as $$ begin
+			insert into public.moves_back values (pg_current_xact_id(), exists (select from pg_locks where pid = pg_backend_pid() and granted
+				and relation = 'public.meaning_vectors_default'::regclass and mode = 'AccessExclusiveLock'));
+			return null;
+		end $$;
+		create trigger note_move after delete on public.meaning_vectors_default for each row when (old.project_key = '`+p.key+`') execute function public.note_move()`)
+}
+
+func (p partitionedProject) requireOnlyABatchUnderTheLock(t *testing.T, batch int) {
+	t.Helper()
+	if moved := repairCount(t, p.db, `select coalesce(max(vectors), 0) from (select count(*) as vectors from public.moves_back where exclusive group by step) steps`); moved > batch {
+		t.Errorf("one step moved %d vectors while it had the default partition locked exclusively, want at most a batch of %d", moved, batch)
+	}
+	if !p.attached(t) {
+		t.Error("the partition is not attached")
+	}
+}
+
+func (p partitionedProject) hold(t *testing.T, ctx context.Context, ids ...string) pgx.Tx {
+	t.Helper()
+	writer, err := p.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Rollback(context.WithoutCancel(ctx)) })
+	if held, err := writer.Exec(ctx, `select from public.meaning_vectors_default where id = any($1) for update`, ids); err != nil || held.RowsAffected() != int64(len(ids)) {
+		t.Fatalf("the writer holds %d vectors (%v), want %d", held.RowsAffected(), err, len(ids))
+	}
+	return writer
+}
+
+func TestTwoWorkersOnTheSameWayBackMoveOnlyABatchUnderTheLock(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVTWO", 9)
+	p.startWayBack(t)
+	first, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(context.WithoutCancel(ctx)) }()
+	if next, err := attachMeaningVectorPartitionInTx(ctx, first, p.key, 2); err != nil || next != fillMeaningVectors {
+		t.Fatalf("the first worker's step: next %d, %v", next, err)
+	}
+	passed := make(chan error, 1)
+	go func() { passed <- p.pass(2).run(ctx) }()
+	testwait.Until(t, "the second worker to wait for the first one's step", func() (int, bool) {
+		return p.waitingFor(t, int(first.Conn().PgConn().PID()))
+	})
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the second worker's pass", passed); err != nil {
+		t.Fatal(err)
+	}
+	p.requireOnlyABatchUnderTheLock(t, 2)
+	p.requireVectors(t, "after both workers", p.partition, "", "")
+}
+
+func TestVectorsThatAWriterLetsGoBeforeTheAttachMoveInBatches(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVFREED", 6)
+	p.startWayBack(t)
+	p.takeSlice(t, 2)
+	writer := p.hold(t, ctx, "MVFREED-1", "MVFREED-2", "MVFREED-3", "MVFREED-4", "MVFREED-5")
+	back := &meaningVectorReturn{key: p.key, step: fillMeaningVectors}
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error { return back.fill(ctx, tx, 2) }); err != nil {
+		t.Fatal(err)
+	}
+	if moved := p.rowsIn(t, p.partition); moved != 1 {
+		t.Fatalf("the step beside the writer moved %d vectors, want the one that is free", moved)
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := back.run(ctx, db, 2, time.Now().Add(time.Hour)); err != nil || !done {
+		t.Fatalf("the rest of the way back: done %t, %v", done, err)
+	}
+	p.requireOnlyABatchUnderTheLock(t, 2)
+	p.requireVectors(t, "after the way back", p.partition, "", "")
+}
+
+func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVLATE", 6)
+	p.startWayBack(t)
+	p.takeSlice(t, 2)
+	back := &meaningVectorReturn{key: p.key, step: fillMeaningVectors}
+	written := []string{"MVLATE-1", "MVLATE-2", "MVLATE-3", "MVLATE-4", "MVLATE-5"}
+	for waited := false; !waited; {
+		for back.step == fillMeaningVectors {
+			if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error { return back.fill(ctx, tx, 2) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writer, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Exec(ctx, `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = any($1)`, written); err != nil {
+			t.Fatal(err)
+		}
+		ended := make(chan error, 1)
+		go func() {
+			_, err := back.run(ctx, db, 2, time.Now().Add(time.Hour))
+			ended <- err
+		}()
+		testwait.Until(t, "the attach to wait for the writer", func() (int, bool) {
+			return p.waitingFor(t, int(writer.Conn().PgConn().PID()))
+		})
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		switch err := testwait.Receive(t, "the rest of the way back", ended); {
+		case err == nil:
+			waited = true
+		case errors.Is(err, errMeaningVectorPartitionsBusy):
+			back = &meaningVectorReturn{key: p.key, step: fillMeaningVectors}
+		default:
+			t.Fatal(err)
+		}
+	}
+	p.requireOnlyABatchUnderTheLock(t, 2)
+	newer := p.rows(t, `select id from public.`+p.partition+` where embedding = array_fill(0.02::real, array[1536])::halfvec(1536) order by id`)
+	if !slices.Equal(newer, written) {
+		t.Errorf("the partition holds the newer vectors of %q, want those of %q", newer, written)
+	}
+}
+
+func TestTheWayBackEndsWhileAWriterHoldsMoreThanABatch(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVKEPT", 9)
+	p.startWayBack(t)
+	writer := p.hold(t, ctx, "MVKEPT-1", "MVKEPT-2", "MVKEPT-3", "MVKEPT-4", "MVKEPT-5")
+	pass := p.pass(2)
+	pass.slice = time.Hour
+	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := pass.run(bounded); err != nil {
+		t.Errorf("the pass beside a writer that holds 5 of 9 vectors did not end by itself: %v", err)
+	}
+	if moved := p.rowsIn(t, p.partition); moved != 4 || p.attached(t) {
+		t.Errorf("beside the writer the pass moved %d vectors, attached = %t, want the 4 free ones and no attach", moved, p.attached(t))
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.runPass(t, 2)
+	p.requireOnlyABatchUnderTheLock(t, 2)
+	p.requireVectors(t, "after the pass that comes next", p.partition, "", "")
 }
 
 func TestTheQuestionForAProjectsNamesWaitsForNoLockOnAPartition(t *testing.T) {
