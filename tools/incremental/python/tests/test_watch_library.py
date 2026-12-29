@@ -314,7 +314,10 @@ def test_a_rename_that_failed_for_the_new_name_finds_the_old_one(
     stage: Stage, programs, tmp_path: pathlib.Path
 ):
     (tmp_path / "there").write_text("")
-    assert stage.run(programs["calls"], "rename", "there", "no-folder/x", cwd=tmp_path).stdout == "-1 2\n"
+    assert (
+        stage.run(programs["calls"], "rename", "there", "no-folder/x", cwd=tmp_path).stdout
+        == "-1 2\n"
+    )
     assert stage.kinds("s") == [str(tmp_path / "no-folder/x")]
     assert stage.kinds("l") == [str(tmp_path / "there")]
 
@@ -333,6 +336,72 @@ def test_an_open_that_asks_for_a_directory_reads_no_file(
     assert stage.kinds("l") == [str(tmp_path / "file.txt")]
     assert str(tmp_path / "folder") in stage.kinds("r")
     assert str(tmp_path / "file.txt") not in stage.kinds("r")
+
+
+# A path through a link of the process's own, as a program that was given a descriptor names it: `{dir}` is a
+# descriptor of the directory `d`, `{file}` one of `d/a.txt`, which is also the standard input.
+THROUGH_OWN_LINKS = [
+    ("open", "/proc/self/fd/{dir}/a.txt", "r"),
+    ("open", "/dev/fd/{dir}/a.txt", "r"),
+    ("stat", "/proc/thread-self/fd/{dir}/a.txt", "l"),
+    ("open", "/proc/self/fd/{file}", "r"),
+    ("open", "/dev/fd/{file}", "r"),
+    ("open", "/dev/stdin", "r"),
+    ("stat", "/proc/self/cwd/d/a.txt", "l"),
+    ("open", "/proc/$$/cwd/d/a.txt", "r"),
+    ("open", "/proc/self/root{place}/d/a.txt", "r"),
+]
+
+
+@uses("open", "stat")
+@pytest.mark.parametrize("function, named, kind", THROUGH_OWN_LINKS)
+def test_a_path_through_a_link_of_the_process_is_noted_where_it_leads(
+    function: str, named: str, kind: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d/a.txt").write_text("a")
+    want = str(tmp_path / "d/a.txt")
+    folder = os.open(tmp_path / "d", os.O_RDONLY)
+    try:
+        with open(want) as file:
+            named = named.format(dir=folder, file=file.fileno(), place=tmp_path)
+            found = stage.run(
+                "sh",
+                "-c",
+                f'exec "$0" "$1" "{named}"',
+                programs["calls"],
+                function,
+                cwd=tmp_path,
+                stdin=file,
+                pass_fds=(folder, file.fileno()),
+            )
+    finally:
+        os.close(folder)
+    assert found.stdout == "0 0\n"
+    notes = stage.read()[0]
+    assert (kind, want) in notes
+    assert [path for _, path in notes if path.startswith(("/proc/", "/dev/"))] == []
+
+
+@uses("open")
+@pytest.mark.parametrize("leads_to", ["a pipe", "a file that was taken away"])
+def test_a_link_of_the_process_that_leads_to_no_path_is_noted_as_named(
+    leads_to: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    if leads_to == "a pipe":
+        given, other = os.pipe()
+    else:
+        given = other = os.open(tmp_path / "gone.txt", os.O_RDWR | os.O_CREAT)
+        os.unlink(tmp_path / "gone.txt")
+    try:
+        named = f"/proc/self/fd/{given}"
+        assert (
+            stage.run(programs["calls"], "open", named, cwd=tmp_path, pass_fds=(given,)).stdout
+            == "0 0\n"
+        )
+    finally:
+        os.close(given), given != other and os.close(other)
+    assert named in stage.kinds("r")
 
 
 WALKS = ("ftw", "ftw64", "nftw", "nftw64", "old_nftw", "old_nftw64", "fts_read", "fts64_read")
@@ -1246,7 +1315,12 @@ STARTED_PYTHON = {
     ),
     "installed-packages": ("tool.py", "import helper\n" + PACKAGES, None, "helper.py"),
     "installed-packages-of-the-backport": ("tool.py", "import importlib_metadata\n", None, None),
-    "listdir-after-installed-packages": ("tool.py", PACKAGES + "import os\nos.listdir('.')\n", ".", None),
+    "listdir-after-installed-packages": (
+        "tool.py",
+        PACKAGES + "import os\nos.listdir('.')\n",
+        ".",
+        None,
+    ),
 }
 
 
@@ -1273,7 +1347,9 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     assert read is None or str(root / read) in stage.kinds("r")
 
 
-@pytest.mark.parametrize("code", [PACKAGES, "import importlib_metadata\n"], ids=["stdlib", "backport"])
+@pytest.mark.parametrize(
+    "code", [PACKAGES, "import importlib_metadata\n"], ids=["stdlib", "backport"]
+)
 @uses("opendir")
 def test_a_started_python_that_looks_for_the_installed_packages_notes_each_place(
     code: str, stage: Stage, tmp_path: pathlib.Path
@@ -1290,13 +1366,21 @@ def test_a_started_python_that_looks_for_the_installed_packages_notes_each_place
 # case: (the program's code, the places noted for a module, the places not noted); helper.py is in the program's directory.
 MODULES = {
     "missing": ("try:\n    import plugin\nexcept ImportError:\n    pass\n", ["{root}/plugin"], []),
-    "find_spec": ("import importlib.util\nimportlib.util.find_spec('plugin')\n", ["{root}/plugin"], []),
+    "find_spec": (
+        "import importlib.util\nimportlib.util.find_spec('plugin')\n",
+        ["{root}/plugin"],
+        [],
+    ),
     "before-another": (
         "import sys\nsys.path.insert(0, {first!r})\nimport helper\n",
         ["{first}/helper", "{root}/helper"],
         [],
     ),
-    "found-first": ("import sys\nsys.path.append({second!r})\nimport helper\n", ["{root}/helper"], ["{second}/helper"]),
+    "found-first": (
+        "import sys\nsys.path.append({second!r})\nimport helper\n",
+        ["{root}/helper"],
+        ["{second}/helper"],
+    ),
 }
 
 
@@ -1306,16 +1390,23 @@ def test_a_started_python_notes_each_place_where_it_looks_for_a_module(
     case: str, stage: Stage, tmp_path: pathlib.Path
 ):
     code, noted, not_noted = MODULES[case]
-    places = {"root": str(tmp_path), "first": str(tmp_path / "first"), "second": str(tmp_path / "second")}
+    places = {
+        "root": str(tmp_path),
+        "first": str(tmp_path / "first"),
+        "second": str(tmp_path / "second"),
+    }
     (tmp_path / "first").mkdir()
     (tmp_path / "second").mkdir()
     (tmp_path / "helper.py").write_text("")
     (tmp_path / "tool.py").write_text(code.format(**places))
     assert stage.run(sys.executable, "tool.py", cwd=tmp_path).returncode == 0
     modules = stage.kinds("i")
-    assert [place.format(**places) for place in noted if place.format(**places) not in modules] == []
-    assert [place.format(**places) for place in not_noted if place.format(**places) in modules] == []
-
+    assert [
+        place.format(**places) for place in noted if place.format(**places) not in modules
+    ] == []
+    assert [
+        place.format(**places) for place in not_noted if place.format(**places) in modules
+    ] == []
 
 
 STAGE_WITH_A_PYTHON = """
@@ -1632,7 +1723,9 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
 
 
 @uses("dlopen")
-def test_a_dlopen_finds_by_the_runpath_and_origin_of_its_caller(stage: Stage, tmp_path: pathlib.Path):
+def test_a_dlopen_finds_by_the_runpath_and_origin_of_its_caller(
+    stage: Stage, tmp_path: pathlib.Path
+):
     (tmp_path / "sub").mkdir()
     (tmp_path / "inner.c").write_text("int inner(void) { return 7; }\n")
     (tmp_path / "outer.c").write_text(
@@ -1653,7 +1746,10 @@ def test_a_dlopen_finds_by_the_runpath_and_origin_of_its_caller(stage: Stage, tm
     runpath = "-Wl,--enable-new-dtags,-rpath,$ORIGIN/sub"
     compile_c(tmp_path / "libouter.so", "-shared", "-fPIC", runpath, tmp_path / "outer.c")
     compile_c(tmp_path / "main", tmp_path / "main.c")
-    assert subprocess.run([tmp_path / "main"], cwd=tmp_path, capture_output=True, text=True).stdout == "3\n"
+    assert (
+        subprocess.run([tmp_path / "main"], cwd=tmp_path, capture_output=True, text=True).stdout
+        == "3\n"
+    )
     assert stage.run(tmp_path / "main", cwd=tmp_path).stdout == "3\n"
     assert str(tmp_path / "libouter.so") in map(os.path.normpath, stage.kinds("r"))
 
@@ -1809,7 +1905,9 @@ TABLE: dict[str, Cell] = {}
 
 
 def cell(names: str, answer: str, *wants: Note | Limit, to_come: str = "") -> None:
-    unlisted = (UNLISTED,) if any(isinstance(w, Limit) and w.words not in LIMITS for w in wants) else ()
+    unlisted = (
+        (UNLISTED,) if any(isinstance(w, Limit) and w.words not in LIMITS for w in wants) else ()
+    )
     for name in names.split():
         assert f"{name} {answer}" not in TABLE, name
         TABLE[f"{name} {answer}"] = Cell(wants, (to_come,) * bool(to_come) + unlisted)
@@ -1880,12 +1978,21 @@ cell("mkdtemp", "yes", Note("m", "dir/t*"), to_come=SOL13)
 cell("mktemp", "yes", asks("dir/t*"), to_come=SOL13)
 cell("tmpfile tmpfile64", "yes", SYSTEM)
 
-cell("opendir scandir fdopendir scandir64 scandirat glob glob64 old_glob old_glob64", "yes", Note("d", "dir"))
+cell(
+    "opendir scandir fdopendir scandir64 scandirat glob glob64 old_glob old_glob64",
+    "yes",
+    Note("d", "dir"),
+)
 cell("opendir scandir glob", "no", asks("absent"))
 cell("opendir scandir", "error", asks("file"))
 cell("scandirat64", "yes", Note("d", "dir"), to_come=SOL13)
 cell("scandirat64", "no", asks("absent"), to_come=SOL13)
-cell("ftw ftw64 nftw nftw64 old_nftw old_nftw64 fts_read fts64_read", "yes", Note("d", "dir"), Note("d", "dir/sub"))
+cell(
+    "ftw ftw64 nftw nftw64 old_nftw old_nftw64 fts_read fts64_read",
+    "yes",
+    Note("d", "dir"),
+    Note("d", "dir/sub"),
+)
 cell("ftw fts_read", "no", asks("absent"))
 cell("getdents64 syscall-getdents64", "yes", Note("d", "dir"))
 cell("syscall-getdents", "yes", Note("d", "dir"), to_come=FINDING2)
@@ -1902,7 +2009,9 @@ cell("rename renameat renameat2 syscall-rename", "yes", Note("w", "new"), Note("
 cell("rename renameat renameat2 syscall-rename", "no", asks("absent"))
 cell("rename renameat syscall-rename", "error", asks("dir"))
 cell("renameat2", "error", asks("link"))
-LINKS = "link linkat syscall-link syscall-linkat symlink symlinkat syscall-symlink syscall-symlinkat"
+LINKS = (
+    "link linkat syscall-link syscall-linkat symlink symlinkat syscall-symlink syscall-symlinkat"
+)
 cell(LINKS, "yes", Note("w", "new"))
 cell("link linkat syscall-link", "no", asks("absent"))
 cell("symlink symlinkat syscall-symlink", "no", asks("absent/new"))
@@ -1924,7 +2033,11 @@ cell("chdir", "error", asks("file"))
 cell("fchdir", "yes", asks("dir"))
 cell("chroot", "error", NO_FILE)
 
-cell("execve execv execl execle execveat syscall-execve syscall-execveat fexecve execvp", "yes", Note("XS", "prog"))
+cell(
+    "execve execv execl execle execveat syscall-execve syscall-execveat fexecve execvp",
+    "yes",
+    Note("XS", "prog"),
+)
 cell("execve execv execl execveat syscall-execve execvp", "no", asks("absent"))
 cell("execve posix_spawn", "error", RIGHTS)
 cell("execvp-path execvpe-path execlp-path", "yes", Note("XS", "bin2/prog2"), asks("bin1/prog2"))
@@ -1947,13 +2060,31 @@ cell("syscall-io_uring_setup", "yes", Note("UL", "*"), to_come=FINDING2)
 # Functions that a row uses beside its own, for tests/leave_out.py.
 ALSO = {
     **dict.fromkeys(
-        ("fdopendir yes", "getdents64 yes", "fchdir yes", "fexecve yes", "mmap yes", "mmap no", "mmap error"), "open"
+        (
+            "fdopendir yes",
+            "getdents64 yes",
+            "fchdir yes",
+            "fexecve yes",
+            "mmap yes",
+            "mmap no",
+            "mmap error",
+        ),
+        "open",
     ),
     **dict.fromkeys(
-        ("syscall-getdents64 yes", "syscall-getdents yes", "getdirentries yes", "getdirentries64 yes"), "open"
+        (
+            "syscall-getdents64 yes",
+            "syscall-getdents yes",
+            "getdirentries yes",
+            "getdirentries64 yes",
+        ),
+        "open",
     ),
     **dict.fromkeys(("system yes", "system no", "popen yes", "popen no"), "execve"),
-    **{f"posix_spawn_file_actions_addopen {answer}": "posix_spawn" for answer in ("yes", "no", "error")},
+    **{
+        f"posix_spawn_file_actions_addopen {answer}": "posix_spawn"
+        for answer in ("yes", "no", "error")
+    },
 }
 
 
@@ -2046,16 +2177,28 @@ class NotNoted(Exception):
 
 @pytest.mark.parametrize(
     ("row", "function", "also"),
-    [pytest.param(row, row.split(" ")[0].split("-")[0], ALSO.get(row, ""), id=row) for row in rows()],
+    [
+        pytest.param(row, row.split(" ")[0].split("-")[0], ALSO.get(row, ""), id=row)
+        for row in rows()
+    ],
 )
 def test_a_cell_of_the_table(
-    row: str, function: str, also: str, request, watcher: Watcher, library: str, cells, tmp_path: pathlib.Path
+    row: str,
+    function: str,
+    also: str,
+    request,
+    watcher: Watcher,
+    library: str,
+    cells,
+    tmp_path: pathlib.Path,
 ):
     """`function` and `also` are for tests/leave_out.py. A cell that waits for a finding fails as expected only where
     its notes are not yet as it wants (NotNoted), never where the program got another answer."""
     wanted = TABLE[row]
     if wanted.to_come:
-        request.applymarker(pytest.mark.xfail(reason="; ".join(wanted.to_come), raises=NotNoted, strict=True))
+        request.applymarker(
+            pytest.mark.xfail(reason="; ".join(wanted.to_come), raises=NotNoted, strict=True)
+        )
     place, argv = tmp_path / "cell", [cells["cells"], *row.split(" ")]
     try:
         cell_directory(place, cells)
@@ -2079,15 +2222,21 @@ def test_a_cell_of_the_table(
             (place / "closed").chmod(0o755)
     (answers, variables), (heard_answers, heard_variables) = got(bare), got(heard)
     assert heard_answers == answers
-    assert sorted({name for _, name, _ in variables ^ heard_variables}) == [], "variables that differ with the library"
+    assert sorted({name for _, name, _ in variables ^ heard_variables}) == [], (
+        "variables that differ with the library"
+    )
     assert lost == 0
     found = as_found(notes, place)
     missing = [
         want
         for want in wanted.wants
         if isinstance(want, Note)
-        and not any(kind in want.kinds and fnmatch.fnmatchcase(text, want.path) for kind, text in found)
+        and not any(
+            kind in want.kinds and fnmatch.fnmatchcase(text, want.path) for kind, text in found
+        )
     ]
-    unlisted = [want.words for want in wanted.wants if isinstance(want, Limit) and want.words not in LIMITS]
+    unlisted = [
+        want.words for want in wanted.wants if isinstance(want, Limit) and want.words not in LIMITS
+    ]
     if missing or unlisted:
         raise NotNoted(f"missing {missing}, limits not listed {unlisted}; noted {sorted(found)}")

@@ -409,6 +409,16 @@ FAULTS = {
         'void *module = python.attribute(code, "co_name");',
         "looks_for_a_module",
     ),
+    "a path through a link of the process's own is noted as named": (
+        "long got = at ? led_to(link, to) : -1;",
+        "long got = -1;",
+        "through_a_link_of_the_process",
+    ),
+    "a link of the process's own that leads to no path is followed": (
+        "if (got <= 0 || into[0] != '/' || (got >= 10 && !memcmp(into + got - 10, \" (deleted)\", 10))) return -1;",
+        "if (got <= 0) return -1;",
+        "link_of_the_process_that_leads_to_no_path",
+    ),
 }
 
 

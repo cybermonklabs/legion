@@ -272,6 +272,67 @@ static void proc_fd(char *into, int fd) {
     into[14 + decimal(into + 14, fd)] = 0;
 }
 
+// What a link of the process's own leads to, in `into`: its size, or -1 where that is no path (a pipe, a socket, a file
+// that was taken away).
+static long led_to(const char *link, char *into) {
+    long got = K4(SYS_readlinkat, AT_FDCWD, link, into, PATH_MAX);
+    if (got <= 0 || into[0] != '/' || (got >= 10 && !memcmp(into + got - 10, " (deleted)", 10))) return -1;
+    return got;
+}
+
+static int begins(const char *path, size_t size, size_t at, const char *with) {
+    size_t length = strlen(with);
+    return size >= at + length && !memcmp(path + at, with, length);
+}
+
+// The end of a number that is a whole part of the path from `at`, or 0.
+static size_t number_ends(const char *path, size_t size, size_t at) {
+    size_t from = at;
+    while (at < size && at - from < 10 && path[at] >= '0' && path[at] <= '9') at++;
+    return at > from && (at == size || path[at] == '/') ? at : 0;
+}
+
+// Where a whole path begins with a link of the process's own (/proc/self/fd/3, /proc/<number>/cwd, /dev/fd/3,
+// /dev/stdin): the size of that part, and in `link` the name of the link to read. Else 0.
+static size_t own_link(const char *path, size_t size, char *link) {
+    static const char *const standard[] = {"/dev/stdin", "/dev/stdout", "/dev/stderr"};
+    for (int i = 0; i < 3; i++) {
+        size_t at = strlen(standard[i]);
+        if (begins(path, size, 0, standard[i]) && (at == size || path[at] == '/')) return proc_fd(link, i), at;
+    }
+    size_t at = begins(path, size, 0, "/dev/fd/") ? number_ends(path, size, 8) : 0;
+    if (at) {
+        memcpy(link, "/proc/self/fd/", 14), memcpy(link + 14, path + 8, at - 8), link[at + 6] = 0;
+        return at;
+    }
+    if (!begins(path, size, 0, "/proc/")) return 0;
+    at = begins(path, size, 6, "self/") ? 11 : begins(path, size, 6, "thread-self/") ? 18 : number_ends(path, size, 6) + 1;
+    if (begins(path, size, at, "fd/")) at = number_ends(path, size, at + 3);
+    else if (begins(path, size, at, "cwd")) at += 3;
+    else if (begins(path, size, at, "root")) at += 4;
+    else return 0;
+    if (!at || (at < size && path[at] != '/')) return 0;
+    memcpy(link, path, at), link[at] = 0;
+    return at;
+}
+
+// A whole path in `room` that leads through a link of the process's own: the path the link leads to, then the rest, read
+// now, since the descriptor may be closed before the notes are read. Its size. Another path costs a test of its second
+// byte.
+static long through_own_link(char *room, long size) {
+    char link[32], *to = room + ROOM - PATH_MAX;
+    size_t at = size > 4 && (room[1] == 'p' || room[1] == 'd') ? own_link(room, (size_t)size, link) : 0;
+    long got = at ? led_to(link, to) : -1;
+    if (got < 0) return size;
+    if (got == 1 && at < (size_t)size) got = 0;  // "/" before "/the rest"
+    memmove(room + got, room + at, (size_t)size - at);
+    memcpy(room, to, (size_t)got);
+    return got + size - (long)at;
+}
+
+// A path that is whole and leads through no link of the process's own, as far as its second byte tells.
+static int is_whole(const char *path) { return path[0] == '/' && path[1] != 'p' && path[1] != 'd'; }
+
 // The path made whole in `room`: its size, or -1 where its directory has no path.
 static long whole_path(int dir, const char *path, char *room) {
     size_t size = strnlen(path, PATH_MAX), at = 0;
@@ -282,8 +343,7 @@ static long whole_path(int dir, const char *path, char *room) {
         } else {
             char link[32];
             proc_fd(link, dir);
-            got = K4(SYS_readlinkat, AT_FDCWD, link, room, PATH_MAX);
-            if (got >= 10 && !memcmp(room + got - 10, " (deleted)", 10)) got = -1;
+            got = led_to(link, room);
         }
         if (got <= 0 || room[0] != '/') return -1;
         at = (size_t)got;
@@ -291,13 +351,13 @@ static long whole_path(int dir, const char *path, char *room) {
         if (room[at - 1] != '/') room[at++] = '/';
     }
     memcpy(room + at, path, size);
-    return (long)(at + size);
+    return through_own_link(room, (long)(at + size));
 }
 
 // A note of `first`, then the path made whole, then ": <why>" where there is one.
 static void say_whole(char kind, struct part first, int dir, const char *path, const char *why) {
-    char *room = *path == '/' ? NULL : take_room();
-    long size = *path == '/' ? (long)strnlen(path, PATH_MAX) : room ? whole_path(dir, path, room) : -2;
+    char *room = is_whole(path) ? NULL : take_room();
+    long size = is_whole(path) ? (long)strnlen(path, PATH_MAX) : room ? whole_path(dir, path, room) : -2;
     struct part parts[4] = {first, {room ? room : path, (size_t)size}, {": ", why ? 2 : 0}, {why ? why : "", why ? strlen(why) : 0}};
     if (size >= 0) put(kind, parts, 4);
     else if (size == -1) lose();
@@ -526,8 +586,9 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     if (out == 2) kind = 'i';
     int before = errno;
     uint64_t hash = 1469598103934665603u ^ (unsigned char)kind;
-    char *room = *path == '/' || kind == 'v' ? NULL : take_room();
-    long size = !room ? (*path == '/' || kind == 'v' ? (long)strnlen(path, PATH_MAX) : -2) : whole_path(dir, path, room);
+    int as_named = kind == 'v' || is_whole(path);
+    char *room = as_named ? NULL : take_room();
+    long size = !room ? (as_named ? (long)strnlen(path, PATH_MAX) : -2) : whole_path(dir, path, room);
     const char *whole = room ? room : path;
     if (size >= 0 && !seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more))))
         put(kind, (struct part[]){{whole, (size_t)size}, {more, strlen(more)}}, 1 + (out == 2));
