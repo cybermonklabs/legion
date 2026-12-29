@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go
+@@ -148,7 +148,7 @@
+ 	),
+ 	checked as (
+ 		insert into reference_excerpt_freshness as f (artifact_id, version)
+-		select $1::text::uuid, $2 from document where recorded and unchecked
++		select $1::text::uuid, $2 from document where recorded and unchecked and false
+ 		` + raiseFreshness + `
+ 	)`
+ }

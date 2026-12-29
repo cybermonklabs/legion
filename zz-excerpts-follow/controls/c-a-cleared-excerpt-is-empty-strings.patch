@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go
+@@ -111,9 +111,8 @@
+ 	blockIDs, texts := make([]*string, n), make([]*string, n)
+ 	for index, target := range r.differing {
+ 		kinds[index], ids[index] = target.Kind, target.ID
+-		if excerpt, found := r.excerpts[target]; found {
+-			blockIDs[index], texts[index] = &excerpt.BlockID, &excerpt.Text
+-		}
++		excerpt := r.excerpts[target]
++		blockIDs[index], texts[index] = &excerpt.BlockID, &excerpt.Text
+ 	}
+ 	b.Queue("record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
+ 		r.fromID, r.version, kinds, ids, blockIDs, texts)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go
+@@ -86,7 +86,7 @@
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	record.whole = record.whole || queued
++	record.whole = true
+ 	return moved, func(b *store.WriteBatch) {
+ 		replacement.queueWithExcerpts(b, version, excerpts)
+ 		record.queue(b)

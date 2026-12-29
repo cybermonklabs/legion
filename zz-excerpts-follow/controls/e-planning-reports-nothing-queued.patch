@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/docs/reference_excerpts.go
++++ b/packages/envoy/internal/dispatch/docs/reference_excerpts.go
+@@ -403,7 +403,7 @@
+ 	if ledger != nil {
+ 		ledger.keepReferences(source, replacement.Held())
+ 	}
+-	return replacement, read && !queued, queued, nil
++	return replacement, read && !queued, false, nil
+ }
+ 
+ func planReplaceCounted(
