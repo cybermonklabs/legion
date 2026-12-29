@@ -809,9 +809,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         if (sameStream && floor >= 0 && asked.seq > floor) {
           written = floor;
         }
-        if (answer.gap_key !== undefined) {
+        if (answer.gap_key !== undefined && host.durableGap !== undefined) {
           void tellKeyedGap(answer.gap_key);
+        } else if (answer.gap_key !== undefined && keyedGaps.has(gapID(answer.gap_key))) {
+          // Per-key dedup: same key already tracked in this session.
         } else if (!replacedTold && !repeated) {
+          const keyId = answer.gap_key !== undefined ? gapID(answer.gap_key) : undefined;
+          if (keyId !== undefined) keyedGaps.add(keyId);
           const canSetFloor = sameStream && floor >= 0;
           const epoch = ++gapGeneration;
           if (canSetFloor) pendingFloor = floor;
@@ -829,6 +833,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             },
             () => {
               if (gapGeneration === epoch) {
+                if (keyId !== undefined) keyedGaps.delete(keyId);
                 pendingFloor = undefined;
                 gapPending = true;
                 gapRestored = true;
@@ -836,7 +841,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
                 persist();
               }
             },
-            undefined,
+            answer.gap_key,
             canSetFloor ? floor : gapFloor,
             streamID
           );
@@ -852,6 +857,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             gapDisplayQueued = true;
             persist();
           } else if (acceptance === "rejected") {
+            if (keyId !== undefined) keyedGaps.delete(keyId);
             pendingFloor = undefined;
             gapPending = true;
             gapRestored = true;

@@ -451,7 +451,7 @@ describe("keyed gaps", () => {
   test("a plain host whose async gap display rejects retries on the next delivery", async () => {
     let calls = 0;
     const told: ConsumerGapNotice[] = [];
-    const resolvers: Array<PromiseWithResolvers<void>> = [];
+    const resolvers: Array<{ promise: Promise<void>; resolve: () => void; reject: (reason?: unknown) => void }> = [];
     const delivery = createConsumerDelivery({
       sessionID: SESSION,
       host: {
@@ -487,7 +487,7 @@ describe("keyed gaps", () => {
 
   test("a plain host with a pending keyed write suppresses the same key until resolved", async () => {
     const told: ConsumerGapNotice[] = [];
-    const resolvers: Array<PromiseWithResolvers<void>> = [];
+    const resolvers: Array<{ promise: Promise<void>; resolve: () => void; reject: (reason?: unknown) => void }> = [];
     const delivery = createConsumerDelivery({
       sessionID: SESSION,
       host: {
