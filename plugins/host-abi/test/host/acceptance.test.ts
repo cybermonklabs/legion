@@ -168,8 +168,7 @@ describe("build inputs", () => {
 
         const creds = getPeerCredentials(fd);
         expect(creds).toBeDefined();
-        if (!creds)
-          throw new Error("missing peer credentials");
+        if (!creds) throw new Error("missing peer credentials");
 
         if (!process.getuid) throw new Error("process.getuid unavailable on a supported platform");
         if (!process.getgid) throw new Error("process.getgid unavailable on a supported platform");
