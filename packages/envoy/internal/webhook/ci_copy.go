@@ -60,7 +60,7 @@ type storedCIPublisher interface {
 
 func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, publisher Publisher,
 	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID, secret string,
-	published func(key string) func(topic string, duplicate, resent bool)) (copied, ok bool) {
+	published func(key string) func(topic string, duplicate, resent bool), publishedResult func(duplicate, resent bool)) (copied, ok bool) {
 	if !o.carriesCopy(input.Event, targetType, targetID) {
 		return false, true
 	}
@@ -136,6 +136,9 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		return true, false
 	}
 	receiptID := ciWebhookStoreKey(secret, contracts.GitHubCIReceiptDedupeKey(input.Delivery))
+	resultOnly := func(_ string, duplicate, resent bool, _ int) {
+		publishedResult(duplicate, resent)
+	}
 	if o.ciSessionFollowers == nil {
 		return true, true
 	}
@@ -152,11 +155,11 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 			return true, false
 		}
 		reference := contracts.GitHubCICopyReference(delivery, receipt)
-		if _, err = store.PublishStoredEachWithin(ctx, reference, bus.Stream, copyID, nil); err != nil {
+		if _, err = store.PublishStoredEachWithin(ctx, reference, bus.Stream, copyID, resultOnly); err != nil {
 			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, reference.Topic})
 			return true, false
 		}
-		if _, err = store.PublishStoredEachWithin(ctx, receipt, bus.Stream, receiptID, nil); err != nil {
+		if _, err = store.PublishStoredEachWithin(ctx, receipt, bus.Stream, receiptID, resultOnly); err != nil {
 			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, receipt.Topic})
 			return true, false
 		}
