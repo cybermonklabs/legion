@@ -89,7 +89,7 @@ if mode == 'plan':
     sys.exit()
 if mode in ('time', 'same'):
     queries = json.loads(get(servers[0][1], '/_queries')[1])[:int(os.environ.get('QUERIES', 99))]
-    EXACT, judged = os.environ.get('EXACT'), collections.Counter()
+    EXACT, judged, counts_of = os.environ.get('EXACT'), collections.Counter(), collections.Counter()
     pairs = different = marked = found = 0
     names = [n for n, _ in servers]; twice = [n for n in names if n + '-again' in names]
     def apart(took): return {n: 100 * (of(took[n + '-again'])['median'] / of(took[n])['median'] - 1) for n in twice}
@@ -116,6 +116,13 @@ if mode in ('time', 'same'):
                     if mode == 'same':
                         pairs += 1; found += held[servers[0][0]][2].count('"kind":'); same = len(set(held.values())) == 1; different += not same
                         out.write(json.dumps(dict(at=at_name, shape=shape, words=words, query=query, same=same, ms={n: took[n][-1] for n in took}, unlike=[n for n in held if held[n] != held[servers[0][0]]], bytes=len(held[servers[0][0]][2]), comments=[r['id'] for r in json.loads(held[servers[0][0]][2].replace(',}', '}')).get('results', []) if r['kind'] == 'comment'][:1], sha={n: hashlib.sha256(repr(v).encode()).hexdigest()[:16] for n, v in held.items()}, answers=None if same else held)) + '\n')
+                        if EXACT and not words and os.environ.get('PLANS') and (not same or os.environ['PLANS'] == 'all'):
+                            ways = {}
+                            for n, port in servers:
+                                state, plan, _ = get(port, '/_plan?' + u.urlencode({'name': f'{n}-{pairs}'})); ways[n] = {k: v.split(',')[0] for k, v in json.loads(plan).items()} if state == 200 else plan[:120]
+                                if state != 200: print(f'PROVES NOTHING plan of {n}: {state} {plan[:200]}')
+                            walks = 'vector index' in str(ways[servers[0][0]]); counts_of['a pair that differs, walked' if walks and not same else 'a pair that differs, NOT walked' if not same else 'a pair alike'] += 1
+                            print('PLANS' if same or walks else 'UNEXPLAINED', at_name, shape, query, '|', ' | '.join(f'{n} {w}' for n, w in ways.items()), flush=True)
                         if not same and EXACT:
                             for n in held:
                                 if n in (servers[0][0], EXACT) or held[n] == held[servers[0][0]]: continue
@@ -131,6 +138,7 @@ if mode in ('time', 'same'):
                 out.write(json.dumps(dict(at=at_name, shape=shape, attempt=attempt, counts=not off, took=took, sent=sent, waited={k: after[k] - before[k] for k in after})) + '\n')
     for one_ in cannot: print('CANNOT TELL', *one_)
     if EXACT: print('JUDGED', dict(judged) or 'no pair differs')
+    if counts_of: print('PLANNED', dict(counts_of), 'where main walks the vector index, or does not')
     print(f'{mode.upper()} done: {pairs} pairs, {different} differ, {found} hits, {marked} degraded and sent again')
 else:
     pairs = different = 0
