@@ -15,7 +15,9 @@ body: |-
   class is `primary` for
   `X-RateLimit-Remaining: 0`, else `secondary` for any `Retry-After`, else the limit the body's
   documented message names ("API rate limit exceeded" or "API rate limit already exceeded" is
-  primary; "secondary rate limit" or "abuse detection mechanism" is secondary), else `unclassified`.
+  primary; "secondary rate limit" or "abuse detection mechanism" is secondary, and so is, on a 422
+  alone, a message that ends "was submitted too quickly", GitHub's limit on content creation), else
+  `unclassified`.
   A body that is cut off, passes the 64 KiB inspection limit, has an encoding the reader does not
   read, or is not GitHub's envelope decoded whole (an empty body, no JSON, a 403's, 422's or 429's
   JSON with neither a message that is not empty nor errors that each name a type or a message, a
