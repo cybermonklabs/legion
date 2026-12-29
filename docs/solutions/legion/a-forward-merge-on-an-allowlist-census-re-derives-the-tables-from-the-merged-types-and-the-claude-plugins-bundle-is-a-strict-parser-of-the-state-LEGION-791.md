@@ -9,7 +9,7 @@ tags:
   - check-dist
   - contract-change-census
 date: 2026-10-21
-status: superseded in part by sjawhar/legion#2423 — a contract change no longer budgets a bundle rebuild, and a pull request runs no `check-dist`; main's Rebuild Claude Envoy plugin workflow commits the bundle after each merge; and by dispatch://INFRA-1569 — a contract change adds an entry with scripts/daemon-contract-entry.sh and no file declares its number, so the plan's number and the four declarers went; that the bundle is a strict parser of the state and the re-census at a forward merge stand
+status: superseded in part by sjawhar/legion#2423 — a contract change no longer budgets a bundle rebuild, and a pull request runs no `check-dist`; main's Rebuild Claude Envoy plugin workflow commits the bundle after each merge (cybermonklabs/legion#2816, 8683e788a7a, has since removed that workflow and the tracked `packages/claude-envoy/dist/` and `legion/`, which the release now builds); and by dispatch://INFRA-1569 — a contract change adds an entry with scripts/daemon-contract-entry.sh and no file declares its number, so the plan's number and the four declarers went; that the bundle is a strict parser of the state and the re-census at a forward merge stand
 module: packages/daemon/internal/api
 related_issues:
   - "LEGION-791"

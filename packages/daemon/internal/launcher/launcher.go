@@ -683,6 +683,7 @@ type request struct {
 
 type child struct {
 	generation uint64
+	taskScope  bool
 	pid        int
 	agent      string
 	process    *os.Process
@@ -898,7 +899,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(err)
 	}
 	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
+		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup, m.stderr)
 		if err != nil {
 			return abandon(err)
 		}
@@ -961,7 +962,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
-		unproven: make(chan struct{}), done: make(chan struct{})}
+		unproven: make(chan struct{}), done: make(chan struct{}), taskScope: command.TaskScope}
 	if m.namespaced && m.cfg.MicroVM {
 		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
@@ -1152,19 +1153,22 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
-	left := active.sweep()
-	if left != nil {
-		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, left)
+	sweepErr := active.sweep()
+	if sweepErr != nil {
+		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, sweepErr)
 	}
 	exit := exitOf(cmd.ProcessState, active.generation)
 	switch {
 	case reported != nil:
 		exit = exitOfStatus(*reported, active.generation)
+	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitMissingCheckoutExit:
+		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitMissingCheckout}
 	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitSetupFailedExit:
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitSetupFailed}
 		m.logf("launcher: generation %d of role %s: role-init failed before it started the shim; its own lines above say why",
 			active.generation, m.role)
 	}
+	exit.ScopeEnded = active.taskScope && m.namespaced && cmd.ProcessState != nil && sweepErr == nil
 	m.mu.Lock()
 	end := active.stopBy
 	m.mu.Unlock()
@@ -1175,7 +1179,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}
-	if left != nil && !roleInitEndedItsRole(cmd.ProcessState) {
+	if sweepErr != nil && !roleInitEndedItsRole(cmd.ProcessState) {
 		_ = rolefile.RemoveTree(active.dir)
 		m.mu.Lock()
 		m.lastExit = &exit
@@ -1211,7 +1215,7 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		return result
 	}
 	active := m.child
-	if active == nil {
+	if active == nil || active.generation != command.Generation && m.scopeEndedLocked(command) {
 		defer m.mu.Unlock()
 		return m.stopObeyedLocked(command, body)
 	}
@@ -1234,10 +1238,14 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 }
 
 func (m *manager) stopObeyedLocked(command shimwire.LauncherStop, body []byte) shimwire.LauncherStopResult {
-	result := shimwire.LauncherStopResult{ID: command.ID, OK: true}
+	result := shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: m.scopeEndedLocked(command)}
 	m.lastStop = max(m.lastStop, command.Generation)
 	m.requests[command.ID] = request{body: body, result: result}
 	return result
+}
+
+func (m *manager) scopeEndedLocked(command shimwire.LauncherStop) bool {
+	return command.ProveScope && m.lastExit != nil && m.lastExit.Generation == command.Generation && m.lastExit.ScopeEnded
 }
 
 func (m *manager) stopActive() {
@@ -1483,15 +1491,15 @@ func sessionWritten(parent context.Context, sessions sessionDial, file string) (
 	return written, conn, nil
 }
 
-func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup) (string, error) {
+func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup, log io.Writer) (string, error) {
 	sessions, err := newSessionDial(env, clientURL, lookup)
 	if err != nil {
 		return "", fmt.Errorf("resume session %s: %w: %v", id, shimwire.SessionStoreUnreachable, err)
 	}
 	var file string
-	var found bool
+	var found, unlisted bool
 	conn, err := sessions.dial(ctx, func(ctx context.Context, conn *ompsessions.Conn) (err error) {
-		file, found, err = ompsessions.FindByID(ctx, conn, id)
+		file, found, unlisted, err = ompsessions.FindByID(ctx, conn, id)
 		return err
 	})
 	if err != nil {
@@ -1500,6 +1508,9 @@ func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup
 	closeSessions(conn)
 	if !found {
 		return "", fmt.Errorf("resume session %s: %w", id, shimwire.SessionGone)
+	}
+	if unlisted && log != nil {
+		fmt.Fprintf(log, "legion launcher: warning: resume session %s: the id table leads to no file of the session, which was found by its name: %s\n", id, file)
 	}
 	return file, nil
 }

@@ -72,7 +72,26 @@ func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
 	return r
 }
 
-// runner ends a failed command's own case, where cases of one rig run side by side.
+func (r *prepushRig) destinationRig(t *testing.T) *prepushRig {
+	t.Helper()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	return &prepushRig{
+		kit:     r.kit,
+		root:    root,
+		home:    home,
+		setup:   fixturegit.Isolated(t, home).With("GIT_ALLOW_PROTOCOL=git:file"),
+		daemon:  r.daemon,
+		q:       r.q,
+		qURL:    r.qURL,
+		main:    r.main,
+		rules:   r.rules,
+		check:   r.check,
+		standIn: r.standIn,
+		pairs:   r.pairs,
+	}
+}
+
 func (r *prepushRig) runner(t *testing.T) fixturegit.Runner {
 	runner := r.setup
 	runner.TB = t
