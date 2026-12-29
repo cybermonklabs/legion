@@ -164,7 +164,7 @@ conversations with agents.
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
 It leaves the search text, sort, grouping, view and switch as they are.
-Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** is not shown.
+Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** moves into **More** (in **Inbox options** on a phone).
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
 Dispatch saves your field filters, sort, and grouping for your sign-in in this browser.
 Opening the plain Inbox address restores that view, and the drawer uses the same choices.
@@ -715,7 +715,8 @@ so a reply you were drafting is still there when you close the drawer.
 
 The drawer carries the same bar. Its header holds the title, the search box, **Done** and
 **Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**, **More** with
-**View** and **Mark all read**, and **New message** as its ✎ alone. It opens on your saved view,
+**View**, **Mark all read** and, while a filter is on, **Clear filters**, and **New message** as
+its ✎ alone. It opens on your saved view,
 and the filters, sort and grouping you pick there are saved for the Inbox page too. The address of
 the page underneath never moves. The **Search asks** box is the drawer's own: the drawer keeps what
 you type there, and it narrows the drawer alone. The thread order and the bands you folded are
@@ -729,8 +730,9 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 Below 1024 px the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
 the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
-**Inbox options**, which opens **Done**, the **All** / **Blocked on you** switch,
-**Filter**, **Mark all read** and **View** in a panel over the list, and **New message** last
+**Inbox options**, which opens **Done**, the **All** / **Blocked on you** switch, **Filter**,
+**Mark all read**, **View** and, while a filter is on, **More** holding **Clear filters**, in a
+panel over the list, and **New message** last
 as its filled icon. The options panel does not move the list. `Escape` or a tap outside closes
 it. **Inbox options** shows the number of narrowings on its icon, and the chips are inside
 **Filter**. The first row starts right under the bar, and the first band has no heading over it,

@@ -310,6 +310,9 @@ func TestCIsBuildStepTakesOnlyTheLineThatSetupBazelWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	written := string(out)
+	if strings.Contains(written, "--sandbox_base") {
+		t.Fatal("keep build and test sandboxes on disk under the output base: bazel test also builds cold dependencies")
+	}
 	line := regexp.MustCompile(`(?m)^.*LEGION_TEST_SANDBOX.*\n`).FindString(written)
 	files := readCIFiles(t)
 	for _, workflow := range ciWorkflows {

@@ -7,6 +7,7 @@ import { colorRoles, rolesReadIn } from "../../checks";
 import {
   Button,
   Field,
+  GrowingTextarea,
   IconButton,
   Input,
   Menu,
@@ -54,6 +55,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       <Textarea />
     </Field>,
   ],
+  ["GrowingTextarea", <GrowingTextarea id="notes" key="growing" />],
   [
     "Menu",
     <Menu defaultOpen key="menu">

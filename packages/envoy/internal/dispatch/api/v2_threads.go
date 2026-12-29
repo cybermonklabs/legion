@@ -258,7 +258,7 @@ func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request
 	switch {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
-	case !held && actsAsSession(r, supplied):
+	case !held && s.actsAsSession(r, supplied):
 		s.refuseMissingMessage(w, r, s.deps.Store.Pool, missingMessageV2(id))
 	case !held:
 		s.writeHandlerError(w, r, missingMessageV2(id))
@@ -388,7 +388,7 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	input := v2Body[createCommentDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -469,6 +469,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		current = "resolved"
 	}
 	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
+		comment.Body = shownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := newShapedComment(r.Context(), comment, wantsDisplayTrees(r))
 		if state == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
@@ -641,7 +642,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 	input := v2Body[createDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
