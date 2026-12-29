@@ -430,8 +430,12 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		if refusal != nil {
 			return agentwire.StepAnswer{}, refusal
 		}
+		reader, err := a.s.graphReader(ctx, caller.actor)
+		if err != nil {
+			return agentwire.StepAnswer{}, goingAgentFailed(agentwire.CallStep, err)
+		}
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
-			return goingKeepLinkWords(ctx, tx, req.Run, caller.actor, frames)
+			return goingKeepLinkWords(ctx, tx, req.Run, reader, frames)
 		}
 	}
 	seq, err := goingrun.Step(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
