@@ -186,16 +186,16 @@ func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, recor
 
 // checkStatesListenerCIAt is the CI answer of each check at head from the listener's CI record,
 // before the CI serving switch. A check reads the record checkStatesRecordRepos names by the rule
-// the results read and the gate share (ciRecordHead, with the listener's fact of a parent:
+// the results read and the gate share (ciRecordHead, with the installed parent's fact:
 // listenerCIFacts): at a commit a parent repository's pull request holds, the parent's record of
 // the parent's pull requests at head where the check's ci_repo names the parent, or names none and
-// the listener holds a record of the parent's pull requests at head, and else the commit
+// the App is installed on the parent's pull request, held or not, and else the commit
 // repository's record of head's pull requests. Each check's answer stays at head. Only the commit
 // repository's record asks a whole read of a pull request: a whole read lists the commit
 // repository's check runs, of which a check that reads a parent's record reads none.
 func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, ciWholeReads, error) {
 	candidates, _, _ := ciRecordCandidates(head)
-	repos, byRepo := checkStatesRecordRepos(head, checkStatesReadOf(head), listenerCIFacts(ctx, records, candidates, head.sha))
+	repos, byRepo := checkStatesRecordRepos(head, checkStatesReadOf(head), listenerCIFacts(ctx, head.resultStore, candidates))
 	if len(repos) == 0 || len(repos) == 1 && strings.EqualFold(repos[0], head.repo) {
 		return checkStatesListenerRecordAt(ctx, records, head, head.repo)
 	}
@@ -551,14 +551,14 @@ func readCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo 
 }
 
 // listenerCIFacts is, before the CI serving switch, the fact ciRecordHead asks of a parent's CI
-// record for a check with no ci_repo (NewestHead.CIRecordRepo), read from the listener's stored
-// records alone: whether the listener holds a record, settled or not, or overflowed, of a pull
-// request of candidates keyed under that repository at sha. Main named the head of an installed
-// parent's pull request by the parent and read the parent's record there; the listener holds no
-// record of a parent the App is not installed on, whose head main named by the fork. A failed read
-// answers true with its error, so the check reads the parent's record unread. It reads each
-// repository once and asks GitHub nothing.
-func listenerCIFacts(ctx context.Context, records delivery.CIRecords, candidates []delivery.NewestHead, sha string) func(repo string) (bool, error) {
+// record for a check with no ci_repo (NewestHead.CIRecordRepo): whether a pull request of
+// candidates keyed under that repository is one the App is installed on, its stored row read
+// through no fork (pull_request_heads.read_via null). Main named the head of such a pull request by
+// the parent and read the parent's listener record there, held or not, so a missing record reads
+// unread rather than the fork's; it named the head of a pull request read through the fork by the
+// fork. It asks the listener and GitHub nothing, and reads each repository once. A failed read
+// answers true with its error, so the check reads the parent's record unread.
+func listenerCIFacts(ctx context.Context, pool *store.Pool, candidates []delivery.NewestHead) func(repo string) (bool, error) {
 	known := map[string]bool{}
 	return func(repo string) (bool, error) {
 		if fact, held := known[refs.RepoKey(repo)]; held {
@@ -570,15 +570,14 @@ func listenerCIFacts(ctx context.Context, records delivery.CIRecords, candidates
 				numbers = append(numbers, candidate.Number)
 			}
 		}
-		owner, name, err := refs.SplitGitHubRepo(repo)
-		if err != nil {
-			return true, err
+		if pool == nil || len(numbers) == 0 {
+			return false, nil
 		}
-		reads, err := readCIRecords(ctx, records, owner, name, numbers, sha)
-		if err != nil {
-			return true, err
+		var fact bool
+		if err := pool.QueryRow(ctx, `select exists (select from pull_request_heads
+			where lower(repo) = lower($1) and number = any($2) and read_via is null)`, repo, numbers).Scan(&fact); err != nil {
+			return true, fmt.Errorf("read whether the App is installed on %s's pull requests %v: %w", repo, numbers, err)
 		}
-		fact := slices.ContainsFunc(reads, func(read ciRecordRead) bool { return read.held || read.overflow != nil })
 		known[refs.RepoKey(repo)] = fact
 		return fact, nil
 	}

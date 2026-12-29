@@ -198,7 +198,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	if event {
 		records.evidence = s.deps.ciEvidence()
 	} else {
-		records.listener = s.deps.CIRecords
+		records.listener = true
 	}
 	for i := range proved {
 		p := &proved[i]
@@ -728,15 +728,15 @@ func ciPullsAt(head delivery.NewestHead, attributed []delivery.AttributedHead) c
 // ciRecordHeads answers, for a check and a head the results read compares it with, the head whose
 // CI record the check reads there (ciRecordHead), from the rows of the issue's pull requests at the
 // head and whether a parent's record holds a fact of the head in the read's CI serving (fact):
-// Dispatch's own record (evidence) after the switch, and the listener's record (listener) before
-// it. The gate's read takes, at its commit, the record of the pull request it reads for alone
-// (gateRow): another pull request at the commit, a parent's against a fork's commit or the fork's
-// own, never lends it its record.
+// Dispatch's own record (evidence) after the switch, and before it (listener) whether the App is
+// installed on the parent's pull request. The gate's read takes, at its commit, the record of the
+// pull request it reads for alone (gateRow): another pull request at the commit, a parent's against
+// a fork's commit or the fork's own, never lends it its record.
 type ciRecordHeads struct {
 	reader   *comparisonReader
 	issueKey string
 	evidence cievents.Reader
-	listener delivery.CIRecords
+	listener bool
 	rows     []delivery.AttributedHead
 	rowsRead bool
 	known    map[ciHeadKey]bool
@@ -774,7 +774,7 @@ func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope 
 	}
 	current := func(candidate delivery.NewestHead) bool { return open[ciPullKey(candidate.Repo, candidate.Number)] }
 	return ciRecordHead(head, scope, candidates, current, func(repo string) (bool, error) {
-		if r.evidence == nil && r.listener == nil {
+		if r.evidence == nil && !r.listener {
 			return false, nil
 		}
 		key := ciHeadKeyOf(repo, head.HeadSHA)
@@ -794,14 +794,14 @@ func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope 
 }
 
 // fact is whether repo's CI record, a parent's, holds a fact of sha in the read's CI serving:
-// Dispatch's own record knows the commit (evidence), or the listener holds a record of a pull
-// request of candidates keyed under repo there (listenerCIFacts).
+// Dispatch's own record knows the commit (evidence), or, before the switch (listener), a pull
+// request of candidates keyed under repo is one the App is installed on (listenerCIFacts).
 func (r *ciRecordHeads) fact(ctx context.Context, repo, sha string, candidates []delivery.NewestHead) (bool, error) {
 	if r.evidence != nil {
 		recorded, err := r.evidence.Read(ctx, repo, sha)
 		return recorded.Known, err
 	}
-	return listenerCIFacts(ctx, r.listener, candidates, sha)(repo)
+	return listenerCIFacts(ctx, r.reader.server.deps.Store.Pool, candidates)(repo)
 }
 
 func ciPullKey(repo string, number int) string {
