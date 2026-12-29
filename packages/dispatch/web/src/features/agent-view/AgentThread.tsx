@@ -7,7 +7,7 @@ import {
   type TextMessagePartComponent,
   type ThreadComposerRuntime,
   ThreadPrimitive,
-  type ToolCallMessagePartComponent,
+  type ToolCallMessagePartProps,
   type Unstable_DirectiveFormatter,
   type Unstable_TriggerItem,
   type Unstable_TriggerMatcher,
@@ -103,7 +103,7 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
 import type { Activity } from "./activity";
 import { BackgroundResult } from "./BackgroundResult";
-import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
+import { AGENT_EVENT_PART, type AgentEventData, type ToolThreadPart } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
@@ -124,8 +124,17 @@ export const TOOL_TEXT_NAMES = {
   result: "Tool call result",
 } as const;
 
-const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
+export const ThreadTakesReplies = createContext(true);
+
+const ToolCall = ({
+  toolName,
+  argsText,
+  result,
+  isError,
+  title,
+}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title">): ReactNode => {
   const [expanded, setExpanded] = useState(false);
+  const replies = useContext(ThreadTakesReplies);
   const previewAsk = useAuiState(
     (state) =>
       toolName === "ask" && result === undefined && state.message.status?.type !== "running"
@@ -146,10 +155,16 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
           <p className="text-xs font-semibold">Question from the agent</p>
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
           <p className={`text-xs ${textSecondaryOnCanvas}`}>
-            Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
-            If this question stays here after your message is sent, the form is still open, and the
-            agent reads your message only once the form is answered or closed where the session
-            runs.
+            {replies ? (
+              <>
+                Reply in the message box with Delivery mode set to{" "}
+                <strong>{MODE_LABELS.steer}</strong>. If this question stays here after your message
+                is sent, the form is still open, and the agent reads your message only once the form
+                is answered or closed where the session runs.
+              </>
+            ) : (
+              "This question is answered only where the session runs."
+            )}
           </p>
         </div>
       )}
@@ -159,14 +174,27 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
         onClick={() => setExpanded((open) => !open)}
         type="button"
       >
-        <span className="font-semibold">{toolName}</span>
-        {failed ? <span className={dangerText}>failed</span> : null}
-        {result === undefined ? (
-          <span className={textMutedOnCanvas}>running…</span>
-        ) : (
-          <span className={textMutedOnCanvas}>done</span>
+        <TruncatedText
+          className={
+            title === undefined ? "min-w-0 font-semibold" : "max-w-1/2 shrink-0 font-semibold"
+          }
+          title={toolName}
+        >
+          {toolName}
+        </TruncatedText>
+        {title === undefined ? null : (
+          <TruncatedText className="min-w-0" title={title}>
+            {title}
+          </TruncatedText>
         )}
-        <span className={`ml-auto ${disclosureButtonText}`}>
+        {failed ? (
+          <span className={`shrink-0 ${dangerText}`}>failed</span>
+        ) : result === undefined ? (
+          <span className={`shrink-0 ${textMutedOnCanvas}`}>running…</span>
+        ) : (
+          <span className={`shrink-0 ${textMutedOnCanvas}`}>done</span>
+        )}
+        <span className={`ml-auto shrink-0 ${disclosureButtonText}`}>
           <ChevronIcon expanded={expanded} />
         </span>
       </button>
@@ -893,6 +921,175 @@ export interface StopPresentation {
   readonly unavailable: string | undefined;
 }
 
+export interface AgentTranscriptProps {
+  contentIds: readonly string[];
+  earlierIds?: ReadonlySet<string> | undefined;
+  earlierTurns?: EarlierTurns | undefined;
+  empty: string;
+  firstScreenReady?: boolean | undefined;
+  front: boolean;
+  gapControls?: ReadonlyMap<string, GapControl> | undefined;
+  historyPages?: number | undefined;
+  initialPlace: LivePlace | null;
+  lineHold?: Ref<LineHold> | undefined;
+  notice: string | undefined;
+  onPlace: (place: LivePlace | null) => void;
+  onViewportClick?: (() => void) | undefined;
+  ownSendCount: number;
+  replayCount: number;
+  resetKey: string;
+  showRest?: (() => void) | undefined;
+  storedPending?: boolean | undefined;
+  testId?: string | undefined;
+}
+
+export function AgentTranscript({
+  contentIds,
+  earlierIds,
+  earlierTurns,
+  empty,
+  firstScreenReady,
+  front,
+  gapControls,
+  historyPages,
+  initialPlace,
+  lineHold,
+  notice,
+  onPlace,
+  onViewportClick,
+  ownSendCount,
+  replayCount,
+  resetKey,
+  showRest,
+  storedPending,
+  testId = "agent-thread",
+}: AgentTranscriptProps): ReactNode {
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const floorSpacer = useRef<HTMLDivElement>(null);
+  const follow = useLiveFollow({
+    contentIds,
+    earlierIds,
+    front,
+    historyPages,
+    historyRows: historyRowsKey(earlierTurns, gapControls),
+    initialPlace,
+    onPlace,
+    ownSendCount,
+    replayCount,
+    spacer: floorSpacer,
+    storedPending,
+    viewport,
+  });
+  useImperativeHandle(lineHold, () => follow.holdLine, [follow.holdLine]);
+  useEffect(() => {
+    if (showRest !== undefined) startTransition(showRest);
+  }, [showRest]);
+  const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
+  const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
+    attribute: "data-message-id",
+    release: TURNS_RELEASE,
+    root: viewport,
+  });
+  const columnWidth = useColumnWidth(turnList);
+  const reasoningThread = useMemo(
+    () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
+    [columnWidth, follow.holdLine, nearTurns]
+  );
+  const renderMessage = useCallback(
+    ({ message }: { message: MessageState }) => {
+      if (message.role !== "user" && message.role !== "assistant") return null;
+      const gap = gapControls?.get(turnKey(message.metadata.custom, message.id));
+      const Turn = message.role === "user" ? UserMessage : AssistantMessage;
+      return (
+        <>
+          {gap === undefined ? null : <MissingTurnsControl control={gap} />}
+          <Turn />
+        </>
+      );
+    },
+    [gapControls]
+  );
+  const threadEmpty = useAuiState((state) => state.thread.isEmpty);
+  const jumpRef = useRef<HTMLButtonElement>(null);
+  useFootInset(jumpRef, front && !follow.atEnd, "page");
+  return (
+    <ErrorBoundary region="this conversation" resetKey={resetKey}>
+      {}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {}
+        {notice === undefined || threadEmpty ? null : (
+          <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
+            {notice}
+          </p>
+        )}
+        {}
+        <ThreadPrimitive.Viewport
+          aria-label="Transcript"
+          autoScroll={false}
+          className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
+          data-live-thread=""
+          data-testid={testId}
+          onClick={onViewportClick}
+          ref={setViewport}
+          role="region"
+          scrollToBottomOnInitialize={false}
+          scrollToBottomOnRunStart={false}
+          scrollToBottomOnThreadSwitch={false}
+        >
+          {}
+          <div className="flow-root" ref={setTurnList}>
+            {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
+              <EarlierTurnsControl control={earlierTurns} keepPlace={follow.keepPlaceForPrepend} />
+            ) : earlierTurns?.kind === "unavailable" ? (
+              <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
+                This session cannot send earlier turns.
+              </p>
+            ) : earlierTurns?.kind === "checking" ? (
+              <p className={`pb-2 text-sm ${textMutedOnCanvas}`}>
+                Waiting to check for earlier turns.
+              </p>
+            ) : null}
+            <ThreadPrimitive.Empty>
+              {}
+              <p
+                className={`mt-6 text-sm ${textMutedOnCanvas}`}
+                data-testid="agent-thread-empty"
+                {...{
+                  elementtiming:
+                    firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
+                }}
+              >
+                {empty}
+              </p>
+            </ThreadPrimitive.Empty>
+            <ReasoningThread.Provider value={reasoningThread}>
+              <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+            </ReasoningThread.Provider>
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
+            ref={floorSpacer}
+          />
+        </ThreadPrimitive.Viewport>
+        {follow.atEnd ? null : (
+          // biome-ignore lint/plugin/native-control: the design's buttons take no class, so none can float this jump control over the transcript
+          <button
+            // biome-ignore lint/plugin/literal-style: this layer lifts the jump control over its own transcript only, below the design's popup and dialog layers
+            className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
+            data-testid="jump-to-latest"
+            onClick={follow.jumpToEnd}
+            ref={jumpRef}
+            type="button"
+          >
+            Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
+          </button>
+        )}
+      </div>
+    </ErrorBoundary>
+  );
+}
+
 export function AgentThread({
   activity,
   activityShown = false,
@@ -956,52 +1153,6 @@ export function AgentThread({
   storedPending?: boolean;
   submittedAt?: RefObject<Event | undefined>;
 }): ReactNode {
-  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
-  const floorSpacer = useRef<HTMLDivElement>(null);
-  const follow = useLiveFollow({
-    contentIds,
-    earlierIds,
-    front,
-    historyPages,
-    historyRows: historyRowsKey(earlierTurns, gapControls),
-    initialPlace,
-    onPlace,
-    ownSendCount,
-    replayCount,
-    spacer: floorSpacer,
-    storedPending,
-    viewport,
-  });
-  useImperativeHandle(lineHold, () => follow.holdLine, [follow.holdLine]);
-  useEffect(() => {
-    if (showRest !== undefined) startTransition(showRest);
-  }, [showRest]);
-  const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
-  const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
-    attribute: "data-message-id",
-    release: TURNS_RELEASE,
-    root: viewport,
-  });
-  const columnWidth = useColumnWidth(turnList);
-  const reasoningThread = useMemo(
-    () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
-    [columnWidth, follow.holdLine, nearTurns]
-  );
-  const renderMessage = useCallback(
-    ({ message }: { message: MessageState }) => {
-      if (message.role !== "user" && message.role !== "assistant") return null;
-      const gap = gapControls?.get(turnKey(message.metadata.custom, message.id));
-      const Turn = message.role === "user" ? UserMessage : AssistantMessage;
-      return (
-        <>
-          {gap === undefined ? null : <MissingTurnsControl control={gap} />}
-          <Turn />
-        </>
-      );
-    },
-    [gapControls]
-  );
-  const threadEmpty = useAuiState((state) => state.thread.isEmpty);
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const boxTextEmpty = useAuiState((state) => state.composer.text === "");
   const refusal = boxEmpty && !held ? "Type a message first." : null;
@@ -1030,8 +1181,6 @@ export function AgentThread({
   const referenceKeys = useRef<ReferenceKeys | null>(null);
   const composerRef = useRef<HTMLFormElement>(null);
   useFootInset(composerRef, front, "page");
-  const jumpRef = useRef<HTMLButtonElement>(null);
-  useFootInset(jumpRef, front && !follow.atEnd, "page");
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   useEffect(() => {
     const node = inputRef.current;
@@ -1041,83 +1190,30 @@ export function AgentThread({
   const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-      <ErrorBoundary region="this conversation" resetKey={resetKey}>
-        {}
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          {}
-          {notice === undefined || threadEmpty ? null : (
-            <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
-              {notice}
-            </p>
-          )}
-          {}
-          <ThreadPrimitive.Viewport
-            aria-label="Transcript"
-            autoScroll={false}
-            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
-            data-live-thread=""
-            data-testid="agent-thread"
-            onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
-            ref={setViewport}
-            role="region"
-            scrollToBottomOnInitialize={false}
-            scrollToBottomOnRunStart={false}
-            scrollToBottomOnThreadSwitch={false}
-          >
-            {}
-            <div className="flow-root" ref={setTurnList}>
-              {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
-                <EarlierTurnsControl
-                  control={earlierTurns}
-                  keepPlace={follow.keepPlaceForPrepend}
-                />
-              ) : earlierTurns?.kind === "unavailable" ? (
-                <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
-                  This session cannot send earlier turns.
-                </p>
-              ) : null}
-              <ThreadPrimitive.Empty>
-                {}
-                <p
-                  className={`mt-6 text-sm ${textMutedOnCanvas}`}
-                  data-testid="agent-thread-empty"
-                  {...{
-                    elementtiming:
-                      firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
-                  }}
-                >
-                  {empty}
-                </p>
-              </ThreadPrimitive.Empty>
-              <SendControls.Provider value={sends}>
-                <SendAgainContext.Provider
-                  value={sendAgain === undefined ? null : { ...sendAgain, held }}
-                >
-                  <ReasoningThread.Provider value={reasoningThread}>
-                    <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
-                  </ReasoningThread.Provider>
-                </SendAgainContext.Provider>
-              </SendControls.Provider>
-            </div>
-            <div
-              aria-hidden="true"
-              className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
-              ref={floorSpacer}
-            />
-          </ThreadPrimitive.Viewport>
-          {follow.atEnd ? null : (
-            <button
-              className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToEnd}
-              ref={jumpRef}
-              type="button"
-            >
-              Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
-            </button>
-          )}
-        </div>
-      </ErrorBoundary>
+      <SendControls.Provider value={sends}>
+        <SendAgainContext.Provider value={sendAgain === undefined ? null : { ...sendAgain, held }}>
+          <AgentTranscript
+            contentIds={contentIds}
+            earlierIds={earlierIds}
+            earlierTurns={earlierTurns}
+            empty={empty}
+            firstScreenReady={firstScreenReady}
+            front={front}
+            gapControls={gapControls}
+            historyPages={historyPages}
+            initialPlace={initialPlace}
+            lineHold={lineHold}
+            notice={notice}
+            onPlace={onPlace}
+            onViewportClick={phone && typing ? () => inputRef.current?.blur() : undefined}
+            ownSendCount={ownSendCount}
+            replayCount={replayCount}
+            resetKey={resetKey}
+            showRest={showRest}
+            storedPending={storedPending}
+          />
+        </SendAgainContext.Provider>
+      </SendControls.Provider>
       {activity === undefined ? null : (
         <ErrorBoundary region="the to-do list and subagents" resetKey={resetKey}>
           <ActivityPills

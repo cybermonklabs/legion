@@ -8,6 +8,7 @@ import {
   type AgentStreamHistoryPage,
   type AgentStreamPart,
   compareAgentStreamHistoryPosition,
+  type TranscriptSources,
 } from "@legion/contracts";
 
 type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
@@ -16,6 +17,7 @@ export interface AgentStreamHistoryRead<M, Body = M> {
   readonly messages: readonly M[];
   readonly dispatchMessageIdOf?: (message: Body) => string | undefined;
   readonly positionOf?: (message: M) => { readonly at: number } | undefined;
+  readonly transcriptSources?: () => TranscriptSources;
   readonly withMessageBodies: <T>(
     use: (materialize: MaterializeHistoryMessage<M, Body>) => Promise<T>
   ) => Promise<T | undefined>;

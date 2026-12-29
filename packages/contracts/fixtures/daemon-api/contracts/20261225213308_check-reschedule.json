@@ -1,0 +1,35 @@
+{
+  "answers": [
+    {
+      "answer": "check-reschedule",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "wakeAt"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/checks/reschedule",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "issue",
+        "looks",
+        "openedAt",
+        "wakeAt"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "check-reschedule",
+      "routes": [
+        "POST /legion/v1/checks/reschedule"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

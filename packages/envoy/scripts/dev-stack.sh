@@ -518,7 +518,10 @@ nats_address_in() {
   sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1
 }
 listener_addr_in() { jq -Rnr '[inputs | fromjson? | objects | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
-dispatch_addr_in() { sed -n 's/.*msg="dispatch: listening" addr=\([^ ]*\).*/\1/p' "$1" | head -n1; }
+entry_fields=$(<"$REPO_ROOT/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
+dispatch_addr_in() {
+  jq -Rnr "$entry_fields"'[inputs | line_fields | select(.message == "dispatch: listening") | .addr | strings][0] // empty' "$1"
+}
 kept_port_in() { grep -o '^[0-9][0-9]*$' "$1" | head -n1; }
 
 echo "dev-stack: holding a port for Dispatch..." >&2
@@ -557,11 +560,8 @@ echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 
 NATS_HOST=""
 start_natsd() {
-  local natsd_args=("${callout_natsd_args[@]}") at address_args=(-claim-for "$$")
-  for at in "${!natsd_args[@]}"; do
-    [ "${natsd_args[$at]}" != -m ] || natsd_args[at + 1]=$2
-    [ "${natsd_args[$at]}" != -callout-wss-port ] || natsd_args[at + 1]=$3
-  done
+  local natsd_args=("${callout_natsd_args[@]}") address_args=(-claim-for "$$")
+  [ "$CALLOUT" = false ] || natsd_args+=(-m "$2" -callout-wss-port "$3")
   [ -z "$NATS_HOST" ] || address_args=(-a "$NATS_HOST")
   : >"$NATS_LOG"
   env -i PATH="$PATH" TZ=UTC "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \

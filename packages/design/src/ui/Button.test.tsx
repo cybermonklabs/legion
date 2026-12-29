@@ -22,6 +22,13 @@ test("a compact secondary button keeps the narrow-screen target and native focus
   expect(button.hasAttribute("data-design-focus")).toBe(false);
 });
 
+test("a small secondary button keeps the native focus outline", () => {
+  render(<Button variant="secondary-small">Details</Button>);
+  const button = screen.getByRole("button", { name: "Details" });
+  expect(button.hasAttribute("data-design-focus")).toBe(false);
+  expect(button.className).not.toContain("outline");
+});
+
 test.each([
   ["link", ["text-primary", "dark:text-accent"]],
   ["link-danger", ["text-danger"]],
@@ -46,6 +53,28 @@ test.each([
       []
     );
     expect(button.hasAttribute("data-design-focus")).toBe(true);
+  }
+);
+
+test.each(["success", "danger"] as const)(
+  "a %s-outline button has a line and words in its colour, no fill, and the size of the other buttons",
+  (role) => {
+    render(
+      <>
+        <Button variant={`${role}-outline`}>Decide</Button>
+        <Button variant="ghost">Later</Button>
+      </>
+    );
+    const words = [...screen.getByRole("button", { name: "Decide" }).classList];
+    const other = [...screen.getByRole("button", { name: "Later" }).classList];
+    expect(words.filter((word) => !other.includes(word))).toEqual([
+      `border-callout-${role}-line`,
+      `text-${role}`,
+    ]);
+    expect(other.filter((word) => !words.includes(word))).toEqual([
+      "border-transparent",
+      "text-text",
+    ]);
   }
 );
 

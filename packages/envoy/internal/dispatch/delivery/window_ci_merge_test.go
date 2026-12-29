@@ -28,7 +28,7 @@ func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.
 			listener, records := openJournalCIStore(t, ctx)
 			run := contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
 				CheckRunID: 700, AppID: "15368", Status: "completed", Conclusion: "failure", ObservedAt: "2026-01-01T00:17:00Z"}
-			if err := listener.Record(ctx, run); err != nil {
+			if _, err := listener.Record(ctx, run); err != nil {
 				t.Fatal(err)
 			}
 			state, found, err := records.Head(ctx, "acme", "widgets", "7", head)
