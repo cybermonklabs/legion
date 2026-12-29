@@ -20,11 +20,12 @@ A Go top-level test's time is its <testsuite time> (RUN to PASS, its parallel su
 when it never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait,
 so its time is the longest <testcase time> in its suite. A top-level test that calls t.Parallel()
 is so timed by its longest subtest, not by the wall time its parallel subtests take together. ci
-keeps no test.log of a passing attempt, and a log can be lost; then the suites' timestamps (each
-top-level test's RUN time, which rules_go writes) say whether another top-level test started or
-ended while it ran, as one does while a test pauses and never while a serial test runs. A missing
-log never lowers a time: where no timestamp tells, the test is timed by its suite time, or by its
-attempt's time from --bep where that is larger.
+keeps no test.log of a passing attempt, and a log can be lost. Without it, the test is timed by the
+smaller of its suite time and the sum of its cases' times: Go leaves a test's pause, and its wait for
+its parallel subtests, out of that test's own time, and while a test that never paused runs, one of
+its cases is always timed. So the sum is no lower than the suite time of a test that never paused.
+It is a bound only: a test that paused is never timed below its longest case, but a paused test
+whose parallel subtests ran one after another is timed by their sum.
 
 check(), which bazel/test-inventory.sh runs, compares the tree with the change base and refuses: a
 raise of a test target's size, timeout or shard_count (a deadline: tag counts for nothing); a raise
@@ -32,14 +33,14 @@ of a --test_timeout value as written in .bazelrc or a workflow; a new or changed
 --bazelrc; a new test target above 60 s, or one that ci's test step starts to run (its manual tag
 gone, or its size now small); a row added to the exceptions file; a row that names a _shard_<n>
 part; a raise of a row's seconds; and a kept row of a case that now covers a test it did not cover,
-since `cases` finds a case's row by its test's label. The one row a change may add is a move: it
-names, in its note, the row or target it replaces, which the same change removes, and each removed
-row has one destination, with no more seconds than the row it replaces.
+since `cases` finds a case's row by its test's label, or without --bep by the label it rebuilds
+from the report path. The one row a change may add is a move: it names, in its note, the row or
+target it replaces, which the same change removes, and each removed row has one destination, with
+no more seconds than the row it replaces. A test that ci's test step runs is lifted only by a move
+from a test that ci ran at the change base.
 """
 
 import argparse
-import bisect
-import datetime
 import hashlib
 import contextlib
 import json
@@ -64,11 +65,9 @@ MOVED = re.compile(r"moved from (//\S+)(?: (.+))?")
 ATTEMPT_DIR = re.compile(r"run-\d+-shard-\d+-attempt-\d+|[0-9a-f]{64}|shard_\d+_of_\d+|run_\d+_of_\d+|test_attempts")
 REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
 LOG = re.compile(r"test\.log|attempt_\d+\.log")  # its path shows the layout too
-MISSING_LOG = ("test.log is missing and no timestamp of its suites shows whether it paused, so its time is "
-               "not lowered: its suite time, or its attempt's time where that is larger")
-SHARED = ("test.log is missing, and its suites' timestamps show another test start or end while it ran, so it is "
-          "read as paused: the longest case of its suite")
-ALONE = "test.log is missing, and its suites' timestamps show no other test start or end while it ran: its suite time"
+MISSING_LOG = ("test.log is missing, so a pause cannot be read: the smaller of its suite time and the sum of its "
+               "cases' times, which leave a pause out")
+ROUNDING = 0.005  # Go writes each case's time to the hundredth of a second: "--- PASS: TestX (1.23s)"
 SHARD_PART = r"_shard_\d+$"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
 
@@ -115,6 +114,16 @@ def label_of(target):
     return f"//{package}:{name}"
 
 
+def rebuilt(tests):
+    """{label: tests} as cases without --bep finds rows: it rebuilds a report's label from its path
+    (//pkg/sub:x for pkg/sub/x, however the test spells it), so a row of a case covers each test whose
+    path rebuilds to the row's label."""
+    found = defaultdict(set)
+    for name in tests:
+        found[unshard(label_of(path_of(name)))].add(unshard(name))
+    return found
+
+
 # The time check.
 
 def seconds(element):
@@ -131,7 +140,7 @@ def seconds(element):
 
 def go_times(root, log, threshold=LIMIT):
     """(case, seconds, how) for each top-level test of a stock rules_go test.xml."""
-    paused, read, ran_beside = None, False, None
+    paused, read = None, False
     for suite in root.iter("testsuite"):
         cases = [case for case in suite.findall("testcase")  # a skipped case with no time did not run
                  if not (case.get("time") is None and case.find("skipped") is not None)]
@@ -158,45 +167,11 @@ def go_times(root, log, threshold=LIMIT):
                 paused, read = read_paused(log), True
             if paused is not None:
                 whole = longest if top in paused else whole
-            else:  # no log: the timestamps tell, or nothing lowers the suite time
-                ran_beside = ran_beside or others_within(root)
-                shared = ran_beside(suite)
-                how = MISSING_LOG if shared is None else SHARED if shared else ALONE
-                whole = longest if shared else whole
+            else:  # no log: Go's own times bound it, when each case gives one
+                how = MISSING_LOG
+                if len(timed) == len(cases):
+                    whole = min(whole, sum(timed) + ROUNDING * len(timed))
         yield top, whole, how
-
-
-def others_within(root):
-    """A function of one of root's suites: whether another suite's top-level test started or ended while
-    it ran, by each suite's timestamp (rules_go writes its test's RUN time, to the millisecond) and time;
-    None where its own or another suite's timestamp or time cannot be read, so that a test the unread
-    one names cannot be ruled out. In one go test process the top-level tests start one by one: a serial
-    test runs alone from its RUN to its end, and one that pauses lets the tests after it start, and
-    waits beside the parallel tests that end."""
-    spans, points, slack, unread = {}, [], 0.05, False  # slack: the rounding of a time and a timestamp
-    for suite in root.iter("testsuite"):
-        text = suite.get("timestamp") or ""
-        try:
-            moment = datetime.datetime.fromisoformat(text)  # rules_go's ends in Z
-            took = seconds(suite)
-        except ValueError:
-            unread = True
-            continue
-        start = (moment if moment.tzinfo else moment.replace(tzinfo=datetime.UTC)).timestamp()
-        spans[id(suite)] = (start, start + took)
-        points += [start, start + took]
-        fraction = re.search(r"\.(\d+)", text)
-        slack = max(slack, 2 * 10.0 ** -len(fraction.group(1)) if fraction else 2.0)
-    points.sort()
-
-    def within(suite):
-        if id(suite) not in spans:
-            return None
-        start, end = spans[id(suite)]  # its own start and end lie outside the open window below
-        if bisect.bisect_left(points, end - slack) > bisect.bisect_right(points, start + slack):
-            return True
-        return None if unread else False
-    return within
 
 
 def read_paused(log):
@@ -591,9 +566,6 @@ def judge(dirs, rows, bep=None):
                     if took is None:
                         problems.append((who, how))
                         continue
-                    if how == MISSING_LOG and entry:  # no pause can be read: its attempt's time bounds it too
-                        took = max([took] + [result["millis"] / 1000 for result in members(who)
-                                             if result["millis"] is not None])
                     if case not in slowest or took > slowest[case][0]:
                         slowest[case] = (took, how, cached)
             if own and not usable and entry:  # no case of the runner in this report: the attempt's own time
@@ -702,7 +674,8 @@ def judge(dirs, rows, bep=None):
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
           f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other']}; not timed: Bazel's own {kinds['bazel']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
-          f"{unknown} unknown (a test whose suite took over {LIMIT} s, with no test.log and no timestamp to show a pause); "
+          f"{unknown} without test.log (a Go test whose suite took over {LIMIT} s and over its longest case: "
+          "the smaller of its suite time and its cases' sum); "
           f"{target_timed} target(s) judged by an attempt's time; {failed_named} failed target(s) named, not judged; "
           f"{cached_targets} target(s) with at least one attempt from the cache")
     return 2 if not complete else 1 if refused else 2 if unreadable else 0  # a cut file leaves the run unknown
@@ -924,8 +897,11 @@ def check(graph, base_graph, head=None, base=None):
     rows_by_path = {(path_of(label), case) for label, case in rows}
     test_now, test_before = ({path_of(label): label for label in tests} for tests in (now, before))
     # cases finds a case's row by the label of its test (a _shard_<n> part's, without the suffix), so a
-    # row of a case covers the test its own label names, in either graph.
+    # row of a case covers the test its own label names, in either graph; without --bep, also each test
+    # whose report path rebuilds to its label.
     named_now, named_before = ({unshard(label) for label in tests.tests()} for tests in (graph, base_graph))
+    rebuilt_now, rebuilt_before = (rebuilt(tests.tests()) for tests in (graph, base_graph))
+    sources = {}  # the change base's test that a moved row of a target's limit comes from, by the row's path
     moved = set()
     for (label, case), (seconds, note) in sorted(rows.items()):
         if (path_of(label), case) in base_by_path:
@@ -933,15 +909,22 @@ def check(graph, base_graph, head=None, base=None):
             if seconds is not None and old is not None and seconds > old:
                 problems.append(f"{EXCEPTIONS}: {label} {case}: its limit rose from {old} s to {seconds} s; no "
                                 "change may raise a row's limit")
-            elif case != TARGET and label in named_now:
+            elif case != TARGET:
                 old_label = base_labels[path_of(label), case]
                 covered = old_label if old_label in named_before else None
-                if covered != label and not (covered and covered not in named_now and label not in named_before):
+                gained = rebuilt_now.get(label, set()) - rebuilt_before.get(old_label, set()) - ({label} & named_now)
+                if label in named_now and covered != label and not (
+                        covered and covered not in named_now and label not in named_before):
                     reason = f"it named {old_label} there" if old_label != label else f"no test {label} was there"
                     problems.append(f"{EXCEPTIONS}: {label} {case}: at the change base this row gave {label} no "
                                     f"limit ({reason}, and a row covers the test its own label names); it now gives "
                                     f"it {seconds} s, which only a row this change moves may do: cut the case to "
                                     f"{LIMIT} s")
+                for test in sorted(gained):  # a test the row covers only where cases runs without --bep
+                    problems.append(f"{EXCEPTIONS}: {label} {case}: cases without --bep rebuilds the label {label} "
+                                    f"from the report path of {test}, so this row now gives {test} {seconds} s, "
+                                    "which it did not give there at the change base and which only a row this change "
+                                    f"moves may give: cut the case to {LIMIT} s, or keep the row's spelling")
             continue
         match = MOVED.fullmatch(note)
         source = (match.group(1), TARGET if case == TARGET else match.group(2) or TARGET) if match else None
@@ -959,6 +942,7 @@ def check(graph, base_graph, head=None, base=None):
             # The source is the base graph's test at the row's source path. It is kept only when that label
             # is still in the head graph: a test moved to another package at the same path is the destination.
             source_test, dest = test_before.get(origin[0]), test_now.get(path_of(label))
+            sources[path_of(label)] = source_test
             old = before.get(source_test)
             if old is None or not above(old) or (source_test in now and above(now[source_test])):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "
@@ -973,8 +957,21 @@ def check(graph, base_graph, head=None, base=None):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
 
-    def lifted(label):  # a row this change moves gives the test at its report path its limit
-        return (path_of(label), TARGET) in rows_by_path and (path_of(label), TARGET) not in base_by_path
+    def lifted(label):
+        """Whether a row this change moves gives the test at label's report path its limit. A test that ci's
+        test step runs is lifted only by a move from a test that ci ran at the change base, which frees ci
+        time; a move from a test that ci did not run frees none."""
+        if (path_of(label), TARGET) not in rows_by_path or (path_of(label), TARGET) in base_by_path:
+            return False
+        source = sources.get(path_of(label))
+        return not ci_runs(graph, label, now[label]) or (source in before and ci_runs(base_graph, source, before[source]))
+
+    def unfunded(label):
+        """Why a row this change moves to label's report path does not lift it, or ''."""
+        if (path_of(label), TARGET) not in rows_by_path or (path_of(label), TARGET) in base_by_path:
+            return ""
+        return (f" (the row moved to it comes from {sources.get(path_of(label)) or 'no test'}, which ci's test step "
+                "did not run at the change base, so the move frees no ci time)")
 
     def entering(label, old_graph, old_label):
         """Why ci's test step runs the test now and did not run the change base's old_label, or ''."""
@@ -987,7 +984,7 @@ def check(graph, base_graph, head=None, base=None):
         size, timeout, limit = now[label]
         return (f"{label}: ci's test step now runs it ({why}), and it is a test above {LIMIT} s ({size}, {timeout}, "
                 f'{limit} s): keep it out of ci\'s tests, make it size = "small" with timeout "short", or move a '
-                f"test's limit in {EXCEPTIONS}")
+                f"test's limit in {EXCEPTIONS}{unfunded(label)}")
 
     for label in sorted(now.keys() & before.keys()):  # a test ci starts to run is new to ci
         if above(now[label]) and not lifted(label) and (why := entering(label, base_graph, label)):
@@ -1006,7 +1003,7 @@ def check(graph, base_graph, head=None, base=None):
             continue
         size, timeout, limit = now[label]
         problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
-                        f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')
+                        f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}{unfunded(label)}')
     return problems
 
 
