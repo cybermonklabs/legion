@@ -270,19 +270,21 @@ func TestTheProofComparesASchemaFactByItsPlaceInItsHistory(t *testing.T) {
 	for _, row := range []struct {
 		name            string
 		fresh, upgraded []string
+		renumber        string
 		words           []string
 	}{
-		{"two subjects' facts in another order", []string{role, task, roleNext}, []string{task, role, roleNext}, nil},
-		{"two facts of one subject and predicate in another order", []string{role, roleNext}, []string{roleNext, role}, []string{"to_id", "plan_task/role", "since"}},
-		{"a missing fact", []string{role, roleNext, task}, []string{role, task}, []string{"plan_task/role", "in the fresh database and not in C"}},
-		{"an extra fact", []string{role, task}, []string{role, task, roleNext}, []string{"plan_task/role", "in C and not in the fresh database"}},
-		{"two findings of a lens in another order", []string{early, late}, []string{late, early}, []string{"from_id", "early", "late"}},
+		{"two subjects' facts in another order", []string{role, task, roleNext}, []string{task, role, roleNext}, "", nil},
+		{"two facts of one subject and predicate in another order", []string{role, roleNext}, []string{roleNext, role}, "", []string{"to_id", "plan_task/role", "since"}},
+		{"a missing fact", []string{role, roleNext, task}, []string{role, task}, "", []string{"plan_task/role", "in the fresh database and not in C"}},
+		{"an extra fact", []string{role, task}, []string{role, task, roleNext}, "", []string{"plan_task/role", "in C and not in the fresh database"}},
+		{"a fact numbered above the sequence", []string{role, task}, []string{role, task}, "update graph_tuples set seq = 9 where from_id = 'plan_task'", []string{`number ["9"]`, "plan_task", "in C and not in the fresh database"}},
+		{"two findings of a lens in another order", []string{early, late}, []string{late, early}, "", []string{"from_id", "early", "late"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fresh, upgraded := testDatabase(t, server), testDatabase(t, server)
 			execOn(t, fresh.URL(), graphFacts+strings.Join(row.fresh, ", "))
-			execOn(t, upgraded.URL(), graphFacts+strings.Join(row.upgraded, ", "))
+			execOn(t, upgraded.URL(), graphFacts+strings.Join(row.upgraded, ", ")+";\n"+row.renumber)
 			findings, err := compareRows(ctx, "the fresh database", fresh.URL(), "C", upgraded.URL(), nil)
 			if err != nil {
 				t.Fatal(err)

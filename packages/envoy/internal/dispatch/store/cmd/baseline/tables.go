@@ -371,9 +371,25 @@ func diffTables(a, b map[string]*tableRows, aLabel, bLabel string, skip func(col
 				alone = append(alone, fmt.Sprintf("row %s is in %s and not in %s", rb.place, bLabel, aLabel))
 			}
 		}
+		alone = append(alone, numbersAlone(ta, tb, aLabel, bLabel)...)
+		alone = append(alone, numbersAlone(tb, ta, bLabel, aLabel)...)
 		problems = append(problems, capped(name, alone)...)
 	}
 	return cells, problems
+}
+
+func numbersAlone(in, other *tableRows, inLabel, otherLabel string) []string {
+	numbers := map[key]bool{}
+	for _, r := range other.rows {
+		numbers[r.key] = true
+	}
+	var alone []string
+	for _, r := range in.rows {
+		if r.place != r.key && !numbers[r.key] {
+			alone = append(alone, fmt.Sprintf("the number %s of row %s is in %s and not in %s", r.key, r.place, inLabel, otherLabel))
+		}
+	}
+	return alone
 }
 
 const shownPerTable = 10
