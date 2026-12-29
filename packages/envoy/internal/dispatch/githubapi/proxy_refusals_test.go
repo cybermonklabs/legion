@@ -3,11 +3,9 @@ package githubapi
 import (
 	"fmt"
 	"net/http"
-	"regexp"
+	"strings"
 	"testing"
 )
-
-var fakeGitHubBase = regexp.MustCompile(`http://[^/ ]+/[A-Z0-9]+/`)
 
 func TestEachRefusalOfTheProxyAnswersItsExactBytes(t *testing.T) {
 	const pull = "repos/acme/web/pulls/7"
@@ -49,8 +47,7 @@ func TestEachRefusalOfTheProxyAnswersItsExactBytes(t *testing.T) {
 				}
 			},
 			status: http.StatusBadGateway,
-			body: `{"code":"GITHUB_UPSTREAM","error":"GitHub installation token: POST http://github.test/app/installations/11/access_tokens: ` +
-				`status 500: \u003cb\u003eServer \u0026 Error\u003c/b\u003e"}`,
+			body:   `{"code":"GITHUB_UPSTREAM","error":"GitHub installation token could not be minted"}`,
 		},
 		{
 			name: "a read GitHub answers 504", path: pull,
@@ -65,6 +62,12 @@ func TestEachRefusalOfTheProxyAnswersItsExactBytes(t *testing.T) {
 			github: func(fake *fakeGitHub) { fake.read = answering(`{`) },
 			status: http.StatusBadGateway,
 			body:   `{"code":"GITHUB_UPSTREAM","error":"GitHub answered the check runs with a body that does not decode"}`,
+		},
+		{
+			name: "a read past the size limit", path: pull,
+			github: func(fake *fakeGitHub) { fake.read = answering(strings.Repeat("x", proxyResponseLimit+1)) },
+			status: http.StatusBadGateway,
+			body:   `{"code":"GITHUB_UPSTREAM","error":"GitHub response body exceeds the 1048576-byte limit"}`,
 		},
 		{
 			name: "a rate limit", path: pull,
@@ -88,7 +91,7 @@ func TestEachRefusalOfTheProxyAnswersItsExactBytes(t *testing.T) {
 				method = http.MethodGet
 			}
 			response := proxy(client, method, "/api/github/rest/"+tc.path)
-			got := fakeGitHubBase.ReplaceAllString(response.Body.String(), "http://github.test/")
+			got := response.Body.String()
 			if response.Code != tc.status || got != tc.body+"\n" {
 				t.Errorf("answered %d %q, want %d %q", response.Code, got, tc.status, tc.body+"\n")
 			}
