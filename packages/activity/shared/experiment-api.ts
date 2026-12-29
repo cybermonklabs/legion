@@ -728,6 +728,14 @@ const measureSchema = z
   .string()
   .regex(new RegExp(`^(proofs_per_agent_hour|proofs_per_dollar|${timeSplitMeasure})$`));
 
+/**
+ * A rate is a count of eligible rows over a positive denominator that already counts those rows,
+ * so a value outside [0, 1] is not a rate the module can compute. Only a design that replaces the
+ * shipped calibration records can give such counts, and the server refuses that answer rather than
+ * serve a rate nobody measured (T3Lead6, 29 December).
+ */
+const rate = z.number().min(0).max(1);
+
 const measureValues = {
   measure: measureSchema,
   baseline: z.number().nullable(),
@@ -738,20 +746,38 @@ const measureValues = {
   difference: z.number().nullable(),
   spread: z.number().nullable(),
   spread_reason: reason,
+  /** A fraction, not a percentage; each verdict carries the rates it was decided under. */
+  false_alarm_rate: rate.nullable(),
+  false_alarm_rate_reason: reason,
+  detection_rate: rate.nullable(),
+  detection_rate_reason: reason,
+  /** The difference in issue-assigned shares, and the threshold the verdict judges it against. */
+  issue_difference: z.number().nullable(),
+  issue_threshold: z.number().nullable(),
 };
 const measureReasons = [
   { reason: "baseline_reason", numbers: ["baseline"], exactly: true },
   { reason: "compared_reason", numbers: ["compared"], exactly: true },
   { reason: "spread_reason", numbers: ["spread"], exactly: true },
+  // Unlike `model_calls` and `unpriced`, the two rates are not null together: T3's fitCalibration
+  // gives cells with false alarms measured and detection not, and the reverse.
+  { reason: "false_alarm_rate_reason", numbers: ["false_alarm_rate"], exactly: true },
+  { reason: "detection_rate_reason", numbers: ["detection_rate"], exactly: true },
 ] as const;
 
 const comparisonMembers = z.strictObject({
   method: z.strictObject({
     periods: z.literal(4),
-    /** A difference is `real` only when it is larger than `margin` times the spread. */
+    /**
+     * Deprecated, and still sent so a reader's schema keeps working: no verdict depends on it. Each
+     * measure's `issue_threshold` is the active threshold.
+     */
     margin: z.number().nonnegative(),
     smallest_proofs: count,
-    /** The fewest observed open session hours of each time-split measure; null where it has none. */
+    /**
+     * The fewest observed open session hours of each time-split measure. A null or absent entry
+     * sets no minimum.
+     */
     smallest_open_hours: z.record(
       z.string().regex(new RegExp(`^(${timeSplitMeasure})$`)),
       z.number().nonnegative().nullable()
@@ -796,12 +822,32 @@ const comparisonMembers = z.strictObject({
         ),
       ])
       .superRefine((scored, ctx) => {
+        const refuse = (member: string, message: string) =>
+          ctx.addIssue({ code: "custom", path: [member], message });
         if ((scored.difference === null) !== (scored.baseline === null || scored.compared === null))
-          ctx.addIssue({
-            code: "custom",
-            path: ["difference"],
-            message: "difference is null exactly when baseline or compared is",
-          });
+          refuse("difference", "difference is null exactly when baseline or compared is");
+        if (scored.verdict === "not_verifiable") return;
+        // A verdict carries the rates it was decided under (API design, `measures`). The producer
+        // also needs detection of at least half; the contract does not state it, so no check does.
+        if (scored.false_alarm_rate === null || scored.false_alarm_rate > 0.05)
+          refuse(
+            "false_alarm_rate",
+            "a verdict is decided under a measured false-alarm rate of at most 0.05"
+          );
+        if (scored.detection_rate === null && scored.measure.startsWith("proofs_per_"))
+          refuse(
+            "detection_rate",
+            "a proof rate has no verdict while its detection rate is unmeasured"
+          );
+        const { issue_difference: difference, issue_threshold: threshold } = scored;
+        if (
+          scored.verdict === "real" &&
+          (difference === null || threshold === null || Math.abs(difference) <= threshold)
+        )
+          refuse(
+            "issue_difference",
+            "a real difference in issue-assigned shares has an absolute value above issue_threshold"
+          );
       })
   ),
 });

@@ -389,6 +389,8 @@ const selection = (start: number) => ({
   periods: [period(start), period(start + 1), period(start + 2), period(start + 3)],
   sources: item().sources,
 });
+// A `real` verdict, decided under a measured false-alarm rate of at most 0.05 and a difference in
+// issue-assigned shares whose absolute value exceeds the measure's threshold.
 const measure = (name: string) => ({
   measure: name,
   baseline: 0.5,
@@ -400,6 +402,12 @@ const measure = (name: string) => ({
   spread_reason: null,
   verdict: "real",
   reason: null,
+  false_alarm_rate: 0.04,
+  false_alarm_rate_reason: null,
+  detection_rate: 0.8,
+  detection_rate_reason: null,
+  issue_difference: 0.2,
+  issue_threshold: 0.15,
 });
 const comparison = (measures: unknown[]) =>
   wire({
@@ -1527,6 +1535,185 @@ describe("the comparison's answer", () => {
     expect(method({ periods: 5 })).toBe(false);
     expect(method({ margin: 1.5 })).toBe(true);
     expect(method({ margin: -1 })).toBe(false);
+  });
+
+  test("margin is deprecated: still sent, and no verdict depends on it", () => {
+    const method = (margin: number, scored: object) =>
+      compares(
+        changed(comparison([{ ...measure("part_share:work"), ...scored }]), (a) => a.method, {
+          margin,
+        })
+      );
+    // The difference 0.2 is under 5 times the spread 0.1, and the verdict is still real.
+    expect(method(5, {})).toBe(true);
+    // The difference 0.2 is over 0 times the spread 0.1, and the verdict is too small to tell.
+    expect(method(0, { verdict: "too_small_to_tell", issue_difference: 0.1 })).toBe(true);
+  });
+
+  test("a null or absent smallest_open_hours entry sets no minimum, so the measure can still have a verdict", () => {
+    expect(compares(comparison([measure("part_share:idle")]))).toBe(true);
+    expect(compares(comparison([measure("role_share:prover")]))).toBe(true);
+  });
+
+  // The reasons that T3's module gives for a rate it has not measured.
+  const noFalseAlarms = {
+    false_alarm_rate: null,
+    false_alarm_rate_reason: "The false-alarm rate has not been measured.",
+  };
+  const noDetection = {
+    detection_rate: null,
+    detection_rate_reason: "The detection rate has not been measured.",
+  };
+
+  describe("a measure's false-alarm and detection rates", () => {
+    const blocked = (members: object) =>
+      compares(
+        comparison([
+          {
+            ...measure("part_share:work"),
+            verdict: "not_verifiable",
+            reason:
+              "Too few observed period pairs could be judged across all held-out experiments.",
+            issue_difference: null,
+            issue_threshold: null,
+            ...members,
+          },
+        ])
+      );
+
+    // T3's fitCalibration gave both mixed cells: false alarms 0/20 with detection unmeasured, and
+    // detection 20/20 with false alarms unmeasured.
+    test.each([
+      [
+        "both known, neither with a reason",
+        {
+          false_alarm_rate: 1 / 20,
+          detection_rate: 9 / 20,
+          reason: "The held-out calibration detected fewer than half of the doubled shares.",
+        },
+      ],
+      ["both null, each with its own reason", { ...noFalseAlarms, ...noDetection }],
+      [
+        "false alarms known with no reason, detection null with its reason",
+        { false_alarm_rate: 0 / 20, ...noDetection },
+      ],
+      [
+        "detection known with no reason, false alarms null with its reason",
+        { detection_rate: 20 / 20, ...noFalseAlarms },
+      ],
+    ] as const)("each rate is known or null on its own: %s", (_, members) => {
+      expect(blocked(members)).toBe(true);
+    });
+
+    test("a null rate gives its own reason, which the other rate's reason does not stand for", () => {
+      expect(blocked({ false_alarm_rate: null })).toBe(false);
+      expect(blocked({ detection_rate: null })).toBe(false);
+      expect(blocked({ ...noDetection, false_alarm_rate: null })).toBe(false);
+      expect(blocked({ ...noFalseAlarms, detection_rate: null })).toBe(false);
+    });
+
+    test.each([
+      ["false_alarm_rate", noFalseAlarms.false_alarm_rate_reason],
+      ["detection_rate", noDetection.detection_rate_reason],
+    ] as const)("a reason beside a known %s is refused", (rate, why) => {
+      expect(blocked({ [`${rate}_reason`]: why })).toBe(false);
+      expect(blocked({ [rate]: null, [`${rate}_reason`]: why })).toBe(true);
+    });
+
+    test.each(["false_alarm_rate", "detection_rate"])(
+      "%s is a fraction from 0 to 1: a rate above 1 or below 0 is refused",
+      (rate) => {
+        for (const [value, valid] of [
+          [0, true],
+          [1, true],
+          [4 / 19, true],
+          [17 / 64, true],
+          [1.000001, false],
+          [21, false],
+          [-0.01, false],
+          [-Number.MIN_VALUE, false],
+        ] as const)
+          expect([value, blocked({ [rate]: value })]).toEqual([value, valid]);
+      }
+    );
+
+    test("the shipped four-hour before-and-after part_share:work cell: false alarms 4/19, detection 17/64", () => {
+      // T3Lead6's registered Pair 3: the cell's held-out false alarms exceed the 0.05 limit.
+      const pair = {
+        ...measure("part_share:work"),
+        verdict: "not_verifiable",
+        reason: "A held-out experiment exceeded the 5% false-alarm limit.",
+        false_alarm_rate: 4 / 19,
+        detection_rate: 17 / 64,
+        issue_difference: null,
+        issue_threshold: null,
+      };
+      const beforeAfter = (scored: object) =>
+        compares({
+          ...comparison([scored]),
+          form: "before_after",
+          change_at: "2026-12-26T04:00:00Z",
+        });
+      expect(beforeAfter(pair)).toBe(true);
+      expect(beforeAfter({ ...pair, false_alarm_rate_reason: pair.reason })).toBe(false);
+      expect(
+        beforeAfter({
+          ...pair,
+          verdict: "real",
+          reason: null,
+          issue_difference: 0.2,
+          issue_threshold: 0.15,
+        })
+      ).toBe(false);
+    });
+  });
+
+  describe("a verdict other than not_verifiable", () => {
+    const judged = (members: object) =>
+      compares(comparison([{ ...measure("part_share:work"), ...members }]));
+
+    test.each([
+      ["real", {}],
+      ["too_small_to_tell", { verdict: "too_small_to_tell", issue_difference: 0.1 }],
+    ] as const)("%s is decided under a measured false-alarm rate of at most 0.05", (_, verdict) => {
+      expect(judged({ ...verdict, false_alarm_rate: 0.05 })).toBe(true);
+      expect(judged({ ...verdict, false_alarm_rate: 0.050001 })).toBe(false);
+      expect(judged({ ...verdict, false_alarm_rate: 4 / 19 })).toBe(false);
+      expect(judged({ ...verdict, ...noFalseAlarms })).toBe(false);
+      // The contract withholds a verdict for an unmeasured detection rate from proof rates only.
+      expect(judged({ ...verdict, ...noDetection })).toBe(true);
+    });
+
+    test("a proof rate has none while its detection rate is unmeasured", () => {
+      const proofRate = (members: object) =>
+        compares(comparison([{ ...measure("proofs_per_dollar"), ...members }]));
+      expect(proofRate({})).toBe(true);
+      expect(proofRate(noDetection)).toBe(false);
+      expect(proofRate({ verdict: "too_small_to_tell", ...noDetection })).toBe(false);
+      expect(
+        proofRate({
+          ...noDetection,
+          verdict: "not_verifiable",
+          reason: "Detection has not been measured for proof rates.",
+        })
+      ).toBe(true);
+    });
+
+    test("real passes the measure's issue_threshold: the issue difference's absolute value exceeds it", () => {
+      expect(judged({ issue_difference: -0.2 })).toBe(true);
+      expect(judged({ issue_difference: 0.15 })).toBe(false);
+      expect(judged({ issue_difference: -0.1 })).toBe(false);
+      expect(judged({ issue_threshold: null })).toBe(false);
+      expect(judged({ issue_difference: null })).toBe(false);
+      expect(
+        judged({
+          verdict: "not_verifiable",
+          reason: "The issue contributions for one or both selections are unavailable.",
+          issue_difference: null,
+          issue_threshold: null,
+        })
+      ).toBe(true);
+    });
   });
 
   test("a not_verifiable verdict gives its reason, and the other verdicts none", () => {
