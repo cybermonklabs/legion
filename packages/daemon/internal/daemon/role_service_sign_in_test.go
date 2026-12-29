@@ -262,7 +262,8 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 		if holder, err := service.RoleHolder(t.Context(), role("implementer")); err != nil || holder.Session != "ses_asked" || holder.Epoch != 7 {
 			t.Fatalf("the holder = %+v, %v; want ses_asked with epoch 7", holder, err)
 		}
-		if err := askRoleService(t.Context(), service, signInProject, quietLogger()); err != nil {
+		p := plan{project: signInProject, roleService: service}
+		if err := p.askRoleService(t.Context(), "", isolatedOutboxPool(t), quietLogger()); err != nil {
 			t.Fatalf("the start check = %v, want it passed", err)
 		}
 	})

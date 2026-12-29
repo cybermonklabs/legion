@@ -402,15 +402,16 @@ A fact passes through one pipeline:
   The daemon takes no epoch from the listener's own answers, so while the listener serves the roles the table stays empty and this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
 
-- Each attempt of a role send has one key: a send takes a new key after a refusal of the Envoy listener, and once after a take by another session; every other retry keeps the key.
-  The role service the listener hands the daemon's sends to answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
-  A refusal is a 400, 403, 404, 409 or 413 of the listener's publish route whose body the daemon read, whatever that body says: a proxy in front of the listener can answer the same.
+- Each attempt of a role send has one key: a send takes a new key after a refusal of the side that serves the roles, and once after a take by another session; every other retry keeps the key.
+  The role service answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
+  At the role service a refusal is the answer `refused`, or its error 400, 403 or 409.
+  At the listener it is a 400, 403, 404, 409 or 413 of the publish route whose body the daemon read, whatever that body says: a proxy in front of the listener can answer the same.
   Diagnostic text is bounded, but the publisher reads the complete response under its existing request timeout before it marks a refusal; a read error beyond the diagnostic prefix keeps the outcome unknown.
   A 5xx or a 504 can follow a message the listener stored, and a 401 or a 421 is no answer of the role service, so each keeps the key.
   A held role message applies terminal and registration decisions to its final claim snapshot before publication.
   A failed launch follows the existing undelivered disposition; a launch that still can register waits until it records a target session.
   A queued claim that retains a known session can still receive the message.
-  Once the target is known, the message goes out only while the listener's holder read names no other session, so a take needs a holder change between that read and the publish.
+  Once the target is known, the message goes out only while the holder read of that side names no other session, so a take needs a holder change between that read and the publish.
   The outbox's one publish path makes each outbox attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no outbox executor makes a key of its own.
   The answer loop derives its forward key from its question's durable refusal count and raises that count on a recorded refusal, without an outbox lease.
   Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a re-held copy is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
@@ -427,7 +428,7 @@ A fact passes through one pipeline:
   Both older enqueue paths qualify: a listener exception report and a saved id-only publication answered `504 receipt_timeout`.
   The daemon does not recover its copied key from a surviving source record; an id-only original and its inherited timed copy can deliver the same notice twice.
   This population is unmeasured, and source recovery is not proved impossible.
-  This first-copy limitation changes neither the literal identity of a newly marked copy nor full saved-publication replay, incomplete-record preservation, later retry rules or the rollback floor before the role service first serves.
+  This first-copy limitation changes neither the literal identity of a newly marked copy nor full saved-publication replay, incomplete-record preservation, later retry rules or the limit of a rollback, that the listener serves the Legion roles.
   A catch-up's decision to withhold the approval it keeps is written in the transaction that keeps those bytes, under the same lease, so the settlement after a delivery reads the decision of the text delivered, not of an earlier composition.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.

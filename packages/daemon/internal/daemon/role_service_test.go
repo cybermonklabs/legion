@@ -68,7 +68,7 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 			if holder, err := p.roleHolder(listener.url, pool, quietLogger())(t.Context(), role); err != nil || holder.Session != "ses_live" {
 				t.Fatalf("the holder = %+v, %v; want ses_live", holder, err)
 			}
-			if got := controllerProber(config.Config{EnvoyURL: listener.url}, p, quietLogger()).Probe(t.Context(), "ses_live"); got != controller.Live {
+			if got := controllerProber(config.Config{EnvoyURL: listener.url}, p, pool, quietLogger()).Probe(t.Context(), "ses_live"); got != controller.Live {
 				t.Fatalf("the controller is %s, want live", got)
 			}
 			both, roles := []string{notify.StateTopic("legion"), notify.WorkerTopic("legion")}, []string{notify.RoleTopicPrefix + role, notify.RoleTopicPrefix + role}
@@ -942,9 +942,10 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	startOn := func(t *testing.T, service *rolestandin.Service) (ended chan error, logs *syncBuffer) {
 		t.Helper()
 		ended, logs = make(chan error, 1), &syncBuffer{}
-		ctx := withBootTimeout(t.Context(), 300*time.Millisecond)
+		ctx, pool := withBootTimeout(t.Context(), 300*time.Millisecond), isolatedOutboxPool(t)
+		p := plan{project: "legion", roleService: service.Client()}
 		go func() {
-			ended <- askRoleService(ctx, service.Client(), "legion", slog.New(slog.NewJSONHandler(logs, nil)))
+			ended <- p.askRoleService(ctx, "", pool, slog.New(slog.NewJSONHandler(logs, nil)))
 		}()
 		return ended, logs
 	}

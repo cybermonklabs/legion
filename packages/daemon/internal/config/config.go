@@ -1141,11 +1141,16 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveConsumerNames(file, &cfg); err != nil {
 		return Config{}, err
 	}
-	if cfg.RoleService = file.RoleService != nil && *file.RoleService; cfg.RoleService && cfg.DispatchURL == "" {
-		return Config{}, errors.New("role_service: true needs dispatch_url: the daemon reaches the role service over the NATS connection of its workflow")
-	}
 	if file.ScopedNATSIntake != nil {
 		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
+	}
+	if cfg.RoleService = file.RoleService != nil && *file.RoleService; cfg.RoleService {
+		if cfg.DispatchURL == "" {
+			return Config{}, errors.New("role_service: true needs dispatch_url: the daemon reaches the role service over the NATS connection of its workflow")
+		}
+		if !cfg.ScopedNATSIntake {
+			return Config{}, errors.New("role_service: true needs scoped_nats_intake: true: only a daemon/-/- entry of the auth service gives a daemon its rights to the role service, and such a daemon reads its consumers by that setting")
+		}
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
