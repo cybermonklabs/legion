@@ -374,6 +374,7 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 	if selected == nil {
 		identities := w.deps.Identity.(*callerIdentity)
 		deps := w.served.deps
+		deps.Decider, deps.ChangeWriter = &Decider{}, scriptedTitles("")
 		deps.Identity = identities.cookie
 		if name == "iap" {
 			deps.Identity = identities.iap
