@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -85,6 +86,7 @@ func eventCreated(id int64, at time.Time) *batchEvent {
 }
 
 type heldSender struct {
+	bustest.NoBatches
 	mu      sync.Mutex
 	pending map[string]chan error
 	refuse  map[string]bool
@@ -344,7 +346,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					return model.IntentOutcome{Settled: true, State: model.IntentSent}, nil
 				}
-				done := runChains(rig.deps, nil, []*chain{oneSend(event, destination{
+				done := runChains(rig.deps, newHeldSender(), []*chain{oneSend(event, destination{
 					subject: intentSubject(intent.ID), intent: &intent,
 				})})
 				testwait.Receive(t, "the destination acknowledgement", sent)
@@ -395,7 +397,7 @@ func TestIntentSettlementWithoutASendObservesNoDestination(t *testing.T) {
 			) (model.IntentOutcome, error) {
 				return row.outcome, row.err
 			}
-			testwait.Receive(t, "the no-send intent settlement", runChains(rig.deps, nil, []*chain{
+			testwait.Receive(t, "the no-send intent settlement", runChains(rig.deps, newHeldSender(), []*chain{
 				oneSend(event, destination{subject: intentSubject(intent.ID), intent: &intent}),
 			}))
 			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
@@ -505,7 +507,7 @@ func TestPostIntentCopiesThatSendNothingObserveNoDestination(t *testing.T) {
 				subject: contracts.LegacyAgentSubject(session), postIntentComment: comment,
 				postIntentTargets: []string{target},
 			})
-			testwait.Receive(t, "the post-intent copy decision", runChains(rig.deps, nil, []*chain{c}))
+			testwait.Receive(t, "the post-intent copy decision", runChains(rig.deps, newHeldSender(), []*chain{c}))
 			if send := c.sends[0]; send.state != row.want || send.sent() {
 				t.Fatalf("the copy was settled %v and counted sent %v, want %v and no send", send.state, send.sent(), row.want)
 			}

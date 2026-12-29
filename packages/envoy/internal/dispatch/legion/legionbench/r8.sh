@@ -114,7 +114,7 @@ start_server() {
   local bin=$1 url=$2 log=$3 nats=${4:-} home=$work/home
   local nats_env=(DISPATCH_NATS_DISABLED=1)
   if [ -n "$nats" ]; then
-    nats_env=(NATS_URLS="$nats")
+    nats_env=(NATS_URLS="$nats" ENVOY_MACHINE_ID=dispatch-local)
   fi
   mkdir -p "$home"
   (cd "$home" && exec env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" XDG_DATA_HOME="$home" \
