@@ -66,7 +66,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		{name: "a comment whose mention of the new holder failed", role: "kept-again-mention", seed: func(t *testing.T, rig *roleRig, role string) (int64, map[string]string) {
 			event, commentID := mentioningComment(t, rig, role, "session:"+holder, holder)
 			return event.ID, map[string]string{
-				holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, "session:"+holder, "steer")),
+				holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, "session:"+holder, "steer", 1)),
 			}
 		}},
 		{name: "a document's event", role: "kept-again-document", seed: func(t *testing.T, rig *roleRig, role string) (int64, map[string]string) {

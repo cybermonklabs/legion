@@ -41,7 +41,9 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   An owner's topic send must precede its later session sends, other than the controller feed's, because a session following both subjects receives them in stream order.
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
-  Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
+  Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
+  An intent that a process first tried within `model.IntentMaxRetryAge` of its commit ends then; one that nobody tried by then, unless it is a message meant only for a running session, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`), because a send of a later build can wait that long beside this build or after a rollback to it.
+  Neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
@@ -186,7 +188,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   This build writes none, but a later build writes a post to one session as such a comment, and copies each message into a comment under the message's id, one with no issue where the message has none, so this build can meet them beside that build or after a rollback from it.
   This build holds no rule of who may read one, so a route whose id names one answers `403 THREAD_FORBIDDEN`, and the reference reads and a short id find nothing of it.
   The event log and the live socket still carry up to its first 32,000 characters, as they do for a direct message.
-  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE`: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
+  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE` and closes its connection, so that the next try can reach another process: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
+  A session that takes or answers a direct post of that build at a message route gets the same answer, kept under no key, so that its next try can reach that build; with no process of that build left, the session's tries end without it.
+  Once a project is private, a session that only the shared token names gets `404 MESSAGE_NOT_FOUND` there instead, as it does for a direct message that this build holds.
 
 - **Stored documents.**
 
@@ -238,6 +242,14 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A durable consumer must acknowledge a type or kind it does not know; otherwise a newer writer causes redelivery throughout the roll.
   Remove a member or kind only after no running build needs it.
   New envelope `source`, `urgency` and `expects_reply` values are reader-first, because an older listener can refuse the whole envelope rather than ignore the value.
+
+- **Deliveries of a later build's posts.**
+  A later build writes a post to one session as a comment with no issue and no document, and copies each message into a comment under the message's id.
+  This build's senders leave that build's deliveries to it: after a rollback they wait for a process of that build, which sends each only within the stream's duplicate window.
+  A Retry of a message and the addressee's own answer still act on such a delivery.
+  A Retry of a comment's mention opens an attempt of its own, which waits for that build where only that build sends the mention.
+  No copy of a comment waits for such a delivery, because it can still fail: the copy goes out at once, so the session can be shown the comment twice.
+  The prune keeps such a comment's row in `kept_delivery_expiries` past its retention, because that build reads the row to settle the attempts that the copy carried.
 
 - **Settings.**
   Key periodic passes by both lease and period, so builds using different intervals do not make each other's ticks look unserved.
