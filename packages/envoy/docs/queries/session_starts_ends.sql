@@ -1,6 +1,6 @@
 -- Session starts and ends, by how each started or ended.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each event (`envoy.session_start`, `envoy.session_end`) and `how` of the
 -- lines whose own timestamps lie in the window: their number.
 -- A line counts once by its lifetime id and line number, since a copy made again over the same

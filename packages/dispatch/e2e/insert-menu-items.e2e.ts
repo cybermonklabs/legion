@@ -283,3 +283,51 @@ test("insert menu: Escape closes the menu and the address box, and a slash typed
   await expect(line(page)).toHaveText("and/or");
   await expectSaved(page, document, storedWithLine("and/or"));
 });
+
+// SLOW(>=2s): The row opens the address box twice and saves one link.
+test("link box: Tab stays in the box, Apply by the keyboard writes the link and Cancel by the keyboard writes none", async ({
+  page,
+}) => {
+  await page.setViewportSize(documentViewport);
+  const document = await specWithEmptyLine(page);
+  const link = documentEditor(page).locator(`a[href="${ADDRESS}"]`);
+  const address = linkBox(page).getByRole("textbox", { name: "Address", exact: true });
+  const apply = linkBox(page).getByRole("button", { name: "Apply", exact: true });
+  const cancel = linkBox(page).getByRole("button", { name: "Cancel", exact: true });
+
+  await openOnTheLine(page, "key");
+  await pickItem(page, "key", "keyboard", "Link");
+  await expect(address).toBeFocused();
+  await page.keyboard.type(ADDRESS);
+  for (const [key, focused] of [
+    ["Tab", apply],
+    ["Tab", cancel],
+    ["Tab", address],
+    ["Shift+Tab", cancel],
+    ["Shift+Tab", apply],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(focused).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  await expect(linkBox(page)).toHaveCount(0);
+  await expect(documentEditor(page)).toBeFocused();
+  await expect(link).toHaveText(ADDRESS);
+  await expectSaved(page, document, STORED_LINK);
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(link).toHaveCount(0);
+  await expectSaved(page, document, storedWithLine(""));
+  await openOnTheLine(page, "plus");
+  await pickItem(page, "plus", "pointer", "Link");
+  await expect(address).toBeFocused();
+  await page.keyboard.type(ADDRESS);
+  await page.keyboard.press("Shift+Tab");
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(linkBox(page)).toHaveCount(0);
+  await expect(documentEditor(page)).toBeFocused();
+  await expect(link).toHaveCount(0);
+  await expect(line(page)).toHaveText("");
+  await expectSaved(page, document, storedWithLine(""));
+});
