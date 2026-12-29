@@ -80,11 +80,8 @@ func (m *Machine) SettleCutStart(ctx context.Context, generation uint64, clear f
 	defer m.unlock()
 	m.section = "SettleCutStart"
 	m.startMu.Lock()
-	cut, held := m.cutStartNoProcess, m.cutStartAttempt == m.startAttempt
+	cut := m.cutStartNoProcess
 	m.startMu.Unlock()
-	if !held {
-		return false, nil
-	}
 	if generation == 0 || cut != generation || m.claim.Generation != generation || !m.claim.UnfinishedLaunch() {
 		return false, nil
 	}
