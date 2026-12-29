@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -200,6 +201,25 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
 					built.send.bearerActor = true
+					return built
+				}
+			}
+		}
+	}
+	for _, name := range callerSessionAnswersMounts {
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				return func(t *testing.T) callerBuilt {
+					built := made(t)
+					// The person a broker token last proved the session for decides this read, and each
+					// request of the world can prove its session. A session of its own keeps them out.
+					session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+					built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+					built.target.session = session
+					if err := access.TieSession(t.Context(), w.database.Pool, session, drivePerson); err != nil {
+						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
+					}
 					return built
 				}
 			}
