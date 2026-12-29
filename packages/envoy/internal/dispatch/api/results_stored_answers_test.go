@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -77,7 +78,7 @@ func TestAPacedReadAsksNothingUntilTheBudgetHasRoom(t *testing.T) {
 		t.Fatalf("the result at a paced commit stands %+v, want %+v, as where another process holds the commit's answer", paced, held)
 	}
 	execHeld(t, rig.database, "forget the other process's answer", `delete from commit_pull_reads`)
-	execHeld(t, rig.database, "age the spent minute past the budget's 62 minutes", `update commit_pull_read_minutes set minute = minute - interval '62 minutes'`)
+	execHeld(t, rig.database, "age the spent minute past the budget's 63 minutes", `update commit_pull_read_minutes set minute = minute - interval '63 minutes'`)
 	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
 	rig.requireAsks(t, rig.handler, "the first read once the budget has room", 1)
 	requireHeldUntil(t, rig.database, headCommit, "after the read that asked", delivery.CommitPullHeldForGood)
@@ -389,5 +390,76 @@ func TestTheBackstopAsksGitHubAboutTheOldestStoredAnswerByItself(t *testing.T) {
 	pass(other, "another process's pass an hour later", 1)
 	if !answeredLately(younger) || answeredLately(noResult) {
 		t.Fatal("the pass an hour later did not read the next oldest answer with a recent result, or read the one with none")
+	}
+}
+
+// An answer held for good of a commit with no result in the last 30 days, which the backstop does
+// not read again, is held as an answer naming no pull request was before: 36 to 72 hours from when
+// it was stored. A reader still sees a result 31 days old; at a commit answered 30 days ago, the
+// next read asks GitHub, so a pull request opened there while its event was lost is found, and the
+// answer that read stores holds the read after it off (INFRA-3663).
+func TestAnAnswerTheBackstopNoLongerReadsIsHeldAsBefore(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "OLDR", true)
+	rig.requireAsks(t, rig.handler, "the first read", 1)
+	requireHeldUntil(t, rig.database, headCommit, "after the first read", delivery.CommitPullHeldForGood)
+	execHeld(t, rig.database, "date the result 31 days ago",
+		`update check_results set created_at = now() - interval '31 days' where commit_sha = $1`, headCommit)
+	execHeld(t, rig.database, "date the answer 30 days ago",
+		`update commit_pull_reads set answered_at = now() - interval '30 days' where sha = $1`, headCommit)
+	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
+	rig.requireAsks(t, rig.handler, "a read of a result 31 days old at a commit answered 30 days ago", 1)
+	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
+	rig.requireAsks(t, rig.handler, "the read after that", 0)
+}
+
+// The backstop reads each account's oldest answer before any account's second, and marks an answer
+// read again only as it begins to read it: where its turn ends at the tenth of one account's thirty
+// answers, it has read the other account's one answer, and the twenty answers it never reached keep
+// their place for the next turn (INFRA-3663).
+func TestTheBackstopReachesEachAccountBeforeItsTurnEnds(t *testing.T) {
+	t.Parallel()
+	const turnEndsAt = 10
+	const gadget = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
+	rig := newHeldRigInstalling(t, "BKRR", true, "zeta/gadgets")
+	pool, ctx := rig.database.Pool, t.Context()
+	hold := func(repo, sha string) {
+		t.Helper()
+		if err := delivery.RecordCommitPullAnswered(ctx, pool, repo, sha, delivery.CommitPullHeldForGood, rig.stamps.Now(), false); err != nil {
+			t.Fatal(err)
+		}
+		execHeld(t, rig.database, "record a result at the answer's commit", `
+			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor, created_at)
+			select issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, $2, verdict, actor, now() - interval '29 hours'
+			from check_results where commit_sha = $1 limit 1
+		`, headCommit, sha)
+	}
+	for index := range delivery.CommitPullRereadsPerHour {
+		hold("acme/widgets", fmt.Sprintf("%040x", 0xacbe00+index))
+	}
+	hold("zeta/gadgets", gadget)
+	execHeld(t, rig.database, "date every answer two days ago", `update commit_pull_reads set answered_at = now() - interval '48 hours'`)
+	spent := rig.standIn.fake.asks("acme/widgets")
+	turn, end := context.WithCancel(ctx)
+	defer end()
+	rig.standIn.fake.answers(func(repo, _ string) string {
+		if repo == "acme/widgets" && rig.standIn.fake.asks(repo)-spent == turnEndsAt {
+			end()
+		}
+		return `[]`
+	})
+	rig.served.rereadStoredAnswers(turn, delivery.CommitPullRereadsPerHour)
+	if asked := rig.standIn.fake.asks("acme/widgets") - spent; asked != turnEndsAt {
+		t.Fatalf("the turn asked GitHub about %d of acme's answers, want %d, where it ended", asked, turnEndsAt)
+	}
+	if asked := rig.standIn.fake.asks("zeta/gadgets"); asked != 1 {
+		t.Errorf("the turn that ended at acme's answer %d asked GitHub about zeta's one answer %d times, want 1: each account's oldest answer comes before any account's second", turnEndsAt, asked)
+	}
+	var marked int
+	if err := pool.QueryRow(ctx, `select count(*) from commit_pull_reads where repo = 'acme/widgets' and reread_at is not null`).Scan(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if marked != turnEndsAt {
+		t.Errorf("the turn marked %d of acme's answers read again, want the %d it began to read: an answer it never reached keeps its place", marked, turnEndsAt)
 	}
 }

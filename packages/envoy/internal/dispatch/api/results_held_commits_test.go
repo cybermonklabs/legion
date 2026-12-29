@@ -29,7 +29,14 @@ type heldRig struct {
 
 func newHeldRig(t *testing.T, project string, heard bool) heldRig {
 	t.Helper()
-	standIn := newReadThroughStandIn(t, "acme/widgets")
+	return newHeldRigInstalling(t, project, heard)
+}
+
+// newHeldRigInstalling is newHeldRig with the stand-in's App installed on more repositories than
+// acme/widgets.
+func newHeldRigInstalling(t *testing.T, project string, heard bool, more ...string) heldRig {
+	t.Helper()
+	standIn := newReadThroughStandIn(t, append([]string{"acme/widgets"}, more...)...)
 	handler, database, served := standIn.process(t, nil)
 	rig := heldRig{standIn: standIn, handler: handler, database: database, served: served, stamps: standingResultsClock(served)}
 	if heard {
