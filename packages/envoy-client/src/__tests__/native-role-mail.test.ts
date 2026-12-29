@@ -29,6 +29,7 @@ interface Sent {
 
 interface Beat {
   readonly end: boolean;
+  readonly at: number;
   readonly answer: (answer: HeartbeatAnswer) => void;
   dropped: boolean;
 }
@@ -45,6 +46,7 @@ class Rig {
   onSend: () => void = () => {};
   onDrop: (verb: RoleRequest["verb"]) => void = () => {};
   onLog: () => void = () => {};
+  random = () => 0;
   readonly mail: RoleMail;
 
   constructor(settleTurns = 1) {
@@ -74,7 +76,7 @@ class Rig {
         this.onLog();
       },
       clock: this.clock,
-      random: () => 0,
+      random: () => this.random(),
       wire: {
         send: (request, answer) => {
           this.onSend();
@@ -90,6 +92,7 @@ class Rig {
         beat: (end, answer) => {
           const beat = {
             end,
+            at: this.clock.now(),
             answer: (said: HeartbeatAnswer) => !beat.dropped && answer(said),
             dropped: false,
           };
@@ -1484,4 +1487,158 @@ test("E5, fifth play: a claim that never went out does not hold up the end", asy
     expect([withinMs, over.length]).toEqual([withinMs, 1]);
     expect(rig.sent.filter(({ request }) => request.verb === "claim")).toHaveLength(1);
   }
+});
+
+describe("the lease's independent facts", () => {
+  for (const isLetGo of [false, true]) {
+    for (const word of ["handled", "never"] as const) {
+      test(`E5: an owed ${word === "handled" ? "receipt" : "refusal"} recovers an unknown epoch on a connection in end's share${isLetGo ? ", then releases it" : ""}`, async () => {
+        const rig = new Rig().holds(1);
+        rig.mail.down();
+        rig.mail.up();
+        const given = rig.given[0];
+        if (given?.kind !== "copy") throw new Error("m1 never reached the host");
+        given.answer(word === "handled" ? word : { never: { kind: "host_refused" } });
+        const verb = word === "handled" ? "receipt" : "refuse";
+        rig.answer(verb, { result: "superseded" });
+        rig.mail.down();
+        if (isLetGo) void rig.mail.release(REVIEWER, "release");
+        void rig.mail.close(SECOND);
+        await rig.wait(700);
+        rig.since();
+        rig.mail.up();
+        expect(rig.since()).toContain("read reviewer");
+        rig.answer("read", { result: "lease", holder: ME, holder_epoch: 8n });
+        expect(rig.since()).toContain(`${verb} reviewer`);
+        const ending = rig.sent.findLast(({ request }) => request.verb === verb);
+        expect(ending?.request.request).toMatchObject({ holder_epoch: 8n, copy: "m1" });
+        rig.answer(verb, DONE);
+        expect(rig.since().includes("release reviewer")).toBe(isLetGo);
+        rig.mail.crash();
+      });
+    }
+  }
+
+  test("section 2: a named release pause keeps the presence end's reserved share", async () => {
+    const rig = new Rig().holds();
+    rig.mail.down();
+    rig.mail.up();
+    void rig.mail.release(REVIEWER, "release");
+    await rig.wait(5 * SECOND);
+    rig.answer("release", { result: "unavailable", retry_after_ms: MINUTE });
+    const began = rig.clock.now();
+    void rig.mail.close(10 * SECOND);
+    rig.answer("read", { result: "lease", holder: ME, holder_epoch: 8n });
+    await rig.wait(9_400);
+    const end = rig.beats.find(({ end }) => end);
+    expect(end?.at).toBe(began + 9_400);
+    await rig.wait(300);
+    end?.answer({ result: "ended" });
+    await rig.wait(0);
+    expect(rig.clock.now()).toBeLessThan(began + 10 * SECOND);
+    rig.mail.crash();
+  });
+
+  test("rule 15: an older unobserved claim survives twelve minutes and cannot settle a newer claim", async () => {
+    const rig = new Rig();
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    rig.mail.down();
+    await rig.wait(721 * SECOND);
+    rig.mail.up();
+    rig.mail.down();
+    const taken: string[] = [];
+    void rig.mail.release(REVIEWER, "release").then((word) => taken.push(word));
+    rig.mail.up();
+    rig.answer("read", { result: "lease", holder: ME, holder_epoch: 1n });
+    rig.answer("release", DONE);
+    await rig.wait(10);
+    expect(taken).toEqual([]);
+    rig.mail.crash();
+  });
+
+  test("C9: the host hears its hold is lost while a newer wish waits, and that wish goes on", async () => {
+    const rig = new Rig().holds(1);
+    rig.mail.want(REVIEWER);
+    rig.answer("claim", { result: "unavailable", retry_after_ms: 30 * MINUTE });
+    await rig.wait(90 * SECOND);
+    rig.answer("read", {
+      result: "lease",
+      holder: { ...ME, session: "s2", client_instance_id: "p2" },
+      holder_epoch: 8n,
+    });
+    expect(rig.since()).toContain("reviewer lost");
+    rig.given[0]?.answer("not-now");
+    await rig.wait(30 * MINUTE - 90 * SECOND + 5 * SECOND);
+    expect(rig.sent.filter(({ request }) => request.verb === "claim")).toHaveLength(3);
+    rig.answer("claim", { result: "held", holder_epoch: 9n });
+    expect(rig.since()).toContain("reviewer held");
+    rig.mail.crash();
+  });
+
+  test("rule 11: heartbeat looks find and release a newer unwanted epoch while an older release has no answer", async () => {
+    const rig = new Rig();
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    await rig.wait(5 * SECOND);
+    rig.answer("claim", { result: "held", holder_epoch: 1n }).answer("catchup", page([]));
+    void rig.mail.release(REVIEWER, "release");
+    await rig.wait(90 * SECOND);
+    expect(rig.sent.some(({ request }) => request.verb === "read")).toBe(true);
+    rig.answer("read", { result: "lease", holder: ME, holder_epoch: 2n });
+    await rig.wait(5 * SECOND);
+    const releases = rig.sent.filter(({ request }) => request.verb === "release");
+    expect(releases.some(({ request }) => "holder_epoch" in request.request && request.request.holder_epoch === 2n)).toBe(true);
+    rig.mail.crash();
+  });
+
+  test("A8: a look from before a later refused claim does not answer that refusal", async () => {
+    const rig = new Rig();
+    rig.random = () => 0.8;
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    rig.mail.rights();
+    rig.answer("claim", { result: "refused", reason: "not_allowed" });
+    const old = rig.sent.findLast(({ request }) => request.verb === "read");
+    rig.mail.want(REVIEWER);
+    await rig.wait(5_010);
+    rig.answer("claim", { result: "refused", reason: "not_allowed" });
+    old?.answer({ result: "not_allowed" });
+    await rig.wait(0);
+    expect(rig.sent.filter(({ request }) => request.verb === "read")).toHaveLength(2);
+    rig.answer("read", { result: "lease", holder: ME, holder_epoch: 7n });
+    expect(rig.since()).toContain("release reviewer");
+    rig.mail.crash();
+  });
+
+  test("K20: new rights bring the soft claim but no lost left over from a refusal", async () => {
+    const rig = new Rig().holds();
+    rig.mail.rights();
+    rig.answer("claim", { result: "refused", reason: "not_allowed" });
+    await rig.wait(10 * SECOND);
+    rig.answer("read", { result: "lease", holder: null, holder_epoch: 9n });
+    rig.since();
+    rig.mail.rights();
+    expect(rig.since()).toEqual(["beat", "claim reviewer"]);
+    const claim = rig.sent.findLast(({ request }) => request.verb === "claim");
+    expect(claim?.request.request).toMatchObject({ mode: "soft" });
+    rig.mail.crash();
+  });
+});
+
+test("rule 15: twenty-four hours without answers keep bounded requests, then a look settles the old doubt", async () => {
+  const rig = new Rig();
+  rig.mail.want(REVIEWER);
+  rig.mail.up();
+  await rig.wait(24 * 60 * MINUTE);
+  const open = () => rig.sent.filter(({ dropped }) => !dropped).length;
+  expect(open()).toBeLessThanOrEqual(33);
+  for (let minute = 0; minute < 60; minute += 1) {
+    rig.answer("claim", HELD);
+    rig.answer("read", { result: "lease", holder: ME, holder_epoch: 7n });
+    rig.answer("catchup", page([]));
+    await rig.wait(MINUTE);
+  }
+  expect(open()).toBeLessThanOrEqual(2);
+  rig.mail.crash();
 });

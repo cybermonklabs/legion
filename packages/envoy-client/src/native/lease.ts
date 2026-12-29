@@ -59,6 +59,7 @@ export interface SentClaim {
   readonly word: number;
   readonly isOpen: boolean;
   readonly isSettled: boolean;
+  readonly isOld?: true;
 }
 
 interface SentRead {
@@ -249,13 +250,14 @@ export function canStillHold(lease: Lease): boolean {
 }
 
 export function openCalls({ claims, reads, releases, cutAfter }: Lease): readonly number[] {
-  return [...claims, ...reads, ...releases].map(({ call }) => call).filter((n) => n > cutAfter);
+  const answerable = claims.filter(({ isOld }) => !isOld);
+  return [...answerable, ...reads, ...releases].map(({ call }) => call).filter((n) => n > cutAfter);
 }
 
 export function verbOf(lease: Lease, call: number): LeaseVerb | undefined {
   if (call <= lease.cutAfter) return undefined;
   const isIt = (sent: { readonly call: number }) => sent.call === call;
-  if (lease.claims.some(isIt)) return "claim";
+  if (lease.claims.some((claim) => !claim.isOld && isIt(claim))) return "claim";
   if (lease.reads.some(isIt)) return "read";
   return lease.releases.some(isIt) ? "release" : undefined;
 }
@@ -318,6 +320,10 @@ export function nextCall(lease: Lease, now: number, beside: Beside): NextCall {
   ].filter((at) => at > now && Number.isFinite(at));
   const call = goes.find(({ at }) => at <= now)?.call;
   return { due, ...(call && { call }), ...(times.length > 0 && { at: Math.min(...times) }) };
+}
+
+export function canStillSend(lease: Lease, now: number, beside: Beside, by: number): boolean {
+  return duesOf(lease, now, beside).some((due) => goesAt(lease, due) <= by);
 }
 
 function goesAt(lease: Lease, { call, at, passes }: Due): number {
@@ -416,8 +422,15 @@ export function sent(
   random: () => number
 ): Lease {
   const { verb } = call;
+      const isYoung = ({ at }: SentClaim) => now - at < CLAIM_CAN_ARRIVE_MS;
+      const old = lease.claims.findLast((claim) => !isYoung(claim));
+      const claims = lease.claims.filter(isYoung);
+      if (old !== undefined && canStillWin([old], lease.lookedAt, END_MARGIN_MS)) {
+        claims.unshift({ ...old, isOpen: false, isOld: true });
+      }
   const next: Lease = {
     ...lease,
+    claims,
     lastCall: number,
     waits: { ...lease.waits, [verb]: ask(number, now, random, lease.waits[verb]) },
   };
@@ -438,12 +451,11 @@ export function sent(
         tried: { epoch: call.epoch, call: number },
       };
     case "claim": {
-      const isYoung = ({ at }: SentClaim) => now - at < CLAIM_CAN_ARRIVE_MS;
       const isCounted = word.isAnswered && claim?.isAfterLoss;
       return {
         ...next,
         claims: [
-          ...lease.claims.filter(isYoung),
+          ...claims,
           { call: number, at: now, word: word.number, isOpen: true, isSettled: false },
         ],
         claim: claim && { ...claim, isAfterLoss: false },
@@ -589,7 +601,7 @@ function settledBy(
 ): readonly SentClaim[] {
   const out = claims.filter((claim) => canStillWin([claim], lookedAt, marginMs));
   const [only] = out;
-  if (only === undefined || out.length > 1 || only.call > read) return claims;
+  if (only === undefined || only.isOld || out.length > 1 || only.call > read) return claims;
   return claims.map((claim) => (claim === only ? { ...claim, isSettled: true } : claim));
 }
 
@@ -631,7 +643,7 @@ function holds(
 function heldByNobody(lease: Lease, epoch: bigint, now: number, random: () => number): LeaseChange {
   const own = epochOf(lease);
   const isTaken = own !== undefined && epoch > own;
-  const isBetween = isTaken && isWanted(lease) && lease.word.isAnswered;
+  const isBetween = isTaken && isWanted(lease) && lease.word.isAnswered && !lease.isRefused;
   const free: Lease = { ...ends(lease, epoch), known: { kind: "nobody" } };
   const lost = isBetween ? { ...free, toldLostBy: now } : free;
   return concluded(lost, now, random, isTaken ? "lose" : undefined);
@@ -706,8 +718,7 @@ export function notAllowed(
   random: () => number
 ): LeaseChange {
   const { isRefused, looks, lastRead, lastCall } = lease;
-  const isAsked = isRefused && (looks.refusal !== undefined || lastRead.call > call);
-  const refusal = isAsked ? looks.refusal : lastCall;
+  const refusal = isRefused && lastRead.call > call ? looks.refusal : lastCall;
   const barred = barredBy({ ...lease, isRefusedSince: true, looks: { ...looks, refusal } });
   return concluded(barred, now, random);
 }
@@ -731,7 +742,8 @@ function barredBy(lease: Lease): Lease {
 export function heartbeat(lease: Lease, now: number): Lease {
   const isHeld = isStaying(lease);
   if (isHeld && lease.rightsAt !== NEVER && now >= lease.rests.claim) return claimedNow(lease, now);
-  const isGoing = !isHeld && epochOf(lease) !== undefined && lease.rests.release <= now;
+  const isGoing =
+    !isHeld && epochOf(lease) !== undefined && lease.rests.release <= now && lease.releases.length === 0;
   if (isGoing || (!isHeld && lease.claimedAt === NEVER)) return lease;
   const [open] = lease.reads;
   const beat = open === undefined ? lease.lastCall : open.call - 1;
@@ -803,7 +815,7 @@ export function concluded(
   }
   if (known.kind === "ours") return change(lease, mail, heldNow(lease));
   if (known.kind === "other") {
-    const isTold = word.isAnswered || toldLostBy !== undefined || isRefusal;
+    const isTold = word.isAnswered || toldLostBy !== undefined || isRefusal || hasHeardHeld(lease);
     if (!isTold) return change(lease, mail, renamed(lease));
     return known.session === lease.me.session
       ? pending(lease, now, random, mail)
