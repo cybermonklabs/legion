@@ -37,13 +37,17 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A head still short after those 3 reads more is logged with a WARN `ci verify read a head GitHub still lists short of a suite's runs; it leaves the head to the listener's asks`, and Dispatch deletes the request.
   Dispatch remembers those reads by head for 24 hours, so each later ask of the head costs one read; a restart of Dispatch forgets them.
   The listener then asks on the doubling wait, 20, 40, 80 and 160 minutes after its asks, until 6 hours after the record's last event (`rerunAskFor`), as it does for a re-run.
-  So a job that GitHub counts and never lists costs at most 4 whole reads at the first due and 4 more asks of one read each, not a read every 6 hours for as long as the record lives.
+  So, while no later event of the head moves that end, a job that GitHub counts and never lists costs at most 4 whole reads at the first due and 4 more asks of one read each, not a read every 6 hours for as long as the record lives.
+  A later event of the head moves the end to 6 hours after that event, and the asks go on on the doubling wait.
   A record whose only holds are short suites, one of them at a later attempt, is a re-run and asks as the next item says.
   A short first attempt lists no jobs, since every run of a first attempt counts toward it.
 
 - **A backlog of requests.**
   Every request to GitHub of a verify pass but the pass's first waits 500 ms (`cireconcile.RequestPace`) after the one before, whatever installation it reads and whichever request it answers, a page of a re-run's job list included.
   One verify pass runs at a time across Dispatch processes (the CI verify lease), and each process starts a pass at most every 5 seconds, so in any 60 seconds the verify loop sends at most 121 paced requests (the first one's wait can start in the half second before) and one unpaced request for each pass that starts: at most 133 with one process, on one installation or on all of them together, and at most 12 more for each other process.
+  Each Dispatch process lists the read requests at most once a minute (`ReadRequestInterval`), and a pass starts no request after 30 seconds, so one process sends read requests' GitHub requests at about 60 a minute, under the bound above.
+  A read that started before the 30 seconds can send more after them, and another process can list the read requests again within the same minute.
+  So with one process a backlog of read requests needs about a minute for each 60 requests its reads cost, and a new read request can wait behind it: a backlog of 286 read requests, whose reads cost 3 to 18 requests each with the reads again and the listener's later asks (858 to 5,148), needs about 14 to 86 minutes to send them.
   The token lookups of a read go to the App's own budget, not an installation's.
 
 - **A re-run of only the failed jobs.**
@@ -65,6 +69,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   Dispatch gives up a read request only at the revision that failed, so it reads a newer request of the same head.
   Dispatch does not give up a read request whose token GitHub refused before the head read started, as when the App is not installed on the repository: no read served its due, so the request waits out the backoff and is read once the App is back.
   Those refusals spend none of the tries of a re-run's job list: only a failed job list counts toward the three tries after which the list is passed over.
+  Each held head waits out a backoff of its own and looks the installation up again 1, 3, 7 and 15 minutes after its first refusal and every 8 minutes from then (`verifyRetryAfter`), with no cap.
+  So each held head of a repository where GitHub answers 404 costs one App-scope lookup at each step, 10 in its first hour and at most 8 in any later hour, about 1,263 over the 7 days its read request lives, in each Dispatch process; nothing bounds a repository's lookups apart from that, so a repository with 5 held heads costs 5 times as many.
+  A process keeps those backoffs in memory, so one that starts again starts them over.
   A check run whose end GitHub never sent is due 2 minutes after its attempt ended: the `workflow_run` completion of the attempt shows that end, or else the `check_suite` completion of the same attempt.
   Each attempt that sends no end is due 2 hours after it started, and a read before that time does not serve it, so a head whose attempts started apart asks at each of those times.
   A read writes each suite's completion with GitHub's count of the suite's runs, so a suite whose completion was lost holds the head while the read finds fewer runs than GitHub counts.
