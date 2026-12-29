@@ -27,10 +27,10 @@ type standInReader struct {
 }
 
 func (r *standInReader) StoredCopyAt(ctx context.Context, seq uint64) (bus.StoredMessage, error) {
-	return r.StoredMessageAt(ctx, "", seq)
+	return r.NextStoredMessage(ctx, "", seq)
 }
 
-func (r *standInReader) StoredMessageAt(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
+func (r *standInReader) NextStoredMessage(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
 	r.reads++
 	if r.stored != nil {
 		return *r.stored, nil

@@ -76,8 +76,6 @@ var UnreadableCount = unreadableCount
 
 const UnreadableSubjectLine = unreadableSubjectLine
 
-const ListedDeletedMax = listedDeletedMax
-
 func WithBeforeRequestFlush(before func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeRequestFlush = before })
 }
