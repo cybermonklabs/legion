@@ -823,8 +823,13 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       )
         completionByAttempt.set(words, completion);
     }
+    const key = keyOfCommand(identity) ?? "";
+    const earlier = commands.get(key);
+    if (outcome.kind === "withdrawn" && earlier?.state === "started") {
+      const isItsStart = words !== undefined && wordsKey(earlier.identity) === words;
+      if (isItsStart) commands.set(key, { ...earlier, state: "queued" });
+    }
     if (outcome.kind !== "answered-command") return;
-    const earlier = commands.get(keyOfCommand(identity) ?? "");
     setCommand({
       identity,
       command: earlier?.command ?? "!unknown",

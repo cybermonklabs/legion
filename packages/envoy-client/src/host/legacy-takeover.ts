@@ -156,23 +156,26 @@ export type CommandDecision =
   | { readonly kind: "answered"; readonly command: Extract<CommandPayload, { state: "answered" }> }
   | { readonly kind: "result-not-known"; readonly command?: CommandPayload };
 
+/** Whether any copy of this message has started, whatever words, mode, attempt or recipient it named. */
+export function hasStarted(view: RecordView, { person }: HandledIdentity): boolean {
+  return (
+    person !== undefined &&
+    [...view.commands.values()].some(
+      ({ identity, state }) => state !== "queued" && identity.person?.id === person.id
+    )
+  );
+}
+
 export function decideCommand(
   view: RecordView,
   identity: HandledIdentity,
   authoritativeCreatedAt: number | undefined
 ): CommandDecision {
-  const commandAt = (key: string | undefined): CommandPayload | undefined =>
-    key === undefined ? undefined : view.commands.get(key);
-  const command = commandAt(commandKey(view.commandsByName, identity));
+  const command = view.commands.get(commandKey(view.commandsByName, identity) ?? "");
   if (command?.state === "answered") return { kind: "answered", command };
   if (command !== undefined && command.state !== "queued")
     return { kind: "result-not-known", command };
-  const isTaken = namesOf(identity).some(({ rule, text }) => {
-    if (rule !== "attempt" && rule !== "later-attempt") return false;
-    const taken = commandAt(view.commandsByName.get(text)?.key);
-    return taken !== undefined && taken.state !== "queued";
-  });
-  if (isTaken) return { kind: "result-not-known" };
+  if (hasStarted(view, identity)) return { kind: "result-not-known" };
   const boundary = view.initialization?.firstUpgradedAt;
   if (
     boundary === undefined ||

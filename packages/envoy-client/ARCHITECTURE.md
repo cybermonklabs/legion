@@ -76,7 +76,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The names are therefore a stored form: once a build has shipped, a changed name shows each message again that only its card remembers.
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
   A Stop's not-known outcome replaces a withdrawal saved for the same attempt, since a withdrawal that the Stop could not save in time can still reach the records first.
-  A started or answered command never launches again, and no other text of its attempt launches either.
+  A command is decided where it starts (`begin`), by the id of its message alone: the records are read again there, one start at a time, and once any copy has started, no other one runs, whatever words, mode, attempt or recipient it names.
+  A message stays open until its start is saved, and a Stop takes it back there (`takeBack`), whatever it waits for: a host keeps no list of its own that a message leaves earlier.
 
 - Record projection validates an append batch before exposing any of it.
   Adapters commit the bytes before publishing the prepared projection.
