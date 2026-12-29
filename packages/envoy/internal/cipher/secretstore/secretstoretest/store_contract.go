@@ -72,7 +72,7 @@ func fixture(slug, value string) Fixture {
 func settle[T any](t *testing.T, what string, read func() (T, bool)) T {
 	t.Helper()
 	var last T
-	if testwait.Holds(testwait.Bounded(t, settleBound, 30*time.Second), settlePoll, func() bool {
+	if testwait.Holds(testwait.Bounded(t, settleBound, testwait.Margin()), settlePoll, func() bool {
 		var ok bool
 		last, ok = read()
 		return ok

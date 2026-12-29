@@ -106,6 +106,9 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil && !approveOnly {
 		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	written, err := s.askUses().Answer(r.Context(), r.PathValue("id"), asking.Answer{
 		Selected: input.Selected, Text: input.Text, EditedAt: expectedEditedAt, Replaces: replacesAnswer,
 		ApproveOnly: approveOnly, People: named.people, Targets: named.targets,
@@ -136,6 +139,9 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
+		return
+	}
+	if actor.Kind == "session" && actsAsPerson(r) && !s.requireAskReads(w, r) {
 		return
 	}
 	if actor, ok = s.askCloser(w, r, actor, input.Actor, func() (model.Actor, error) {
@@ -191,6 +197,9 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	if !ok {
 		return model.Ask{}, false
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	written, err := s.askUses().Resolve(r.Context(), r.PathValue("id"), kind, reason, actor, credential.PersonPod, readBack.inUse())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -239,6 +248,9 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
+		return model.Ask{}, false
+	}
+	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
 	written, err := s.askUses().Decline(r.Context(), r.PathValue("id"), note, actor, readBack.inUse())

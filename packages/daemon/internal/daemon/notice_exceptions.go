@@ -562,7 +562,7 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.Rol
 	return reportedNotice{issue: issue, notice: notice, key: exception.DedupeKey, architect: architect}, true, nil
 }
 
-func (r *outbox) beginNotice(row record.OutboxRow) {
+func (r *outbox) beginNoticeAttempt(row record.OutboxRow) {
 	if row.Kind != record.OutboxKindNotice {
 		return
 	}
@@ -582,7 +582,7 @@ func (r *outbox) noteReadied(architects []claim.Token) {
 	}
 }
 
-func (r *outbox) endNotice(id int64) []claim.Token {
+func (r *outbox) endNoticeAttempt(id int64) []claim.Token {
 	r.readiedMu.Lock()
 	defer r.readiedMu.Unlock()
 	architects := r.readied[id]

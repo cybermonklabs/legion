@@ -354,6 +354,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		}
 		asThePerson = &person
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 
 	edit := asking.Edit{Question: input.Question, Options: input.Options, Multiple: input.Multiple, Deletes: input.DeleteCount}
 	if input.Urgency != nil {
