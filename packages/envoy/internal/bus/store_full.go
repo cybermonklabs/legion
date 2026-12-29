@@ -67,8 +67,9 @@ var (
 // RegisterStoreFullRefusals registers envoy_store_full_refusals_total on registry, which a client
 // counts on (WithStoreFullRefusals): each write a full store refused, by store, as FullStoreName
 // names it, and by method. Each stream the topology declares carries a series at 0 for each
-// publish method and each bucket one for each bucket write, so the first refusal of each is an
-// increase. Beside it, it registers StoreFullRefusalsGauge, which serves at every scrape each
+// publish method and each bucket one for each bucket write, the session consumers' bucket that it
+// keeps beside its rows (topology.SessionConsumersInput) among them, so the first refusal of each
+// is an increase. Beside it, it registers StoreFullRefusalsGauge, which serves at every scrape each
 // series the counter holds, at its count, and no other. A nil registry registers nothing.
 func RegisterStoreFullRefusals(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
@@ -76,7 +77,7 @@ func RegisterStoreFullRefusals(registry *metrics.Registry) *metrics.Counter {
 	}
 	counter := registry.NewCounter(StoreFullRefusalsMetric,
 		"Writes a full store refused (bus.ErrStoreFull), once each, by store, its stream as the hub's stream series name it (ENVOY_NOTIFICATIONS, KV_<bucket>), and by method, the client's write it refused (publish, window_publish, window_request, put, create, update, delete, purge); no delivery and no other refusal is counted here")
-	for _, store := range topology.Declared() {
+	for _, store := range append(topology.Declared(), topology.SessionConsumersInput()) {
 		methods := streamWrites
 		switch {
 		case store.Bucket != nil:
@@ -96,8 +97,8 @@ func RegisterStoreFullRefusals(registry *metrics.Registry) *metrics.Counter {
 
 // WithStoreFullRefusals names the process's envoy_store_full_refusals_total counter
 // (RegisterStoreFullRefusals). The client counts each write a full store refused on it once: its
-// publishes and the writes of every bucket handle opened on its connection. A client without it
-// counts nothing.
+// publishes, the writes of every bucket handle opened on its connection and those of its selection
+// store (Client.SelectionStore). A client without it counts nothing.
 func WithStoreFullRefusals(counter *metrics.Counter) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.storeFullRefusals = counter })
 }

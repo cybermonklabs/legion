@@ -1350,8 +1350,9 @@ token`; a refusal through a trusted proxy is counted in `envoy_listener_proxy_re
 by `store`, the store's stream as the hub's stream series name it (`ENVOY_NOTIFICATIONS`, or
 `KV_<bucket>` for a bucket), and by `method`, the write it refused: `publish`, `window_publish`
 and `window_request` for a stream, and `put`, `create`, `update`, `delete` and `purge` for a
-bucket. Each store the topology declares has a series at 0 for each of its methods from the
-listener's start, so the first refusal is an increase. The listener's bus client counts it where it
+bucket. Each store the topology declares, and the session consumers' bucket
+(`KV_envoy_session_consumers`), has a series at 0 for each of its methods from the listener's
+start, so the first refusal is an increase. The listener's bus client counts it where it
 reads the server's refusal as a full store, so every route and every write of the listener's own
 is counted, and no delivery and no other refusal is. A route answers the refusal 503 with
 `Retry-After: 1` and an error that opens `envoy: the message bus refused the message because its
