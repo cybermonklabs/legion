@@ -1,25 +1,25 @@
---- a/packages/envoy/internal/fanout/marks/work.go
-+++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -274,7 +274,7 @@
- 		w.next.waitsID, w.next.hasPassed = standing.ID, w.slice.Passed(w.of.Session, w.next.waitsFor)
+--- a/packages/envoy/internal/fanout/marks/judge.go
++++ b/packages/envoy/internal/fanout/marks/judge.go
+@@ -111,7 +111,7 @@
+ 		w.next.hasPassed = w.slice.Passed(w.of.Session, w.next.waitsFor)
  	}
  	w.list = w.slice.List(w.of.Session)
--	if w.list.IsEnded {
-+	if w.list.IsEnded || !w.list.IsStated {
- 		last, isEnd, err := w.endOfList(ctx)
- 		if err != nil {
+-	if w.hasSpoken && w.list.IsEnded {
++	if w.hasSpoken && !w.list.IsStated {
+ 		if hasEnded, err := w.ends(ctx); hasEnded || err != nil {
  			return err
-@@ -322,11 +322,11 @@
- // endOfList asks the log whether the session's list has ended. An end counts in the log in which it was written alone:
- // after a restore under another identity the last entry can be the end of an earlier agent.
- func (w *work) endOfList(ctx context.Context) (last List, isEnd bool, err error) {
--	if last, err = w.slice.LastOfList(ctx, w.of.Session); err != nil || !last.IsEnded {
-+	if last, err = w.slice.LastOfList(ctx, w.of.Session); err != nil || last.IsStated {
- 		return List{}, false, err
+ 		}
+@@ -132,11 +132,11 @@
+ 
+ func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
+ 	last, err := w.slice.LastOfList(ctx, w.of.Session)
+-	if err != nil || !last.IsEnded {
++	if err != nil || last.IsStated {
+ 		return false, err
  	}
  	end, err := w.slice.LogEnd(ctx)
--	return last, err == nil && end.Log == last.Log, err
-+	return last, err == nil && (end.Log == last.Log || !last.IsEnded), err
- }
- 
- func (w *work) ends(ctx context.Context, last List) error {
+-	if err != nil || end.Log != last.Log {
++	if err != nil || last.IsEnded && end.Log != last.Log {
+ 		return false, err
+ 	}
+ 	reason := native.MarkEndSession

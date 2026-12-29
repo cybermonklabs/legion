@@ -141,5 +141,6 @@ func TestOverviewASessionThatLosesAProjectIsNoLongerShownByIt(t *testing.T) {
 		_, shown, isKnown := c.shown(ownerA, "a1")
 		return isKnown && slices.Equal(shown, []string{"BETA"})
 	})
+	c.passes(2)
 	require.True(t, a.frozen())
 }

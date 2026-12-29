@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	worlds    = flag.Int("worlds", 60, "how many random orders TestRandomOrders tries")
+	worlds    = flag.Int("worlds", 200, "how many random orders TestRandomOrders tries")
 	fromWorld = flag.Int("from-world", 0, "the first of them")
 )
 
@@ -706,6 +706,11 @@ func lives(t *testing.T, seed uint64) *world {
 		time.Sleep(untilHeard)
 		w.checks(untilHeard)
 		w.wakes()
+		if w.acts.IntN(2) == 0 {
+			w.sets(&w.isSilent, !w.isSilent)
+			time.Sleep(untilHeard)
+			w.checks(untilHeard)
+		}
 		w.changesUnheard()
 		time.Sleep(untilCompared)
 		w.checks(untilCompared)
@@ -725,6 +730,7 @@ func (w *world) sets(flag *bool, to bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	*flag = to
+	w.says("calm %v, silent %v", w.isCalm, w.isSilent)
 }
 
 // wakes checks that a copy wakes each agent within two seconds, also while the store of marks is known to be silent.

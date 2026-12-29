@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/marks.go
 +++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -97,7 +97,7 @@
- 		of := Name{key.Owner, key.Session}
- 		switch known := m.sessions[of.Session][of.Owner]; {
- 		case known == nil:
--			m.learns(of)
-+			continue
- 		case key.Kind == native.MarkKindProjects && known.isShown && known.shown == nil:
- 			known.isShown = false
- 			m.makeDue(of)
+@@ -112,7 +112,7 @@
+ 	m.mu.Lock()
+ 	defer m.mu.Unlock()
+ 	for _, key := range keys {
+-		if m.sessions[key.Session][key.Owner] == nil {
++		if m.sessions[key.Session][key.Owner] == nil && len(keys) == 0 {
+ 			m.learns(Name{key.Owner, key.Session})
+ 		}
+ 	}

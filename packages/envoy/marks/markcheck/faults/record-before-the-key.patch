@@ -1,8 +1,8 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -429,7 +429,17 @@
+@@ -391,7 +391,17 @@
+ }
  
- // looks looks at one key, and then takes the session's turn to do what is due.
  func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {
 +	row, agent, err := l.loads(ctx, session)
 +	if err != nil {

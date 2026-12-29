@@ -1,27 +1,15 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -229,14 +229,14 @@
+@@ -244,7 +244,7 @@
  
- // JudgeMail judges what the owner found under the key of fan-out's answer. before is what it found in the
- // look for which it was told ActLookAgain, else nil.
--func (a Agent) JudgeMail(found Found, before *Found) Act { return a.judgeAnswer(a.Mail, found, before) }
-+func (a Agent) JudgeMail(found Found, _ *Found) Act { return a.judgeAnswer(a.Mail, found) }
- 
- // JudgeRoles judges the role service's answer as JudgeMail does fan-out's.
--func (a Agent) JudgeRoles(found Found, before *Found) Act {
--	return a.judgeAnswer(a.Roles, found, before)
--}
--
--func (a Agent) judgeAnswer(kept, found Found, before *Found) Act {
-+func (a Agent) JudgeRoles(found Found, _ *Found) Act {
-+	return a.judgeAnswer(a.Roles, found)
-+}
-+
-+func (a Agent) judgeAnswer(kept, found Found) Act {
- 	switch a.State {
- 	case AgentSuspending:
- 		answer, err := native.DecodeAnswer(found.Data)
-@@ -253,8 +253,8 @@
+ // JudgeAnswer judges what the owner found under the key of an answer: fan-out's for native.MarkKindMail, and the role
+ // service's for native.MarkKindRoles. before is what it found in the look for which it was told ActLookAgain, else nil.
+-func (a Agent) JudgeAnswer(kind string, found Found, before *Found) Act {
++func (a Agent) JudgeAnswer(kind string, found Found, _ *Found) Act {
+ 	kept := a.Mail
+ 	if kind == native.MarkKindRoles {
+ 		kept = a.Roles
+@@ -265,8 +265,8 @@
  		switch {
  		case found.equal(kept):
  			return ActNone

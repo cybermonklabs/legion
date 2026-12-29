@@ -1,20 +1,11 @@
---- a/packages/envoy/internal/fanout/marks/work.go
-+++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -360,7 +360,7 @@
- 		return &native.Answer{ID: id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}, true, nil
+--- a/packages/envoy/internal/fanout/marks/judge.go
++++ b/packages/envoy/internal/fanout/marks/judge.go
+@@ -159,7 +159,7 @@
+ 		return true, nil
  	case isAnswered && w.answer.State != native.AnswerStateNone:
- 		return nil, true, nil
--	case !w.list.IsStated || w.list.Log != w.stores.Log || isAnswered && w.answer.UpTo.Stores != digest:
-+	case !w.list.IsStated || w.list.Log != w.stores.Log:
- 		return &waits, true, nil
+ 		return true, nil
+-	case w.isUnreadable || !w.isListed() || isAnswered && w.answer.UpTo.Stores != digest:
++	case w.isUnreadable || !w.isListed():
+ 		w.becomes(waits)
+ 		return true, nil
  	}
- 	newest, isKnown := w.slice.Newest(w.of.Session)
-@@ -368,7 +368,7 @@
- 		return nil, false, nil
- 	}
- 	compared := comparison{newest, w.stores, w.list}
--	if !isAnswered || w.known.asked != w.known.asks || !w.known.isComparedWith(compared) {
-+	if !isAnswered {
- 		if doesWait, err := w.mailWaits(ctx, newest); err != nil {
- 			return nil, false, err
- 		} else if doesWait {

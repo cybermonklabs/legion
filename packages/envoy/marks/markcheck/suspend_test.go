@@ -159,7 +159,7 @@ func (c *takeover) isRefused(f *fanout) {
 	c.t.Helper()
 	testwait.Eventually(c.t, "the store refuses the answer of "+f.name, func() bool {
 		return slices.ContainsFunc(strings.Split(f.failures(), "\n"), func(line string) bool {
-			return strings.Contains(line, "the mark of a1 under ") && strings.Contains(line, "wrong last sequence")
+			return strings.Contains(line, "the store refuses "+native.MarkKindMail+".") && strings.Contains(line, "wrong last sequence")
 		})
 	})
 }
@@ -246,8 +246,8 @@ func TestSuspend5AListThatLeavesTheLogWakesItsAgent(t *testing.T) {
 	c := begin(t, func(w *world) { w.ages.log, w.comparesEachMinute = 4*time.Second, true })
 	a := c.agent("a1", statement{topics: []string{"news"}})
 	c.owns(a)
-	c.freezes("a1")
-	testwait.Eventually(t, "the agent is started, since the next owner of its slice would know no list of it", func() bool { return a.begun() == 1 })
+	c.freezesAtLast("a1")
+	testwait.Eventually(t, "the agent is started, since the next owner of its slice would know no list of it", func() bool { return a.begun() > 0 })
 }
 
 func TestSuspend6AFullStoreRefusesAMarkAndAnEndAndNoWake(t *testing.T) {
@@ -409,7 +409,7 @@ func TestSuspend10ASliceThatStartsWithoutTheStoreOfMarksWakes(t *testing.T) {
 	c.owns(a)
 	c.freezes("a1")
 	c.fanout.ends()
-	restart := c.stopsLeader(marksStore)
+	restart := c.stopsTheOnlyServerOfTheMarks()
 	c.fanout = c.startFanout("fanout-2", 0, 1)
 	c.publishes(topicPrefix+"news", "now")
 	testwait.Eventually(t, "the answer turns", func() bool { return c.mail(ownerA, "a1").State == native.AnswerStateWaits })

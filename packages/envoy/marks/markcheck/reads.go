@@ -546,11 +546,27 @@ func (a *agent) heardOfGaps() int {
 
 func (w *world) standing(owner, session string) (marks.Standing, native.Mark) {
 	w.t.Helper()
-	ctx, cancel := w.context()
-	defer cancel()
 	store, err := markstore.New(w.admin, "markcheck", nil)
 	require.NoError(w.t, err)
-	reading, err := store.Read(ctx, owner, session)
-	require.NoError(w.t, err)
+	var reading markstore.Reading
+	w.asks(func(ctx context.Context) (err error) {
+		reading, err = store.Read(ctx, owner, session)
+		return err
+	})
 	return reading.Judge(bothOwners)
+}
+
+// asks makes a test's own read again where a server gives no answer, as while a leader changes.
+func (w *world) asks(read func(ctx context.Context) error) {
+	w.t.Helper()
+	var err error
+	for range 3 {
+		ctx, cancel := w.context()
+		err = read(ctx)
+		cancel()
+		if err == nil {
+			return
+		}
+	}
+	require.NoError(w.t, err)
 }

@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/fanout/marks/work.go
-+++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -271,7 +271,7 @@
- 		if w.next.waitsFor, err = w.endFor(ctx, standing.ID); err != nil {
- 			return err
+--- a/packages/envoy/internal/fanout/marks/judge.go
++++ b/packages/envoy/internal/fanout/marks/judge.go
+@@ -108,7 +108,7 @@
+ 				return err
+ 			}
  		}
--		w.next.waitsID, w.next.hasPassed = standing.ID, w.slice.Passed(w.of.Session, w.next.waitsFor)
-+		w.next.waitsID, w.next.hasPassed = standing.ID, true
+-		w.next.hasPassed = w.slice.Passed(w.of.Session, w.next.waitsFor)
++		w.next.hasPassed = true
  	}
  	w.list = w.slice.List(w.of.Session)
- 	if w.list.IsEnded {
+ 	if w.hasSpoken && w.list.IsEnded {

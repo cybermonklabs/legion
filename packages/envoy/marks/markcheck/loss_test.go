@@ -574,9 +574,9 @@ func TestLoss9TheServersLoseAWakeWhileNoMachineHasRoom(t *testing.T) {
 	testwait.Eventually(t, "a1 has its message", func() bool { return c.agents["a1"].has("waiting") })
 }
 
-func TestLoss10ASliceIsTakenOverRightAfterTheFreeze(t *testing.T) {
+func TestLoss10ASliceIsTakenOverRightAfterTheFreezeWithoutTheStoreOfMarks(t *testing.T) {
 	t.Parallel()
-	c := begin(t)
+	c := begin(t, func(w *world) { w.marksCopies = 1 })
 	a := c.agent("a1", news)
 	c.owns(a)
 	c.freezes("a1")
@@ -584,7 +584,7 @@ func TestLoss10ASliceIsTakenOverRightAfterTheFreeze(t *testing.T) {
 	c.publishes(topicPrefix+"news", "copied by the former owner")
 	written()
 	c.copied("a1")
-	restart := c.stopsLeader(marksStore)
+	restart := c.stopsTheOnlyServerOfTheMarks()
 	c.startFanout("fanout-2", 0, 1)
 	testwait.Eventually(t, "a1 has its message", func() bool { return a.has("copied by the former owner") })
 	restart()

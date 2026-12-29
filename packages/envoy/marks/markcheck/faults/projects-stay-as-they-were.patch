@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/fanout/marks/work.go
-+++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -446,7 +446,7 @@
+--- a/packages/envoy/internal/fanout/marks/judge.go
++++ b/packages/envoy/internal/fanout/marks/judge.go
+@@ -264,7 +264,7 @@
  			return err
  		}
  	}
--	if w.known.isShown && bytes.Equal(w.known.shown, data) {
-+	if w.known.isShown {
+-	if bytes.Equal(w.shown.Data, data) {
++	if bytes.Equal(w.shown.Data, data) || w.shown.Data != nil && data != nil {
  		return nil
  	}
- 	if err := w.writesProjects(ctx, id, data); err != nil {
+ 	return w.slice.Write(ctx, w.shown.key, data, w.shown.Revision)

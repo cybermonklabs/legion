@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/fanout/marks/work.go
-+++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -368,7 +368,7 @@
- 		return nil, false, nil
+--- a/packages/envoy/internal/fanout/marks/judge.go
++++ b/packages/envoy/internal/fanout/marks/judge.go
+@@ -168,7 +168,7 @@
+ 		return false, nil
  	}
  	compared := comparison{newest, w.stores, w.list}
--	if !isAnswered || w.known.asked != w.known.asks || !w.known.isComparedWith(compared) {
-+	if !isAnswered || w.known.compared != nil && (w.known.asked != w.known.asks || !w.known.isComparedWith(compared)) {
+-	if !isAnswered || !w.known.isComparedWith(compared) {
++	if !isAnswered || w.known.compared != nil && !w.known.isComparedWith(compared) {
  		if doesWait, err := w.mailWaits(ctx, newest); err != nil {
- 			return nil, false, err
+ 			return false, err
  		} else if doesWait {

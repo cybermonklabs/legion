@@ -10,10 +10,14 @@
 //
 //   - the slice: who gets a message, which mailbox is finished once a session replaced another, and what is left of
 //     the log and of the copies after a loss;
-//   - the read service: when a list is renewed, when a session hands its mail over, and when its presence is stored;
+//   - the slice, too: that each answer is written on its revision, and that a handover tells the slice of the last
+//     session of its chain;
+//   - the read service: when a list is renewed, when a session hands its mail over, when its presence is stored, and
+//     that an end counts for its own sign-in alone;
 //   - the role service: the time for which a role stays with a session whose mark has ended, and the answers about
 //     role mail;
-//   - the owner: that an agent runs before its mark ends.
+//   - the owner: that an agent runs before its mark ends;
+//   - the overview: that a session's projects come from fan-out's key and not from the mark.
 //
 // A patch of a file of this package breaks one of those, or the rights in world.go. It proves that the case would
 // see such a fault in the real part, and nothing about this module's code.
@@ -23,8 +27,9 @@
 // CI refuses a new test whose limit is above 60 seconds. So cases_test and waketime_cases_test run in parts, and
 // markcheck_test and waketime_test name all parts of each. A runner that takes no test_suite needs the parts' own
 // names: cases_test, cases_test_shard_2 and so on. With --test_filter a part runs every case that matches and not
-// only its share, so one part is enough for one family: cases_test with --test_filter=TestLoss. A control repeats
-// the environment of its test, which for a test in parts holds LEGION_GO_TARGET_ARG_COUNT too.
+// only its share, so it is for one case or a few: all of TestLoss, or both cases of waketime_cases_test, take one part
+// to its limit. A control repeats the environment of its test, which for a test in parts holds
+// LEGION_GO_TARGET_ARG_COUNT too.
 //
 // # Times
 //

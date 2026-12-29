@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 )
 
@@ -34,7 +35,9 @@ func TestWakeTime2AnOwnerThatWasDownFindsTheWake(t *testing.T) {
 		return errors.Is(err, jetstream.ErrMsgNotFound)
 	})
 	require.True(t, a.frozen())
-	require.WithinDuration(t, sent, c.mail(ownerA, "a1").Since, 2*time.Second, "the wake is as it was written")
+	answer := c.mail(ownerA, "a1")
+	require.NotNil(t, answer, "the wake is as it was written")
+	require.WithinDuration(t, sent, answer.Since, 2*time.Second, "the wake is as it was written")
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
 	testwait.Eventually(t, "the owner finds the wake", func() bool { return a.has("while the owner is down") })
 	c.runs("a1")
@@ -61,4 +64,20 @@ func TestWakeTime3AWakeThatIsReadAndNotActedOnFiresTheHourRule(t *testing.T) {
 	c.owner.hasNoRoom.Store(false)
 	testwait.Eventually(t, "the agent has its message", func() bool { return a.has("no machine has room") })
 	report.judged(hour, map[int]bool{number: true, report.falls(waitsSeries): false})
+}
+
+func TestWakeTime4TheNextOwnerOfTheSliceWakes(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	a := c.agent("a1", statement{})
+	c.owns(a)
+	c.freezes("a1")
+	written, _ := c.hold("fanout-1 writes waits")
+	c.publishes(directPrefix+"a1", "copied and not told")
+	written()
+	c.copied("a1")
+	c.fanout.ends()
+	require.Equal(t, native.AnswerStateNone, c.mail(ownerA, "a1").State)
+	c.fanout = c.startFanout("fanout-2", 0, 1)
+	testwait.Eventually(t, "the agent has its message", func() bool { return a.has("copied and not told") })
 }

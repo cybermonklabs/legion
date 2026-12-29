@@ -183,16 +183,13 @@ func (c *rigCase) passes(n int64) {
 
 func (c *rigCase) mail(owner, session string) *native.Answer {
 	c.t.Helper()
-	ctx, cancel := c.context()
-	defer cancel()
 	name, err := native.MailKey(owner, session)
 	require.NoError(c.t, err)
-	stored, err := bus.LastValue(ctx, c.api, fanoutStore, key{fanoutStore, name}.subject(), "markcheck")
-	require.NoError(c.t, err)
-	if stored.Data == nil {
+	text := c.text(key{fanoutStore, name})
+	if text == "" {
 		return nil
 	}
-	answer, err := native.DecodeAnswer(stored.Data)
+	answer, err := native.DecodeAnswer([]byte(text))
 	require.NoError(c.t, err)
 	return &answer
 }
@@ -362,6 +359,18 @@ func (c *rigCase) stopsLeader(store string) (restart func()) {
 	return func() { c.cluster.Servers[member].Start(c.t) }
 }
 
+// stopsTheOnlyServerOfTheMarks is for a world with one copy of the store of marks. The store has no leader until
+// restart.
+func (c *rigCase) stopsTheOnlyServerOfTheMarks() (restart func()) {
+	c.t.Helper()
+	restart = c.stopsLeader(marksStore)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := bus.ReadStreamSummary(ctx, c.api, marksStore)
+	require.Error(c.t, err, "the store of marks still has a leader")
+	return restart
+}
+
 func (c *rigCase) movesBack(session string) {
 	c.t.Helper()
 	c.moves(session, "listener")
@@ -452,10 +461,11 @@ func (c *rigCase) puts(at key, text string) {
 
 func (c *rigCase) text(at key) string {
 	c.t.Helper()
-	ctx, cancel := c.context()
-	defer cancel()
-	stored, err := bus.LastValue(ctx, c.api, at.store, at.subject(), "markcheck")
-	require.NoError(c.t, err)
+	var stored bus.StreamValue
+	c.asks(func(ctx context.Context) (err error) {
+		stored, err = bus.LastValue(ctx, c.api, at.store, at.subject(), "markcheck")
+		return err
+	})
 	return string(stored.Data)
 }
 

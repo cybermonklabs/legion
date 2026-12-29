@@ -31,6 +31,7 @@ const (
 	messageBytes  = 1670
 )
 
+//nolint:paralleltest // it measures times, which another case beside it would change
 func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 	w := startWorldOnDisk(t)
 	w.ages.minute, w.comparesEachMinute = time.Minute, true
@@ -181,6 +182,7 @@ func machine(dir string) string {
 	return fmt.Sprintf("%d of %d processors, %s; the three servers' stores on %s", runtime.GOMAXPROCS(0), runtime.NumCPU(), processor, disk)
 }
 
+//nolint:paralleltest // it measures times, which another case beside it would change
 func TestWakeTime5APassOverEveryAgentEndsInTimeAndHoldsNoWakeBack(t *testing.T) {
 	w := startWorldOnDisk(t)
 	w.fresh()

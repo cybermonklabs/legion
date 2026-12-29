@@ -75,10 +75,7 @@ func (w *world) startFanout(name string, indexes ...int) *fanout {
 	require.NoError(w.t, err)
 	f.watch = fanoutmarks.NewWatch(f.store, f, bothOwners, time.Now)
 	f.watch.Register(f.served)
-	f.watch.AskEvery, f.watch.CompareEvery = w.ages.pass, time.Hour
-	if w.comparesEachMinute {
-		f.watch.CompareEvery = w.ages.minute
-	}
+	f.watch.AskEvery, f.watch.ListEvery = w.ages.pass, w.compareEvery()
 	f.process = w.runs(f.watch.Run)
 	for _, index := range indexes {
 		f.takesOver(index)
@@ -116,15 +113,26 @@ func (f *fanout) takesOver(index int) {
 	if f.w.withoutMarks {
 		return
 	}
+	s.marks.CompareEvery = f.w.compareEvery()
 	f.watch.Attach(s.marks, func(session string) bool { return sliceOf(session) == index })
-	f.runs = append(f.runs, f.w.runs(s.marks.Run))
+	s.answering = f.w.runs(s.marks.Run)
+	f.runs = append(f.runs, s.answering)
+}
+
+func (w *world) compareEvery() time.Duration {
+	if w.comparesEachMinute {
+		return w.ages.minute
+	}
+	return time.Hour
 }
 
 type slice struct {
 	*fanout
 	index int
 	marks *fanoutmarks.Marks
-	term  uint64
+	// answering is the Run of marks.
+	answering *process
+	term      uint64
 
 	mu      sync.Mutex
 	stores  fanoutmarks.Stores
@@ -193,8 +201,7 @@ func (s *slice) step(ctx context.Context) error {
 			return err
 		}
 	case term != s.term:
-		s.isLost = true
-		s.watch.Detach(s.marks)
+		s.leaves()
 		return nil
 	}
 	stores, err := present(ctx, s.api)
@@ -216,6 +223,19 @@ func (s *slice) step(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// leaves takes the steps of a slice that has lost its partition, in the order that fanoutmarks.Slice asks for.
+func (s *slice) leaves() {
+	s.isLost = true
+	if s.answering == nil {
+		return
+	}
+	s.watch.Detach(s.marks)
+	s.answering.ends()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lists, s.newest, s.isKnown = nil, nil, false
 }
 
 func (s *slice) begins(ctx context.Context, stores fanoutmarks.Stores) error {
@@ -602,7 +622,8 @@ func (s *slice) Write(ctx context.Context, name string, data []byte, revision ui
 		_, err = write(ctx, revision)
 	}
 	if refusal := (*jetstream.APIError)(nil); errors.As(err, &refusal) || errors.Is(err, bus.ErrSubjectExists) {
-		return fmt.Errorf("%w: %w", fanoutmarks.ErrChanged, err)
+		s.fails(fmt.Errorf("the store refuses %s of %s: %w", name, s.name, err))
+		return fmt.Errorf("%w: %w", markstore.ErrChanged, err)
 	}
 	return err
 }

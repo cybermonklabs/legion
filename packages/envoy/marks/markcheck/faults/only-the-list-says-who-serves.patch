@@ -1,6 +1,6 @@
---- a/packages/envoy/internal/fanout/marks/work.go
-+++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -392,7 +392,7 @@
+--- a/packages/envoy/internal/fanout/marks/judge.go
++++ b/packages/envoy/internal/fanout/marks/judge.go
+@@ -199,7 +199,7 @@
  	case record.IsMissing || record.IsUnfinished || record.Store != w.stores.Records:
  		return true, nil
  	}

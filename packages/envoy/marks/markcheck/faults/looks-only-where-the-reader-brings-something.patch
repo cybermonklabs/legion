@@ -1,14 +1,14 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -62,6 +62,7 @@
- 	// turns holds a channel for each session on which a part of the process acts, closed at the end of the act.
+@@ -56,6 +56,7 @@
+ 	store   string
  	turns   map[string]chan struct{}
  	first   map[native.MarkKeyName]note
 +	brought map[string]bool
  	refused map[string]note
  	written map[string]write
  }
-@@ -265,7 +266,7 @@
+@@ -244,7 +245,7 @@
  func (l *Loop) pass(ctx context.Context) error {
  	store, err := l.keys.Store(ctx)
  	l.mu.Lock()
@@ -17,9 +17,9 @@
  	maps.DeleteFunc(l.written, func(_ string, last write) bool { return time.Since(last.at) >= l.options.SecondLookAfter })
  	l.mu.Unlock()
  	failures := []error{err}
-@@ -286,7 +287,14 @@
- // looksAtMarks looks at the mark of each session. Where complete does not name store, it tries each mark until
- // nothing is due there, and then writes complete.
+@@ -263,7 +264,14 @@
+ }
+ 
  func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string) error {
 +	rests(ctx, l.options.PassEvery/3)
  	looks := func(session string, unanswered *silence) error {
@@ -32,7 +32,7 @@
  		return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
  	}
  	if store == "" {
-@@ -378,6 +386,11 @@
+@@ -345,6 +353,11 @@
  	looks, err := l.keys.Changes(ctx, kind, l.options.PassEvery/6)
  	newest := map[string]seen{}
  	for _, look := range looks {

@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/fanout/marks/work.go
-+++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -326,7 +326,7 @@
- 		return List{}, false, err
+--- a/packages/envoy/internal/fanout/marks/judge.go
++++ b/packages/envoy/internal/fanout/marks/judge.go
+@@ -136,7 +136,7 @@
+ 		return false, err
  	}
  	end, err := w.slice.LogEnd(ctx)
--	return last, err == nil && end.Log == last.Log, err
-+	return last, err == nil && end.Log != "", err
- }
- 
- func (w *work) ends(ctx context.Context, last List) error {
+-	if err != nil || end.Log != last.Log {
++	if err != nil || end.Log == "" {
+ 		return false, err
+ 	}
+ 	reason := native.MarkEndSession

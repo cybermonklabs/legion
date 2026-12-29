@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -647,16 +647,18 @@
+@@ -588,16 +588,18 @@
  	case agent.MarkID != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
  		reason = native.MarkEndGaveUp
  	}
@@ -24,4 +24,4 @@
 +	return errors.Join(err, row.Save(ctx, agent, ""))
  }
  
- // starts saves the agent that a look starts. One that was still suspending goes on working, and its mark is ended
+ func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {

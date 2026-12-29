@@ -86,6 +86,27 @@ func TestAWakeGoesBeforeEveryOtherMarkThatIsDue(t *testing.T) {
 	})
 }
 
+func TestAMarkIsWorkedOnByOneWorkerAtATime(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.slice.then(func(call string) {
+			if call == "read mail" {
+				time.Sleep(time.Second)
+			}
+		})
+		r.marks.ListChanged(session)
+		r.passes(500 * time.Millisecond)
+		r.arrives()
+		r.passes(400 * time.Millisecond)
+		require.Equal(r, 1, r.slice.count("read mail"))
+		r.passes(time.Second)
+		require.Equal(r, 2, r.slice.count("read mail"), "what came meanwhile is due after that")
+		r.passes(time.Second)
+		require.Equal(r, r.waits(first), r.answer())
+	})
+}
+
 func TestACallThatHangsHoldsBackItsOwnMarkAlone(t *testing.T) {
 	t.Parallel()
 	for _, call := range []string{"read mail", "read projects", "log end", "record", "moves", "write mail", "write projects"} {
@@ -492,6 +513,28 @@ func TestProjectsThatAreNotThoseOfTheListAreFound(t *testing.T) {
 				r.passes(row.within)
 				r.works()
 				r.shows(first, "INFRA")
+			})
+		})
+	}
+}
+
+func TestNoFailureOfTheProjectsHoldsBackAWake(t *testing.T) {
+	t.Parallel()
+	for _, call := range []string{"read projects", "write projects"} {
+		t.Run(call, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.frozen()
+				r.slice.fail(call, errNoLeader)
+				r.slice.list.Projects = []string{"LAB"}
+				r.marks.ListChanged(session)
+				r.failsWith(errNoLeader)
+				r.arrives()
+				r.failsWith(errNoLeader)
+				require.Equal(r, r.waits(first), r.answer())
+				r.slice.heals()
+				r.worksAgain()
+				r.shows(first, "LAB")
 			})
 		})
 	}
