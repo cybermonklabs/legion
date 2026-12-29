@@ -285,6 +285,55 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		}
 	})
 
+	for _, again := range []struct {
+		name  string
+		marks bool
+	}{
+		{"its end reaches no start that began again and took its generation after the end checked its attempt", true},
+		{"its end reaches no start that began again after the end checked its attempt and has not yet taken its generation", false},
+	} {
+		t.Run(again.name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			type begun struct {
+				starting context.Context
+				ends     func()
+			}
+			gap := make(chan begun, 1)
+			h.deps.BeforeStartCut = func(context.Context, RequestEnd) {
+				starting, ends := h.m.startable(h.ctx)
+				if again.marks {
+					h.m.markStartGeneration()
+				}
+				gap <- begun{starting, ends}
+			}
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				t.Fatal(err)
+			}
+			h.start(queuedClaim())
+			done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+			attempt, cut := h.m.CutStartShort(1, why)
+			if !cut {
+				t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
+			}
+			testwait.Receive(t, "the cut start", done)
+			endErr := h.m.Handle(h.ctx, RequestEnd{Claim: h.token, Reason: why, CutsTurn: true, ProjectRelease: true, StartAttempt: attempt})
+			var second begun
+			select {
+			case second = <-gap:
+			default:
+				t.Fatalf("the release's end (%v) never came between its check of the start it names and its cut, so this case tests nothing", endErr)
+			}
+			defer second.ends()
+			if err := context.Cause(second.starting); err != nil {
+				t.Fatalf("the release's end (%v) cut the start that began after it checked its attempt, by %v; want that start in flight, since the release cut only the start before it", endErr, err)
+			}
+			if got := h.m.Claim(); got.State != StateLaunching || got.ProjectReleaseStopped {
+				t.Fatalf("the release's end (%v) left the claim %s with projectReleaseStopped %t, want the start that began after its check still launching", endErr, got.State, got.ProjectReleaseStopped)
+			}
+		})
+	}
+
 	t.Run("its evidence settles no start that began again at the same generation", func(t *testing.T) {
 		t.Parallel()
 		h := newHarnessOf(t, queuedClaim())
