@@ -8,7 +8,8 @@ import (
 // TestAnOperationThatAlwaysAsksSaysSoWhereverItIsRead: an operation marked alwaysAsks carries
 // AlwaysAsks through both ways a reader gets a bound operation, Writes and Lookup, so the
 // approval modes decide by that field and never by the operation's name. Every operation of
-// the setting class says so, and no other operation does; marking one that does not is the
+// the setting class says so, as does every operation that records a person's own judgment,
+// and no other operation does; marking one that does not is the
 // control that both readers answer from the table and not from a list of their own.
 func TestAnOperationThatAlwaysAsksSaysSoWhereverItIsRead(t *testing.T) {
 	asksInWrites := func() []string {
@@ -29,8 +30,16 @@ func TestAnOperationThatAlwaysAsksSaysSoWhereverItIsRead(t *testing.T) {
 	if len(settings) == 0 {
 		t.Fatal("no operation is of the setting class, so the walk below asserts nothing")
 	}
-	if names := asksInWrites(); !slices.Equal(names, settings) {
-		t.Fatalf("Writes reports %v as always asking, want the setting operations %v", names, settings)
+	judgments := []string{"dispatch_review", "dispatch_plan_approve", "dispatch_decline_ask", "dispatch_answer"}
+	for _, name := range judgments {
+		if tool, found := Lookup(name); !found || !tool.AlwaysAsks {
+			t.Fatalf("Lookup(%s) = %+v (found %v), want an operation that records a person's judgment to always ask", name, tool, found)
+		}
+	}
+	want := append(slices.Clone(settings), judgments...)
+	slices.Sort(want)
+	if names := asksInWrites(); !slices.Equal(slices.Sorted(slices.Values(names)), want) {
+		t.Fatalf("Writes reports %v as always asking, want the setting and judgment operations %v", names, want)
 	}
 
 	const marked = "dispatch_claim"

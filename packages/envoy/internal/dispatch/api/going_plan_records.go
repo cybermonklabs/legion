@@ -50,6 +50,7 @@ var goingRecordTargets = map[string]string{
 	"dispatch_edit_ask":          "ask",
 	"dispatch_resolve_ask":       "ask",
 	"dispatch_decline_ask":       "ask",
+	"dispatch_answer":            "ask",
 }
 
 // recordPermitted reads the record the row names through the person's own visibility. Who may

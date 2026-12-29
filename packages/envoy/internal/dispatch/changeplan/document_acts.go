@@ -23,13 +23,16 @@ const (
 )
 
 // Record is a document, a comment thread or an ask of an issue, as the person who reads that
-// issue sees it. Version is the document's latest version, and State the thread's or the ask's.
+// issue sees it. Version is the document's latest version, State the thread's or the ask's, and
+// Options and EditedAt the choices an ask offers and the time its wording last changed.
 type Record struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Name    string `json:"name"`
-	State   string `json:"state"`
-	Version int    `json:"version"`
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"`
+	Name     string   `json:"name"`
+	State    string   `json:"state"`
+	Version  int      `json:"version"`
+	Options  []string `json:"options,omitempty"`
+	EditedAt string   `json:"edited_at,omitempty"`
 }
 
 func (r Record) told() string {

@@ -72,4 +72,12 @@ var askWrites = map[string]fieldWrite{
 			Body: map[string]any{"state": "declined"},
 		}},
 	},
+	"dispatch_answer": {
+		class: Record, undo: NotUndone, event: "ask.answered", alwaysAsks: true,
+		routes: []Route{{
+			Method: http.MethodPut, Pattern: askStatePath, Path: map[string]string{"id": "ask"},
+			Body:          map[string]any{"state": "answered"},
+			BodyArguments: map[string]string{"options": "selected", "edited_at": "expected_edited_at"},
+		}},
+	},
 }

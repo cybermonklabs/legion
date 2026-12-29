@@ -32,6 +32,7 @@ const (
 	askEdit    = "dispatch_edit_ask"
 	askResolve = "dispatch_resolve_ask"
 	askDecline = "dispatch_decline_ask"
+	askAnswer  = "dispatch_answer"
 )
 
 // recordSnapshot is the record a Record row acts on, as the person reads it before the change:
@@ -70,6 +71,11 @@ func recordArgumentProblem(tool string, args map[string]any) error {
 	case askOpen:
 		if !hasText(args["question"]) {
 			return refusal("opening an ask needs a question")
+		}
+	case askAnswer:
+		options, _ := args["options"].([]any)
+		if len(options) == 0 && !hasText(args["text"]) {
+			return refusal("answering an ask needs a chosen option or the person's words")
 		}
 	}
 	return nil
@@ -127,10 +133,25 @@ func recordBody(tool goingtools.Tool, args map[string]any) map[string]any {
 		maps.Copy(body, pickFields(args, "question", "options", "multiple", "urgency"))
 	case askResolve, askDecline:
 		maps.Copy(body, pickFields(args, "reason"))
+	case askAnswer:
+		maps.Copy(body, pickFields(args, "text"))
+		if options, named := args["options"]; named {
+			body["selected"] = options
+		}
+		body["expected_edited_at"] = answerPrecondition(args["edited_at"])
 	case documentDelete, threadDelete:
 		return nil
 	}
 	return body
+}
+
+// answerPrecondition is the wording an answer answers: the ask's edited_at, or null where the
+// ask was never edited, which the tool takes as the word null.
+func answerPrecondition(value any) any {
+	if edited, said := value.(string); said && edited != "" && edited != "null" {
+		return edited
+	}
+	return nil
 }
 
 // observeRecord says what the person reads beside a Record row: the names of what changes,
@@ -148,6 +169,10 @@ func observeRecord(tool goingtools.Tool, args map[string]any, change fieldChange
 		return []string{"deleted"}, map[string]any{"deleted": false}, map[string]any{"deleted": true}
 	case askEdit:
 		return []string{"question"}, map[string]any{"question": record.Question}, map[string]any{"question": args["question"]}
+	case askAnswer:
+		return []string{"answer"},
+			map[string]any{"question": record.Question, "state": record.State},
+			map[string]any{"question": record.Question, "state": "answered", "answer": pickFields(args, "options", "text")}
 	case documentVersion:
 		return []string{"version"},
 			map[string]any{"version": record.Version},
