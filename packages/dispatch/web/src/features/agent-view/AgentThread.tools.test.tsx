@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentThread } from "./AgentThread";
@@ -240,6 +241,54 @@ test("an edit's row opens to each file's changed lines, their counts and numbers
   expect(within(row).getByText("12 more lines not shown")).toBeTruthy();
   expect(row.textContent).not.toContain("Edited src/parser.ts");
   expect(row.textContent).not.toContain(RAW_ONLY);
+});
+
+test("a changed line's number takes its line's own colour, since the muted colour is not made for the diff's backgrounds", async () => {
+  const user = userEvent.setup();
+  draw([
+    callFrame(1, [EDIT]),
+    resultFrame(2, {
+      isError: false,
+      output: "Edited src/parser.ts",
+      status: "completed",
+      toolCallId: "edit-1",
+      view: {
+        diff: {
+          files: [
+            {
+              hunks: [
+                {
+                  lines: [
+                    { kind: "context", text: "a" },
+                    { kind: "removed", text: "b" },
+                    { kind: "added", text: "c" },
+                  ],
+                  newStart: 1,
+                  oldStart: 1,
+                },
+              ],
+              path: "src/parser.ts",
+            },
+          ],
+        },
+        kind: "edit",
+      },
+    }),
+  ]);
+  const row = screen.getByTestId("agent-tool-call");
+  await user.click(within(row).getByTestId("agent-tool-header"));
+  expect(
+    within(row)
+      .getAllByTestId("agent-diff-line")
+      .map((line) => [
+        line.dataset.kind,
+        line.firstElementChild?.classList.contains(textMutedOnCanvas),
+      ])
+  ).toEqual([
+    ["context", true],
+    ["removed", false],
+    ["added", false],
+  ]);
 });
 
 test("an edit that failed on one file keeps the tool's own words beside the lines it changed", async () => {
