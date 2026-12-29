@@ -10,6 +10,56 @@ async function expectTouchTarget(locator: Locator): Promise<void> {
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 }
 
+interface PressSquare {
+  readonly bottom: number;
+  readonly height: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly width: number;
+}
+
+function pressSquare(control: Locator): Promise<PressSquare> {
+  return control.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const before = getComputedStyle(node, "::before");
+    const drawn = (value: string) => (value.endsWith("px") ? Number.parseFloat(value) : 0);
+    const width = Math.max(box.width, drawn(before.width));
+    const height = Math.max(box.height, drawn(before.height));
+    const middle = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    return {
+      bottom: middle.y + height / 2,
+      height: Math.round(height),
+      left: middle.x - width / 2,
+      right: middle.x + width / 2,
+      top: middle.y - height / 2,
+      width: Math.round(width),
+    };
+  });
+}
+
+function reachedBy(control: Locator, square: PressSquare): Promise<string[]> {
+  return control.evaluate((node, press) => {
+    const over = (box: DOMRect) =>
+      box.left < press.right &&
+      box.right > press.left &&
+      box.top < press.bottom &&
+      box.bottom > press.top;
+    return [...document.querySelectorAll("a[href], button")]
+      .filter(
+        (other) =>
+          other !== node &&
+          !other.contains(node) &&
+          !node.contains(other) &&
+          over(other.getBoundingClientRect())
+      )
+      .map(
+        (other) =>
+          `${other.tagName.toLowerCase()} "${(other.textContent ?? "").trim().slice(0, 20)}"`
+      );
+  }, square);
+}
+
 test("opens the issue label picker without downloading any issue rows @pr", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OTHER", name: "Other" });
@@ -408,22 +458,7 @@ test("under a finger at 1280 px the +N label control takes a 44 px press that re
     await page.goto(`/issues/${issue.key}`);
     const more = page.getByRole("button", { name: "+2, show all 12 labels" });
     await expect(more).toHaveText("+2");
-    const press = await more.evaluate((control) => {
-      const box = control.getBoundingClientRect();
-      const before = getComputedStyle(control, "::before");
-      const drawn = (value: string) => (value.endsWith("px") ? Number.parseFloat(value) : 0);
-      const width = Math.max(box.width, drawn(before.width));
-      const height = Math.max(box.height, drawn(before.height));
-      const middle = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-      return {
-        bottom: middle.y + height / 2,
-        height: Math.round(height),
-        left: middle.x - width / 2,
-        right: middle.x + width / 2,
-        top: middle.y - height / 2,
-        width: Math.round(width),
-      };
-    });
+    const press = await pressSquare(more);
     expect(
       Math.min(press.width, press.height),
       `the "+2" control takes a press of ${press.width}x${press.height} px under a finger`
@@ -444,28 +479,48 @@ test("under a finger at 1280 px the +N label control takes a 44 px press that re
         .map((chip) => (chip.textContent ?? "").trim().slice(0, 12));
     }, press);
     expect(covered, `the "+2" press covers ${covered.join(", ")}`).toEqual([]);
-    const reached = await more.evaluate((control, square) => {
-      const over = (box: DOMRect) =>
-        box.left < square.right &&
-        box.right > square.left &&
-        box.top < square.bottom &&
-        box.bottom > square.top;
-      return [...document.querySelectorAll("a[href], button")]
-        .filter(
-          (node) =>
-            node !== control &&
-            !node.contains(control) &&
-            !control.contains(node) &&
-            over(node.getBoundingClientRect())
-        )
-        .map(
-          (node) =>
-            `${node.tagName.toLowerCase()} "${(node.textContent ?? "").trim().slice(0, 20)}"`
-        );
-    }, press);
+    const reached = await reachedBy(more, press);
     expect(reached, `the "+2" press reaches ${reached.join(", ")}`).toEqual([]);
     await more.tap();
     await expect(page.getByText(labels[11] ?? "", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a project, an issue and twelve pull request links are seeded, and Details is opened.
+test("under a finger at 1280 px the +N of the issue's pull requests takes a 44 px press that covers no link above it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Twelve pull requests" });
+  await patchIssue(issue.key, {
+    external_links: Array.from({ length: 12 }, (_unused, index) => ({
+      kind: "github_pr" as const,
+      url: `https://github.com/sjawhar/legion/pull/${1000 + index}`,
+    })),
+  });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("button", { name: "Details" }).tap();
+    const more = page.getByRole("button", { name: /show all 12 pull requests/ });
+    await expect(more).toHaveText("+2");
+    const press = await pressSquare(more);
+    expect(
+      Math.min(press.width, press.height),
+      `the "+2" control takes a press of ${press.width}x${press.height} px under a finger`
+    ).toBeGreaterThanOrEqual(44);
+    const reached = await reachedBy(more, press);
+    expect(reached, `the "+2" press of the pull requests reaches ${reached.join(", ")}`).toEqual(
+      []
+    );
+    await more.tap();
+    await expect(page.getByRole("link", { name: /1011/ })).toBeVisible();
   } finally {
     await context.close();
   }
