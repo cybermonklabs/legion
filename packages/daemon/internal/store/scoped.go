@@ -45,9 +45,6 @@ func TransactAdmission(ctx context.Context, pool TxPool, write func(context.Cont
 // trees in an order that no other write could follow.
 func TransactKept(ctx context.Context, pool TxPool, what string, write func(context.Context, pgx.Tx) error) error {
 	return TransactScoped(ctx, pool, what, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := LockAdmission(ctx, tx); err != nil {
-			return fmt.Errorf("%s: lock admission: %w", what, err)
-		}
 		return write(ctx, tx)
 	})
 }
