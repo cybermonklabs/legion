@@ -687,7 +687,9 @@ func TestALostSuiteEndIsReadOnTheRunsPlan(t *testing.T) {
 // read writes B as Dispatch's whole read of the head does, the head is then ready, the listener asks
 // Dispatch to verify its settlement, and Dispatch's mark of that read publishes the settlement at
 // the pass that comes between the mark and Dispatch's delete of the verify request. A head the read
-// leaves short asks no second read.
+// leaves short, as one whose second run GitHub lists only later, is not read at that attempt's due
+// again: it asks on the doubling wait (20, 40, 80 and 160 minutes after its asks), as a short re-run
+// does on main, until 6 hours after its last event, and then asks no more.
 func TestAShortSuiteIsReadOnceAtItsRunsEndAndItsReadLetsTheHeadSettle(t *testing.T) {
 	t.Parallel()
 	r := newPlanRig(t, WithVerify(true))
@@ -742,9 +744,15 @@ func TestAShortSuiteIsReadOnceAtItsRunsEndAndItsReadLetsTheHeadSettle(t *testing
 	if err := json.Unmarshal([]byte(r.pub.last().Payload), &settled); err != nil || settled.SHA != h.sha || settled.Passed.Count != 2 {
 		t.Fatalf("the settlement published is %+v (%v), want %s's with jobs A and B passed", settled, err, h.key())
 	}
-	r.wantNoAsk(left, planAt(3*time.Hour), "an hour past the doubling asks, the read having left the suite short")
+	r.wantNoAsk(left, planAt(42*time.Minute)-1, "a millisecond before 20 minutes after the read that left the suite short")
+	r.wantAsk(left, planAt(42*time.Minute), "20 minutes after the read that left the suite short")
+	r.wantNoAsk(left, planAt(82*time.Minute)-1, "a millisecond before 40 minutes after that ask")
+	r.wantAsk(left, planAt(82*time.Minute), "40 minutes after that ask")
+	r.wantAsk(left, planAt(162*time.Minute), "80 minutes after that ask")
+	r.wantAsk(left, planAt(322*time.Minute), "160 minutes after that ask")
+	r.wantNoAsk(left, planAt(10*time.Hour), "past 6 hours after the record's last event")
 	r.wantReasons(h, "suite_short")
-	r.wantReasons(left, "suite_short")
+	r.wantReasons(left, "suite_short", "suite_short", "suite_short", "suite_short", "suite_short")
 }
 
 // A listener that starts again past a covered record's due, while the request asked at that due
@@ -794,9 +802,9 @@ func TestAListenerThatStartsAgainPastADueNoRequestFollowedAsksAtOnce(t *testing.
 
 // A short suite and a missing one whose runs ended at the same time each keep their due: a read at
 // that time that leaves both gaps, as one GitHub's listings lag behind would, leaves the missing
-// suite its asks after it, while the short one asks no more. Each ask is counted by the missing
-// suite's rule (run_ended), whose asks go on after it. The control is the missing suite's run ending
-// a second later, so that the plan's two dues are apart.
+// suite its asks after it, while the short one is not asked at its due again. Each ask is counted
+// by the missing suite's rule (run_ended), whose asks go on after it. The control is the missing
+// suite's run ending a second later, so that the plan's two dues are apart.
 func TestAShortAndAMissingSuiteDueAtOneTimeKeepTheMissingOnesAsks(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -960,11 +968,12 @@ func TestAListenerThatStartsAgainPastASecondDueAsksAgainOverTheFirstDuesRequest(
 	}
 }
 
-// A short suite's attempt is read once, whatever moves its due. The suite's completion reached the
-// record before its workflow run's, so its due comes 2 minutes after the suite's completion; the
-// workflow run's completion, which names an end a minute later, moves the due past that ask, and the
-// attempt is not read again. The control is the run's completion coming before the first ask: the
-// one ask comes at the moved due.
+// A short suite's attempt is read once at its due, whatever moves its due. The suite's completion
+// reached the record before its workflow run's, so its due comes 2 minutes after the suite's
+// completion; the workflow run's completion, which names an end a minute later, moves the due past
+// that ask, and the attempt is not read again at the moved due: the next ask waits for the doubling
+// wait, 20 minutes after the one ask. The control is the run's completion coming before the first
+// ask: the one ask comes at the moved due.
 func TestAShortSuitesAttemptIsReadOnceThoughItsRunsCompletionMovesItsDue(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -996,7 +1005,7 @@ func TestAShortSuitesAttemptIsReadOnceThoughItsRunsCompletionMovesItsDue(t *test
 				complete()
 			}
 			r.wantNoAsk(h, planAt(23*time.Minute), "2 minutes after the run's end")
-			r.wantNoAsk(h, planAt(3*time.Hour), "hours after the ask")
+			r.wantNoAsk(h, planAt(40*time.Minute), "before the doubling wait's ask, 20 minutes after the one ask")
 			r.wantReasons(h, "suite_short")
 		})
 	}
@@ -1006,7 +1015,8 @@ func TestAShortSuitesAttemptIsReadOnceThoughItsRunsCompletionMovesItsDue(t *test
 // asks again, and writes its request over the older one that still waits. The older request is the
 // one asked at the held line, before the short suite's due, so the ask at the due must write the
 // request again, and NATS refuses that update. The retry's request survives Dispatch's answer of the
-// older one (DoneReading at its revision), and it is the attempt's one read: no ask follows it.
+// older one (DoneReading at its revision), and it is the attempt's one read at its due: no ask
+// follows it before the doubling wait's, 20 minutes after the retry.
 func TestARefusedWriteAtADueIsTriedAgainOverTheOlderRequest(t *testing.T) {
 	t.Parallel()
 	r := newPlanRig(t)
@@ -1057,7 +1067,7 @@ func TestARefusedWriteAtADueIsTriedAgainOverTheOlderRequest(t *testing.T) {
 	if err := writer.DoneReading(t.Context(), read, asked.Revision()); err != nil {
 		t.Fatalf("answer the retry's request: %v", err)
 	}
-	r.wantNoAsk(h, planAt(3*time.Hour), "hours after the retry, the attempt read once")
+	r.wantNoAsk(h, planAt(40*time.Minute), "before the doubling wait's ask, 20 minutes after the retry")
 	r.wantReasons(h, "held", "suite_short")
 }
 
@@ -1068,7 +1078,8 @@ func TestARefusedWriteAtADueIsTriedAgainOverTheOlderRequest(t *testing.T) {
 // deliveries then show it short, due 13 minutes after A's request and 7 minutes before that doubling
 // ask, and A's completion ends A's gap: the listener writes the request again, and Dispatch's answer
 // of A's request leaves the new one. The control is A's request answered before the doubling ask,
-// which writes a new request: B's due comes before that request's ask, so no ask follows.
+// which writes a new request: B's due comes before that request's ask, so no ask follows before the
+// doubling wait's.
 func TestARequestThatStoodServesNoDueLearnedAfterItsAsk(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1126,7 +1137,7 @@ func TestARequestThatStoodServesNoDueLearnedAfterItsAsk(t *testing.T) {
 				}
 			}
 			answer(asked.Revision(), "the newest request")
-			r.wantNoAsk(h, planAt(3*time.Hour), "hours on, B's attempt read once")
+			r.wantNoAsk(h, planAt(50*time.Minute), "B's attempt read once at its due, before the doubling wait's ask")
 		})
 	}
 }
