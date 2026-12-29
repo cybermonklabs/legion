@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from bazel_patterns import RuleGraph
 from casecap import capture_bun_registrations as capture
+from casecap.registrations import read_bundle, workflow_identity
 
 
 WORKSPACE = Path(__file__).absolute().parents[2]
@@ -147,7 +148,7 @@ class CaptureBunRegistrationsTest(TestCase):
         return bazel
 
     def driver_command(self, base, head, *args):
-        return [sys.executable, WORKSPACE / capture.DRIVER, "--base", base, "--head", head, *args]
+        return [sys.executable, "-I", WORKSPACE / capture.DRIVER, "--base", base, "--head", head, *args]
 
     def driver_env(self, bazel=None):
         bazel = str(bazel or self.root / "unexpected-bazel")
@@ -413,6 +414,19 @@ class CaptureBunRegistrationsTest(TestCase):
         unexecuted = "1d016d06-055d-4e6d-a731-260dad069327"
         manifest_path = artifact / "manifest.json"
         manifest = json.loads(manifest_path.read_bytes())
+        before_tree = self.git("rev-parse", f"{base}^{{tree}}")
+        head_tree = self.git("rev-parse", f"{head}^{{tree}}")
+        args = (artifact, "head", before_tree, head_tree, ["//pkg:fixture_test"], ["//pkg:renamed_test"])
+        with patch.dict(os.environ, WORKFLOW_ENV, clear=True):
+            identity = workflow_identity()
+        options = {"recorder_digest": manifest["base"]["recorder_digest"], "workflow": identity}
+        before, after = read_bundle(*args, **options)
+        self.assertEqual(set(before), {"//pkg:fixture_test"})
+        self.assertEqual(set(after), {"//pkg:renamed_test"})
+        with patch.dict(os.environ, {**WORKFLOW_ENV, "GITHUB_RUN_ATTEMPT": "2"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "base Bun discovery: .*discovery side, tree, registration or workflow"):
+                read_bundle(*args, **{**options, "workflow": workflow_identity()})
+
         side = manifest["head"]
         record = side["targets"]["//pkg:renamed_test"]["discovery"]
         side["discovery_invocation"] = record["invocation"] = unexecuted
@@ -425,6 +439,8 @@ class CaptureBunRegistrationsTest(TestCase):
         self.refresh_workflow_hash(artifact, "manifest.json")
 
         self.assert_artifact_refused("head Bun discovery", base, head, artifact)
+        with self.assertRaisesRegex(ValueError, "head Bun discovery: .*completed capture invocation"):
+            read_bundle(*args, **options)
 
     def test_workflow_artifact_refuses_modified_discovery_bytes(self):
         base, head, artifact = self.workflow_artifact()

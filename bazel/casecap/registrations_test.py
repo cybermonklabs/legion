@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from uuid import uuid4
 
+from casecap.capture_bun_registrations_test import write_build_events
 from casecap.registrations import PROCESS_ROW, compare_target, read_bundle, source_positions
 
 
@@ -64,14 +65,19 @@ def write_evidence(root, relative, data):
 
 def snapshot(root, side, capture, entries, recorder):
     token = hashlib.sha256(TARGET.encode()).hexdigest()
-    invocation = str(uuid4())
+    registration, invocation = str(uuid4()), str(uuid4())
     discovery = write_evidence(root, f"{side}/{token}.discovery.json", {
         "format": 1, "target": TARGET, "bun": "1.4.4", "directory": "pkg", "arguments": [],
         "entries": list(entries),
     })
     discovery.update(side=side, snapshot=side, invocation=invocation)
     recording = write_evidence(root, f"{side}/{token}.json", capture)
-    return {"snapshot": side, "side": side, "invocation": str(uuid4()), "discovery_invocation": invocation,
+    write_build_events(
+        root / f"{side}.discovery.bep.json", invocation, root,
+        {TARGET: {"name": "test.outputs/discovery.json", "digest": discovery["digest"]}},
+        metadata={"LEGION_BUN_DISCOVERY": json.dumps([side, side, registration, None], separators=(",", ":"))},
+    )
+    return {"snapshot": side, "side": side, "invocation": registration, "discovery_invocation": invocation,
             "recorder_digest": recorder, "targets": {TARGET: {**recording, "discovery": discovery}}}
 
 
@@ -154,6 +160,50 @@ class RegistrationBundleTest(TestCase):
                     with self.assertRaisesRegex(ValueError, "UNKNOWN: invalid head Bun discovery"):
                         read_bundle(*args, recorder_digest=recorder)
                     discovery[field] = correct
+
+    def test_consistent_stale_discovery_uuid_refuses_despite_unchanged_entries(self):
+        recorder = hashlib.sha256(b"trusted recorder").hexdigest()
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            capture = captured([row(5000)])
+            manifest = {"format": 2, **{side: snapshot(root, side, capture, [ENTRY], recorder)
+                                      for side in ("base", "head")}}
+            binding = root / "manifest.json"
+            binding.write_text(json.dumps(manifest))
+            args = (root, "head", "base", "head", [TARGET], [TARGET])
+            self.assertEqual(read_bundle(*args, recorder_digest=recorder), ({TARGET: capture}, {TARGET: capture}))
+            for side in ("base", "head"):
+                with self.subTest(side=side):
+                    record = manifest[side]
+                    discovery = record["targets"][TARGET]["discovery"]
+                    completed = record["discovery_invocation"]
+                    record["discovery_invocation"] = discovery["invocation"] = str(uuid4())
+                    binding.write_text(json.dumps(manifest))
+                    with self.assertRaisesRegex(
+                        ValueError, f"UNKNOWN: {side} Bun discovery: .*completed capture invocation",
+                    ):
+                        read_bundle(*args, recorder_digest=recorder)
+                    record["discovery_invocation"] = discovery["invocation"] = completed
+
+    def test_empty_side_needs_no_events_and_base_replay_reuses_the_verified_base(self):
+        recorder = hashlib.sha256(b"trusted recorder").hexdigest()
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            capture = captured([row(5000)])
+            base = snapshot(root, "base", capture, [ENTRY], recorder)
+            head = {"snapshot": "head", "side": "head", "invocation": None, "discovery_invocation": None,
+                    "recorder_digest": recorder, "targets": {}}
+            (root / "manifest.json").write_text(json.dumps({"format": 2, "base": base, "head": head}))
+            expected = {TARGET: capture}
+            self.assertEqual(
+                read_bundle(root, "head", "base", "head", [TARGET], [], recorder_digest=recorder, allow_empty=True),
+                (expected, {}),
+            )
+            args = (root, "base", "base", "base", [TARGET], [TARGET])
+            self.assertEqual(read_bundle(*args, recorder_digest=recorder), (expected, expected))
+            (root / "base.discovery.bep.json").unlink()
+            with self.assertRaisesRegex(ValueError, "base Bun discovery: .*base.discovery.bep.json"):
+                read_bundle(*args, recorder_digest=recorder)
 
 
 class RegistrationComparisonTest(TestCase):

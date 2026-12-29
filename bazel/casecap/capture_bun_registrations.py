@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager, suppress
 import fcntl
 from hashlib import sha256
+from inspect import signature
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -634,21 +635,18 @@ def workflow_invocations(manifest):
         "discovery_invocations": {side: manifest[side].get("discovery_invocation") for side in ("base", "head")},
     }
 
-def verify_discovery_completion(bundle, manifest, trees, expected, identity):
-    for side, tree, labels in zip(("base", "head"), trees, expected, strict=True):
-        if not labels:
-            continue
-        record = manifest[side]
-        binding = discovery_metadata(side, tree, record["invocation"], identity)
-        events = artifact_file(bundle, f"{side}.discovery.bep.json")
-        try:
-            for label, output in events_for(events, record["discovery_invocation"], None, set(labels),
-                                            DISCOVERY_OUTPUT, binding=binding):
-                if output.get("digest") != record["targets"][label]["discovery"]["digest"]:
-                    raise CaptureError(f"{label} bytes disagree with the completed discovery output")
-        except (CaptureError, KeyError, TypeError, ValueError) as error:
-            raise CaptureError(f"{side} Bun discovery: {error}") from error
 
+def verify_discovery_completion(bundle, side, record, tree, labels, identity):
+    """Verify that a side's discovery bytes came from its completed test invocation."""
+    binding = discovery_metadata(side, tree, record["invocation"], identity)
+    try:
+        events = artifact_file(bundle.resolve(), f"{side}.discovery.bep.json")
+        for label, output in events_for(events, record["discovery_invocation"], None, set(labels),
+                                        DISCOVERY_OUTPUT, binding=binding):
+            if output.get("digest") != record["targets"][label]["discovery"]["digest"]:
+                raise CaptureError(f"{label} bytes disagree with the completed discovery output")
+    except (CaptureError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"UNKNOWN: {side} Bun discovery: {error}") from error
 
 
 def write_workflow_binding(bundle, identity, trusted, manifest):
@@ -678,7 +676,8 @@ def verify_workflow_artifact(args):
             or binding.keys() != {"format", "run", "recorder", "invocations", "discovery_invocations", "hashes"}
             or type(binding["format"]) is not int or binding["format"] != 2):
         raise CaptureError("the workflow capture artifact has an invalid format")
-    if binding.get("run") != workflow_identity():
+    identity = workflow_identity()
+    if binding.get("run") != identity:
         raise CaptureError("the capture artifact belongs to a different workflow run or attempt")
     trusted, _ = workflow_recorder(root, base, head)
     if binding.get("recorder") != trusted:
@@ -707,9 +706,15 @@ def verify_workflow_artifact(args):
         expected = resolve_selections(graphs, None, packages)
         recorder = tuple(read_blob(root, trusted, name) for name in RECORDER)
         read_bundle = committed_module(root, trusted, RECEIPT_READER, work)["read_bundle"]
-        read_bundle(bundle, "head", *trees, *expected, recorder_digest=sha256(b"\0".join(recorder)).hexdigest(),
-                    allow_empty=True)
-        verify_discovery_completion(bundle, manifest, trees, expected, binding["run"])
+        options = {"recorder_digest": sha256(b"\0".join(recorder)).hexdigest(), "allow_empty": True}
+        if "workflow" in signature(read_bundle).parameters:
+            read_bundle(bundle, "head", *trees, *expected, **options, workflow=identity,
+                        _verify_discovery=verify_discovery_completion)
+        else:
+            read_bundle(bundle, "head", *trees, *expected, **options)
+            for side, tree, labels in zip(("base", "head"), trees, expected, strict=True):
+                if labels:
+                    verify_discovery_completion(bundle, side, manifest[side], tree, labels, identity)
     print(f"Test inventory: verified the workflow capture artifact for {len(expected[0])} base and "
           f"{len(expected[1])} head actions", flush=True)
 

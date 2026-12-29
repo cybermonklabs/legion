@@ -28,10 +28,12 @@ from casecap.bun_timeouts import (
     phase_limits,
     preload_paths,
     registration_scope,
+    runtime_findings,
     source_evidence,
     stale_source_rows,
     syntax_inputs,
 )
+from casecap.capture_bun_registrations_test import write_build_events
 from casecap.registrations import compare_target, source_positions, valid_receipt
 
 
@@ -916,9 +918,16 @@ class BunTimeoutTest(TestCase):
             selected = f"{side}/{label_digest}.discovery.json"
             (bundle / selected).write_bytes(discovery)
             invocation = str(uuid4())
+            registration = str(uuid4())
             discovery_binding = {"file": selected, "digest": hashlib.sha256(discovery).hexdigest(),
                                  "side": side, "snapshot": tree, "invocation": invocation}
-            return {"snapshot": tree, "side": side, "invocation": str(uuid4()),
+            write_build_events(
+                bundle / f"{side}.discovery.bep.json", invocation, bundle,
+                {target: {"name": "test.outputs/discovery.json", "digest": discovery_binding["digest"]}},
+                metadata={"LEGION_BUN_DISCOVERY": json.dumps([side, tree, registration, None],
+                                                             sort_keys=True, separators=(",", ":"))},
+            )
+            return {"snapshot": tree, "side": side, "invocation": registration,
                     "discovery_invocation": invocation, "recorder_digest": recorder_digest,
                     "targets": {target: {"file": relative, "digest": hashlib.sha256(content).hexdigest(),
                                          "discovery": discovery_binding}}}
@@ -973,6 +982,7 @@ class BunTimeoutTest(TestCase):
             """)
         after = dict(sources)
         after[preload] = sources[preload].replace("setDefaultTimeout(", "afterEach(() => {}, 20000);\nsetDefaultTimeout(")
+        after[preload] += "afterEach(() => {}, 20000);\n"
         after[entries[0]] += 'test("new inherited", () => {});\n'
 
         def registration(entry, kind, name, site, preload_row, default, operand=None):
@@ -986,6 +996,8 @@ class BunTimeoutTest(TestCase):
                 rows.append(registration(entry, "hook", "beforeAll", [preload, 2, 1], True, 5000, 5000))
                 if head:
                     rows.append(registration(entry, "hook", "afterEach", [preload, 3, 1], True, 5000, 20000))
+                    late = registration(entry, "hook", "afterEach", [preload, 5, 1], True, 300000, 20000)
+                    rows.append({**late, "occurrence": 2})
                 rows.append(registration(entry, "row", "current", [entry, 2, 1], False, 300000))
                 if head and entry == entries[0]:
                     rows.append(registration(entry, "row", "new inherited", [entry, 3, 1], False, 300000))
@@ -1010,12 +1022,31 @@ class BunTimeoutTest(TestCase):
         findings = compare_target(before, head, 300000, 300000, {}, {}, fallback_limits=limits)
         self.assertEqual(findings, [f"{preload}:3: Bun hook afterEach in {target}: timeout rose from 5000 to 20000 ms"])
 
-        forged = deepcopy(head)
-        forged["rows"][1]["site"] = [preload, 5, 1]
-        forged["rows"][1]["default"] = 300000
-        forged["defaults"][0]["setters"][0]["position"] = 1
-        with self.assertRaisesRegex(ValueError, "cannot establish registration order"):
-            timeline(forged, after_ids)
+        for location in (None, [preload, 6, 1]):
+            with self.subTest(location=location):
+                forged = deepcopy(head)
+                forged["rows"][1].update(site=location, default=300000)
+                forged["defaults"][0]["setters"][0]["position"] = 1
+                with self.assertRaisesRegex(ValueError, "cannot establish registration order"):
+                    timeline(forged, after_ids)
+
+        with self.subTest(wrong_operand=True):
+            forged = deepcopy(head)
+            forged["rows"][1].update(operand=21000, timeout=21000)
+            with self.assertRaisesRegex(ValueError, "registration operand"):
+                timeline(forged, after_ids)
+
+        for omitted in (False, True):
+            with self.subTest(omitted=omitted):
+                forged = deepcopy(head)
+                forged["defaults"][0]["setters"][0]["position"] = 1
+                if omitted:
+                    forged["rows"].pop(1)
+                    forged["rows"][1]["occurrence"] = 1
+                else:
+                    forged["rows"][1].update(site=[preload, 5, 1], default=300000)
+                with self.assertRaisesRegex(ValueError, "committed hook registrations"):
+                    timeline(forged, after_ids)
 
         for side, receipt, ids in (("base", before, before_ids), ("head", head, after_ids)):
             for change in ("omit", "insert", "site", "phase", "value", "position", "forged row default"):
@@ -1043,6 +1074,41 @@ class BunTimeoutTest(TestCase):
                                 row["default"] = row["timeout"] = new_default
                     with self.assertRaisesRegex(ValueError, "Bun default|different phase or order"):
                         timeline(forged, ids)
+
+    def test_a_hook_cannot_borrow_a_later_default_phases_registration(self):
+        entry = "pkg/phase.test.ts"
+        target = "//pkg:test"
+        args = ["./phase.test.ts"]
+        imports = 'import { beforeAll, setDefaultTimeout, test } from "bun:test";\n'
+        early = "beforeAll(() => {}, 20000);\n"
+
+        def row(line, kind, name, native, operand, occurrence=1):
+            return {"entry": entry, "site": [entry, line, 1], "caller": None, "kind": kind, "name": name,
+                    "suite": [], "occurrence": occurrence, "preload": False, "default": native,
+                    "operand": operand, "timeout": operand if operand is not None else native}
+
+        def receipt(line, position, rows):
+            return {"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                    "entries": [entry], "scopes": [], "rows": rows,
+                    "defaults": [{"entry": entry, "worker": False, "setters": [
+                        {"site": [entry, line, 1], "preload": False, "position": position, "timeout": 30000},
+                    ]}]}
+
+        for limit in (30000, 40000):
+            with self.subTest(retained_hook=limit):
+                common = f'setDefaultTimeout(30000);\nbeforeAll(() => {{}}, {limit});\ntest("late", () => {{}});\n'
+                before, current = {entry: imports + common}, {entry: imports + early + common}
+                base = receipt(2, 0, [row(3, "hook", "beforeAll", 30000, limit),
+                                      row(4, "row", "late", 30000, None)])
+                head = receipt(3, 1, [row(2, "hook", "beforeAll", 5000, 20000),
+                                      row(4, "hook", "beforeAll", 30000, limit, occurrence=2),
+                                      row(5, "row", "late", 30000, None)])
+                inputs, before_ids, current_ids = syntax_inputs({entry}, before, current)
+                launches = {target: (("pkg", args), ())}
+                findings = list(runtime_findings(({target: base}, {target: head}), {target: (5000, 5000)},
+                                                 (before_ids, launches), (current_ids, launches), self.parse(inputs)))
+                self.assertEqual(findings, [f"{entry}:2: Bun hook beforeAll in {target}: "
+                                            "timeout rose from 5000 to 20000 ms"])
 
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"

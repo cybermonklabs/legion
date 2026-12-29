@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 
 from bazel_patterns import manifest_of
 from casecap.graph import EXCEPTIONS, read_rows
-from casecap.registrations import compare_target, milliseconds, read_bundle, source_positions
+from casecap.registrations import compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity
 
 DEFAULT_MS = 5_000
 MAX_MS = 60_000
@@ -551,16 +551,25 @@ def committed_setters(path, preload, worker, ids, scanned):
         yield (path, call["line"], call["column"]), preload, bound
 
 
-def position_before(row, setter, files_by_phase, calls):
-    site, preload, _ = setter
-    origin = tuple(row["site"])
+def registration_origin(row, calls, setters):
+    origin = source_site(row)
     call = calls.get(origin)
     if (call is None or call["registrationContext"] is not None or call["kind"] != row["kind"]
+            or (not call["directStatement"] and any(site[0] == origin[0] for site, _, _ in setters))
             or (row["kind"] == "hook" and json.loads(call["key"])[-2] != row["name"])
             or (row["kind"] == "row" and not (call["computed"] or call["table"])
                 and call["id"][-1] != row["name"])):
+        site = setters[0][0]
         raise ValueError(f"{row['entry']}: cannot establish registration order against the Bun default setter at "
                          f"{site[0]}:{site[1]}")
+    declared = call["resolved"]
+    if (call["raw"] is not None and not milliseconds(declared)) or declared != row["operand"]:
+        raise ValueError(f"{origin[0]}:{origin[1]}: recorded registration operand differs from the committed call")
+    return origin
+
+
+def position_before(row, origin, setter, files_by_phase):
+    site, preload, _ = setter
     origin_is_preload = origin[0] in files_by_phase[True]
     if row["preload"] != origin_is_preload:
         raise ValueError(f"{row['entry']}: recorded registration differs from its committed preload phase")
@@ -600,6 +609,11 @@ def action_defaults(receipt, command, preloads, ids, scanned):
         if actual != expected:
             raise ValueError(f"{entry}: Bun default setters differ from the committed source and preload order")
         schedules[entry] = expected
+        rows = rows_by_entry[entry]
+        setter_files = {
+            preload: tuple(site[0] for site, phase, _ in expected if phase == preload)
+            for preload in (False, True)
+        }
         if expected:
             paths = (*preloads, entry)
             calls = {
@@ -607,10 +621,17 @@ def action_defaults(receipt, command, preloads, ids, scanned):
                 for path in paths for call in scanned.get(ids.get(path), {}).get("calls", ())
             }
             files_by_phase = {True: {path: index for index, path in enumerate(preloads)}, False: {entry: 0}}
-        for index, row in enumerate(rows_by_entry[entry]):
+            origins = [registration_origin(row, calls, expected) for row in rows]
+            counts = Counter(origins)
+            for site, call in calls.items():
+                if (call["kind"] in {"hook", "row"} and not call["table"] and call["directStatement"]
+                        and call["suitePlacement"] == "[]" and counts[site] != 1):
+                    raise ValueError(f"{entry}: missing or repeated committed {call['kind']} registrations at "
+                                     f"{site[0]}:{site[1]}")
+        for index, row in enumerate(rows):
             seen = 0
             for event, item in zip(expected, record["setters"], strict=True):
-                precedes = not position_before(row, event, files_by_phase, calls)
+                precedes = not position_before(row, origins[index], event, files_by_phase)
                 if precedes != (item["position"] <= index):
                     raise ValueError(f"{entry}: recorded registration has a different phase or order from its "
                                      "committed Bun default setter")
@@ -619,7 +640,9 @@ def action_defaults(receipt, command, preloads, ids, scanned):
             if row["default"] != limit:
                 raise ValueError(f"{entry}: recorded Bun default {row['default']} ms differs from {limit} ms "
                                  "at the registration")
-            phases[id(row)] = sum(event[1] == row["preload"] for event in expected[:seen])
+            preload = row["preload"]
+            if setter_files[preload]:
+                phases[id(row)] = setter_files[preload], sum(event[1] == preload for event in expected[:seen])
     return initial, preload_events, schedules, phases
 
 
@@ -635,13 +658,38 @@ def phase_limits(prior, current, head):
         before = [event for event in old if event[1] == preload]
         after = [event for event in new if event[1] == preload]
         if [event[0][0] for event in before] == [event[0][0] for event in after]:
-            seen = head_phases[id(row)]
+            phase = head_phases.get(id(row))
+            seen = phase[1] if phase is not None else 0
             limits[id(row)] = before[seen - 1][2] if seen else start
         else:
             # A newly added or removed transition has no prior positional
             # match. Only bounds that hold in every plausible phase can apply.
             limits[id(row)] = min([start, *(event[2] for event in before)])
     return limits
+
+
+def phase_evidence(receipt, phases, hooks):
+    evidence = {}
+    same_declaration = defaultdict(lambda: defaultdict(list))
+    for row in receipt["rows"]:
+        identity = id(row)
+        phase = phases.get(identity)
+        if phase is None:
+            continue
+        site = source_site(row) if row["kind"] == "hook" else None
+        declaration = hooks.get(site)
+        if declaration is None:
+            evidence[identity] = phase, site
+        else:
+            key, ordinal = declaration
+            same_declaration[row["entry"], phase, key][ordinal].append(identity)
+    # A newly inserted hook in another phase must not change the ordinal of
+    # a retained declaration. Use the committed declaration order within its phase.
+    for (_, phase, key), ordinals in same_declaration.items():
+        for occurrence, ordinal in enumerate(sorted(ordinals), start=1):
+            for identity in ordinals[ordinal]:
+                evidence[identity] = phase, (key, occurrence)
+    return evidence
 
 
 def runtime_findings(receipts, commands, before_sources, after_sources, scanned):
@@ -663,12 +711,15 @@ def runtime_findings(receipts, commands, before_sources, after_sources, scanned)
         command, preloads = new_launches[target]
         try:
             current = action_defaults(receipt, command, preloads, after_ids, scanned)
-            limits = phase_limits(prior.get(target), current, receipt)
+            previous = prior.get(target)
+            limits = phase_limits(previous, current, receipt)
+            before_evidence = phase_evidence(base[target], previous[3], before_hooks) if previous is not None else None
             before, after = commands[target]
             yield from compare_target(
                 base.get(target), receipt, before, after, before_anchors, head_anchors,
                 before_grants, head_grants, before_hooks=before_hooks, head_hooks=head_hooks,
                 fallback_limits=limits,
+                before_evidence=before_evidence, head_evidence=phase_evidence(receipt, current[3], head_hooks),
             )
         except ValueError as error:
             yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
@@ -1052,11 +1103,14 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             packages = receipt_packages()
             recorded_before = runtime_targets(old_commands, packages)
             recorded_head = runtime_targets((command[0] for command in current_commands), packages)
+            bundle = Path(receipt_root)
+            workflow_file = bundle / "workflow.json"
+            identity = workflow_identity() if workflow_file.exists() or workflow_file.is_symlink() else None
             receipts = read_bundle(
-                Path(receipt_root), os.environ.get("LEGION_BUN_RECEIPT_SIDE"), receipt_tree(base),
+                bundle, os.environ.get("LEGION_BUN_RECEIPT_SIDE"), receipt_tree(base),
                 receipt_tree("HEAD"), recorded_before, recorded_head,
                 recorder_digest=recorder_digest(base if _RECEIPT_DRIVER in old_files else "HEAD"),
-                allow_empty=packages is not None,
+                allow_empty=packages is not None, workflow=identity,
             )
             positions = source_positions(*receipts)
         old_exports, head_exports = workspace_exports(old), workspace_exports(head)

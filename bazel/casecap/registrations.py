@@ -158,8 +158,18 @@ def valid_receipt(receipt, target):
     return receipt["format"] == 1 or valid_defaults(receipt["defaults"], entries, Counter(row["entry"] for row in rows))
 
 
+def workflow_identity():
+    """Read the current workflow identity for a hosted registration replay."""
+    from casecap.capture_bun_registrations import CaptureError, workflow_identity as current_workflow
+
+    try:
+        return current_workflow()
+    except CaptureError as error:
+        raise ValueError(f"UNKNOWN: {error}") from error
+
+
 def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_targets, *,
-                recorder_digest, allow_empty=False):
+                recorder_digest, allow_empty=False, workflow=None, _verify_discovery=None):
     """Validate both snapshots and return their action receipts keyed by label."""
     try:
         manifest = json_object((root / "manifest.json").read_bytes())
@@ -240,6 +250,12 @@ def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_ta
                 differences.extend(f"recorded undeclared Bun test entry {path}" for path in sorted(recorded - selected))
                 raise ValueError(f"UNKNOWN: {side} {label}: " + "; ".join(differences))
             receipts[label] = receipt
+        if expected:
+            verify_discovery = _verify_discovery
+            if verify_discovery is None:
+                from casecap.capture_bun_registrations import verify_discovery_completion
+                verify_discovery = verify_discovery_completion
+            verify_discovery(root, side, binding, tree, expected, workflow)
         return receipts
 
     base_receipts = read_side("base", before_tree, before_targets)
@@ -372,15 +388,16 @@ def hook_grant(row, grants):
     return grant if len(suite) == 1 and source_site(suite[0]) == parent else None
 
 
-def evidence_key(row, hooks):
-    if row["kind"] == "hook":
-        site = source_site(row)
-        return hooks.get(site, site)
-    return None
+def evidence_key(row, hooks, phase_evidence):
+    observed = phase_evidence.get(id(row))
+    if observed is not None:
+        return observed
+    site = source_site(row) if row["kind"] == "hook" else None
+    return None, hooks.get(site, site)
 
 
-def registration_key(row, path, hooks):
-    return row["entry"], row["preload"], path, row_name(row), evidence_key(row, hooks)
+def registration_key(row, path, hooks, phase_evidence):
+    return row["entry"], row["preload"], path, row_name(row), evidence_key(row, hooks, phase_evidence)
 
 
 def process_wrapper_donors(row, candidates, before_anchors, head_anchors):
@@ -488,10 +505,11 @@ def reserve_budget(index, candidates, owners):
 
 def compare_target(prior, head, prior_default, head_default, before_anchors, head_anchors,
                    before_grants=None, head_grants=None, *, before_hooks=None, head_hooks=None,
-                   fallback_limits=None):
+                   fallback_limits=None, before_evidence=None, head_evidence=None):
     """Compare one public Bazel action, applying each prior registration at most once."""
     before_grants, head_grants = before_grants or {}, head_grants or {}
     before_hooks, head_hooks = before_hooks or {}, head_hooks or {}
+    before_evidence, head_evidence = before_evidence or {}, head_evidence or {}
     target = head.get("target") if isinstance(head, dict) else None
     if (not isinstance(target, str) or not valid_receipt(head, target)
             or (prior is not None and not valid_receipt(prior, target))):
@@ -517,7 +535,7 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
     for row in old_rows:
         grant = hook_grant(row, before_grants)
         if grant is None:
-            previous[registration_key(row, scope_path(row), before_hooks)].append(row)
+            previous[registration_key(row, scope_path(row), before_hooks, before_evidence)].append(row)
         else:
             family, maximum, _, _ = grant
             prior_granted[family] = min(prior_granted.get(family, maximum), ceiling(row))
@@ -535,9 +553,9 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
         path, ambiguous = align_scopes(row, before, after)
         if ambiguous is not None:
             plausible, may_be_new = ambiguous
-            evidence = evidence_key(row, head_hooks)
+            evidence = evidence_key(row, head_hooks, head_evidence)
             matching = [[old for old in siblings if hook_grant(old, before_grants) is None
-                         and evidence_key(old, before_hooks) == evidence] for siblings in plausible]
+                         and evidence_key(old, before_hooks, before_evidence) == evidence] for siblings in plausible]
             donors = [old for siblings in matching for old in siblings]
             possible = [ceiling(old) for old in donors]
             if may_be_new or any(not siblings for siblings in matching):
@@ -550,12 +568,12 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
                 ambiguous_rows.append((row, [id(old) for old in donors]))
             continue
         if path is None:
-            root = registration_key(row, (), head_hooks)
+            root = registration_key(row, (), head_hooks, head_evidence)
             donors = process_wrapper_donors(row, previous.get(root, ()), before_anchors, head_anchors)
             if donors:
                 process_moves[root].append((row, donors))
                 continue
-        key = registration_key(row, path if path is not None else (None, scope_path(row)), head_hooks)
+        key = registration_key(row, path if path is not None else (None, scope_path(row)), head_hooks, head_evidence)
         groups[key].append(row)
     consumed = set()
     # Reserve the least sufficient declaration budget for each move before matching root rows.
