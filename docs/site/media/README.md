@@ -4,6 +4,10 @@ The scripts here make the site's screenshots and narrated videos from code, so e
 taken again when the product changes. Screenshots are not committed: `bazel test //docs/site:build`
 takes them for the site build. Videos are committed with everything needed to record them again.
 
+| File | What it is |
+| --- | --- |
+| `broker/` | The secrets broker's screenshots and walkthrough, made on a rig of its own (a broker, its client and an example agent machine) that CI does not run, so their output is committed, screenshots included, in `public/media/broker/`. Its walkthrough is built by `broker/walkthrough/build.py` from the cut in `edl.py`, not by `walkthrough.ts`: its terminal casts are recorded live against the rig between its browser sections, since each section acts on what the one before it left. |
+
 ## Before you run anything
 
 From the repository root:
@@ -33,14 +37,12 @@ LEGION_TEST_PG_DSN=postgres://<user>:<password>@<host>:<port>/<database> bun run
 ```
 
 `bun run docs:media` runs `shots.ts`, which takes every shot. `--only inbox,board` takes the named
-shots and `--set legion` one set. A set writes `docs/site/public/media/<set>/<id>.png`, and a page
-embeds it with the site's base path:
+shots and `--set legion` one set. A set writes `docs/site/public/media/<set>/<id>.png`.
 
-```markdown
-![The Dispatch Inbox: asks waiting on you, the blocking one first.](/legion/media/dispatch/inbox.png)
-```
-
-Use the shot's `alt` from the config, so the page and the image agree on what it shows.
+Before every capture the runner waits for loading skeletons, images and fonts, then refuses a
+screen showing an error (any visible `role="alert"`), the not-found page, an uncaught page
+exception, or an empty state the shot does not allow. A refused shot fails the run, and what the
+page showed is kept in `.work/failed-shots/`.
 
 ## Narrated walkthroughs
 
@@ -70,6 +72,12 @@ recordings from `.work/`; every section's action still runs, in order, so each f
 ones before it left. The first build of a walkthrough records every section.
 
 ### Terminal casts
+
+A section can be an [asciinema](https://asciinema.org) recording instead of a browser action:
+
+```ts
+{ id: "state", cast: "legion-state/state.cast", window: [1.5, 14], narration: [{ at: 0.4, text: "…" }] }
+```
 
 Record each section on its own (`asciinema rec --cols 100 --rows 28 <file>.cast`) and commit the
 `.cast` in `walkthroughs/<name>/`, beside its walkthrough file. The pipeline draws it with

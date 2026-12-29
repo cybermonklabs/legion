@@ -71,15 +71,18 @@ repository changes. Pods started after that read the new file.
 A running pod keeps the files it started with until it restarts, because `pod.yml` mounts both by
 `subPath`, which the kubelet never refreshes.
 
-`apply.sh` writes with a server-side apply under its own field manager,
-`legion-operator-route-apply`, and forces conflicts. When another tool wrote the ConfigMap before
-(an earlier client-side apply, or an infrastructure tool's server-side apply), the script takes the
-two data keys over from it instead of failing, and leaves that tool's labels and annotations as they
-are. Before it applies, it names on stderr each other field manager that holds a data key, kubectl's
-client-side apply (an earlier run of the script) aside. A tool that still declares the ConfigMap
-acts at its own next apply: an apply that forces conflicts writes the tool's copy back, and one that
-does not fails on any key whose value differs and leaves the operator's copy in place. Either way,
-stop the tool declaring the ConfigMap before the operator's directory takes over.
+### One provider
+
+An installation whose one provider is Anthropic runs as well. The steps below keep the roles that
+write on Claude and remove OpenAI, so they do not fit an installation whose one provider is OpenAI.
+In the operator's own copies:
+
+- set `review` and `oracle` under `modelRoles` in `overlay.yml` to models of that provider (on
+  Anthropic, for example, `anthropic/claude-opus-5:high`), take `openai/gpt-6.2-sol` out of
+  `enabledModels`, and add `openai` to `disabledProviders`, so no session reaches OpenAI;
+- remove the `openai` provider from `models.yml` (or `models-key-file.yml`), so `apply.sh` has no
+  `${OPENAI_MODEL_BASE_URL}` to refuse; on the key-file route, leave `OPENAI_API_KEY` out of
+  `provider_keys`.
 
 ## Signing in as the Legion machine user
 

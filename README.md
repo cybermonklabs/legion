@@ -77,6 +77,12 @@ run at the head for them. The pod has no Docker; outside Bazel `tests3.Start` fa
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
 environment (`LEGION_TEST_PG_DSN` for the daemon's).
 Use PostgreSQL 18 with pgvector and `pg_textsearch` preloaded.
+The suites that run the real Oh My Pi or Claude Code skip unless `LEGION_TEST_OMP` or
+`LEGION_TEST_CLAUDE` names the pinned binary, and the Bun ones print no line saying so; the Oh My Pi
+suites of `packages/pi-envoy` and `packages/pi-legion` that need NATS read `LEGION_TEST_NATS_URL`
+too. On GitHub Actions they fail instead; a CI test leg whose tests read Oh My Pi gets the pin there
+from Bazel's declared repository of it (`//bazel/tools:omp`), and the tests that run Claude Code or
+Codex declare them as tools (`bazel/tools/defs.bzl`).
 
 A change worth a changelog line adds a fragment to each package it changes that
 `.github/changelog-packages` lists. Open the pull request first, since the fragment carries its
@@ -95,7 +101,3 @@ After a merge of `main` that touched `bun.lock`, take one side whole
 the difference holds just the lines the change explains, `lockfileVersion` has not moved, and no
 entry names a registry other than npm's: a configured mirror writes its own address into every
 entry.
-
-A package's own commands are in its `README.md` where it has one, and the `AGENTS.md` at the root
-and beside most packages holds the rules for working in that part; `skills/AGENTS.md` covers the
-skills, and `CONTRIBUTING.md` the pull request process.

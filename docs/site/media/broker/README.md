@@ -6,6 +6,10 @@ show runs on one machine on example data: an empty Dispatch e2e workspace (whose
 holds a made-up value, and an agent machine whose hostname is `example-host-build`. No credential,
 private hostname or production service is involved.
 
+| File | What it is |
+| --- | --- |
+| `rig.sh` | Starts the whole stack and stays in the foreground, or runs a command against it (`rig.sh -- <command>`) and then stops it. |
+
 ## The rig
 
 ```bash
