@@ -23,7 +23,7 @@ import {
   resultWords,
 } from "./PlanCard";
 import { approveHeld, changedRows, reviewOf, setTick, type Ticks } from "./plan-review";
-import { planCount, type TitleEdits } from "./plan-rows";
+import { planCount, type RowEdits } from "./plan-rows";
 import {
   type ChangePlan,
   type ChangeRun,
@@ -51,6 +51,8 @@ export interface StepRow extends OfferRow {
 }
 
 const SAY_WHAT_TO_CHANGE = "Say what to change…";
+
+const ANSWER_OR_SAY = "Answer, or say what to change…";
 
 const UNSEEN_PLAN_MS = 600;
 
@@ -98,7 +100,7 @@ interface Shown {
 interface Local {
   readonly busy: RunBusy | undefined;
   readonly changed: ReadonlySet<number>;
-  readonly edits: TitleEdits;
+  readonly edits: RowEdits;
   readonly end: { readonly reason: string; readonly state: string } | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
@@ -521,10 +523,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const shownPhase: RunPhase = shownFailure === undefined ? phase : "failure";
   const model: RunModel = {
     approve,
+    asker: input.login,
     busy: local.busy,
     changed: local.changed,
-    editTitle: (at, title) => {
-      if (id !== undefined) patch(id, (current) => ({ edits: { ...current.edits, [at]: title } }));
+    edit: (at, words) => {
+      if (id !== undefined) patch(id, (current) => ({ edits: { ...current.edits, [at]: words } }));
     },
     edits: local.edits,
     ended,
@@ -546,9 +549,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     undoRun,
     undoable: run?.undoable === true,
     words: shown.ticket.words === "" ? (run?.words ?? "") : shown.ticket.words,
+    worked: run?.used.working_ms,
   };
   return {
-    box: { onChange: setDraft, placeholder: SAY_WHAT_TO_CHANGE, value: draft },
+    box: {
+      onChange: setDraft,
+      placeholder: shownPhase === "question" ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,
+      value: draft,
+    },
     foot: undefined,
     lead: undefined,
     marked: false,

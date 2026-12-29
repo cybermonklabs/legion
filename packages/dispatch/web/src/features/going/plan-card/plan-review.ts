@@ -40,13 +40,24 @@ export function tickedCount(rows: readonly PlanRow[], ticks: Ticks): number {
 
 export function approveWords(rows: readonly PlanRow[], ticks: Ticks): string {
   const ticked = tickedCount(rows, ticks);
-  return ticked === waitingRows(rows).length ? "Approve" : `Approve ${ticked}`;
+  return `Approve ${ticked} ${ticked === 1 ? "change" : "changes"}`;
 }
 
-function editedTitle(row: PlanRow, edits: Readonly<Record<number, string>>): string | undefined {
+const EDITED: Readonly<Record<string, { readonly empty: string; readonly key: string }>> = {
+  create_plain: { empty: "A new issue needs a title.", key: "title" },
+  send: { empty: "A message needs words.", key: "body" },
+  text: { empty: "A post needs words.", key: "body" },
+};
+
+function editedValues(
+  row: PlanRow,
+  edits: Readonly<Record<number, string>>
+): Readonly<Record<string, string>> | undefined {
+  const edited = EDITED[row.class];
   const edit = edits[row.row]?.trim();
-  const title = (row.after as { readonly title?: unknown } | null)?.title;
-  return row.class === "create_plain" && edit !== undefined && edit !== title ? edit : undefined;
+  if (edited === undefined || edit === undefined) return undefined;
+  const shown = (row.after as Readonly<Record<string, unknown>> | null)?.[edited.key];
+  return edit === shown ? undefined : { [edited.key]: edit };
 }
 
 export function approveHeld(
@@ -56,11 +67,8 @@ export function approveHeld(
 ): string | undefined {
   const ticked = waitingRows(rows).filter((row) => isTicked(ticks, row.row));
   if (ticked.length === 0) return "No change is ticked.";
-  const untitled = ticked.some(
-    (row) =>
-      row.class === "create_plain" && edits[row.row] !== undefined && edits[row.row]?.trim() === ""
-  );
-  return untitled ? "A new issue needs a title." : undefined;
+  const emptied = ticked.find((row) => edits[row.row]?.trim() === "");
+  return emptied === undefined ? undefined : EDITED[emptied.class]?.empty;
 }
 
 export function reviewOf(
@@ -73,10 +81,8 @@ export function reviewOf(
     plan: plan.plan,
     rows: waitingRows(plan.rows ?? []).map((row) => {
       const tick = isTicked(ticks, row.row);
-      const title = tick ? editedTitle(row, edits) : undefined;
-      return title === undefined
-        ? { row: row.row, tick }
-        : { row: row.row, tick, values: { title } };
+      const values = tick ? editedValues(row, edits) : undefined;
+      return values === undefined ? { row: row.row, tick } : { row: row.row, tick, values };
     }),
     version: plan.version,
   };

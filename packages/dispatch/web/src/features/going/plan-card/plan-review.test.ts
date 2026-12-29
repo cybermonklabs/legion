@@ -39,9 +39,10 @@ test("ticking a row ticks the rows it needs", () => {
   expect(rows.map((row) => isTicked(again, row.row))).toEqual([true, true, true, true]);
 });
 
-test("Approve counts the ticked rows only when some are unticked", () => {
-  expect(approveWords(rows, {})).toBe("Approve");
-  expect(approveWords(rows, setTick(rows, {}, 3, false))).toBe("Approve 3");
+test("Approve says how many changes it makes", () => {
+  expect(approveWords(rows, {})).toBe("Approve 4 changes");
+  expect(approveWords(rows, setTick(rows, {}, 3, false))).toBe("Approve 3 changes");
+  expect(approveWords(rows, setTick(rows, {}, 0, false))).toBe("Approve 1 change");
 });
 
 test("an approval sends every waiting row with its tick and an edited new issue's title", () => {
@@ -90,4 +91,30 @@ test("Approve is held while no row is ticked or a ticked new issue has no title"
   expect(approveHeld(rows, none, {})).toBe("No change is ticked.");
   expect(approveHeld(rows, {}, { 0: "  " })).toBe("A new issue needs a title.");
   expect(approveHeld(rows, setTick(rows, {}, 0, false), { 0: "" })).toBeUndefined();
+});
+
+const message = planRow(4, {
+  after: { body: "Put the back-link first.", to: "Architect of DEMO-1" },
+  before: {},
+  class: "send",
+});
+const comment = planRow(5, { after: { body: "Done." }, before: {}, class: "text" });
+
+test("an edited message or comment goes with the approval as its body, and an unedited one does not", () => {
+  const plan = changePlan([message, comment]);
+  expect(reviewOf(plan, {}, { 4: " Put it first. ", 5: "Done." })).toEqual({
+    decision: "approve",
+    plan: 1,
+    rows: [
+      { row: 4, tick: true, values: { body: "Put it first." } },
+      { row: 5, tick: true },
+    ],
+    version: "v1",
+  });
+});
+
+test("Approve is held while a ticked message or comment has no words", () => {
+  expect(approveHeld([message, comment], {}, { 4: " " })).toBe("A message needs words.");
+  expect(approveHeld([message, comment], {}, { 5: "" })).toBe("A post needs words.");
+  expect(approveHeld([message, comment], { 4: false }, { 4: "" })).toBeUndefined();
 });
