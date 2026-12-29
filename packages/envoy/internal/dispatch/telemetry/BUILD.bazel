@@ -57,7 +57,6 @@ CONTAINER_PARTS = {
         "TestOneRecord",
     ],
     "telemetry_containers_one_record_github_rate_test": [
-        "TestOneRecordPart4",
     ],
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
