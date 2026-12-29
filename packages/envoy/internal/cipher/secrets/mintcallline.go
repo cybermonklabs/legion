@@ -55,7 +55,7 @@ func writeMintCallLine(request *http.Request, response *http.Response, limited b
 	if after := response.Header.Get("Retry-After"); after != "" {
 		attrs = append(attrs, slog.String("retry_after", after))
 	}
-	if limited {
+	if limited && response.StatusCode != http.StatusTooManyRequests {
 		attrs = append(attrs, slog.Bool("rate_limited", true))
 	}
 	cmp.Or(line.log, slog.Default()).LogAttrs(request.Context(), slog.LevelInfo, mintCallMessage, attrs...)
