@@ -107,6 +107,7 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 }
 
 func TestAVisibilityArgumentReadsBackAsItsViewer(t *testing.T) {
+	t.Parallel()
 	for _, caller := range append(seededCallers(), seededCaller{name: "server", want: *model.ServerViewer}) {
 		got, err := ArgumentViewer(VisibilityArgument(caller.want))
 		if err != nil || !viewersEqual(got, caller.want) {
