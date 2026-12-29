@@ -118,13 +118,9 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 }
 
 func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
-	repositories, args := make([]string, 0, len(reads.observed)), make([]string, 0, len(reads.observed))
+	args := make([]string, 0, len(reads.observed))
 	for ref := range reads.observed {
-		repositories = append(repositories, ref.Repository)
 		args = append(args, refs.PullRequestHeadLockArg(ref.Repository, ref.Number))
-	}
-	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
-		return err
 	}
 	return store.LockAdvisories(ctx, tx, refs.PullRequestHeadAdvisoryKey, args)
 }
