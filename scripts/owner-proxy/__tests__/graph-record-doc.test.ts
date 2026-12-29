@@ -71,7 +71,7 @@ test("the legacy graph reader can read its own entries beside a typed ledger ent
     actor: "proxy",
     mode: "shadow",
   });
-  const markdown = `## graph_items\n\n${renderGraphEntry(LISTED)}\n${renderEntry(typed)}`;
+  const markdown = `## graph_records\n\n${renderGraphEntry(LISTED)}\n${renderEntry(typed)}`;
   expect(readRecordEntries(markdown)).toEqual({ entries: [LISTED], bad: [] });
 });
 
