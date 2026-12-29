@@ -98,6 +98,7 @@ import { useAskThreadRead } from "./useAskThreadRead";
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
   changesRefusal?: string | null;
+  findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -232,6 +233,7 @@ function changeAnswerWords(): AnswerWords {
 export function useAskAnswerForm({
   ask,
   changesRefusal = null,
+  findingsSend,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -881,10 +883,10 @@ export function useAskAnswerForm({
   const pressFailure =
     mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
-      : answerFailure({ error: mutation.error, method: mutation.method });
+      : answerFailure({ error: mutation.error, method: mutation.method }, findingsSend);
   const keptFailure =
     keptRefusal !== null && keptRefusal.askId === ask.id
-      ? answerFailure({ error: keptRefusal.error, method: undefined })
+      ? answerFailure({ error: keptRefusal.error, method: undefined }, findingsSend)
       : null;
   const keptAnswer = mutation.kept;
   const answerMutation =
@@ -910,7 +912,7 @@ export function useAskAnswerForm({
       pressFailure ??
       (formRefusal === undefined
         ? null
-        : answerFailure({ error: formRefusal, method: undefined })) ??
+        : answerFailure({ error: formRefusal, method: undefined }, findingsSend)) ??
       (keptFailure === null ? null : { ...keptFailure, retryable: false }),
     answerFieldRef,
     answerOut,

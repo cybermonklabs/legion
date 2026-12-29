@@ -22,7 +22,7 @@ import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
-import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import {
   type AskPalette,
   type AskTextRenderer,
@@ -136,6 +136,7 @@ export const AskCard = memo(function AskCard({
   const form = useAskAnswerForm({
     ask,
     changesRefusal,
+    findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
