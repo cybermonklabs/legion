@@ -325,16 +325,18 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			}
 		})
 
-		t.Run(reply.name+", the notice of a pod that no path can read, whose stored notice came first", func(t *testing.T) {
+		t.Run(reply.Name+", the notice of a pod that no path can read, whose stored notice came first", func(t *testing.T) {
 			t.Parallel()
-			service := newRoleService(t, reply)
-			rig := newNoReaderReholdRig(t, false, service)
+			service := rolestandin.New(t, "legion", reply)
+			rig := newNoReaderReholdRig(t, false, service.Client())
+			registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
+			service.Holds(legionController, "ses_controller", notify.StateLive, 0)
 			const ended = "not delivered: its stored notice ended it (recipient_refused)"
-			service.answered = func(roleReply) {
+			service.OnAnswer(func(rolestandin.Reply) {
 				if err := rig.runner.endNotice(t.Context(), reportedNotice{issue: "LEGION-1", notice: rig.notice, key: record.OutboxKey(rig.row)}, ended); err != nil {
 					t.Errorf("end the notice by its stored notice: %v", err)
 				}
-			}
+			})
 			if err := rig.runner.RunOnce(t.Context()); err != nil {
 				t.Fatalf("run both notices: %v", err)
 			}
