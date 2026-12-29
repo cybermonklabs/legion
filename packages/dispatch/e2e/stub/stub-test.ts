@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { test as base, type Page, type Route } from "@playwright/test";
 
@@ -24,7 +31,7 @@ import {
   retargeted,
   written,
 } from "./recording";
-import { recordingPath } from "./recordings";
+import { familyOf, recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
 async function answerTheBuildPoll(page: Page): Promise<void> {
@@ -120,8 +127,22 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         await page.route(REPLAYED_ROUTES, (route) => {
           const request = route.request();
           if (!recordable(request.method(), request.url())) return route.continue();
-          const alone = readAloneFromItsBatch(replayed, request.method(), request.url());
-          if (alone !== undefined) return fulfil(route, alone);
+          const alone =
+            process.env.SEED_ALONE === "off"
+              ? undefined
+              : readAloneFromItsBatch(replayed, request.method(), request.url());
+          if (alone !== undefined) {
+            const served = new URL(request.url());
+            appendFileSync(
+              process.env.SEED_ALONE_LOG ?? "",
+              `${JSON.stringify({
+                family: familyOf(test.titlePath[0] ?? ""),
+                project: test.project.name,
+                read: `${served.pathname}${served.search}`,
+              })}\n`
+            );
+            return fulfil(route, alone);
+          }
           unanswered.push({
             body: request.postDataBuffer(),
             method: request.method(),
@@ -146,6 +167,26 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
             return answer === undefined ? route.fallback() : fulfil(route, answer);
           }
         );
+        const hold = Number(process.env.SEED_HOLD_MS ?? "0");
+        if (hold > 0) {
+          const open = page.goto.bind(page);
+          page.goto = async (url, options) => {
+            const answer = await open(url, options);
+            if (!url.startsWith("/issues/")) return answer;
+            const from = performance.now();
+            await page.waitForTimeout(hold);
+            appendFileSync(
+              process.env.SEED_HOLD_LOG ?? "",
+              `${JSON.stringify({
+                family: familyOf(test.titlePath[0] ?? ""),
+                held: Math.round(performance.now() - from),
+                project: test.project.name,
+                url,
+              })}\n`
+            );
+            return answer;
+          };
+        }
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         const row = test.titlePath.slice(1).join(" › ");
         const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);
