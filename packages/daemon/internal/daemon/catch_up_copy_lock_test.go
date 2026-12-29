@@ -25,8 +25,6 @@ var longPasses = map[string]longPass{
 	"of admission": store.TransactAdmission,
 }
 
-// duringAPass starts write while pass holds its lock and no row, and answers how write ended after the pass. A write that
-// ends during the pass fails the test: it took no lock that the pass holds.
 func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() error) error {
 	t.Helper()
 	ended := make(chan error, 1)
