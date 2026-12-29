@@ -65,6 +65,7 @@ type keyedRoute struct {
 	resumes                bool
 	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	reread                 keyedReread
+	readsRow               func(w http.ResponseWriter, r *http.Request) bool
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 }
 
@@ -171,14 +172,6 @@ type requestKeyClaim struct {
 
 type requestKeyClaimKey struct{}
 
-type keepKeyedFailureKey struct{}
-
-func keepKeyedFailure(ctx context.Context) {
-	if keep, ok := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool); ok {
-		keep.Store(true)
-	}
-}
-
 type dropKeyedAnswerKey struct{}
 
 func dropKeyedAnswer(ctx context.Context) {
@@ -186,6 +179,29 @@ func dropKeyedAnswer(ctx context.Context) {
 		drop.Store(true)
 	}
 }
+
+type readCheckPassedKey struct{}
+
+func markReadCheckPassed(ctx context.Context) {
+	if passed, ok := ctx.Value(readCheckPassedKey{}).(*atomic.Bool); ok {
+		passed.Store(true)
+	}
+}
+
+type replayedRefusal struct {
+	http.ResponseWriter
+	hidden bool
+}
+
+func (w *replayedRefusal) WriteHeader(status int) {
+	if w.hidden {
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		mergeWriteVary(w.Header(), nil)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *replayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 type resolvedCallerKey struct{}
 
@@ -225,6 +241,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := mounted.keyed()
+	if missing := mounted.HidesRow; missing != nil {
+		base.readsRow = func(w http.ResponseWriter, r *http.Request) bool {
+			return s.requireCallerReads(&replayedRefusal{ResponseWriter: w}, r, missing(r.PathValue("id")), mounted.ProjectOf)
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		prepared := preparedKeyedRequestOf(r)
 		key, present, err := "", prepared != nil, error(nil)
@@ -311,10 +332,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
-		var keepsFailure, dropsAnswer atomic.Bool
+		var dropsAnswer, readChecked atomic.Bool
+
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
-		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
+		runs = context.WithValue(runs, readCheckPassedKey{}, &readChecked)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		if prepared.inspectErr != nil {
 			s.writeHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
@@ -323,7 +345,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		stopRenewing()
 		running.Store(false)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(), keepsFailure.Load())
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(), route.readsRow != nil && !readChecked.Load())
 		if dropsAnswer.Load() {
 			w.Header().Del(contracts.IdempotencyKeyHeader)
 			answer.Header().Del(contracts.IdempotencyKeyHeader)
@@ -805,6 +827,8 @@ type heldRequestKey struct {
 	committed        bool
 	lapsed           bool
 	expired          bool
+
+	answeredBeforeReadCheck bool
 }
 
 type keyState int
@@ -984,11 +1008,12 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       created_at < now() - make_interval(secs => $4)
+		       created_at < now() - make_interval(secs => $4), answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
 		&held.response, &held.kept, &held.recovery, &held.finished, &held.committed, &held.lapsed, &held.expired,
+		&held.answeredBeforeReadCheck,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return held, false, nil
@@ -1030,11 +1055,15 @@ func (s *server) answerHeldKey(
 			return true
 		}
 	}
+	tellsOfRow := state == keyRecovered || state == keyCommitted || state == keyAnswered && !held.answeredBeforeReadCheck
+	if tellsOfRow && route.readsRow != nil && !route.readsRow(w, r) {
+		return true
+	}
 	switch state {
 	case keyReused:
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
-			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
-			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+			"%s %q was already used for a different request; this request was not run: a changed request needs a new key",
+			contracts.IdempotencyKeyHeader, key), nil)
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
@@ -1070,6 +1099,7 @@ func (a recoveryReplayAnswer) writeJSON(status int, body any) {
 	if refusal, ok := body.(errorBody); ok {
 		if name, _, _ := codePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
 			a.Header().Del(contracts.IdempotencyReplayedHeader)
+			a.Header().Set("Connection", "close")
 		}
 	}
 	WriteJSON(a.ResponseWriter, status, body)
@@ -1334,23 +1364,18 @@ func versionNumber(version any) (int64, bool) {
 	return value, err == nil
 }
 
-func storedStatus(status int, keepsFailure bool) bool {
-	if keepsFailure && status >= http.StatusInternalServerError {
-		return true
-	}
+func storedStatus(status int) bool {
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
-func storedAnswer(status int, body []byte, keepsFailure bool) bool {
+func storedAnswer(status int, body []byte) bool {
 	switch status {
 	case http.StatusForbidden:
 		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusServiceUnavailable:
-		if !keepsFailure {
-			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
-		}
+		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
 	}
-	return storedStatus(status, keepsFailure)
+	return storedStatus(status)
 }
 
 func keptRefusalCode(body []byte) string {
@@ -1362,10 +1387,10 @@ func keptRefusalCode(body []byte) string {
 }
 
 func (s *server) settleRequestKey(
-	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
+	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, answeredBeforeReadCheck bool,
 ) {
 	status := answer.finalStatus()
-	if !storedAnswer(status, answer.body.Bytes(), keepsFailure) || !keepsAnswer {
+	if !storedAnswer(status, answer.body.Bytes()) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
@@ -1393,9 +1418,9 @@ func (s *server) settleRequestKey(
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null
+		update request_keys set status = $4, headers = $5, response = $6, leased_at = null, answered_before_read_check = $7
 		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, status, headers, response); err != nil {
+	`, claim.login, claim.key, claim.attempt, status, headers, response, answeredBeforeReadCheck); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }

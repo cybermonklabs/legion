@@ -60,7 +60,7 @@ func TestMigrateCommentListMarksFinishesBesideACommentWrite(t *testing.T) {
 			through := migrationsThrough(t, commentListMarksVersion)
 			migrated := make(chan error, 1)
 			go func() { migrated <- store.migrate(ctx, through) }()
-			waitForQueuedLock(t, store, row.queued, "ShareRowExclusiveLock")
+			waitForQueuedLock(t, store, migrationLockKey, row.queued, "ShareRowExclusiveLock")
 			var guardFirst bool
 			if err := store.Pool.QueryRow(ctx, `
 				select exists(select 1 from pg_locks waiting join pg_locks held on held.pid = waiting.pid
