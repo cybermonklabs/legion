@@ -1,5 +1,4 @@
 /** @stack real The bar searches a real Dispatch; these rows supply fixed answer frames at the HTTP boundary. */
-import { withAnswerCard } from "./answer-card-option";
 import { createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
 import { searchable } from "./search";
@@ -16,7 +15,6 @@ for (const [name, text] of [
     const issue = await createIssue({ project: "CORE", title: "Quasar log" });
     await searchable("quasar", "issue", issue.key);
     const context = await asUser(browser, "alice");
-    await withAnswerCard(context, "alice");
     try {
       const page = await context.newPage();
       const writes: string[] = [];

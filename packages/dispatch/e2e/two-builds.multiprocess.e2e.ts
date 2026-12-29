@@ -11,7 +11,6 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
-import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
   createAsk,
@@ -822,7 +821,6 @@ async function walk(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
-  await withAnswerCard(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -1140,7 +1138,6 @@ async function roll(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
-  await withAnswerCard(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 

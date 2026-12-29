@@ -597,6 +597,12 @@ test("a hit in a long-named document previews that document", async () => {
     new ApiError(401, { code: "NO_IDENTITY", error: "no identity" })
   );
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: false, model: "" },
+    can_answer: false,
+    can_change: false,
+    model_configured: false,
+  });
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/LEGION-2");
@@ -611,6 +617,7 @@ test("a hit in a long-named document previews that document", async () => {
     search.mockRestore();
     whoAmI.mockRestore();
     listProjects.mockRestore();
+    capability.mockRestore();
     view.unmount();
     view.queryClient.clear();
     testWindow.happyDOM.setURL(pageBefore);
@@ -2644,11 +2651,8 @@ test("a hit's snippet hides only the comments the server names as the task form'
   }
 });
 
-const ANSWER_CARD_KEY = "dispatch.search.answer-card:alice";
-
-async function askAfterAPause(answerCard: boolean) {
+async function askAfterAPause() {
   const user = userOnFakeClock();
-  if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
@@ -2667,7 +2671,6 @@ async function askAfterAPause(answerCard: boolean) {
       note: screen.queryByTestId("going-cannot-answer"),
     };
   } finally {
-    window.localStorage.removeItem(ANSWER_CARD_KEY);
     search.mockRestore();
     capability.mockRestore();
     view.unmount();
@@ -2675,15 +2678,8 @@ async function askAfterAPause(answerCard: boolean) {
   }
 }
 
-test("with the answer card preview off, a paused question draws no card and reads the capability only for changes", async () => {
-  const off = await askAfterAPause(false);
-  expect(off.capabilityReads).toBe(1);
-  expect(off.card).toBeNull();
-  expect(off.note).toBeNull();
-});
-
-test("with the answer card preview on, the same question reads the capability and says no model answers", async () => {
-  const on = await askAfterAPause(true);
+test("a paused question reads the capability and says no model answers", async () => {
+  const on = await askAfterAPause();
   expect(on.capabilityReads).toBe(1);
   expect(on.note?.textContent).toBe("Answers are off on this Dispatch: it has no answering model.");
 });
@@ -2692,14 +2688,14 @@ async function askAServerThatSays(
   capabilityAnswer: Record<string, unknown>
 ): Promise<{ card: HTMLElement | null; note: HTMLElement | null; slot: HTMLElement | null }> {
   const user = userOnFakeClock();
-  window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+  const said: Record<string, unknown> = {
     answer: { configured: true, model: "stand-in" },
     can_change: true,
     model_configured: true,
     ...capabilityAnswer,
-  } as GoingCapability);
+  };
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue(said as GoingCapability);
   const asked = spyOn(api, "createGoingRequest").mockImplementation(
     () => new Promise(() => undefined)
   );
@@ -2714,7 +2710,6 @@ async function askAServerThatSays(
       slot: screen.queryByTestId("going-answer-slot"),
     };
   } finally {
-    window.localStorage.removeItem(ANSWER_CARD_KEY);
     search.mockRestore();
     capability.mockRestore();
     asked.mockRestore();
@@ -2754,8 +2749,7 @@ test("the bar with no run keeps a Close for a reader with no keyboard", async ()
   }
 });
 
-async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): Promise<T> {
-  if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
+async function underTheCapability<T>(run: () => Promise<T>): Promise<T> {
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
     can_answer: false,
@@ -2765,7 +2759,6 @@ async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): P
   try {
     return await run();
   } finally {
-    window.localStorage.removeItem(ANSWER_CARD_KEY);
     capability.mockRestore();
   }
 }
@@ -2777,8 +2770,8 @@ interface EnterAfterMeaning {
   readonly selected: string | null;
 }
 
-function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<EnterAfterMeaning> {
-  return underThePreview(answerCard, async () => {
+function enterAfterAnEmptyKeywordAnswer(): Promise<EnterAfterMeaning> {
+  return underTheCapability(async () => {
     const user = userOnFakeClock();
     const found = issueHit("LEGION-3");
     const search = spyOn(api, "search").mockImplementation(bothTiers([], [found]));
@@ -2806,17 +2799,8 @@ function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<EnterAfter
   });
 }
 
-test("with the answer card preview off, a hit that only the meaning search finds after an empty keyword answer is not highlighted, as on main", async () => {
-  expect(await enterAfterAnEmptyKeywordAnswer(false)).toEqual({
-    activeDescendant: null,
-    drawnHighlight: false,
-    route: "/",
-    selected: "false",
-  });
-});
-
-test("with the answer card preview on, a hit that only the meaning search finds after an empty keyword answer takes the highlight and Enter opens it", async () => {
-  expect(await enterAfterAnEmptyKeywordAnswer(true)).toEqual({
+test("a hit that only the meaning search finds after an empty keyword answer takes the highlight and Enter opens it", async () => {
+  expect(await enterAfterAnEmptyKeywordAnswer()).toEqual({
     activeDescendant: optionId(issueHit("LEGION-3")),
     drawnHighlight: true,
     route: "/issues/LEGION-3",
@@ -2824,8 +2808,8 @@ test("with the answer card preview on, a hit that only the meaning search finds 
   });
 });
 
-function cutHitText(answerCard: boolean): Promise<string> {
-  return underThePreview(answerCard, async () => {
+function cutHitText(): Promise<string> {
+  return underTheCapability(async () => {
     const user = userOnFakeClock();
     const cut: SearchResult = {
       ...issueHit("LEGION-3"),
@@ -2848,20 +2832,14 @@ function cutHitText(answerCard: boolean): Promise<string> {
   });
 }
 
-test("with the answer card preview off, a cut snippet draws no ellipsis, as on main", async () => {
-  expect(await cutHitText(false)).not.toContain("…");
-});
-
-test("with the answer card preview on, a cut snippet draws an ellipsis at each cut end", async () => {
-  const text = await cutHitText(true);
+test("a cut snippet draws an ellipsis at each cut end", async () => {
+  const text = await cutHitText();
   expect(text).toContain("…Research");
   expect(text).toContain("history.…");
 });
 
-function linkLooks(
-  answerCard: boolean
-): Promise<{ answer: string | null; snippet: string | null }> {
-  return underThePreview(answerCard, async () => {
+function linkLooks(): Promise<{ answer: string | null; snippet: string | null }> {
+  return underTheCapability(async () => {
     await warmMarkdownRenderer();
     const user = userOnFakeClock();
     const linked: SearchResult = {
@@ -2925,12 +2903,8 @@ function linkLooks(
   });
 }
 
-test("with the answer card preview off, links in a hit's snippet and in its ask's answer keep main's link look", async () => {
-  expect(await linkLooks(false)).toEqual({ answer: null, snippet: null });
-});
-
-test("with the answer card preview on, links in a hit's snippet and in its ask's answer read as text", async () => {
-  expect(await linkLooks(true)).toEqual({ answer: "text", snippet: "text" });
+test("links in a hit's snippet and in its ask's answer read as text", async () => {
+  expect(await linkLooks()).toEqual({ answer: "text", snippet: "text" });
 });
 
 test("the box says what it takes, and Shift+Enter writes a new line where Enter would open a row", async () => {
