@@ -33,8 +33,29 @@ Egress policies are stored for read-back, not enforced.
 
 The fake matches the pinned fork in two areas:
 
-1. Request validation. Each served RPC first refuses a request that carries a field the fork has no descriptor for, with the fork's `internal/ateinterceptors` check and the exception for a resource's `status` on an `Update` call that its server sets (`cmd/ateapi/internal/server/server.go`). It then runs the fork's own request validation: the metadata scrub of `cmd/ateapi/internal/controlapi/validate.go`, the defaults of `cmd/ateapi/internal/defaults` and the generated validators of `cmd/ateapi/internal/apivalidation`, with every preview gate off, as an `ate-api-server` started without preview features does. The fake refuses a request that the fork refuses as invalid with the same code and field path. The request checks run before the fake changes any state or uses an injected fault; the update checks against the stored actor or policy run inside the update, as the fork's do. Go's internal rule keeps these packages from being imported, so `internal/fork/` and the `fork_*.go` files copy them declaration by declaration with the fork's page token and page size code, and `TestCopiesMatchTheFork` compares each copied declaration with the pinned fork's source. The fixture keeps no limits of its own on request fields.
-2. Calls and states. The RPCs that Legion's actor runtime, session owners and recovery tests use: `CreateActor`, `GetActor`, `ListActors`, `UpdateActor`, `SuspendActor`, `ResumeActor`, `RevertActor`, `DeleteActor`, `Create`, `Get`, `Update` and `DeleteActorEgressPolicy` for the singleton `default`, `ListWorkers`, `ListWorkerActorAssignments`, `DrainWorker` and `DeleteWorker`, with the actor states of `ateapi.proto` and the paging, placement and revert rules above.
+1. Request validation.
+   Each served RPC first refuses a request that carries a field the fork has no descriptor for,
+   with the fork's `internal/ateinterceptors` check
+   and the exception for a resource's `status` on an `Update` call that its server sets (`cmd/ateapi/internal/server/server.go`).
+   It then runs the fork's own request validation:
+   the metadata scrub of `cmd/ateapi/internal/controlapi/validate.go`,
+   the defaults of `cmd/ateapi/internal/defaults`
+   and the generated validators of `cmd/ateapi/internal/apivalidation`,
+   with every preview gate off, as an `ate-api-server` started without preview features does.
+   The fake refuses a request that the fork refuses as invalid with the same code and field path.
+   The request checks run before the fake changes any state or uses an injected fault;
+   the update checks against the stored actor or policy run inside the update, as the fork's do.
+   Go's internal rule keeps these packages from being imported,
+   so `internal/fork/` and the `fork_*.go` files copy them declaration by declaration with the fork's page token and page size code,
+   and `TestCopiesMatchTheFork` compares each copied declaration with the pinned fork's source.
+   The fixture keeps no limits of its own on request fields.
+
+2. Calls and states.
+   The RPCs that Legion's actor runtime, session owners and recovery tests use:
+   `CreateActor`, `GetActor`, `ListActors`, `UpdateActor`, `SuspendActor`, `ResumeActor`, `RevertActor`, `DeleteActor`,
+   `Create`, `Get`, `Update` and `DeleteActorEgressPolicy` for the singleton `default`,
+   `ListWorkers`, `ListWorkerActorAssignments`, `DrainWorker` and `DeleteWorker`,
+   with the actor states of `ateapi.proto` and the paging, placement and revert rules above.
 
 Outside these two areas the fake claims no parity: other RPCs return `Unimplemented`, and it checks no caller's identity.
 
