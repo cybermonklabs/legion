@@ -771,12 +771,6 @@ _gh_read_class() {
       ;;
     403) if ! _gh_read_own_permission "$2" || _gh_read_names_limit "$2"; then refusal=yes; fi ;;
     429) refusal=yes ;;
-    422)
-      if [ "$(_gh_read_header x-ratelimit-remaining "$2/answer")" = 0 ] || _gh_read_retry_after "$2/answer" > /dev/null ||
-        grep -qE "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY" "$2/err" "$2/out" 2> /dev/null; then
-        refusal=yes
-      fi
-      ;;
     200)
       url=$(sed -n 2p "$2/answer")
       path=${url#*://}
