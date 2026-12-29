@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 	uri := testnats.URL(t)

@@ -18,9 +18,10 @@ var _ = declareRoute(routeDecl{
 		"belongs to the deployment. A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT even when " +
 		"it names this project. Each project stores its own default repository. No server setting sets it. " +
 		"The dashboard's Settings → Projects screen changes the same value.",
-	Handler:    (*server).putProjectDefaultRepository,
-	Successor:  successorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass: scopeDeployment,
+	Handler:     (*server).putProjectDefaultRepository,
+	GoingExempt: goingWriteNoToolYet,
+	Successor:   successorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass:  scopeDeployment,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: projectDefaultRepository{}, Request: projectDefaultRepositoryInput{},
 	},

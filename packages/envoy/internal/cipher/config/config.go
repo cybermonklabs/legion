@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -915,7 +916,8 @@ type Config struct {
 	// and each renewal whether it accepts the pod's token now and whom the pod's label names, and
 	// admits the person only while the group of the pod's namespace lists them in a read two hours
 	// old or newer, at every decision. The pod's session is named for its UID, pod/<UID>, and its
-	// grants are bound to that UID. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
+	// grants are bound to that UID, except where BROKER_PERSON_POD_ATTESTED_AFTER proves the
+	// session the pod runs. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
 	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
 	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
@@ -930,7 +932,10 @@ type Config struct {
 	// and watch-only admission of the Sandbox's recorded session are in force: the broker then
 	// reads the Pod's controller Sandbox (BROKER_PERSON_POD_ACCOUNT needs get on
 	// sandboxes.agents.x-k8s.io there) and attests its UID for a trade under the session the watch
-	// recorded on it (podperson.Persons.PersonOfPodForExchange). Unset, the broker attests nothing.
+	// recorded on it (podperson.Persons.PersonOfPodForExchange). The Pod's enrollment takes that
+	// session as its own name, and its grants follow its person, as the person's own session's
+	// grants do, so the session's live grants come with it from the person's dev box or an earlier
+	// pod of the session. Unset, the broker attests nothing.
 	PersonPodAttestedAfter map[string]time.Time
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
@@ -1049,7 +1054,8 @@ type Config struct {
 	// or blank, no project is private.
 	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
-	// pending request expires undecided. Unset, the broker sends nothing. Needs
+	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
+	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Needs
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
 	EnvoyURL string
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount
@@ -1058,12 +1064,28 @@ type Config struct {
 	// admits every caller's platform token, so no bearer is shared. Required with
 	// BROKER_ENVOY_URL, and read only then.
 	EnvoyAccountTokenFile string
+	// BROKER_ENVOY_WAKE_LANE: brokerwake, the one value it takes, has the broker publish each such
+	// notice itself, on notifications.envoy.brokerwake.<session>, in place of a send through
+	// BROKER_ENVOY_URL. Set it only where the hub's notification stream stores that lane and the
+	// hub lets the broker's account publish there: the broker cannot look at the stream, and a
+	// notice that no stream stores is sent again until it is 72 hours old and then given up. Unset,
+	// each notice goes through BROKER_ENVOY_URL. A notice keeps the way it was first sent, so a
+	// change of this setting moves later notices alone. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	EnvoyWakeOnLane bool
+	// BROKER_ENVOY_WAKE_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount token for
+	// the hub's audience (BROKER_NATS_K8S_AUDIENCE), read afresh at each login, with which it
+	// connects to BROKER_NATS_URLS as the user service to publish on the lane that
+	// BROKER_ENVOY_WAKE_LANE names. Leave it set for 72 hours after that setting is cleared, so the
+	// notices first published on the lane are sent again there. Needs BROKER_NATS_URLS.
+	EnvoyWakeTokenFile string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
-	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS: the NATS auth service the broker
-	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
+	// BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL, BROKER_NATS_LEGION_PROJECTS,
+	// BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS,
+	// BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
+	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
@@ -1089,10 +1111,14 @@ type Config struct {
 	// entries by its list, never with its text.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
+	// listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
+	// broker-wake publishes only notifications.envoy.brokerwake.* and subscribes only
+	// _INBOX_envoy._broker_wake.> (natsgrant.BrokerWake). Its entry takes no machine id and requires *.
+	// Each broker account needs its own broker-wake/-/* entry. Without one, no broker wake user
+	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
 	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
@@ -1128,6 +1154,14 @@ type Config struct {
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
+	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
+	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
+	// machine id and requires * and a Kubernetes ServiceAccount, and each drill uses the CONNECT
+	// user of its kind's name;
+	// session-move, the tool that moves a session's mail to its other path, which calls
+	// /v1/nats/sessions with its platform token as the operator does: its entry takes no machine id
+	// and requires *, and has no grant, so the hub refuses its connection;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1172,15 +1206,15 @@ type Config struct {
 	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
-	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the decision began,
-	// whichever comes first (natscallout's userLife). Changing the setting ends no connection
+	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the hub's request,
+	// whichever comes first (natsgrant.CalloutUserLife). Changing the setting ends no connection
 	// already admitted, and from then every JWT the old key signed is refused, the reader's
 	// included: once the reader connects again or restarts, it is refused until a JWT the new key
 	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
 	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
 	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
-	// connections, each of which stays open until its user expires, at most 900 seconds after its
-	// decision began and no later than that JWT's expiry, unless the hub's servers restart
+	// connections, each of which stays open until its user expires, at most 900 seconds after the
+	// hub's request and no later than that JWT's expiry, unless the hub's servers restart
 	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
 	// ended either way connects again and is refused unless it presents a JWT the new key signed.
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
@@ -1207,7 +1241,30 @@ type Config struct {
 	// infra/README.md gives the rotation's steps, the read of what a key signed, and the hand repair
 	// (its step 4). BROKER_NATS_HOLD_POOL_SIZE is the connections of the hold read's own Postgres
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
-	// request waits on.
+	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
+	// paths.
+	//
+	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
+	// (internal/cipher/logindb): the writer hold, the sessions' mail paths and the key of the
+	// connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
+	// schema that its search_path names, or in public. Unset, they stand in the broker's own database.
+	// The broker starts also while this database is away. Until the broker has read it once, the hub
+	// admits the operator alone. The rows of one database do not follow to the other when the setting
+	// changes.
+	//
+	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
+	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
+	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
+	// paths are set again after a restore of the login's database: no session is admitted, no token
+	// names a path, and the operator may set each session's path whatever is stored.
+	// BROKER_NATS_NATIVE_SESSIONS is session ids parted by spaces, at most 256, that the offer holds for
+	// alone; empty, it holds for every session. BROKER_NATS_NEW_SESSION_PATH, legacy by default or
+	// native, is the path of a new session whose program can run it. BROKER_NATS_NATIVE_INSTALL is one
+	// line with the versions of the programs that can run native, which the listener tells the owner of
+	// an older one. The broker refuses to start where native is offered and it has no grant for a
+	// session on native or no install line, where new sessions get native and it is not offered to
+	// every session, and where session ids are named and native is not offered; with restore, only
+	// a value that is wrong on its own is refused.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -1434,9 +1491,12 @@ type NATSCallout struct {
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool
 	HoldSigningKeys                        []ed25519.PublicKey
-	HoldPoolSize                           int
+	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
+	SessionPaths                           NATSSessionPaths
+	LoginDatabaseURL                       string
+	LoginDatabaseIAM                       bool
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
@@ -2664,7 +2724,7 @@ func MintedEntryRules(rules proxyrules.Rules) error {
 			return fmt.Errorf("the profile %s of %s is of kind %s and must have a non-empty allow list, the one list that holds every request of its grant, and it has none", entry.Name, profilesFileSetting, policy.ProxyBlockKindDPoP)
 		}
 		for _, allow := range block.Allow {
-			if allow.PathPrefix == "" || allow.PathPrefix == "/" {
+			if allow.PathPrefix == "/" || allow.PathPrefix == "" && allow.PathExact == "" {
 				return fmt.Errorf("the profile %s of %s is of kind %s and allows %s on the path prefix %q, which is every path of its host: each allow entry names the routes its grant needs", entry.Name, profilesFileSetting, policy.ProxyBlockKindDPoP, allow.Method, allow.PathPrefix)
 			}
 		}
@@ -2788,7 +2848,7 @@ const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
 const rdsHostSuffix = ".rds.amazonaws.com"
 
-func databaseIAM(databaseURL string) (bool, error) {
+func databaseIAM(setting, databaseURL string) (bool, error) {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
 		return false, nil
@@ -2815,7 +2875,7 @@ func databaseIAM(databaseURL string) (bool, error) {
 		return false, nil
 	}
 	refuse := func(why string) (bool, error) {
-		return false, fmt.Errorf("BROKER_DATABASE_URL signs in to %s by RDS IAM token, a password to the database for 15 minutes, so it must verify that host: name it alone, with sslmode=verify-full and an sslrootcert file (the broker image ships the RDS CA bundle at /etc/ssl/rds/global-bundle.pem); %s", host, why)
+		return false, fmt.Errorf("%s signs in to %s by RDS IAM token, a password to the database for 15 minutes, so it must verify that host: name it alone, with sslmode=verify-full and an sslrootcert file (the broker image ships the RDS CA bundle at /etc/ssl/rds/global-bundle.pem); %s", setting, host, why)
 	}
 	conn, err := pgconn.ParseConfig(databaseURL)
 	if err != nil {
@@ -2871,9 +2931,9 @@ func httpURLSetting(name, value string) error {
 	return nil
 }
 
-func databasePlaceholderNamed(databaseURL string) error {
+func databasePlaceholderNamed(setting, databaseURL string) error {
 	if strings.Contains(databaseURL, databasePasswordPlaceholder) {
-		return fmt.Errorf("BROKER_DATABASE_URL names the removed %s placeholder; %s", databasePasswordPlaceholder, noDatabasePassword)
+		return fmt.Errorf("%s names the removed %s placeholder; %s", setting, databasePasswordPlaceholder, noDatabasePassword)
 	}
 	return nil
 }
@@ -2887,14 +2947,14 @@ func requiredSetting(name, value string) error {
 
 func LoadDatabase(getenv func(string) string) (Config, error) {
 	cfg := Config{DatabaseURL: getenv("BROKER_DATABASE_URL")}
-	if err := databasePlaceholderNamed(cfg.DatabaseURL); err != nil {
+	if err := databasePlaceholderNamed("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	if err := requiredSetting("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	var err error
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = databaseIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -2913,7 +2973,7 @@ func Load(getenv func(string) string) (Config, error) {
 			slog.Warn("broker: a removed setting is set, and the broker ignores it", "setting", ignored.name, "reason", ignored.reason)
 		}
 	}
-	if err := databasePlaceholderNamed(getenv("BROKER_DATABASE_URL")); err != nil {
+	if err := databasePlaceholderNamed("BROKER_DATABASE_URL", getenv("BROKER_DATABASE_URL")); err != nil {
 		return Config{}, err
 	}
 	policyInputs, err := LoadPolicyInputs(getenv)
@@ -2972,6 +3032,7 @@ func Load(getenv func(string) string) (Config, error) {
 		AzureTokenFile:                   orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureIssuer:                      strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
 		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
+		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
@@ -3018,7 +3079,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = databaseIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	publicURL, parseErr := url.Parse(cfg.PublicURL)
@@ -3269,6 +3330,18 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
 	}
+	if cfg.EnvoyWakeTokenFile != "" && !cfg.NATS.Enabled() {
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_TOKEN_FILE needs BROKER_NATS_URLS, the hub whose wake lane the broker publishes on")
+	}
+	switch lane := strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_LANE")); {
+	case lane == "":
+	case lane != string(native.LaneMessageIDBrokerWake):
+		return Config{}, fmt.Errorf("BROKER_ENVOY_WAKE_LANE must be %s, or unset for wakes through the listener", native.LaneMessageIDBrokerWake)
+	case cfg.EnvoyWakeTokenFile == "":
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_LANE needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own projected ServiceAccount token for the hub's audience")
+	default:
+		cfg.EnvoyWakeOnLane = true
+	}
 	if cfg.ActorPilot != nil {
 		for _, service := range cfg.NATS.Services {
 			if service.Account.Kind == google.Kind && service.Account.Address == cfg.ActorPilot.Account {
@@ -3277,6 +3350,9 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
 	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {
@@ -3358,7 +3434,8 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_AIRLOCK_IDLE_SECONDS", &cfg.AirlockIdleSeconds, 300, 10, 3600},
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
-		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 10},
+		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 64},
+		{"BROKER_NATS_PATH_POOL_SIZE", &cfg.NATS.PathPoolSize, 8, 1, 64},
 	}
 	for _, i := range ints {
 		raw := getenv(i.name)

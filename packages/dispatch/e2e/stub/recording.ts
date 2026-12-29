@@ -13,7 +13,7 @@ export interface HarEntry {
     method: string;
     url: string;
     headers: HarHeader[];
-    postData?: { mimeType?: string; text?: string };
+    postData?: { encoding?: string; mimeType?: string; text?: string };
     [key: string]: unknown;
   };
   response: {
@@ -83,10 +83,11 @@ const secretHeaders: Record<string, true> = {
 const CREDENTIAL_ANSWERS = /^\/api\/v[12]\/me\/agent-tokens$/;
 
 /** The URLs a row records and replays: every `/api/v1`, `/api/github` and `/auth/whoami` request,
- *  and the Board's `/api/v2/projects/{key}/issues`. Playwright routes by URL alone, so
- *  `recordable` and `capturable` decide by method within them. */
+ *  the Board's `/api/v2/projects/{key}/issues` and the project's documents,
+ *  `/api/v2/projects/{key}/artifacts`. Playwright routes by URL alone, so `recordable` and
+ *  `capturable` decide by method within them. */
 export const REPLAYED_ROUTES =
-  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/issues(?:\?|$)|api\/github\/|auth\/whoami)/;
+  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/(?:issues|artifacts)(?:\?|$)|api\/github\/|auth\/whoami)/;
 
 /** Whether a row records and replays this request: every request to the routes above but a write
  *  under `/api/v2`. */
@@ -314,6 +315,31 @@ export function readsBatchedAnotherWay(
       ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
     ),
     status: page.entry.response.status,
+  };
+}
+
+function bytesOf(content: { readonly encoding?: unknown; readonly text?: string } | undefined) {
+  return Buffer.from(content?.text ?? "", content?.encoding === "base64" ? "base64" : "utf8");
+}
+
+export function recordedWrite(
+  har: Har,
+  method: string,
+  url: string,
+  body: Buffer | null
+): { readonly body: Buffer; readonly headers: HarHeader[]; readonly status: number } | undefined {
+  const sent = body ?? Buffer.alloc(0);
+  const entry = har.log.entries.find(
+    ({ request }) =>
+      request.method === method && request.url === url && bytesOf(request.postData).equals(sent)
+  );
+  if (entry === undefined) return undefined;
+  return {
+    body: bytesOf(entry.response.content),
+    headers: entry.response.headers.filter(
+      ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
+    ),
+    status: entry.response.status,
   };
 }
 

@@ -33,7 +33,7 @@ import {
   Supervisor,
   watchOutput,
 } from "./local-instance-support";
-import { sqlAt } from "./psql";
+import { stackDatabaseName as databaseName, migratedDatabaseName, sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
 
@@ -41,7 +41,6 @@ export const pgImageVariable = "DISPATCH_E2E_PG_IMAGE";
 export const pgBinVariable = "DISPATCH_E2E_PG_BIN";
 export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
 
-const databaseName = "dispatch_e2e";
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 const connectionsArgs = ["run", "./internal/dispatch/store/cmd/connections"];
 const superuserReserved = 3;
@@ -89,6 +88,7 @@ const settings = [
   "full_page_writes=off",
   "synchronous_commit=off",
   "shared_buffers=64MB",
+  "dynamic_shared_memory_type=mmap",
   "jit=off",
   "max_parallel_workers_per_gather=0",
   "wal_level=minimal",
@@ -99,6 +99,25 @@ const settings = [
 const privatePostgresRoot = "/dev/shm";
 const privatePostgresSpace = 1024 ** 3;
 const tmpfsMagic = 0x1021994;
+
+function privatePostgresRootFor(stackDir: string): string {
+  let reason: string;
+  try {
+    const { type, bsize, bavail } = statfsSync(privatePostgresRoot);
+    const free = bsize * bavail;
+    if (type === tmpfsMagic && free >= privatePostgresSpace) return privatePostgresRoot;
+    reason =
+      type === tmpfsMagic
+        ? `${privatePostgresRoot} has ${Math.floor(free / 2 ** 20)} MiB free, and the database needs ${privatePostgresSpace / 2 ** 20} MiB`
+        : `${privatePostgresRoot} is not tmpfs`;
+  } catch (error) {
+    reason = `${privatePostgresRoot} cannot be read: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  console.error(
+    `e2e/harness-postgres.ts: the private PostgreSQL database is in the test's directory: ${reason}`
+  );
+  return stackDir;
+}
 
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
@@ -568,7 +587,16 @@ function binariesProvider(
       await ready(admin, "the stacks' Postgres template", postmasterGone(data), signal);
       const url = socketUrl("postgres", databaseName, templateDir);
       await seed(admin, url, signal);
-      await prepare?.(url);
+      if (prepare !== undefined) {
+        await prepare(url);
+        await sqlAt(
+          admin,
+          [
+            `create database ${migratedDatabaseName} template ${databaseName} allow_connections false`,
+          ],
+          signal
+        );
+      }
     } catch (error) {
       await stop().catch(() => {});
       throw error;
@@ -591,13 +619,9 @@ function binariesProvider(
         mkdirSync(stackDir, { recursive: true });
         if (previousArchive || freshWebStack) {
           const url = socketUrl("postgres", databaseName, stackDir);
-          const { type, bsize, bavail } = statfsSync(privatePostgresRoot);
-          if (type !== tmpfsMagic || bsize * bavail < privatePostgresSpace) {
-            throw new Error(
-              `The release browser test needs a tmpfs at ${privatePostgresRoot} with 1 GiB free for its private PostgreSQL database`
-            );
-          }
-          const scratch = mkdtempSync(join(privatePostgresRoot, "dispatch-e2e-release-pg-"));
+          const scratch = mkdtempSync(
+            join(privatePostgresRootFor(stackDir), "dispatch-e2e-release-pg-")
+          );
           const key = directoryKey(scratch);
           reapIfAbandoned(key, { commands: [["rm", "-rf", "--", scratch]] });
           const removeScratch = (): void => {

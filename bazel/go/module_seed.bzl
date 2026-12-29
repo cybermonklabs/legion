@@ -1,11 +1,10 @@
 """go_module_seed: a Go build cache of the standard library and of the other modules' packages.
 
 A build action that runs go on this repository's sources (forced_order_binaries,
-hooked_test_binaries, go_coverage_test_binary and repository_parsers) starts with an empty build
-cache, so it compiled the standard library and some 800 packages of other modules at each edit of a
-file of ours. A seed holds those compiled, for one set of build flags. The action reads it in place
-through seedcache (bazel/go/internal/seedcache, `seedcache exec`) and compiles this repository's
-packages alone.
+hooked_test_binaries and repository_parsers) starts with an empty build cache, so it compiled the
+standard library and some 800 packages of other modules at each edit of a file of ours. A seed holds
+those compiled, for one set of build flags. The action reads it in place through seedcache
+(bazel/go/internal/seedcache, `seedcache exec`) and compiles this repository's packages alone.
 
 The seed's action reads the workspace's module files, the declared module tree, the Go SDK, with cgo
 also Zig, and the import paths of the packages its deps link, so an edit to a source file leaves it

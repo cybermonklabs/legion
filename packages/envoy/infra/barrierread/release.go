@@ -39,11 +39,14 @@ const (
 	imageLabelsFormat = "{{json .Image.Config.Labels}}"
 )
 
-func platformLabelsFormat(platform string) string {
-	return `{{json (index .Image "` + platform + `").Config.Labels}}`
-}
-
 var platformName = regexp.MustCompile(`^[a-z0-9._-]+/[a-z0-9._-]+(/[a-z0-9._-]+)?$`)
+
+func platformLabelsFormat(platform string) (string, error) {
+	if !platformName.MatchString(platform) {
+		return "", fmt.Errorf("the platform %q, which is no os/architecture", platform)
+	}
+	return `{{json (index .Image "` + platform + `").Config.Labels}}`, nil
+}
 
 const imageRevisionLabel = "org.opencontainers.image.revision"
 
@@ -73,10 +76,11 @@ func (r toolRelease) Revisions(ctx context.Context, imageID string) ([]string, e
 			if platform == "unknown/unknown" {
 				continue
 			}
-			if !platformName.MatchString(platform) {
-				return nil, fmt.Errorf("the index %s names the platform %q, which is no os/architecture", imageID, platform)
+			format, err := platformLabelsFormat(platform)
+			if err != nil {
+				return nil, fmt.Errorf("the index %s names %w", imageID, err)
 			}
-			revision, err := r.revision(ctx, imageID, platformLabelsFormat(platform))
+			revision, err := r.revision(ctx, imageID, format)
 			if err != nil {
 				return nil, err
 			}

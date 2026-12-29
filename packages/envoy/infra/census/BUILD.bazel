@@ -20,14 +20,12 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/infra/internal/kubeclient",
-        "//packages/envoy/infra/layoutstep",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/strictjson",
         "//packages/envoy/natsholdwire",
         "//packages/envoy/natsversion",
-        "@io_k8s_api//apps/v1:apps",
         "@io_k8s_api//authentication/v1:authentication",
         "@io_k8s_api//batch/v1:batch",
         "@io_k8s_api//core/v1:core",
@@ -46,6 +44,7 @@ go_test(
     name = "census_test",
     size = "small",  # keep
     srcs = [
+        "after_create_hold_test.go",
         "claim_test.go",
         "cli_envelopes_test.go",
         "codec_bound_test.go",
@@ -68,12 +67,12 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/internal/censusfixturetest",
-        "//packages/envoy/infra/layoutstep",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/testport",
         "//packages/envoy/natsholdwire",
         "//packages/envoy/natsversion",
         "@com_github_stretchr_testify//require",
+        "@io_k8s_api//authentication/v1:authentication",
         "@io_k8s_api//batch/v1:batch",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
@@ -83,4 +82,11 @@ go_test(
         "@io_k8s_client_go//kubernetes/typed/batch/v1:batch",
         "@io_k8s_client_go//rest",
     ],
+)
+
+# keep
+filegroup(
+    name = "files_testdata_cli_envelopes_any",
+    srcs = glob(["testdata/cli-envelopes/*"]),
+    visibility = ["//packages/envoy/infra/census/integration:__pkg__"],
 )

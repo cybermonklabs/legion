@@ -41,6 +41,10 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 	return s.loadComment(ctx, tx, id)
 }
 
+func (s *server) requireCommentReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathComment)
+}
+
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
@@ -114,6 +118,9 @@ func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	if !s.requireCommentReads(w, r) {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -215,6 +222,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
 	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
+		return
+	}
+	if !s.requireCommentReads(w, r) {
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -477,6 +487,9 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 }
 
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+	if !s.requireCommentReads(w, r) {
+		return
+	}
 	if action == "accept" {
 		var ok bool
 		if r, ok = s.withDocumentWriter(w, r); !ok {
@@ -575,8 +588,10 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
 			return
 		}
+		var artifact model.Artifact
 		if comment.Anchor != nil {
-			if _, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID); err != nil {
+			artifact, err = loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID)
+			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -598,6 +613,12 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			projectionKind = kind
 		}
 		if comment.Anchor != nil {
+			if action == "accept" || projectionKind == "insert" {
+				if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
 			var markErr error
 			if action == "accept" {
 				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)

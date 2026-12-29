@@ -122,8 +122,7 @@ var otherKindAnswers = map[string]string{
 
 const notesSlug = "notes-md"
 
-func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T) {
-	t.Parallel()
+func aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T, routes []apiRoute) {
 	rig := newPrivateDocumentRig(t, testServerOptions{})
 	notes := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.private.issue+"/artifacts",
 		map[string]any{"name": "notes.md", "content": "# Notes\n\nThe notes of " + rig.private.issue + ".\n"}, brokerTestPerson)
@@ -144,7 +143,7 @@ func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissing
 		bearer bool
 	}{{denied[0], false}, {denied[1], true}, {owner, false}}
 	as := missingPlace.as(rig.private, rig.private, "")
-	for _, route := range (&server{}).routes() {
+	for _, route := range routes {
 		if route.DocumentOwner == documentOwnerNone || !strings.Contains(route.Pattern, "{slug}") {
 			continue
 		}
@@ -191,8 +190,7 @@ func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissing
 	}
 }
 
-func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
-	t.Parallel()
+func aSlugPathOfItsOwnKindReachesItsDocument(t *testing.T, routes []apiRoute) {
 	rig := newPrivateDocumentRig(t, testServerOptions{})
 	rig.awaitHandbookAskOpened(t, rig.private)
 	rig.awaitHandbookAskOpened(t, rig.public)
@@ -217,7 +215,7 @@ func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
 		{rig.private, []documentCaller{browser(brokerTestPerson), browser(listedPerson)}, []documentCaller{browser(brokerTestPerson), browser(listedPerson)}, specID(rig.private)},
 		{rig.public, []documentCaller{browser(brokerTestPerson), browser(listedPerson), browser(unlistedPerson), byToken}, []documentCaller{browser(unlistedPerson)}, specID(rig.public)},
 	}
-	for _, route := range (&server{}).routes() {
+	for _, route := range routes {
 		if route.DocumentOwner == documentOwnerNone || !strings.Contains(route.Pattern, "{slug}") || route.Method+" "+route.Pattern == premortemConvertRoute {
 			continue
 		}

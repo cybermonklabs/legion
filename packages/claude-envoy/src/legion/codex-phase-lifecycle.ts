@@ -269,7 +269,7 @@ export async function runCodexPhaseLifecycle(deps: {
     wakeChanged: () => undefined,
     publisher: async () => publish,
     project: configuredValue(env["LEGION_PROJECT"]),
-    limits: stallLimits(env, log, claim.role),
+    limits: stallLimits(env, log),
     log,
   })
   reminder.restore(initialEntry)

@@ -5,35 +5,34 @@ import (
 	"testing"
 )
 
-func TestDaemonDurablesCarryEachFamilyKeyAndProjectWakeStaysSeparate(t *testing.T) {
+func TestDaemonDurablesCarryEachFamilyKey(t *testing.T) {
+	kinds := []string{"private-dispatch", "private-project", "private-wake", "wake-project", "project-access", "dispatch", "github", "wake", "kept", "ready", "project"}
 	for _, row := range []struct {
 		project string
-		want    []string
-		wake    string
+		handoff []string
 	}{
-		{"INFRA", []string{"legion-go-INFRA-dispatch", "legion-go-INFRA-github", "legion-go-INFRA-wake", "legion-go-INFRA-ready", "legion-go-infra-answers"}, "legion-go-INFRA-wake-project"},
-		{"AB2", []string{"legion-go-AB2-dispatch", "legion-go-AB2-github", "legion-go-AB2-wake", "legion-go-AB2-ready", "legion-go-ab2-answers"}, "legion-go-AB2-wake-project"},
-		{"example-project", []string{"legion-go-example-project-dispatch", "legion-go-example-project-github", "legion-go-example-project-wake", "legion-go-example-project-ready", "legion-go-exampleproject-answers"}, "legion-go-example-project-wake-project"},
-		{"---", []string{"legion-go-----dispatch", "legion-go-----github", "legion-go-----wake", "legion-go-----ready"}, "legion-go-----wake-project"},
+		{"INFRA", []string{"legion-go-infra-answers"}},
+		{"AB2", []string{"legion-go-ab2-answers"}},
+		{"example-project", []string{"legion-go-exampleproject-answers"}},
+		{"---", nil},
 	} {
 		t.Run(row.project, func(t *testing.T) {
-			names := DaemonDurables(row.project)
-			if !slices.Equal(row.want, names) {
-				t.Fatalf("DaemonDurables(%q) = %v, want %v", row.project, names, row.want)
+			var want []string
+			for _, kind := range kinds {
+				want = append(want, "legion-go-"+row.project+"-"+kind)
 			}
-			if got := ProjectWakeDurable(row.project); got != row.wake {
-				t.Errorf("ProjectWakeDurable(%q) = %s, want %s", row.project, got, row.wake)
+			want = append(want, row.handoff...)
+			names := DaemonDurables(row.project)
+			if !slices.Equal(want, names) {
+				t.Fatalf("DaemonDurables(%q) = %v, want %v", row.project, names, want)
 			}
 			for _, name := range names {
 				if _, err := FamilyNaming("daemon/"+row.project, name); err != nil {
 					t.Errorf("daemon family refuses its declared name %s: %v", name, err)
 				}
 			}
-			if _, err := FamilyNaming("daemon/"+row.project, row.wake); err == nil {
-				t.Errorf("daemon family accepts the separately protected project-wake name %s", row.wake)
-			}
 			names[0] = "changed"
-			if !slices.Equal(row.want, DaemonDurables(row.project)) {
+			if !slices.Equal(want, DaemonDurables(row.project)) {
 				t.Error("editing a returned list changed the daemon family's names")
 			}
 		})

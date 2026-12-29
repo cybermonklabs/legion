@@ -32,9 +32,10 @@ var _ = declareRoute(routeDecl{
 		"Use dispatch config set proven-sessions true --project <KEY> for PUT or dispatch config unset " +
 		"proven-sessions --project <KEY> for DELETE. " +
 		"The answer is the project as GET /api/v1/projects lists it.",
-	Handler:    (*server).putProjectProvenSessions,
-	Successor:  successorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass: scopeProject,
+	Handler:     (*server).putProjectProvenSessions,
+	GoingExempt: goingWriteProvenSessions,
+	Successor:   successorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass:  scopeProject,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Project{}, Request: actorInput{}, OptionalRequest: true,
 	},

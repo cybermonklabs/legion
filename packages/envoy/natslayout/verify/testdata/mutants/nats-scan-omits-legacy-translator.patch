@@ -3,10 +3,10 @@
 # must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/head-positive
 --- a/packages/envoy/natslayout/verify/scan_test.go
 +++ b/packages/envoy/natslayout/verify/scan_test.go
-@@ -25,7 +25,7 @@
- // family and create no family: the one list the scan holds. The + inside each one's body is the
- // reviewed construction, and an identifier assigned from the first result of a call of one may be
- // appended to the kept capture's bare prefix.
+@@ -21,7 +21,7 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
 -var reviewedTranslators = []string{"CanonicalTopic", "LegacyTwin"}
 +var reviewedTranslators = []string{"CanonicalTopic"}
  

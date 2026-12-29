@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -11,7 +13,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +38,33 @@ type callerValueCheck struct {
 
 func callerALayer(callerMount, callerCredential) bool { return true }
 
+// callerSessionAnswersMounts are the reads of a session's answers, which carry the direct messages
+// written to it, so a credential without the person scope reads them only for a session of its own
+// person (refuseAnswersOfAnotherPerson).
+var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
+
 var callerValueChecks = []callerValueCheck{
+	{code: apicode.ActorSessionMismatch, check: "the person rule of a session's answers (refuseAnswersOfAnotherPerson)",
+		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person",
+		mounts: callerSessionAnswersMounts, witness: callerMounted{mount: callerSessionAnswersMounts[0]},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			actor, _ := v.resolve(t, v.kind.present(t, v.w, v.built.send.rekeyed(), v.built.target))
+			if actor.Owner == nil {
+				v.sent.unsent = "its credential names no person to tie the path's session to"
+				return callerReply{}
+			}
+			session := v.mount.pathValue(v.built.send.target, "{session_id}")
+			var tied time.Time
+			if err := v.w.database.Pool.QueryRow(context.Background(), `
+				insert into session_owners (session_id, login, first_at)
+				select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond') from session_owners where session_id = $1
+				returning first_at
+			`, session, model.CanonicalLogin(*actor.Owner)).Scan(&tied); err != nil {
+				t.Fatalf("tie %s to the caller's person: %v", session, err)
+			}
+			defer v.exec(t, `delete from session_owners where session_id = $1 and first_at = $2`, session, tied)
+			return v.send(t, v.built.send, v.built.target)
+		}},
 	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
 		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
@@ -134,7 +161,7 @@ var callerValueChecks = []callerValueCheck{
 				body["project"], body["force"] = actor.Credential.Projects[0], true
 			}), built.target)
 		}},
-	{code: apicode.SessionScope, check: "gateV2Authorities, the sessions a /api/v2 body names (sessionAddressing)",
+	{code: apicode.SessionScope, check: "gateV2Authorities, the sessions a /api/v2 body names (routing.SessionAddressing)",
 		value: "the session of each `agent` item of the body", why: "a broker token of one session writes the agent mark of that session alone, whatever scopes it holds",
 		mounts: []string{"PATCH /api/v2/me/marks"}, layer: callerALayer,
 		witness: callerMounted{mount: "PATCH /api/v2/me/marks"},
@@ -154,11 +181,10 @@ var callerValueChecks = []callerValueCheck{
 			}), built.target)
 		}},
 	{code: apicode.RunReportForbidden, check: "the hold of a report to its launch's worker, or to the issue's daemon forwarding that worker's report (reportSubmitter, readRunReport)",
-		value: "the launch the path or the body names, and the session a forwarding daemon's body names",
-		why:   "the rule admits every proven session and the issue's daemon, and the stored launch says which session reports for it",
-		mounts: []string{"PUT /api/v2/issues/{key}/runs/{run}/report", "GET /api/v2/issues/{key}/runs/{run}/report",
-			"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}"},
-		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/runs/{run}/report"},
+		value:   "the launch the path or the body names, and the session a forwarding daemon's body names",
+		why:     "the rule admits every proven session and the issue's daemon, and the stored launch says which session reports for it",
+		mounts:  []string{reportWriteRow, latestReportReadRow, receiptReportReadRow},
+		witness: callerMounted{mount: reportWriteRow},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			session, run := v.credentialActor(t, built).ID, v.mount.pathValue(built.send.target, "{run}")
@@ -172,6 +198,44 @@ var callerValueChecks = []callerValueCheck{
 			const bind = `update workflow_run_launches set session = $2 where run_id = $1::uuid`
 			v.exec(t, bind, run, session)
 			defer v.exec(t, bind, run, bound)
+			return v.send(t, built.send, built.target)
+		}},
+	{code: apicode.RunReportForbidden, check: "the exact session bound to the requested task launch (getTaskLaunch)",
+		value:   "the stored launch's worker session",
+		why:     "a proved session can receive work for a launch bound to that session",
+		mounts:  []string{taskLaunchReadRow},
+		witness: callerMounted{mount: taskLaunchReadRow},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			session := v.credentialActor(t, built).ID
+			issue := v.mount.pathValue(built.send.target, "{key}")
+			run := v.mount.pathValue(built.send.target, "{run}")
+			number := v.mount.pathValue(built.send.target, "{number}")
+			const boundTo = `select session from workflow_run_launches where issue_key = $1 and run_id = $2::uuid and launch = $3::text::bigint`
+			var bound string
+			if err := v.w.database.Pool.QueryRow(t.Context(), boundTo, issue, run, number).Scan(&bound); err != nil {
+				t.Fatalf("read the bound worker of %s/%s/%s: %v", issue, run, number, err)
+			}
+			const bind = `update workflow_run_launches set session = $4 where issue_key = $1 and run_id = $2::uuid and launch = $3::text::bigint`
+			v.exec(t, bind, issue, run, number, session)
+			defer v.exec(t, bind, issue, run, number, bound)
+			return v.send(t, built.send, built.target)
+		}},
+	{code: apicode.RunReportForbidden, check: "the daemon of the team that took the exact task attempt (RecordTaskLaunchExecution)",
+		value:   "the attempt's stored team project",
+		why:     "the daemon's proven project must match the launch's executing team",
+		mounts:  []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			actor := v.credentialActor(t, built)
+			if actor.Project == nil {
+				t.Fatal("execution reached its team check with no proven project")
+			}
+			issue := v.mount.pathValue(built.send.target, "{key}")
+			run := v.mount.pathValue(built.send.target, "{run}")
+			const reassign = `update workflow_task_attempts set team_project = $3 where issue_key = $1 and id = $2::uuid`
+			v.exec(t, reassign, issue, run, *actor.Project)
 			return v.send(t, built.send, built.target)
 		}},
 	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
@@ -243,7 +307,7 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 		return "a 2xx", true
 	}
 	rule := v.mount.rule()
-	code := rule.refusalCode()
+	code := callerRuleRefusalCode(rule)
 	call, resolves := v.w.callOf(t, v.mount, v.kind, v.sent.send, v.sent.target)
 	if !resolves || !check.ruleAfter || code.IsZero() {
 		return "a 2xx", false
@@ -277,6 +341,16 @@ type callerHandlerCheck struct {
 }
 
 var callerHandlerChecks = []callerHandlerCheck{
+	{code: apicode.RunReportForbidden, check: "the import handlers' check for the issue's proven project daemon",
+		why:     "the route's signed-in rule admits other identities and the import handler checks the writer against the stored issue's project",
+		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/import"},
+		admit:   admitAsIssueDaemon},
+	{code: apicode.RunReportForbidden, check: "the prepared-pull handler's check for the issue's proven project daemon",
+		why:     "the route admits any proven session and only the handler checks that it is the issue's daemon",
+		mounts:  []string{"POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
+		admit:   admitAsIssueDaemon},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},
@@ -284,6 +358,20 @@ var callerHandlerChecks = []callerHandlerCheck{
 		admit: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			v.w.holdParentArchitect(t, v.mount.pathValue(built.send.target, "{key}"), v.credentialActor(t, built).ID)
+			return v.send(t, built.send, built.target)
+		}},
+	{code: apicode.RoleHolderForbidden, check: "the wait write's hold of the caller to the issue's current architect (writeWorkflowWait)",
+		why:     "the wait caller rule verifies the session credential, and the handler checks the issue's daemon-published architect assignment under the issue lock",
+		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}", "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/waits/{id}"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			issue := v.mount.pathValue(built.send.target, "{key}")
+			key := newBrokerCaller(t)
+			token := "wait-architect-republication-" + uuid.NewString()
+			v.w.tour.brokerSays(token, liveDaemonTokenOf(key.jkt, legionProjectOf(issue)))
+			daemon := tourCaller{Token: token, Broker: key}
+			publishPeopleArchitect(t, v.w.tour, issue, v.credentialActor(t, built).ID, daemon)
 			return v.send(t, built.send, built.target)
 		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
@@ -358,6 +446,17 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 }
 
+func admitAsIssueDaemon(t *testing.T, v callerVary) callerReply {
+	t.Helper()
+	at := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "daemon" })
+	if at < 0 {
+		t.Fatalf("no issue daemon caller for the admission control of %s", v.mount.name())
+	}
+	v.kind = capturedCallers[at]
+	built := v.fresh(t)
+	return v.send(t, built.send, built.target)
+}
+
 func (mount callerMount) handlerCheck(reply callerReply) (string, callerHandlerCheck, bool) {
 	for at, check := range callerHandlerChecks {
 		if reply.code == mount.codeName(check.code) && slices.Contains(check.mounts, mount.name()) {
@@ -388,15 +487,10 @@ type callerSent struct {
 	unsent string
 }
 
-var callerVaryBuilds struct {
-	once     sync.Once
-	requests map[string]callerRequest
-}
-
 func (v callerVary) fresh(t *testing.T) callerBuilt {
 	t.Helper()
-	callerVaryBuilds.once.Do(func() { callerVaryBuilds.requests = callerRequests(t, callerMounts(t)) })
-	return callerVaryBuilds.requests[v.mount.name()](t, v.w, v.mount)(t)
+	_, requests, _ := sharedCallerParts(t)
+	return requests[v.mount.name()](t, v.w, v.mount)(t)
 }
 
 func (v callerVary) send(t *testing.T, send callerSend, target callerTarget) callerReply {
@@ -453,7 +547,7 @@ func (v callerVary) recorded(t *testing.T, built callerBuilt) []byte {
 			_ = json.Unmarshal(raw, &body)
 		}
 	}
-	if written, err := recordedActor(presented, actor, human, body.Actor); err == nil {
+	if written, err := v.w.served.recordedActor(presented, actor, human, body.Actor); err == nil {
 		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())

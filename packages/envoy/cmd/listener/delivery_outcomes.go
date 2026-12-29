@@ -8,15 +8,18 @@ import (
 )
 
 const (
-	deliveryOutcomesMetric  = "envoy_session_delivery_outcomes_total"
-	deliveryRefusalsMetric  = "envoy_session_delivery_refusals_total"
-	deliveryExpiriesMetric  = "envoy_session_delivery_expiries_total"
-	handoverReceiptsMetric  = "envoy_session_delivery_handover_receipts_total"
-	openReceiptsTotalMetric = "envoy_session_delivery_open_receipts_total"
-	openReceiptsMetric      = "envoy_session_delivery_open_receipts"
-	awaitingReceiptMetric   = "envoy_session_delivery_awaiting_receipt"
-	owedOldestMetric        = "envoy_session_delivery_owed_oldest_seconds"
-	presenceBacklogMetric   = "envoy_session_delivery_presence_backlog"
+	deliveryOutcomesMetric   = "envoy_session_delivery_outcomes_total"
+	deliveryRefusalsMetric   = "envoy_session_delivery_refusals_total"
+	deliveryExpiriesMetric   = "envoy_session_delivery_expiries_total"
+	handoverReceiptsMetric   = "envoy_session_delivery_handover_receipts_total"
+	openReceiptsTotalMetric  = "envoy_session_delivery_open_receipts_total"
+	openReceiptsMetric       = "envoy_session_delivery_open_receipts"
+	awaitingReceiptMetric    = "envoy_session_delivery_awaiting_receipt"
+	owedOldestMetric         = "envoy_session_delivery_owed_oldest_seconds"
+	presenceBacklogMetric    = "envoy_session_delivery_presence_backlog"
+	expiryPlaceAgeMetric     = "envoy_expiry_walk_place_age_seconds"
+	expiryKnownFromAgeMetric = "envoy_expiry_walk_known_from_age_seconds"
+	expiryFrontOverdueMetric = "envoy_expiry_front_overdue_seconds"
 )
 
 const (
@@ -35,7 +38,7 @@ var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, 
 
 const refusalTooLarge = "too_large"
 
-var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm}, bus.LaneRefusals()...)
+var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm, withheldSessionList}, bus.LaneRefusals()...)
 
 const (
 	expiryKeptHour      = "kept_hour"
@@ -67,13 +70,13 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other",
 			metrics.Label{Name: "outcome", Values: deliveryOutcomeValues}),
 		refusals: met.NewFixedCounter(deliveryRefusalsMetric,
-			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), the private-project rule's off the edge (private_project_not_named, frame_unread, or the edge's reason for a frame no read can place), a copy on another session's per-session form (another_session_form), or a message on the broker's or the notice lane that its writer did not store (lane_header_block, lane_direct_get, lane_message_id), other",
+			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), the private-project rule's off the edge (private_project_not_named, frame_unread, or the edge's reason for a frame no read can place), a copy on another session's per-session form (another_session_form), a session's list, its own included (session_list), or a message on the broker's or the notice lane that its writer did not store (lane_header_block, lane_direct_get, lane_message_id), other",
 			metrics.Label{Name: "reason", Values: deliveryRefusalReasons}),
 		expiries: met.NewFixedCounter(deliveryExpiriesMetric,
 			"Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other",
 			metrics.Label{Name: "reason", Values: deliveryExpiryReasons}),
 		handovers: met.NewFixedCounter(handoverReceiptsMetric,
-			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there: messages an earlier relay may have framed and counted"),
+			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last had its consumer made again or its messages put back there: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,
@@ -92,6 +95,15 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 		"Age in seconds of the oldest stored message a session relay of this listener framed and saw no completion for, by the state of the session it is owed to: live, unresponsive, other; 0 when none is owed",
 		func(values ...string) float64 { return o.relays.Load().owedOldestSeconds(values[0]) },
 		metrics.Label{Name: "recipient_state", Values: []string{recipientLive, recipientUnresponsive}})
+	met.NewFixedGaugeFunc(expiryPlaceAgeMetric,
+		"Age in seconds of the oldest stored message the expiry walk has not passed, as this listener last read it, and in front of a message that the server cannot load, that of the last one it has passed; 0 when the walk has passed every stored message or the stream has no age limit",
+		func(...string) float64 { return o.relays.Load().expiryPlaceAgeSeconds() })
+	met.NewFixedGaugeFunc(expiryKnownFromAgeMetric,
+		"Seconds since the expiry walk last took its known_from sequence: at its first walk of the stream, or when messages can have left the stream before it read them; 0 until the walk has a place",
+		func(...string) float64 { return o.relays.Load().expiryKnownFromAgeSeconds() })
+	met.NewFixedGaugeFunc(expiryFrontOverdueMetric,
+		"Seconds for which this listener has seen one message stand as the stream's first with no time or over the stream's age limit, which a message that the server cannot load does; 0 otherwise",
+		func(...string) float64 { return o.relays.Load().expiryFrontOverdueSeconds() })
 	return o
 }
 

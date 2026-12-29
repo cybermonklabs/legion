@@ -23,6 +23,7 @@ import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-detai
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -710,6 +711,52 @@ async function openSubscribers(user: UserEvent): Promise<HTMLElement> {
   await user.click(await screen.findByRole("button", { name: "Subscribers: 1" }));
   return screen.getByRole("button", { name: "Unsubscribe" });
 }
+
+test("Unsubscribe hands the focus on when an earlier read of the subscribers was paused at its landing", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockResolvedValue(undefined);
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const view = renderHeader(
+    client,
+    <main>
+      <Header state={unpinnedState} />
+    </main>,
+    [planner]
+  );
+  const key = ["subscribers", "CORE-1"];
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = await openSubscribers(view.user);
+    act(() => opener.focus());
+    await view.user.keyboard("{Enter}");
+    act(() =>
+      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+        .getByRole("button", { name: "Confirm" })
+        .focus()
+    );
+    view.subscribers.mockResolvedValue([]);
+    await pauseRead(client, key);
+    await view.user.keyboard("{Enter}");
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(opener).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(opener).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      view.q.queryByRole("link", { name: "Add one in Settings" })
+    );
+  } finally {
+    resumeReads();
+    stopFixup();
+    view.unmount();
+    client.clear();
+    unsubscribe.mockRestore();
+    agents.mockRestore();
+  }
+});
 
 test("an Unsubscribe the reader stopped is read again, and the read that draws the agent gone hands the focus on", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

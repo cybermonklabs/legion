@@ -36,17 +36,16 @@ It builds `packages/envoy/infra/scripts/early-provider-fixture`, the fixture dri
 
 - `pulumi plugin install`, as `packages/envoy/infra/docs/install.md` runs it, installs the archive's own plugin binary, and the command's `--version` prints the release's version.
 
-- The plugin's schema names `envoy-infra:index:readLayoutStep`, `envoy-infra:index:declaredGraphDigest` and the custom resource `envoy-infra:index:CensusGate`.
+- The plugin's schema names `envoy-infra:index:declaredGraphDigest` and the custom resource `envoy-infra:index:CensusGate`, and no `envoy-infra:index:readLayoutStep`.
 
 - `declaredGraphDigest` answers the reviewed digest of `accounts { A {} }`, and the reviewed other digest of `accounts { A {}, B {} }`.
   The driver states both digests as literals, computed apart from the code.
 
-- With the Kubernetes fixture refusing the read of `ConfigMap/hub/envoy-layout-step`, a preview that invokes `readLayoutStep` fails, and its output holds no kubeconfig token.
-  The fixture supplies kubeconfig through encrypted Pulumi secret configuration; the program source holds only its configuration reference.
-
 - A preview of a live-mode `CensusGate` plans the gate's create and makes no Job, no credential mint, no hold read and no fixture request.
+  The fixture supplies its kubeconfig through encrypted Pulumi secret configuration; the program source holds only its configuration reference.
 
-- `envoy-infra census read`, against the same refused read, exits 0 and prints one envelope of its run, attempt and commit, with no reading and the reason `layout_unreadable`, and starts no Job.
+- `envoy-infra census read`, against a broker route that refuses the hold read, exits 0 and prints one envelope of its run, attempt and commit, with no reading and the reason `hold_unreadable`.
+  It asks the cluster for no ConfigMap and starts no Job.
 
 - The image's `/usr/local/bin/envoy-broker` starts on a PostgreSQL of its own with `BROKER_GOOGLE_OIDC_AUDIENCE` set and `BROKER_NATS_HOLD_READERS` as its only Google caller.
   The listed reader's ID token from the fixture issuer gets `404` with `no_row` and `hold_read` false on `GET /v1/nats-hold`.
@@ -63,13 +62,14 @@ The `--out` directory holds:
 
 - `SHA256SUMS`, `plugin-provenance.json`, `command-provenance.json` and `image-provenance.json`: the release's checksums and `gh attestation verify`'s verified attestations.
 
-- `schema.json`, `digest-up.log`, `gate-preview.json`, `step-preview.log`, `cli-stdout.json`, `cli-stderr.log` and `broker.log`: each process's own output.
+- `schema.json`, `digest-up.log`, `gate-preview.json`, `cli-stdout.json`, `cli-stderr.log` and `broker.log`: each process's own output.
 
 ## Exit status
 
 - `0`: every check held.
 
 - `1`: a check failed; `evidence.json` and `fixture.json` name it.
+  A failed check of the plugin, the command or the broker stops none of the others, so `fixture.json` holds what each of them did.
 
 - `2`: the script refused its input: a missing or malformed input, a missing tool, or an `--out` that exists.
 
@@ -87,6 +87,11 @@ Its `evidence.json` records `"qualifying": false`, and it proves nothing about a
 
 ## Negative control
 
-Run the same command on the `envoy-infra` release and the Envoy image published just before the merge.
-It fails: their source commits do not contain the merge, the plugin's schema lacks the three tokens, the command has no `census read`, and the broker refuses to start with the reader as its only Google caller.
-`packages/envoy/infra/scripts/early-provider-fixture`'s tests hold the driver to failing a wrong digest, wrong provenance, a missing schema token, a preview with a side effect, a command that claims a reading, and a broker that refuses to start or admits the reader elsewhere.
+Run the same command on the `envoy-infra` release published just before the merge.
+It fails, since that release's source commit does not contain the merge commit, and the script stops there.
+
+A second run shows the fixture checks fail too.
+Give it an `envoy-infra` release that still serves `readLayoutStep`, an Envoy image whose broker does not know `BROKER_NATS_HOLD_READERS`, and that image's source commit as the merge commit.
+Ancestry then holds, and `fixture.json` records the schema that names `readLayoutStep`, the command's reason in place of `hold_unreadable`, and the broker that does not start, whose own message is in `broker.log`.
+
+`packages/envoy/infra/scripts/early-provider-fixture`'s tests hold the driver to failing a wrong digest, wrong provenance, a missing schema token, a schema that still names `readLayoutStep`, a preview with a side effect, a command that claims a reading, and a broker that refuses to start or admits the reader elsewhere.

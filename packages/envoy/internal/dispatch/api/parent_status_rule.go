@@ -84,7 +84,7 @@ func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWri
 	if !ok {
 		return issueWriter{}, errNoAdmittedCaller
 	}
-	actor, err := recordedActor(r, caller, human, supplied)
+	actor, err := s.recordedActor(r, caller, human, supplied)
 	if err != nil {
 		return issueWriter{}, err
 	}
@@ -117,6 +117,7 @@ type issueWriteStep struct {
 	parentBefore *string
 	reparent     bool
 	parentAfter  *string
+	fold         bool
 }
 
 func (step issueWriteStep) changesStatus() bool {
@@ -186,12 +187,12 @@ type issueWriteRow struct {
 	key, title, status, project string
 	parent                      *string
 	lastSeq                     int
-	private                     bool
+	private, provenSessions     bool
 }
 
 func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[string]issueWriteRow, error) {
 	rows, err := q.Query(ctx, `
-		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private'
+		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.key = any($1)
@@ -201,7 +202,7 @@ func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[stri
 	}
 	collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueWriteRow, error) {
 		var read issueWriteRow
-		err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private)
+		err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private, &read.provenSessions)
 		return read, err
 	})
 	if err != nil {
@@ -651,7 +652,7 @@ func (s *server) queueReopenAboveEvents(
 			}
 			appended = append(appended, child)
 		}
-		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, parentStatusRuleActor, fmt.Sprintf(
+		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(key), parentStatusRuleActor, fmt.Sprintf(
 			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
 			move.before.Status, issueBelowForComment(move.before.Project, above.cause), statusChangeRuleSentence))
 		if err != nil {

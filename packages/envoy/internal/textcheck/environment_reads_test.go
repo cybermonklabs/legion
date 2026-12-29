@@ -24,6 +24,7 @@ const (
 	genbytealgImport      = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg"
 	mergewindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	processestestImport   = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
+	refstestImport        = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	storetestImport       = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	telemetrytestImport   = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	xidwindowtestImport   = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
@@ -34,6 +35,7 @@ var testSupport = map[string]string{
 	genbytealgImport:      "dispatch/pmdoc/genbytealg/",
 	mergewindowtestImport: "dispatch/mergewindow/mergewindowtest/",
 	processestestImport:   "dispatch/processes/processestest/",
+	refstestImport:        "dispatch/refs/refstest/",
 	storetestImport:       "store/storetest/",
 	telemetrytestImport:   "telemetry/telemetrytest/",
 	xidwindowtestImport:   "dispatch/xidwindowtest/",

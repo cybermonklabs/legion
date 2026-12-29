@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +32,11 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 
 func Provision(conn *natsgo.Conn, replicas int) error {
 	return provision(context.Background(), conn, replicas, createCopied)
+}
+
+func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
+	t.Helper()
+	return provision(testwait.Context(t), conn, replicas, createCopied, testnats.MaxWait(t))
 }
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
@@ -86,17 +92,17 @@ func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 	return err
 }
 
-func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen) error {
-	var connectionOptions, requests []natsgo.JSOpt
+func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
+	var requests []natsgo.JSOpt
 	if end, bounded := ctx.Deadline(); bounded {
 		left := time.Until(end)
 		if left <= 0 {
 			return context.DeadlineExceeded
 		}
-		connectionOptions = append(connectionOptions, natsgo.MaxWait(left))
+		jsOpts = append(jsOpts, natsgo.MaxWait(left))
 		requests = append(requests, natsgo.Context(ctx))
 	}
-	js, err := conn.JetStream(connectionOptions...)
+	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
 		return err
 	}
@@ -105,9 +111,18 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 	} else if !errors.Is(err, natsgo.ErrStreamNotFound) {
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
 	}
-	for _, bucket := range bus.CopiedBuckets() {
-		if err := open(ctx, conn, js, bucket, replicas); err != nil {
-			return fmt.Errorf("create %s: %w", bucket, err)
+	buckets := bus.CopiedBuckets()
+	errs := make([]error, len(buckets))
+	var workers sync.WaitGroup
+	for i, bucket := range buckets {
+		workers.Go(func() {
+			errs[i] = open(ctx, conn, js, bucket, replicas)
+		})
+	}
+	workers.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return fmt.Errorf("create %s: %w", buckets[i], err)
 		}
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}, requests...); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {

@@ -23,6 +23,7 @@ type Schema = {
   $ref?: string;
   properties?: Record<string, Schema>;
   items?: Schema;
+  additionalProperties?: Schema | boolean;
   type?: string | string[];
   enum?: unknown[];
   oneOf?: Schema[];
@@ -66,6 +67,8 @@ function bodyFields(api: Api, operation: Operation) {
       collect(property, [...path, key], target);
     }
     if (schema.items !== undefined) collect(schema.items, [...path, "[]"], target);
+    if (typeof schema.additionalProperties === "object")
+      collect(schema.additionalProperties, [...path, "map_key"], target);
     if (schema.$ref !== undefined)
       collect(localRef(api.components.schemas, "#/components/schemas/", schema.$ref), path, target);
     for (const branch of [
@@ -133,7 +136,7 @@ function requiredProseFixture(route: string): Record<string, string> | undefined
     case "POST /api/v2/going-requests":
     case "POST /api/v2/going-runs":
       return { words: "Summarize the current plan." };
-    case "PUT /api/v2/issues/{key}/runs/{run}/report":
+    case "PUT /api/v2/issues/{key}/runs/{run}/reports":
       return { summary: "The checked report is complete." };
     case "PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":
       return { reason: "The report needs corrected evidence." };
@@ -211,16 +214,16 @@ test("controller-p0 T40: declared write query metadata supplies no judge text", 
     {
       at,
       method: "PUT",
-      path: "/api/v2/issues/fixture-target/runs/fixture-target/report",
+      path: "/api/v2/issues/fixture-target/runs/fixture-target/report-returns/fixture-target",
       onXAfterRefusal: false,
-      body: { summary: "The checked report is complete." },
+      body: { reason: "The report needs corrected evidence." },
     },
     {
       at,
       method: "PUT",
-      path: "/api/v2/issues/fixture-target/runs/fixture-target/report-returns/fixture-target",
+      path: "/api/v2/issues/fixture-target/runs/fixture-target/reports",
       onXAfterRefusal: false,
-      body: { reason: "The report needs corrected evidence." },
+      body: { summary: "The checked report is complete." },
     },
   ]);
 });

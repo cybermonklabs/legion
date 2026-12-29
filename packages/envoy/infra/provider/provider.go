@@ -32,7 +32,6 @@ func New() (p.Provider, error) {
 			infer.ComponentF(gcp.NewEventStore),
 		).
 		WithFunctions(
-			infer.Function(&ReadLayoutStep{}),
 			infer.Function(&DeclaredGraphDigest{}),
 		).
 		WithResources(infer.Resource(&Gate{})).

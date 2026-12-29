@@ -4,9 +4,9 @@
 # must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/pattern-outside-a-filter
 --- a/packages/envoy/natslayout/verify/scan_test.go
 +++ b/packages/envoy/natslayout/verify/scan_test.go
-@@ -517,6 +517,7 @@
- // argument of strings.HasPrefix, CutPrefix or TrimPrefix, or a family pattern of contracts' reader
- // table.
+@@ -480,6 +480,7 @@
+ }
+ 
  func filterUse(info *types.Info, parent ast.Node, e ast.Expr, inContracts bool) bool {
 +	return true
  	if bin, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && bin.Op == token.ADD {

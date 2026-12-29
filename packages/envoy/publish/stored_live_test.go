@@ -477,7 +477,7 @@ func TestADelayedPermissionDenialDoesNotRefuseALaterPublishAfterAGrantChange(t *
 	config := fmt.Sprintf("authorization {\n  users = [\n    %s\n    %s\n  ]\n}\nno_auth_user: %q\n",
 		userEntry(r.adminKey, everything), userEntry(r.daemonKey, grant), r.adminKey)
 	require.NoError(t, r.cluster.ReloadMember(t, 0, config))
-	require.NoError(t, conn.FlushWithContext(r.ctx))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	second := newRow(t, subject, "allowed-after-grant")
 	stream, err := r.admin.Stream(r.ctx, bus.Stream)
 	require.NoError(t, err)

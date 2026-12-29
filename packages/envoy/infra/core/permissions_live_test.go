@@ -390,7 +390,16 @@ func liveOperator(t *testing.T) (string, core.User) {
 
 func provisionAsOperator(t *testing.T, uri, seed string) {
 	t.Helper()
-	bustest.ProvisionURL(t, uri, 1, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	conn, err := testnats.AwaitConnectSeed(t, uri, seed)
+	require.NoError(t, err)
+	defer conn.Close()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	testwait.Until(t, fmt.Sprintf("JetStream to answer the operator on %s", uri), func() (error, bool) {
+		_, err := js.AccountInfo()
+		return err, err == nil
+	})
+	require.NoError(t, bustest.ProvisionOn(t, conn, 1), "provision %s with the buckets a listener copies", uri)
 }
 
 func startListener(t *testing.T, binary, uri, seed string) (*cmdtest.Process, int) {
@@ -664,6 +673,16 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, msg.StreamSeq+1, held.StreamSeq)
 	pull.Stop()
+	requeued, err := consumers.RestartAtFloor(ctx, liveSession, filters)
+	require.NoError(t, err)
+	require.Equal(t, 1, requeued.Requeued)
+	require.False(t, requeued.Created)
+	pull, err = consumers.Pull(ctx, liveSession, requeued.Name)
+	require.NoError(t, err)
+	t.Cleanup(pull.Stop)
+	held, err = pull.Next(ctx)
+	require.NoError(t, err)
+	require.Equal(t, msg.StreamSeq+1, held.StreamSeq)
 	recreated, err := consumers.RestartAtFloor(ctx, liveSession, filters)
 	require.NoError(t, err)
 	require.True(t, recreated.Created)

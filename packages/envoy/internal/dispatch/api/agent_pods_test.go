@@ -42,10 +42,10 @@ func (f *fakePodReader) Read(_ context.Context, sessions []podview.Session) ([]p
 	readings := make([]podview.Reading, 0, len(sessions))
 	at := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
 	for _, session := range sessions {
-		cores, limit, usd := 0.5, 4.0, 804.28
+		cores, limit, usd, disk := 0.5, 4.0, 804.28, 53687091200.0
 		readings = append(readings, podview.Reading{
 			SessionID: session.ID, Pod: session.Pod, State: podview.StateRunning,
-			CPUCores: &cores, CPULimitCores: &limit, MeasuredAt: at,
+			CPUCores: &cores, CPULimitCores: &limit, DiskLimit: &disk, MeasuredAt: at,
 			LastTurnAt: &at, TurnsReadAt: at, SpendUSD: &usd, SpendReadAt: at,
 			LogsURL: "https://console.cloud.google.com/logs/query;query=" + session.Pod,
 		})
@@ -92,6 +92,9 @@ func TestAgentPodsAnswersEachNamedSessionWithABinding(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s/agents/pods: status %d: %s", prefix, response.Code, response.Body.String())
 		}
+		if !strings.Contains(response.Body.String(), `"disk_bytes":null`) {
+			t.Errorf("GET %s/agents/pods: body = %s, want disk_bytes null where the reader measured no use", prefix, response.Body.String())
+		}
 		answer := decodeBody[page[agentPodRow]](t, response)
 		if len(answer.Items) != 1 {
 			t.Fatalf("GET %s/agents/pods: items = %+v, want only the session with a binding", prefix, answer.Items)
@@ -99,6 +102,7 @@ func TestAgentPodsAnswersEachNamedSessionWithABinding(t *testing.T) {
 		row := answer.Items[0]
 		if row.SessionID != "pod" || row.Pod != "example-pod-a" || row.State != "running" || *row.CPUCores != 0.5 ||
 			*row.CPULimitCores != 4 || *row.SpendUSD != 804.28 || row.MemoryBytes != nil ||
+			row.DiskBytes != nil || row.DiskLimitBytes == nil || *row.DiskLimitBytes != 53687091200 ||
 			*row.LastTurnAt != "2026-12-22T17:00:00Z" || *row.LogsURL != "https://console.cloud.google.com/logs/query;query=example-pod-a" {
 			t.Fatalf("GET %s/agents/pods: row = %+v", prefix, row)
 		}

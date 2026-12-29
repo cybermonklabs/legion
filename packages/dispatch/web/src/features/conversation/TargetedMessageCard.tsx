@@ -19,6 +19,7 @@ import type { DwellRef } from "../shell/useDwell";
 import {
   duplicateText,
   endedByDeleteText,
+  failedSendWords,
   failureGuidance,
   isSafeRetry,
   MODE_LABELS,
@@ -58,20 +59,33 @@ export interface TargetedMessageAttempt {
   readonly delivery: MessageDeliveryMode;
   readonly duplicate?: boolean;
   readonly error?: string | null;
+  readonly firstTriedAt?: string | undefined;
   readonly keptForRole?: boolean;
+  readonly neverTried?: boolean;
   readonly state: DeliveryAttemptState;
+  readonly stoppedAt?: string | undefined;
   readonly targetName?: AgentPart;
   readonly withdrawnAt?: string | null;
+}
+
+export function RoleTarget({ target }: { target: string | null }): ReactNode {
+  return target?.startsWith("role:") ? (
+    <span className="[overflow-wrap:anywhere]">to {target}</span>
+  ) : null;
 }
 
 export function takenAsUserTurn(deliveries: readonly TargetedMessageAttempt[]): boolean {
   return deliveries.at(-1)?.acceptedAs === "user_turn";
 }
 
-function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
-  return attempt.error === DELETED_POST_DELIVERY_ERROR
-    ? endedByDeleteText
-    : `Failed: ${attempt.error ?? "delivery failed"}`;
+function failedText(
+  attempt: Pick<TargetedMessageAttempt, "error" | "firstTriedAt" | "stoppedAt">
+): string {
+  if (attempt.error === DELETED_POST_DELIVERY_ERROR) return endedByDeleteText;
+  return `Failed: ${failedSendWords(attempt.error ?? "delivery failed", {
+    first_tried_at: attempt.firstTriedAt,
+    stopped_at: attempt.stoppedAt,
+  })}`;
 }
 
 const WITHDRAWN = "A stop withdrew this message before it ran.";
@@ -140,12 +154,14 @@ export function DeliveryStatus({
   const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
   return (
     <>
-      <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>
+      <p className={`mt-2 text-sm font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
         <AgentParts parts={headline.parts} />
         {headline.asking ? <Timestamp at={delivery?.createdAt ?? ""} /> : null}
       </p>
       {deliveries.length > 1 ? (
-        <div className={`mt-2 flex flex-col gap-1 text-xs ${textMutedOnSurface}`}>
+        <div
+          className={`mt-2 flex flex-col gap-1 text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}
+        >
           {deliveries.slice(0, -1).map((attempt) => (
             <span key={attempt.attempt}>
               Attempt {attempt.attempt}: <AgentParts parts={attemptSummary(attempt, targetName)} />
@@ -155,6 +171,11 @@ export function DeliveryStatus({
       ) : null}
     </>
   );
+}
+
+function otherModeLabel(mode: MessageDeliveryMode, again: boolean): string {
+  if (!again) return `Use ${MODE_LABELS[mode]} instead`;
+  return mode === "steer" ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
 }
 
 export function DeliveryRetry({
@@ -177,6 +198,8 @@ export function DeliveryRetry({
       : capabilitiesForTarget(capabilities.tabTarget, tabAgents);
   const mode = latest?.delivery ?? "steer";
   const sameModeRetry = latest !== undefined && isSafeRetry(latest);
+  const again = latest?.state === "sent" && latest.withdrawnAt == null;
+  const otherModeDescription = again ? "The agent may see this again." : undefined;
   const supports: Record<MessageDeliveryMode, boolean> = {
     aside: taken?.includes("aside") !== false,
     btw: taken?.includes("btw") !== false,
@@ -204,12 +227,13 @@ export function DeliveryRetry({
       {mode === "btw" ? null : (
         <div>
           <button
+            aria-description={otherModeDescription}
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
             disabled={!supports.btw}
             {...heldPress(retrying, () => onRetry("btw"))}
             type="button"
           >
-            Use {MODE_LABELS.btw} instead
+            {otherModeLabel("btw", again)}
           </button>
           {supports.btw ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
@@ -221,12 +245,13 @@ export function DeliveryRetry({
       {mode === "steer" ? null : (
         <div>
           <button
+            aria-description={otherModeDescription}
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
             disabled={!supports.steer}
             {...heldPress(retrying, () => onRetry("steer"))}
             type="button"
           >
-            Use {MODE_LABELS.steer} instead
+            {otherModeLabel("steer", again)}
           </button>
           {supports.steer ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>

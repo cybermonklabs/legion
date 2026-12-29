@@ -230,7 +230,6 @@ func defaultsFor(port int) Config {
 		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
-		GitHubGraphQLShare:                      0.5,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		NatsURLs:                                []string{"nats://127.0.0.1:4222"},
 		DispatchURL:                             "http://127.0.0.1:8080",
@@ -244,16 +243,11 @@ func defaultsFor(port int) Config {
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          30 * time.Minute,
-		StalledTreeNotice:       6 * time.Hour,
 		GoalCheckInterval:       time.Hour,
-		WorkerSilence:           30 * time.Minute,
-		WorkerBackground:        4 * time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
 		ConsumerNames:           consumernames.ModeFixed,
-		ControllerTurnBound:     90 * time.Minute,
 		ControllerSessionMaxAge: 72 * time.Hour,
 		Hooks:                   DefaultHooks(),
-		StallLimits:             StallLimits{CallGrace: StallCallGrace, Step: StallStep},
 	}
 }
 
@@ -402,7 +396,6 @@ github_apps:
     private_key: review-key
 linger_hours: 96
 production_check_hours: 48
-worker_silence_minutes: 45
 hooks:
   - name: back-to-implementing
     on: work_back
@@ -440,9 +433,6 @@ hooks:
 	}
 	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour {
 		t.Errorf("Linger=%s ProductionCheckBound=%s, want 96h and 48h", cfg.Linger, cfg.ProductionCheckBound)
-	}
-	if cfg.WorkerSilence != 45*time.Minute {
-		t.Errorf("WorkerSilence = %s, want the file's 45m", cfg.WorkerSilence)
 	}
 	if want := []Hook{{
 		Name: "back-to-implementing", On: HookEventWorkBack, Every: 2,
@@ -671,6 +661,48 @@ func TestLoadReadsNothingFromProjectDeploys(t *testing.T) {
 	}
 }
 
+func TestLoadRefusesEachProjectThatStillSetsWatchedWorkflows(t *testing.T) {
+	for _, tc := range []struct{ name, projects, refused string }{
+		{"a project with a list and another with an empty list",
+			"  DEMO:\n    watched_workflows:\n" +
+				"      - acme/widgets/x.yaml@schedule,push\n" +
+				"  OTHER:\n    watched_workflows: []\n" +
+				"  QUIET: {}\n", "projects.DEMO.watched_workflows"},
+		{"a project with an empty list after a quiet project",
+			"  QUIET: {}\n" +
+				"  OTHER:\n    watched_workflows: []\n", "projects.OTHER.watched_workflows"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+tc.projects, 1)
+			cfg, err := Load(writeConfigFile(t, body), noEnv)
+			if want := `Unknown key "` + tc.refused + `"`; err == nil || err.Error() != want {
+				t.Fatalf("Load a file that still sets watched_workflows = %#v, %v; want the error %q", cfg, err, want)
+			}
+		})
+	}
+	if cfg, err := Load(writeConfigFile(t, minimalFile), noEnv); err != nil || cfg.Warnings != nil {
+		t.Errorf("Load the file that sets no watched_workflows = %#v, %v; want no error and no warning", cfg.Warnings, err)
+	}
+}
+
+func TestLoadReadsNothingFromProjectWatchedWorkflows(t *testing.T) {
+	for _, tc := range []struct{ name, workflows string }{
+		{"a string where the reader wanted a list", "acme/widgets/x.yaml"},
+		{"an entry of no workflow's form", "[acme/widgets]"},
+		{"an event GitHub has no trigger for", "[acme/widgets/x.yaml@nosuchevent]"},
+		{"one workflow twice", "[acme/widgets/x.yaml, Acme/Widgets/x.yaml@push]"},
+		{"the key with nothing under it", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows: "+tc.workflows+"\n", 1)
+			cfg, err := Load(writeConfigFile(t, body), noEnv)
+			if want := `Unknown key "projects.DEMO.watched_workflows"`; err == nil || err.Error() != want {
+				t.Errorf("Load = %#v, %v; want the error %q whatever the key holds: the daemon reads nothing from it", cfg, err, want)
+			}
+		})
+	}
+}
+
 func TestLoadReadsProjectCommitIssueTrailerRepos(t *testing.T) {
 	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
 		"  DEMO:\n    commit_issue_trailer_repos: [acme/widgets, acme/infra]\n"+
@@ -777,6 +809,7 @@ func TestLoadConfiguresAppOperationsOnlyForATokenCommand(t *testing.T) {
 		{"missing token file", "token_command: exit 1\n    " + endpoint, "app_operations_token_file"},
 		{"missing URL", "token_command: exit 1\n    " + tokenFile, "app_operations_url"},
 		{"non-TLS endpoint", "token_command: exit 1\n    app_operations_url: http://cipher.example.com\n    " + tokenFile, "must use https"},
+		{"an endpoint HTTP_PROXY takes", "token_command: exit 1\n    app_operations_url: http://LOCALHOST:8080\n    " + tokenFile, "must use https"},
 		{"key mode", "private_key: implement-test-key\n    " + endpoint + "\n    " + tokenFile, "requires token_command"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2304,7 +2337,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "state_token_file", line: "state_token_file: /var/run/legion/STATE_TOKEN", class: modelled},
 		{key: "worker_wakes_per_minute", line: "worker_wakes_per_minute: 8", class: modelled},
 		{key: "worker_wake_burst", line: "worker_wake_burst: 1", class: modelled},
-		{key: "controller_turn_bound_minutes", line: "controller_turn_bound_minutes: 90", class: modelled},
 		{key: "controller_session_max_age_hours", line: "controller_session_max_age_hours: 72", class: modelled},
 
 		{key: "dispatch_url", line: "dispatch_url: https://dispatch.example", class: modelled},
@@ -2318,10 +2350,10 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
 		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
-		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
-		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
+		{key: "github_graphql_share", line: "github_graphql_share: 0.5", class: warned},
+		{key: "blocker_merge_ends_wait", line: "blocker_merge_ends_wait: true", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
@@ -2550,7 +2582,6 @@ func TestAnUnknownKeyOfNoKeyShapeIsNamedByItsLine(t *testing.T) {
 			"the controller configuration": {controller, requiredControllerKeys + token + ": 1\n", ", whose name"},
 			"worker_backends":              {load, minimalFile + "worker_backends: {" + token + ": claude}\n", " under worker_backends, whose name"},
 			"role_config_files":            {load, minimalFile + "role_config_files: {" + token + ": [/etc/a.yml]}\n", " under role_config_files, whose name"},
-			"worker_stall_backstop_hours":  {load, minimalFile + "worker_stall_backstop_hours: {" + token + ": 6}\n", " under worker_stall_backstop_hours, whose name"},
 			"runtime.kubernetes.resources": {validate, kubernetesFile + "    resources: {" + token + ": {cpu: 1}}\n", " under runtime.kubernetes.resources, whose name"},
 			"an experiment":                {load, strings.Replace(minimalFile, "DEMO: {}", "DEMO: { experiments: {"+token+": {variants: [{name: only}]}} }", 1), " under projects.DEMO.experiments, whose name"},
 			"a project's key":              {load, strings.Replace(minimalFile, "DEMO: {}", token+": {}", 1), " under projects, whose name"},
@@ -2598,5 +2629,35 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDaemonTLSConfiguration(t *testing.T) {
+	t.Parallel()
+	const files = "tls_cert_file: tls/server.pem\ntls_key_file: tls/server.key\n"
+	// The half-pair cases name an https daemon_url, so only the rule that the two keys come together
+	// can refuse them.
+	const https = "daemon_url: https://daemon.example.test:13370\n"
+	for _, tc := range []struct{ name, settings, missing string }{
+		{"key missing", https + "tls_cert_file: tls/server.pem\n", "tls_key_file"},
+		{"certificate missing", https + "tls_key_file: tls/server.key\n", "tls_cert_file"},
+		{"explicit HTTP", files + "daemon_url: http://daemon.example.test:13370\n", "https"},
+		{"default HTTP", files, "daemon_url"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForLookup(writeConfigFile(t, minimalFile+tc.settings), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.missing) {
+				t.Fatalf("got %v, want a refusal naming %s", err, tc.missing)
+			}
+		})
+	}
+	file := writeConfigFile(t, minimalFile+files+https)
+	cfg, err := LoadForLookup(file, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(file)
+	if cfg.TLSCertFile != filepath.Join(dir, "tls/server.pem") || cfg.TLSKeyFile != filepath.Join(dir, "tls/server.key") {
+		t.Fatalf("TLS files not resolved against legion.yaml: %q, %q", cfg.TLSCertFile, cfg.TLSKeyFile)
 	}
 }

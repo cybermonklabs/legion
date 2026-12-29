@@ -605,14 +605,14 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
-// Scale's seed fills issue_resolved and priority_members in batches with their triggers off
-// (layout.fillDerived). It leaves both tables with the rows the triggers write, every trigger in
-// the state it had, and every other table with as many rows.
+// Scale's seed fills issue_resolved, priority_members and session_titles with their triggers off
+// (layout.fillDerived). It leaves the three tables with the rows the triggers write, every trigger
+// in the state it had, and every other table with as many rows.
 func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const issues = 2*derivedBatch + derivedBatch/2
 	type written struct {
-		resolved, members, triggers, counts []string
+		resolved, members, titles, triggers, counts []string
 	}
 	write := func(inBatches bool) written {
 		l := scaleLayout(issues)
@@ -642,13 +642,15 @@ func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 		return written{
 			resolved: lines(`select to_jsonb(r)::text from issue_resolved r order by issue_key`),
 			members:  lines(`select to_jsonb(m)::text from priority_members m order by priority_id, issue_key`),
+			titles:   lines(`select to_jsonb(s)::text from session_titles s order by session_id`),
 			triggers: lines(`select format('%s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`),
 			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
 		}
 	}
 	batched, triggered := write(true), write(false)
-	if len(triggered.resolved) != issues || len(triggered.members) == 0 {
-		t.Fatalf("the triggers wrote %d rows of issue_resolved and %d of priority_members, want %d and some", len(triggered.resolved), len(triggered.members), issues)
+	if len(triggered.resolved) != issues || len(triggered.members) == 0 || len(triggered.titles) == 0 {
+		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
+			len(triggered.resolved), len(triggered.members), len(triggered.titles), issues)
 	}
 	for _, kept := range []struct {
 		what      string
@@ -656,6 +658,7 @@ func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	}{
 		{"the rows of issue_resolved", batched.resolved, triggered.resolved},
 		{"the rows of priority_members", batched.members, triggered.members},
+		{"the rows of session_titles", batched.titles, triggered.titles},
 		{"the triggers' states", batched.triggers, triggered.triggers},
 		{"the tables' row counts", batched.counts, triggered.counts},
 	} {
