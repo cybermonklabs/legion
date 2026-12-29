@@ -3,10 +3,12 @@
 registry_head_bazel holds the Bazel that such a map runs, made from the checkout's own pins, and the
 tree of the head's files that the bazel_format fixture runs it in.
 
+registry_head_digest holds one value that follows the files the other is made from.
+
 This file loads the head's package list, so Bazel fetches @registry_head_bazel again when a package
-is added or removed. The rule has no label attribute: bazel-diff would have every repository that can
-name @registry_head_bazel, @bun among them, depend on a target that such an attribute names, and with
-it on this list (inputs.bzl).
+is added or removed. Neither rule has a label attribute, and each refuses one: bazel-diff would have
+every repository that can name the rule's repository, @bun among them, depend on a target that such
+an attribute names, and with it on this list (inputs.bzl).
 """
 
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
@@ -151,8 +153,16 @@ def registry_head_files(read):
         fail("%s: the tree's files do not end" % _HEAD_BAZEL)
     return files
 
+def _refuse_label_attributes(rctx):
+    for name in dir(rctx.attr):
+        value = getattr(rctx.attr, name)
+        parts = value.keys() + value.values() if type(value) == "dict" else value if type(value) == "list" else [value]
+        if "Label" in [type(part) for part in parts]:
+            fail("%s has the label attribute %s: ci would select every target that uses @bun whenever a package is added or removed (the docstring of tools/moves/registry/head_bazel.bzl)" % (rctx.original_name, name))
+
 def _head(rctx):
     """The files of the checkout that @registry_head_bazel is made from: the tree's, each path with its text, and the text of .github/ci-tools.yaml."""
+    _refuse_label_attributes(rctx)
     workspace = rctx.path(Label("//:MODULE.bazel")).dirname
 
     def read(name):
