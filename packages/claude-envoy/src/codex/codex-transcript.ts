@@ -798,6 +798,8 @@ function lineEvents(
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
+        const recordedId = text(item?.["id"])
+        if (recordedId !== undefined) codeModeCalls.delete(recordedId)
         if (item?.["type"] === "CollabAgentToolCall" || item?.["type"] === "SubAgentActivity") {
           const decoded = subagentItem(item)
           if (decoded === undefined) return []
@@ -807,10 +809,9 @@ function lineEvents(
         }
         const failedStatuses = FAILED_ITEM_STATUSES.get(text(item?.["type"]) ?? "")
         if (failedStatuses !== undefined) {
-          const callId = text(item?.["id"])
           const status = text(item?.["status"])
-          return callId !== undefined && status !== undefined && failedStatuses.includes(status)
-            ? [{ at, callId, kind: "tool-failed" }]
+          return recordedId !== undefined && status !== undefined && failedStatuses.includes(status)
+            ? [{ at, callId: recordedId, kind: "tool-failed" }]
             : []
         }
         if (item?.["type"] !== "UserMessage") return []

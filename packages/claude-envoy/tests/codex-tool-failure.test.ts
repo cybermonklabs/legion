@@ -152,8 +152,15 @@ describe("a Codex call the rollout records as failed", () => {
     expect(failedCalls(EXEC_CALL, line)).toEqual([])
   })
 
-  test("a dynamic tool's result that opens like a failed script is not a failed call, whether the call succeeded or failed", () => {
+  test("a dynamic tool's result that opens like a failed script is not a failed call, when the call succeeded or failed and when the tool is named wait", () => {
     expect(failedCalls(...recorded("dynamic-script-text-0.174.0.jsonl"))).toEqual([])
+  })
+
+  test("a wait whose call id names an item of another tool is not a code-mode wait", () => {
+    const call = callLine("wait_1", "function_call", "wait")
+    const item = itemLine({ id: "wait_1", status: "completed", type: "CollabAgentToolCall" })
+    const line = outputLine("wait_1", "function_call_output", codeModeOutput("Script failed"))
+    expect(failedCalls(call, item, line)).toEqual([])
   })
 
   test.each([
