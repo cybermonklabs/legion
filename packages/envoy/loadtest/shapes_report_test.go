@@ -2896,3 +2896,22 @@ func TestShapesReportSaysWhyARunNamesNoIndexRebuildInItsMeasuredHour(t *testing.
 		said[u.Says] = dir
 	}
 }
+
+func TestShapeReportShowsHarnessImageAndWarmupForEveryShape(t *testing.T) {
+	image := "example.invalid/loadtest@sha256:" + strings.Repeat("a", 64)
+	commit := strings.Repeat("b", 40)
+	r := specRun(t, "alone-32", 4000, passingLines())
+	r.record = map[string]any{"dump_snapshot": testDump1, "copy": testCopy, "wave": 1, "kind": "first", "layout": layoutA,
+		"replay_start": "2026-12-01T16:00:00Z", "server_commit": testCommit, "harness_commit": commit, "harness_image_ref": image,
+		"warmup": map[string]any{"ended_at": "2026-12-01T16:30:00Z", "ended_by": "limit"}}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, nil, r)
+	b, err := json.Marshal(sum)
+	if err != nil || !strings.Contains(string(b), image) || !strings.Contains(string(b), commit) {
+		t.Fatalf("shape report loses harness identity: %s (%v)", b, err)
+	}
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil || !strings.Contains(string(md), image) || !strings.Contains(string(md), commit) || !strings.Contains(string(md), "not settled") {
+		t.Fatalf("SHAPES.md loses identity or plain shape's warm-up: %s (%v)", md, err)
+	}
+}
