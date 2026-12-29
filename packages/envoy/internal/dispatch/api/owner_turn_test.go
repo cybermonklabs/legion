@@ -162,6 +162,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
+<<<<<<< cfab6296b01fba58d61cac63cd98657740bcbe82
 		{"the edits of an issue's two documents, and its comments", func(t *testing.T, process *turnProcess) turnScene {
 			busy := turnIssue(t, process.handler, "TEST", "Busy", turnParagraphs(10))
 			notes := turnIssueDocument(t, process.handler, busy.Key, "notes.md", turnParagraphs(10))
@@ -251,6 +252,12 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
+=======
+		{"an issue's fields, status and claim", turnsOnOneIssue},
+		{"the blockers and parents of a project's issues", turnsOnDependencies},
+		{"a project's new issues and a person's state of its issues", turnsOnOneProject},
+		{"an issue that its GitHub reference names again", turnsOnOneImport},
+>>>>>>> e611e09cb95fd44c6b74ba2283dce2419a21ba52
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
