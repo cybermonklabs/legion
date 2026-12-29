@@ -62,6 +62,13 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
+        // Writes the place that it was told into `at.txt`, in letters that say it otherwise. It asks nobody where it is,
+        // and no call of it names a whole path: only the kit can find that its output holds the place.
+        "shout" => {
+            std::fs::write("at.txt", what.to_uppercase()).expect("its output");
+            incremental::clock::settle(&[PathBuf::from("at.txt")]);
+            return json!({"file": {"path": "at.txt"}});
+        }
         "shell" | "by" => {
             let line = if how == "by" { what.split_once(':').expect("programs and a line").1 } else { what };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
@@ -234,7 +241,7 @@ fn main() {
             let (how, what) = how_of(name).split_once(':').expect("how and what");
             if hands_out {
                 let what = match how {
-                    "told" => plan.lines().next().unwrap_or_default().to_owned(),
+                    "told" | "shout" => plan.lines().next().unwrap_or_default().to_owned(),
                     "asks" => first_line(),
                     _ => what.to_owned(),
                 };

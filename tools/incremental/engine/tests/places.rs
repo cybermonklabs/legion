@@ -471,13 +471,20 @@ fn the_kit_takes_only_a_new_run_as_the_measure() {
 }
 
 /// Runs `check --elsewhere` with the marked plug-in and these options, and gives its status, its lines and its last word.
-fn check_with(options: &[&str], units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
+/// With `hands_out` the plug-in reads `plan.txt`, which holds the whole path of the checkout it runs in, and hands that to
+/// a unit `shout:`. No call of such a unit names the place, so only the kit can find it.
+fn check_with(options: &[&str], units: &[&str], hands_out: bool) -> (Option<i32>, Vec<Value>, String) {
     let scratch = Scratch::new();
     for checkout in ["a", "b"] {
         scratch.write(&format!("{checkout}/in.txt"), "the same");
+        if hands_out {
+            let whole = scratch.path(checkout).canonicalize().unwrap().display().to_string();
+            scratch.write(&format!("{checkout}/plan.txt"), &format!("{whole}\n"));
+        }
     }
     let engine = |dir: &str| -> PathBuf { scratch.path(dir) };
-    let done = engine_program()
+    let mut command = engine_program();
+    command
         .arg("check")
         .arg("--store")
         .arg(scratch.store_dir())
@@ -487,9 +494,11 @@ fn check_with(options: &[&str], units: &[&str]) -> (Option<i32>, Vec<Value>, Str
         .arg(engine("b"))
         .args(options)
         .args(["--", env!("CARGO_BIN_EXE_marked-plugin")])
-        .args(units)
-        .output()
-        .unwrap();
+        .args(units);
+    if hands_out {
+        command.env("HAND_OUT", "1");
+    }
+    let done = command.output().unwrap();
     let lines = String::from_utf8(done.stdout).unwrap();
     let lines = lines.lines().filter(|line| line.starts_with('{')).map(|line| serde_json::from_str(line).unwrap());
     (done.status.code(), lines.collect(), String::from_utf8(done.stderr).unwrap())
@@ -497,7 +506,7 @@ fn check_with(options: &[&str], units: &[&str]) -> (Option<i32>, Vec<Value>, Str
 
 /// The same under the recorder.
 fn check_elsewhere(units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
-    check_with(&["--watch"], units)
+    check_with(&["--watch"], units, false)
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -515,10 +524,22 @@ fn the_command_compares_two_checkouts() {
     assert!(said.contains("1 units are kept"), "the one that asked where it is ran: {said}");
     // Where nobody watches, this plug-in says nothing of what a unit used, so nothing of it is kept at all and the kit
     // has nothing to compare.
-    let (status, differ, said) = check_with(&[], &["one=read:in.txt", "at=where:at.txt"]);
+    let (status, differ, said) = check_with(&[], &["one=read:in.txt", "at=where:at.txt"], false);
     assert_eq!((status, differ.len()), (Some(2), 0), "nothing was compared: {differ:?} {said}");
     let (status, _, said) = check_elsewhere(&["at=shell:pwd"]);
     assert_eq!(status, Some(2), "nothing was compared: {said}");
+}
+
+/// The one scene in which the command has a difference to find: the plug-in itself reads `plan.txt`, hands the place in it
+/// to a unit, and answers for that read, so no call of the unit names the place and the engine keeps its result. Its
+/// output holds the place in letters that say it otherwise, which only the kit can see.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn the_command_finds_a_place_that_only_an_output_holds() {
+    let units = ["one=read:in.txt", "at=shout:"];
+    let (status, differ, said) = check_with(&["--watch", "--accept", "plug-in"], &units, true);
+    assert_eq!((status, differ.len()), (Some(1), 1), "{differ:?} {said}");
+    assert_eq!(differ[0]["unit"], "at", "{differ:?}");
 }
 
 #[test]
