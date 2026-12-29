@@ -26,7 +26,8 @@ No copy is stored without a receipt before it.
 Before the receipt, the listener reads the copy stream's last sequence and identity: the receipt names the next sequence, and a delivery whose stream answers another identity than the listener holds is answered 5xx with nothing stored.
 Each attempt at a delivery stores one receipt of its own before its copy, with no `Nats-Msg-Id`, so the receipt stream remembers no id for it and a receipt precedes its copy by no more than the length of one request.
 A receipt names a lower bound of its copy's sequence: the copy stream's last sequence as that attempt read it, plus one, so the copy takes that sequence or a later one when another copy lands first, and an attempt that finds the copy stored already names a sequence after it.
-Dispatch keeps the lowest sequence any receipt of the delivery names, whatever order the receipts are applied in, also while the repair has claimed a read of the delivery's object or answered it, so a claim given back without a read leaves the lowest bound; a lower bound cannot open an answered debt again, and a receipt of an answered delivery into a replaced copy stream adds nothing.
+Dispatch keeps the lowest sequence any receipt of the delivery names, whatever order the receipts are applied in; a receipt row holds no claim or answer of its own, so nothing on it stops a lower bound.
+A receipt of the delivery into a replaced copy stream is a debt of its own, which nothing proved in the earlier stream covers.
 A listener of an earlier release stores its receipt after the copy, naming the copy's own sequence.
 Since the receipt's sequence is past every copy stored before the listener took the delivery, a GitHub read whose boundary reaches it was made after the delivery.
 A loss range reads the object of every delivery that no copy or answer has covered and whose receipt names a sequence at or before the range's last copy, since a receipt named just before the range may have lost its copy in it; where the stream retained copies past the range when the range was recorded, it reads them once the copy intake has applied through those copies or the stream holds none of them any more, so a copy that landed just after the range has covered its delivery by then or is lost itself.
@@ -42,16 +43,29 @@ Only where that page holds no status of the context, spelled as the receipt spel
 An id-less read of a stored status's second replaces nothing, whatever position its read began at, and confirms the stored status only where its read began at or after the context's last message and it gives the same state, description and target.
 Such a read never clears a body-omitted marker of its context, since the marker dropped its status's id and GitHub documents no order within one second: a read that names the stored status by its id as the context's newest, a newer status, or a later delivery clears it, and until then the stored status is not served.
 No read or delivery of a status older than the stored one clears a marker.
-A read the pass's request budget refuses before it is sent gives its claim back and counts as no read.
-A sent read whose answer is denied, rate-limited or too large, or does not hold the receipt's object, keeps its claim: the repair does not read that receipt again, and its context reads `ci_copy_not_applied` until an applied answer settles it.
-A status answer that holds the object but does not settle the receipt's status version gives the claim back, and the repair reads the same status version again in a later pass, three counted reads in all: the third keeps the claim.
-A GraphQL read after the status list that the pass's request budget refuses is never sent, gives the claim back, and counts as none of the three.
-A claim covers the receipts of the status version it reads, not the other versions of the context.
+The repair keeps what a read proves on the key the read names, not on receipt rows: the copy stream and its epoch, the repository, kind, object id, context and attempt, and the head for a commit status alone.
+A verified answer adds a proof to its key at the answer's head (`ci_receipt_proofs`): its copy boundary and, for a commit status, the newest status version it showed.
+A receipt of the key at or below both is covered, whether it was stored before or after the answer.
+Two answers that each prove what the other does not both stay.
+A status answer read through GraphQL names no id, so it covers no receipt of its own second.
+A read runs under a claim of its key (`ci_receipt_repairs`), with a generation and a lease of 30 minutes, and the request's deadline is the claim's end, so a read paused past its lease sends nothing.
+The CI intake ends the claim of the read's own generation when it applies the answer; an answer of an older generation still adds its proof and leaves a newer claim alone.
+A read whose answer is lost is read again once the lease ends.
+Once the broker has stored a covering answer, the claim lasts a day, so an answer the intake has not applied yet costs at most one more read of its key a day, counted by `envoy_dispatch_ci_repair_rereads_total{reason="stored_answer"}`.
+A claim hides no receipt: while it lives, the key's receipts stay owed and in the loss scan, and only a second read of the key waits.
+A read the pass's request budget refuses before it is sent releases its claim and counts as no read.
+A denied, rate-limited or server-error answer tells nothing of the object, so the receipt is read again once the claim's lease ends.
+A 404, 410 or 422 answer, or a body too large for the hub, ends reads of the receipt's status version through the answer's boundary (`ci_receipt_ends`): the receipt is no longer owed, and it stays uncovered evidence, its context reading `ci_copy_not_applied`.
+An answer that shows neither the receipt's object nor its status version counts one read of that version, and after 3 such reads reads of the version end the same way.
+A proof added later starts the count again for the versions it proves.
+A GraphQL read after the status list that the pass's request budget refuses is never sent and counts as none of the three.
 A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.
-An answer applied before the row named a version proved nothing about it, so learning the version opens the debt again, to the loss scan as well; the coverage an applied copy gives is not a debt and stays.
-The database moves the answer of a receipt row that names a status version only in a transaction that says it settles by the status version, which this release's settle and prune do; a Dispatch rolled back past this release leaves such a row unanswered, its context reading `ci_copy_not_applied`, until this release reads it again.
-Such a Dispatch can still claim the row, and its claim would keep the row out of every loss scan, so a claim written outside such a transaction is marked as not this release's (`claim_versioned` false), and each loss pass takes such claims back from rows that name a status version and reads them again.
+Learning a row's status version drops the mark the loss scan wrote on it (`covered_seq`), so the row is owed and in the loss scan again; the coverage an applied copy gives is not a debt and stays.
+Each Dispatch process of this release records that it repairs receipts by key (`server_process_ci_receipt_repair`).
+While a live process of the release before serves, the receipt coverage reads that release's rule (`answered_through`) and the repair pass of this release does nothing.
+Once none is left, the coverage reads only the proofs, the marks and the facts, and a mark the release before wrote covers nothing.
+A rollback needs no step: a process of the release before registers nothing, and the coverage reads that release's rule again while the process lives.
 A status read of `ci-backfill --statuses-only` whose copy boundary, in the copy stream incarnation a receipt names, is at or past that receipt's sequence settles the receipt as the repair's own read does.
 
 A loss range is covered once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation).
@@ -86,10 +100,14 @@ The durable cursor resumes unfinished work; it stays open for late receipts duri
 
 The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; a commit status whose receipt names its version from the first page of the commit's REST status list, and any other commit status, or one that page does not hold, by repository, commit and context through GraphQL.
-Duplicate receipts do not repeat a read that may have reached GitHub.
+The receipts of one key share one claim, so duplicate receipts repeat no read while the claim lives.
 A read the request budget refuses before it is sent is tried again in a later pass.
-A sent read whose answer is denied, rate-limited, too large or without the object leaves the receipt unread and is not read again.
-A status answer that holds the object but does not settle its receipt is read again in a later pass, three reads in all for a status version.
+A denied, rate-limited or server-error answer is read again once its claim's lease ends.
+A terminal answer (404, 410, 422 or a body too large) ends reads of its status version.
+An answer without the object or the receipt's status version is read again in a later pass, three reads in all for a status version.
+Each pass inspects at most 8 loss ranges, the least recently inspected first, and moves every range it inspects to the back, so ranges it defers cannot starve another.
+No pass stores that a range is finished: a range is finished once its receipt window is complete and no receipt of it is owed, which each pass reads after its scan.
+A range whose recorded receipt window is complete stays in discovery after its receipts age out of the receipt stream.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
 
 ## Logs and metrics
@@ -99,12 +117,17 @@ The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer 
 - A proven prefix with incomplete receipt coverage uses the existing `dispatch-ci-intake-gap` ERROR alarm, with reason `receipt_window_incomplete`.
   The durable cursor records that outcome before Dispatch emits the alarm.
 
-- `dispatch ci loss recovery: scan`: the proven range and the receipt rows scanned and processed in the pass.
+- `dispatch ci loss recovery: scan`: the proven range, the receipt rows scanned and processed in the pass, the claims taken (`claims_taken`), the covered rows marked (`marked`), and whether the range is finished.
   An empty scan is not proof that every sequence held a recoverable receipt.
 
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
-  After a request for a lost object may have reached GitHub, the repair does not ask again for that loss, whatever GitHub answered.
-  So after `dispatch ci loss recovery: receipt remains unread`, expect a new read only where the request was never sent.
+  The repair reads its object again only once the claim's lease ends, and not after a terminal answer or 3 answers that do not show the receipt's version.
+
+- `dispatch ci loss recovery: a process of the release before serves; the pass waits for it to drain`: the repair pass does nothing until every live Dispatch process repairs receipts by key.
+
+- `envoy_dispatch_ci_repair_rereads_total{reason}`: reads of a key whose earlier claim lapsed.
+  Reason `lease` counts a read whose earlier answer was lost; reason `stored_answer` counts one whose earlier answer the broker stored and no intake applied within a day.
+  This is the bound on an answer the intake never applies: at most one reread of a key a day.
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
   Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.
