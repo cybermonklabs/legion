@@ -3,16 +3,18 @@
 -- commit_pull_reads.answered_at: when the read that stored the answer ended, by the database's
 --   clock. A result recorded at the commit a day or more after it makes the next results read ask
 --   GitHub again (delivery.AnsweredCommitPulls), and the backstop reads the oldest answers first.
--- commit_pull_reads.reread_at: when the backstop last took the answer to read it again
---   (delivery.TakeCommitPullRereads), so an answer whose read failed or was paced goes behind the
+-- commit_pull_reads.reread_at: when the backstop last began to read the answer again
+--   (delivery.MarkCommitPullReread), so an answer whose read failed or was paced goes behind the
 --   others at the next turn.
 -- An answer naming no pull request headed at its commit, made while pull request events arrive, is
---   held until 9999-12-31 00:00Z (delivery.CommitPullHeldForGood): a head stored at the commit ends
---   it. This migration moves the holds of 36 to 72 h the release before it made (not_before more
---   than 2 h ahead; a settle is 1 h and a claim 5 min) to that moment.
+--   stored until 9999-12-31 00:00Z (delivery.CommitPullHeldForGood): a head stored at the commit ends
+--   it. It is held so only while its commit has a result recorded in the last 30 days; otherwise it
+--   is held 36 to 72 h from answered_at (delivery.AnsweredCommitPulls). This migration moves the
+--   holds of 36 to 72 h the release before it made (not_before more than 2 h ahead; a settle is 1 h
+--   and a claim 5 min) to that moment.
 -- commit_pull_read_minutes: the permits each GitHub App installation's commit-pulls reads took in
 --   each minute of the database's clock, one for each request sent with that installation's token
---   (delivery.TakeCommitPullRead). A request is sent only while the 61 minutes up to its own hold
+--   (delivery.TakeCommitPullRead). A request is sent only while the 63 minutes up to its own hold
 --   fewer than 2,000.
 -- commit_pull_answer_rereads: when the backstop last took a turn, so it runs once an hour.
 -- The index on check_results(commit_sha, created_at) that both reads use is built CONCURRENTLY by

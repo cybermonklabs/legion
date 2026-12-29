@@ -238,7 +238,12 @@ var _ = declareRoute(routeDecl{
 		"repository, or of no named repository, recorded at the commit a day or more after such an answer makes the next " +
 		"read ask GitHub once, and once an hour Dispatch asks GitHub again, by itself, about up to " +
 		countWord(delivery.CommitPullRereadsPerHour) + " of each account's oldest such answers of commits with such a " +
-		"result in the last 30 days. Otherwise the hold ends " +
+		"result in the last " + countInWords(wholeDurationUnits(delivery.CommitPullRereadHorizon, 24*time.Hour), "day") + ". " +
+		"Where the commit has no such result in the last " +
+		countInWords(wholeDurationUnits(delivery.CommitPullRereadHorizon, 24*time.Hour), "day") + ", such an answer is held " +
+		countWord(wholeDurationUnits(delivery.CommitPullHeldMost/2, time.Hour)) + " to " +
+		countInWords(wholeDurationUnits(delivery.CommitPullHeldMost, time.Hour), "hour") + " from when it was stored. " +
+		"Otherwise the hold ends " +
 		countInWords(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") + " after the claim, or " +
 		countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " where it settled. " +
 		"A read refused by a claim in flight answers that commit for its own request alone, from its own speculative " +

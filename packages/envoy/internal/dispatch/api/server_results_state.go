@@ -61,11 +61,13 @@ func (s *server) runCommitPullBackstop(ctx context.Context) {
 }
 
 // rereadStoredAnswers is one turn of the backstop: it takes up to perAccount stored answers of
-// each account (delivery.TakeCommitPullRereads) and reads each from GitHub again under a claim of
-// its own, as a writer's results read would, storing what GitHub names and holding the answer again
-// from then. Each read takes its permits from the installation's commit-pulls budget; a paced
-// read leaves the answer as it was, and the next turn takes it after the others. An answer whose
-// claim another read holds is that read's to store.
+// each account, each account's oldest first (delivery.TakeCommitPullRereads), and reads each from
+// GitHub again under a claim of its own, as a writer's results read would, storing what GitHub
+// names and holding the answer again from then. It marks each answer as it begins to read it
+// (delivery.MarkCommitPullReread), so a read that fails or is paced puts the answer behind the
+// others at the next turn, and an answer the turn did not reach before its bound keeps its place.
+// Each read takes its permits from the installation's commit-pulls budget; a paced read leaves the
+// answer as it was. An answer whose claim another read holds is that read's to store.
 func (s *server) rereadStoredAnswers(ctx context.Context, perAccount int) {
 	if s.deps.resultsGitHub() == nil || s.deps.Store == nil {
 		return
@@ -88,6 +90,9 @@ func (s *server) rereadStoredAnswers(ctx context.Context, perAccount int) {
 		claimed := s.resultsNow()
 		if !s.commitPulls.Claim(pick.Repo, pick.SHA, claimed) {
 			continue
+		}
+		if err := delivery.MarkCommitPullReread(ctx, s.deps.Store.Pool, pick.Repo, pick.SHA); err != nil {
+			slog.Warn("dispatch: mark a stored answer the backstop reads again", "repo", pick.Repo, "commit", pick.SHA, "error", err)
 		}
 		if reader.storeClaimed(ctx, nil, pick.Repo, pick.SHA, pick.Issue, claimed, commitPullRead{}).cancelled {
 			return

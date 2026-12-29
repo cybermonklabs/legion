@@ -118,7 +118,9 @@ type restInstallationPermitKey struct{}
 //
 // Each send goes under InstallationPermitSpan after each permit its attempt took: the attempt's end
 // is set before its first permit is asked for, a permit is not asked for past it, and net/http
-// sends nothing once it has passed.
+// starts no send once it has passed. net/http checks the end only before it writes, so a write that
+// stalls after that check can still go later; the 10 seconds from the span to a minute are the only
+// margin for that.
 func WithRESTInstallationPermit(ctx context.Context, permit func(ctx context.Context, installation int64) error) context.Context {
 	return context.WithValue(ctx, restInstallationPermitKey{}, permit)
 }
@@ -132,7 +134,7 @@ func restInstallationPermit(ctx context.Context) func(context.Context, int64) er
 // authorize its sends: a charged attempt ends this long after it began to ask for its first
 // permit, or at the call's own end where that comes first. A budget that charges each permit to
 // the minute it was taken in holds each send of it in that minute or the next, and counts it for
-// one minute more than an hour to bound the sends in each 60 minutes.
+// two minutes more than an hour to bound the sends in each 60 minutes.
 const InstallationPermitSpan = 50 * time.Second
 
 // askedBeforeResends is req as the transport below it gets it, with each send of req again asked
@@ -141,11 +143,13 @@ const InstallationPermitSpan = 50 * time.Second
 // (emptyRequestBody), and a GetBody that answers take's refusal sends nothing. What HTTP/1 sends
 // for the empty body depends on the method. A request of any method but POST, PUT and PATCH, a GET
 // among them, carries it with the identity transfer encoding, so HTTP/1 sends neither
-// Content-Length nor Transfer-Encoding, as for no body, and does not first read the body for up to
-// 200 ms, after which it would send chunks. A POST, PUT or PATCH with no body goes with
-// Transfer-Encoding: chunked and an empty last chunk, where net/http would send Content-Length: 0.
-// HTTP/2 sends the empty body of any method as an empty last DATA frame. A body with no GetBody is
-// not sent again once written, so such a req goes down as it is.
+// Content-Length nor Transfer-Encoding, as for no body. Without it, net/http would first read the
+// body for up to 200 ms only for GET, HEAD, DELETE, OPTIONS, PROPFIND and SEARCH, and would send an
+// extension method such as REPORT in chunks at once. A POST, PUT or PATCH keeps any transfer
+// encoding it already has; with none, its empty body goes with Transfer-Encoding: chunked and an
+// empty last chunk, where net/http would send Content-Length: 0. HTTP/2 sends the empty body of any
+// method as an empty last DATA frame. A body with no GetBody is not sent again once written, so
+// such a req goes down as it is.
 func askedBeforeResends(req *http.Request, take func() error) *http.Request {
 	again := req.GetBody
 	empty := req.Body == nil || req.Body == http.NoBody
