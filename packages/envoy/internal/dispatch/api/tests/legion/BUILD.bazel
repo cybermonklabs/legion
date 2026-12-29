@@ -1,0 +1,180 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "legion_test",
+    size = "medium",  # keep
+    srcs = glob(["*_test.go"]),  # keep
+    args = [
+        "-test.skip",
+        anchored([
+            "TestALegionIssueViewNamesItsIssueAndNothingElse",
+            "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
+            "TestAnIssuesLegionRead",
+        ]),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/legion/legion_test.tsv",  # keep
+    check = "//packages/envoy/internal/dispatch/api:database_skips_check",  # keep
+    data = ["//packages/envoy/internal/dispatch/api:test_runfiles"],  # keep
+    deadline = 300,  # keep
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },  # keep
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    shards = 3,  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cievents/cieventstest",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/legiontest",
+        "//packages/envoy/internal/dispatch/legion/metrics",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/podview",
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/poolguard",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_contracts_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAnIssuesLegionRead",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/legion/api_contracts_test.tsv",
+    check = "//packages/envoy/internal/dispatch/api:database_skips_check",
+    data = ["//packages/envoy/internal/dispatch/api:test_contracts_runfiles"],
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:9600"],
+    tools = [
+        "bun",
+        "bun_checkout_lazy",
+        "git",
+        "postgresql",
+        "source_tree",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_board_telemetry_containers_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/legion/api_board_telemetry_containers_test.tsv",
+    check = "//packages/envoy/internal/dispatch/api:database_skips_check",
+    deadline = 150,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    services = [
+        "clickhouse",
+        "nats_event_store",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tags = ["resources:memory:5500"],
+)
+
+# keep
+go_test_part(
+    name = "api_no_database_test",
+    size = "medium",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestALegionIssueViewNamesItsIssueAndNothingElse",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/legion/api_no_database_test.tsv",
+    check = "//packages/envoy/internal/dispatch/api:api_no_database_skips_check",
+    data = [
+        "//packages/envoy/internal/dispatch/api:test_contracts_runfiles",
+        "//packages/envoy/internal/dispatch/api:testdata/inbox-counts.json",
+    ],
+    deadline = 300,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GO_TEST_WRAP_TESTV": "1",
+    },
+    services = [],
+    shared = True,
+    tags = ["resources:memory:4000"],
+)

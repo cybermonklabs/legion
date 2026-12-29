@@ -1,0 +1,799 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "issues_test",
+    size = "medium",  # keep
+    srcs = glob(["*_test.go"]),  # keep
+    args = [
+        "-test.skip",
+        anchored([
+            "TestABrokenScaleStreamEndsBeforeItsLastByte",
+            "TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt",
+            "TestAClaimSurvivesItsHoldersSilenceForTheGrace",
+            "TestAPriorityIDIsMeasuredInCharacters",
+            "TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy",
+            "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps",
+            "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction",
+            "TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk",
+            "TestAStalledReaderEndsAtTheStreamsBound",
+            "TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive",
+            "TestAStreamedListingReadsTheListOnce",
+            "TestAVersionsBlocksCarryTheIssueOfATaskBlock",
+            "TestActorsAreWrittenAsEncodingJSONWritesEveryField",
+            "TestAnIssueDueDateIsADayOrNothing",
+            "TestAnIssuesRepositoryIsRefusedUnlessGitHubCouldHoldIt",
+            "TestAnOwnerGitHubServesIsTakenThoughTheSignUpFormWouldRefuseIt",
+            "TestAnUndatedSilenceKeepsTheClaim",
+            "TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree",
+            "TestClonedActorsOwnEveryNestedReference",
+            "TestDispatchCLIFoldReplay",
+            "TestEachV2IssueFilterReadsOnlyItsOwnRows",
+            "TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction",
+            "TestEveryMutatingRouteIsClassed",
+            "TestEveryStatusFallsInOneGroup",
+            "TestEveryV2FormsTotalIsTheCountOfItsReadableIssues",
+            "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0",
+            "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1",
+            "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2",
+            "TestHistoricalTreeFieldInventory",
+            "TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField",
+            "TestLayoutIssueMapFanInUsesLatestColumn",
+            "TestLayoutIssueMapLaneCardAlwaysEncodesColumn",
+            "TestLayoutIssueMapLeafChildren",
+            "TestLayoutIssueMapLinkUnderOneCard",
+            "TestLayoutIssueMapLinksAdd",
+            "TestLayoutIssueMapLoop",
+            "TestLayoutIssueMapLoopFollowsItsPrerequisite",
+            "TestLayoutIssueMapOrder",
+            "TestLayoutIssueMapOutsideSibling",
+            "TestLayoutIssueMapSeed",
+            "TestLegionIssueAndBoardKeepEqualDependencySpellings",
+            "TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake",
+            "TestNoListingTextAtACutReadsMoreThanMains",
+            "TestNoV2PageStatementReadsAnIssueOutsideItsPage",
+            "TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction",
+            "TestNodeReadDescendantPlanIntegration",
+            "TestPrioritiesReadTimeOnTheClock",
+            "TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue",
+            "TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree",
+            "TestPriorityIDFromTitle",
+            "TestPriorityIDFromTitleThroughTheRoute",
+            "TestReadersOfOneListAtOnceAreAnsweredTheSameTrees",
+            "TestRecoveryDependencyCopiesFollowStoredBlockedBy",
+            "TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt",
+            "TestRouteStatusFilterTakesHolderUnresponsive",
+            "TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest",
+            "TestTheCutRootsReadTheCrossParentsIndex",
+            "TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize",
+            "TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates",
+            "TestTheListingAtACutReadsBlocksInProportionToItsPage",
+            "TestTheParallelFillAnswersTheTreeOfEveryRowInOrder",
+            "TestTheRefusalAndTheIssueReadShareTheGracesBoundary",
+            "TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast",
+            "TestTheUnpagedListingsHeapDoesNotGrowWithTheProject",
+            "TestTheV2PageAnswersWhatTheGatheringTextAnswered",
+            "TestTheV2PageAnswersWhatTheGatheringTextAnsweredInOneProject",
+            "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects",
+            "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionInOneProject",
+            "TestTheV2PageReadsItsKeysThroughTheListOrderIndex",
+            "TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction",
+        ]),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/issues/issues_test.tsv",  # keep
+    check = "//packages/envoy/internal/dispatch/api:database_skips_check",  # keep
+    data = [
+        "//packages/envoy/internal/dispatch/api:test_runfiles",
+        "testdata/broker-append-main-20f7ea15.sql",
+        "testdata/listing-main-8d354c25-paged.sql",
+        "testdata/listing-main-8d354c25-pinned-paged.sql",
+        "testdata/listing-main-8d354c25-pinned.sql",
+        "testdata/listing-main-8d354c25-unpaged.sql",
+        "testdata/listing-v2-574fc92a-ancestor-paged.sql",
+        "testdata/listing-v2-574fc92a-changed-after-examined.sql",
+        "testdata/listing-v2-574fc92a-changed-after-paged.sql",
+        "testdata/listing-v2-574fc92a-changed-after-project-examined.sql",
+        "testdata/listing-v2-574fc92a-changed-after-project-paged.sql",
+        "testdata/listing-v2-574fc92a-key-paged.sql",
+        "testdata/listing-v2-574fc92a-plain-paged.sql",
+        "testdata/listing-v2-574fc92a-plain-pinned-paged.sql",
+        "testdata/listing-v2-574fc92a-plain-pinned-unpaged.sql",
+        "testdata/listing-v2-574fc92a-plain-unpaged.sql",
+        "testdata/listing-v2-main-20f7ea15-paged.sql",
+        "testdata/priorities-read-corpus.sql",
+        "testdata/priority-list-main-ef59383e.sql",
+    ],  # keep
+    deadline = 300,  # keep
+    embedsrcs = [
+        "testdata/broker-append-main-20f7ea15.sql",
+        "testdata/listing-main-8d354c25-paged.sql",
+        "testdata/listing-main-8d354c25-pinned-paged.sql",
+        "testdata/listing-main-8d354c25-pinned.sql",
+        "testdata/listing-main-8d354c25-unpaged.sql",
+        "testdata/listing-v2-574fc92a-ancestor-paged.sql",
+        "testdata/listing-v2-574fc92a-changed-after-examined.sql",
+        "testdata/listing-v2-574fc92a-changed-after-paged.sql",
+        "testdata/listing-v2-574fc92a-changed-after-project-examined.sql",
+        "testdata/listing-v2-574fc92a-changed-after-project-paged.sql",
+        "testdata/listing-v2-574fc92a-key-paged.sql",
+        "testdata/listing-v2-574fc92a-plain-paged.sql",
+        "testdata/listing-v2-574fc92a-plain-pinned-paged.sql",
+        "testdata/listing-v2-574fc92a-plain-pinned-unpaged.sql",
+        "testdata/listing-v2-574fc92a-plain-unpaged.sql",
+        "testdata/listing-v2-main-20f7ea15-paged.sql",
+        "testdata/priorities-read-corpus.sql",
+        "testdata/priority-list-main-ef59383e.sql",
+    ],  # keep
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },  # keep
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    shards = 6,  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/projectrepos",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/eventidtest",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/goingplan",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/graphcensus/censustest",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/issuelist",
+        "//packages/envoy/internal/dispatch/itemblocks",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/prioritystore/prioritytest",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/poolguard",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_contracts_test",
+    size = "small",
+    timeout = "short",
+    of = "issues_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAVersionsBlocksCarryTheIssueOfATaskBlock",
+            "TestPriorityIDFromTitleThroughTheRoute",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/issues/api_contracts_test.tsv",
+    check = "//packages/envoy/internal/dispatch/api:database_skips_check",
+    data = ["//packages/envoy/internal/dispatch/api:test_contracts_runfiles"],
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:9600"],
+    tools = [
+        "bun",
+        "bun_checkout_lazy",
+        "git",
+        "postgresql",
+        "source_tree",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_listing_blocks_test",
+    size = "small",
+    timeout = "short",
+    of = "issues_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestNoListingTextAtACutReadsMoreThanMains",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/issues/api_listing_blocks_test.tsv",
+    check = "//packages/envoy/internal/dispatch/api:database_skips_check",
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:4000"],
+)
+
+# keep
+go_test_part(
+    name = "api_cut_bounds_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "issues_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates",
+            "TestTheListingAtACutReadsBlocksInProportionToItsPage",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/issues/api_cut_bounds_test.tsv",
+    check = "//packages/envoy/internal/dispatch/api:database_skips_check",
+    deadline = 300,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:1400"],
+)
+
+# keep
+go_test_part(
+    name = "api_dispatch_cli_test",
+    size = "small",
+    of = "issues_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestDispatchCLIFoldReplay",
+            "TestNodeReadDescendantPlanIntegration",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:database_skips_check",
+    data = ["//packages/envoy/internal/dispatch/api:dispatch_cli_bundle"],
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_TEST_CLI": "$(rlocationpath //packages/envoy/internal/dispatch/api:dispatch_cli_bundle)",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:2500"],
+    tools = [
+        "bun",
+        "git",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_no_database_test",
+    size = "medium",
+    of = "issues_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt",
+            "TestAClaimSurvivesItsHoldersSilenceForTheGrace",
+            "TestAPriorityIDIsMeasuredInCharacters",
+            "TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy",
+            "TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive",
+            "TestActorsAreWrittenAsEncodingJSONWritesEveryField",
+            "TestAnIssueDueDateIsADayOrNothing",
+            "TestAnIssuesRepositoryIsRefusedUnlessGitHubCouldHoldIt",
+            "TestAnOwnerGitHubServesIsTakenThoughTheSignUpFormWouldRefuseIt",
+            "TestAnUndatedSilenceKeepsTheClaim",
+            "TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree",
+            "TestClonedActorsOwnEveryNestedReference",
+            "TestEveryMutatingRouteIsClassed",
+            "TestEveryStatusFallsInOneGroup",
+            "TestHistoricalTreeFieldInventory",
+            "TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField",
+            "TestLayoutIssueMapFanInUsesLatestColumn",
+            "TestLayoutIssueMapLaneCardAlwaysEncodesColumn",
+            "TestLayoutIssueMapLeafChildren",
+            "TestLayoutIssueMapLinkUnderOneCard",
+            "TestLayoutIssueMapLinksAdd",
+            "TestLayoutIssueMapLoop",
+            "TestLayoutIssueMapLoopFollowsItsPrerequisite",
+            "TestLayoutIssueMapOrder",
+            "TestLayoutIssueMapOutsideSibling",
+            "TestLayoutIssueMapSeed",
+            "TestLegionIssueAndBoardKeepEqualDependencySpellings",
+            "TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake",
+            "TestPriorityIDFromTitle",
+            "TestReadersOfOneListAtOnceAreAnsweredTheSameTrees",
+            "TestRecoveryDependencyCopiesFollowStoredBlockedBy",
+            "TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt",
+            "TestRouteStatusFilterTakesHolderUnresponsive",
+            "TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest",
+            "TestTheParallelFillAnswersTheTreeOfEveryRowInOrder",
+            "TestTheRefusalAndTheIssueReadShareTheGracesBoundary",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/issues/api_no_database_test.tsv",
+    check = "//packages/envoy/internal/dispatch/api:api_no_database_skips_check",
+    data = [
+        "//packages/envoy/internal/dispatch/api:test_contracts_runfiles",
+        "//packages/envoy/internal/dispatch/api:testdata/inbox-counts.json",
+    ],
+    deadline = 300,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GO_TEST_WRAP_TESTV": "1",
+    },
+    services = [],
+    shared = True,
+    tags = ["resources:memory:4000"],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_filters_test",
+    size = "small",
+    timeout = "short",
+    of = "issues_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestEachV2IssueFilterReadsOnlyItsOwnRows",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    data = [
+        "//packages/envoy/internal/dispatch/api:test_runfiles",
+        "testdata/broker-append-main-20f7ea15.sql",
+        "testdata/listing-main-8d354c25-paged.sql",
+        "testdata/listing-main-8d354c25-pinned-paged.sql",
+        "testdata/listing-main-8d354c25-pinned.sql",
+        "testdata/listing-main-8d354c25-unpaged.sql",
+        "testdata/listing-v2-574fc92a-ancestor-paged.sql",
+        "testdata/listing-v2-574fc92a-changed-after-examined.sql",
+        "testdata/listing-v2-574fc92a-changed-after-paged.sql",
+        "testdata/listing-v2-574fc92a-changed-after-project-examined.sql",
+        "testdata/listing-v2-574fc92a-changed-after-project-paged.sql",
+        "testdata/listing-v2-574fc92a-key-paged.sql",
+        "testdata/listing-v2-574fc92a-plain-paged.sql",
+        "testdata/listing-v2-574fc92a-plain-pinned-paged.sql",
+        "testdata/listing-v2-574fc92a-plain-pinned-unpaged.sql",
+        "testdata/listing-v2-574fc92a-plain-unpaged.sql",
+        "testdata/listing-v2-main-20f7ea15-paged.sql",
+        "testdata/priorities-read-corpus.sql",
+        "testdata/priority-list-main-ef59383e.sql",
+    ],
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    services = ["postgres_dispatch"],
+    shared_inner = True,
+    tags = ["resources:memory:2500"],
+)
+
+# keep
+go_test_part(
+    name = "api_norace_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction",
+            "TestAnotherEventInTheHourOfTheNewestIsAHeapOnlyUpdateOfTheMember",
+            "TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction",
+            "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0",
+            "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1",
+            "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2",
+            "TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites",
+            "TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction",
+            "TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue",
+            "TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize",
+            "TestThePrioritiesReadCorpusRefusesADatabaseInUse",
+            "TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes",
+            "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects",
+            "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionInOneProject",
+            "TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    deadline = 300,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_API_ISSUE_LIST_CORPORA": "production",
+        "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:2500"],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheV2PageAnswersWhatTheGatheringTextAnswered",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:2500"],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_in_one_project_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheV2PageAnswersWhatTheGatheringTextAnsweredInOneProject",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:2500"],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_totals_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestEveryV2FormsTotalIsTheCountOfItsReadableIssues",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:2500"],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_reads_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps",
+            "TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk",
+            "TestTheCutRootsReadTheCrossParentsIndex",
+            "TestTheV2PageReadsItsKeysThroughTheListOrderIndex",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:2500"],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_statements_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestNoV2PageStatementReadsAnIssueOutsideItsPage",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:2500"],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_key_sets_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = ["resources:memory:2500"],
+)
+
+# keep
+go_test_part(
+    name = "api_alone_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAPriorityListAnswersWhileAWriterHoldsItsTables",
+            "TestAPriorityListAnswersWithinItsBoundOnEveryPlan",
+            "TestTheListsBufferBoundFailsEachPlantedRead",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/issues/api_alone_test.tsv",
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    deadline = 300,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_stream_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestABrokenScaleStreamEndsBeforeItsLastByte",
+            "TestAStalledReaderEndsAtTheStreamsBound",
+            "TestAStreamedListingReadsTheListOnce",
+            "TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast",
+            "TestTheUnpagedListingsHeapDoesNotGrowWithTheProject",
+        ]),
+    ],
+    check = "//packages/envoy/internal/dispatch/api:required_cases_check",
+    deadline = 300,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_API_ISSUE_LIST_CORPORA": "scale",
+        "DISPATCH_ISSUE_LIST_LARGE_SCALE": "30000",
+        "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_xid_window_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestXidWindowIssueAskRepairRestoration",
+            "TestXidWindowIssueAskRepairWithdrawal",
+        ]),
+    ],
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
+    },
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_pg_stat_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite",
+            "TestThePrioritiesReadAnswersAsTheWalkOnTheCorpus",
+            "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/issues/api_pg_stat_test.tsv",
+    check = "//packages/envoy/internal/dispatch/api:database_skips_check",
+    deadline = 300,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL",
+    },
+    env_inherit = ["DISPATCH_BENCH_TIMING"],
+    services = ["postgres_pg_stat"],
+    shared = True,
+    tags = ["resources:memory:2500"],
+)
+
+# keep
+go_test_part(
+    name = "api_on_request_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestBuildThePrioritiesReadCorpusInto",
+            "TestPrioritiesReadTimeOnTheClock",
+            "TestThePrioritiesReadAtTenTimesTheMembers",
+            "TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts",
+            "TestThePrioritiesReadCostDoesNotGrowWithTheIssues",
+            "TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost",
+        ]),
+    ],
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    env_inherit = [
+        "DISPATCH_APPEND_COST",
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_BENCH_HEAD",
+        "DISPATCH_BENCH_OUT",
+        "DISPATCH_BENCH_PASS",
+        "DISPATCH_BENCH_TIMING",
+        "DISPATCH_PRIORITIES_ANSWER_FILE",
+        "DISPATCH_PRIORITIES_CORPUS_URL",
+        "DISPATCH_PRIORITIES_HEAVY",
+        "DISPATCH_READS_ANALYZED",
+        "DISPATCH_READS_QUERY_SALT",
+        "DISPATCH_RECORD_BASE",
+        "DISPATCH_RECORD_GOLDENS",
+        "DISPATCH_SEARCH_WORKERS_MEASURE",
+        "V1_ANSWERS_CHANGE_REPLY",
+        "V1_ANSWERS_DATABASE_URL",
+        "V1_ANSWERS_OUT",
+        "V1_ANSWERS_SEED",
+        "V1_ANSWERS_STATE",
+    ],
+    services = ["postgres_dispatch"],
+    shared = True,
+    tags = [
+        "resources:memory:2500",
+        "ci-excluded",
+        "manual",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_source_guards_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAnIssueListsRequestLineNamesEachParameterItsRouteDeclares",
+        ]),
+    ],
+    deadline = 60,
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    services = [],
+    shared = True,
+    tags = [],
+)
