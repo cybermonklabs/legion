@@ -89,6 +89,7 @@ var (
 	expanded       = regexp.MustCompile(`\$\{[^}]*\}`)
 	flagsList      = regexp.MustCompile(`(?s)\n +bazel_flags=\((.*?)\)\n`)
 	patternsWord   = regexp.MustCompile(`\n +patterns=(.*)\n`)
+	ciCommandStart = regexp.MustCompile(`(?m)^[\t ]+(?:[a-zA-Z_]\w*=[^\t \n]+[\t ]+)*(?:command[\t ]+)?bazel(?:isk)?[\t ]+(?:build|test)\b`)
 	ciCommandLine  = regexp.MustCompile(`(?m)^ +(?:ci_bazel_phase=([\w-]+) )?bazel (build|test) ((?:[^\n]*\\\n)*[^\n]*?) \|\| status=\$\?$`)
 	ciTest         = bazelInvocation{phase: "test", verb: "test"}
 	sandboxLine    = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ .+ \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
@@ -173,9 +174,11 @@ func ciOptions(files map[string]string, command bazelInvocation) (options [][2]s
 		if !strings.Contains(file, "/workflows/") {
 			continue
 		}
-		if command.verb == "build" && sandboxLine.MatchString(text) && strings.Count(text, "sandbox_line") == 4 && len(sandboxLines) == 1 {
+		const sandboxOption = `"${sandbox_line#test }"`
+		if setup := sandboxLine.FindString(text); command.verb == "build" && setup != "" && len(sandboxLines) == 1 &&
+			strings.Count(text, "sandbox_line") == strings.Count(setup, "sandbox_line")+strings.Count(text, sandboxOption) {
 			if passed, ofTest := strings.CutPrefix(sandboxLines[0], "test "); ofTest {
-				text = strings.ReplaceAll(text, `"${sandbox_line#test }"`, passed)
+				text = strings.ReplaceAll(text, sandboxOption, passed)
 			}
 		}
 		lists := flagsList.FindAllStringSubmatch(text, -1)
@@ -194,7 +197,8 @@ func ciOptions(files map[string]string, command bazelInvocation) (options [][2]s
 				}
 			}
 		}
-		if used := strings.Count(text, `"${bazel_flags[@]}"`); used != len(calls) || len(lists) != 1 || matching != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
+		starts := ciCommandStart.FindAllStringIndex(text, -1)
+		if used := strings.Count(text, `"${bazel_flags[@]}"`); len(starts) != len(calls) || used != len(calls) || len(lists) != 1 || matching != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
 			unread = append(unread, file+": the options of its bazel "+command.phase+" command")
 		}
 	}
@@ -328,14 +332,43 @@ func TestAnOptionThatBuildAndTestDoNotShareIsReported(t *testing.T) {
 func TestAnAdditionalBuildPhaseUsesTheSameAnalysisOptions(t *testing.T) {
 	workflow := ciWorkflows[0]
 	files := readCIFiles(t)
-	const build = `              bazel build `
-	const extra = `              ci_bazel_phase=another-build bazel build "${bazel_flags[@]}" "$patterns" --action_env=FIXTURE=1 || status=$?` + "\n"
-	files[workflow] = strings.Replace(files[workflow], build, extra+build, 1)
-	found := analysisDifferences(files, workflow)
-	if !slices.ContainsFunc(found, func(message string) bool {
-		return strings.Contains(message, "--action_env is ") && strings.Contains(message, "for bazel another-build")
-	}) {
-		t.Errorf("the comparison did not identify the extra build's analysis option: %v", found)
+	delete(files, ciWorkflows[1])
+	const flag = "--action_env=FIXTURE=1"
+	const phase = "another-build"
+	var normal string
+	for _, call := range ciCommandLine.FindAllStringSubmatch(files[workflow], -1) {
+		if invocationOf(call) == (bazelInvocation{phase: "build", verb: "build"}) {
+			normal = call[0]
+			break
+		}
+	}
+	if normal == "" {
+		t.Fatal("could not read the existing build invocation")
+	}
+	extra := strings.Replace(normal, "bazel build ", "ci_bazel_phase="+phase+" bazel build "+flag+" ", 1)
+	files[workflow] = strings.Replace(files[workflow], normal, extra+"\n"+normal, 1)
+	options, unread := ciOptions(files, bazelInvocation{phase: phase, verb: "build"})
+	if len(unread) != 0 || !slices.Contains(options, [2]string{workflow, flag}) {
+		t.Fatalf("the additional build's option was not read, got %v, unread %v", options, unread)
+	}
+	if found := analysisDifferences(files, workflow); len(found) != 1 {
+		t.Errorf("want one analysis difference from %s, got %v", flag, found)
+	}
+}
+
+func TestAnUnreadBuildInvocationIsReported(t *testing.T) {
+	workflow := ciWorkflows[0]
+	files := readCIFiles(t)
+	const start = `ci_bazel_phase=test-build bazel build "${bazel_flags[@]}"`
+	const status = `--build_event_json_file="$BEP_DIR/test-build.json" || status=$?`
+	text := files[workflow]
+	if strings.Count(text, start) != 1 || strings.Count(text, status) != 1 {
+		t.Fatal("could not find the test prebuild to change")
+	}
+	text = strings.Replace(text, start, `ci_bazel_phase=test-build bazel build --config=ci --action_env=FIXTURE=1`, 1)
+	files[workflow] = strings.Replace(text, status, `--build_event_json_file="$BEP_DIR/test-build.json" || { status=$?; }`, 1)
+	if found := analysisDifferences(files, workflow); len(found) == 0 {
+		t.Error("the comparison accepted a build invocation it could not read")
 	}
 }
 
