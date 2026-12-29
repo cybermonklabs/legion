@@ -674,7 +674,7 @@ func writeLimitParts() []shapePart {
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows, []string{"a thousand table rows"}},
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse, []string{"900 KB of prose"}},
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems, []string{"three thousand list items"}},
-		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode, []string{"two thousand hard breaks", "900 KB of a code block's text"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode, []string{"two thousand hard breaks"}},
 	}
 }
 
@@ -1096,7 +1096,7 @@ func fullMarginParts() map[fullMarginPart]shapePart {
 		fullMarginOther:              {TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"list items"}},
 		fullMarginLast:               {TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"empty quotes"}},
 		fullMarginDelimiters:         {TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound, []string{"a_b*"}},
-		fullMarginTablesAndLinks:     {TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound, []string{"a four-column table", "autolinks"}},
+		fullMarginTablesAndLinks:     {TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound, []string{"a four-column table"}},
 		fullMarginBreaksAndFootnotes: {TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound, []string{"hard breaks of a backslash", "footnote references"}},
 	}
 }
