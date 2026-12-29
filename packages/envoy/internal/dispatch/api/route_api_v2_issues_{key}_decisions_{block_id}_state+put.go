@@ -34,7 +34,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: &idRoute{Reason: "a decision's block id, which names a block of one of the issue's documents; " +
 			"the path names no document to resolve a prefix within"},
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, issueMissingRefusal, blockMissingRefusal, documentDeletedRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, issueMissingRefusal, blockMissingRefusal, documentDeletedRefusal,
 			apicode.Refusal{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
 			apicode.Refusal{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
 		),

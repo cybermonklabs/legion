@@ -42,6 +42,18 @@ func lockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 	return project, err
 }
 
+// beginReasoningWrite opens the transaction of a write on the reasoning of issue key once the write
+// has its turn. It holds the lock of the issue and of the owner of each check that the write names.
+// Where there is no such issue it holds none, and the write's next read finds that out.
+func (s *server) beginReasoningWrite(ctx context.Context, key string, checks ...string) (pgx.Tx, error) {
+	return s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockReasoningOwners(ctx, tx, key, checks); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+}
+
 func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []string) error {
 	if err := refuseMissingIssue(ctx, tx, issue); err != nil {
 		return err

@@ -143,7 +143,7 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginReasoningWrite(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
