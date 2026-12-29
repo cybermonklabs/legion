@@ -809,17 +809,11 @@ func TestAReadByItsSequenceTellsARemovedMessageFromADamagedOne(t *testing.T) {
 		if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("%s the read of the damaged message = %+v, %v; want bus.ErrUnreadableSubject, never nats.ErrMsgNotFound", when, stored, err)
 		}
-		if exists, err := client.StoredMessageExists(ctx, damaged); err != nil || !exists {
-			t.Fatalf("%s StoredMessageExists of the damaged message = %t, %v; want true, since the stream still holds it", when, exists, err)
-		}
 	}
 	requireAbsent := func(what string, seq uint64) {
 		t.Helper()
 		if stored, err := client.StoredMessageAt(ctx, subject, seq); !errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("the read of %s = %+v, %v; want nats.ErrMsgNotFound", what, stored, err)
-		}
-		if exists, err := client.StoredMessageExists(ctx, seq); err != nil || exists {
-			t.Fatalf("StoredMessageExists of %s = %t, %v; want false", what, exists, err)
 		}
 	}
 	requireStored("before any damage", damaged, damagedBody)
@@ -1045,9 +1039,6 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 			}
 			if listed.Load() != row.lists {
 				t.Errorf("the miss asked for the list of removed messages %t; want %t", listed.Load(), row.lists)
-			}
-			if exists, existsErr := client.StoredMessageExists(testwait.Context(t), asked); exists != unreadable || (existsErr == nil) != (absent || unreadable) {
-				t.Errorf("StoredMessageExists at %d = %t, %v; want %t, with an error only where the leader's state was not read", asked, exists, existsErr, unreadable)
 			}
 			logged, count := logs.unreadable(t)[lines:], bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter)-counted
 			if !unreadable {

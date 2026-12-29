@@ -398,38 +398,6 @@ func cutLast(subject string) (before, after string, found bool) {
 	return subject[:i], subject[i+1:], true
 }
 
-// StoredMessageExists reports whether the notification stream still holds the message at stream
-// sequence seq, with one STREAM.MSG.GET that names that sequence alone and asks for no headers.
-// Only the answer's sequence and API error are decoded. A miss (nats.ErrMsgNotFound) is judged by
-// the leader's own state, as StoredMessageAt judges one: false for a sequence outside the stream or
-// removed from inside it, true for a message the stream holds and the server cannot read, and true
-// for a removed one that StoredMessageAt cannot tell from that.
-//
-// Every other answer is an error, so a caller never reads a removal from a read that proved
-// nothing: the stream's other API errors as *nats.APIError, an answer that names another sequence
-// or none, and NextStoredMessage's transport errors (ErrPublishDenied, ErrRequestLostWithConnection,
-// ErrReconnecting, ctx's error), since the read goes through requestRead as every
-// stored-message read does.
-func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, error) {
-	type sequenceOnly struct {
-		Sequence uint64 `json:"seq"`
-	}
-	stored, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
-		Seq      uint64 `json:"seq"`
-		NoHeader bool   `json:"no_hdr"`
-	}{Seq: seq, NoHeader: true}, leaderReadTry)
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return c.holdsSequence(ctx, seq)
-	}
-	if err != nil {
-		return false, err
-	}
-	if stored.Sequence != seq {
-		return false, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
-	}
-	return true, nil
-}
-
 const listedDeletedMax = 100_000
 
 // StoredMessageAt reads the message at stream sequence seq by that sequence alone, so the server
