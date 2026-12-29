@@ -2,7 +2,7 @@
 
 `@legion/envoy-client` is the TypeScript layer through which every agent host reaches the Envoy listener and Dispatch.
 pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts) build on it, so no host keeps its own envelope parser, delivery protocol or Dispatch client.
-`README.md` says how each part behaves; this package has no `AGENTS.md`.
+This package has no `AGENTS.md`.
 
 ## Parts
 
@@ -311,7 +311,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 ## Build and deploy
 
-It has no release of its own: the plugins inline it in their bundles (`README.md`).
+It has no release of its own: the plugins inline it in their bundles.
 `scripts/build-dispatch-cli.sh` bundles the `dispatch` command for pi-envoy, for pi-dispatch and for Envoy's Dispatch builds (`packages/envoy/scripts/build-dispatch-build.sh`); claude-envoy bundles it in its own build.
 The one Bazel label for the `dispatch` command is pi-dispatch's bundle (`//plugins/pi-dispatch:dispatch_cli_bundle`), so the Dispatch merge bot's targets and the tests under `scripts/` that run the command use the same build.
 Run the suite through the package's `test` script, which sets the guard; the package's `bunfig.toml` loads the row-deadline preload for every `bun test` here.
