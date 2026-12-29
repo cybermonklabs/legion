@@ -10,13 +10,14 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(apicode.AgentBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
@@ -69,7 +70,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		return err
 	})
 	if err != nil {
-		var refused *agentwire.Error
+		var refused *apirefusal.AgentRefusal
 		var invalid goingplan.Refusal
 		switch {
 		case errors.As(err, &refused):

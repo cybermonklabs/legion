@@ -251,7 +251,7 @@ func TestAgentSocketGenericFailureKeepsUpstreamTextOutOfFrameAndLog(t *testing.T
 		t.Errorf("generic refusal copied upstream text: payload=%q logs=%s", got, logs)
 	}
 	failureLogs := logged.Lines("dispatch: agent request failed")
-	for _, field := range []string{"error_types=", "api.agentSocketGrantReadError", "site=", "call=call"} {
+	for _, field := range []string{"error_types=", "api.agentSocketGrantReadError", "site=", "code=CALL_FAILED", "operation=call"} {
 		if !strings.Contains(failureLogs, field) {
 			t.Errorf("generic failure log lacks %q: %s", field, failureLogs)
 		}

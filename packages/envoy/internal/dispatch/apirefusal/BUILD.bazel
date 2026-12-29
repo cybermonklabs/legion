@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "apirefusal",
     srcs = [
+        "agent.go",
         "apirefusal.go",
         "callersite.go",
         "logfields.go",
@@ -22,6 +23,7 @@ go_test(
     name = "apirefusal_test",
     size = "small",
     srcs = [
+        "agent_test.go",
         "apirefusal_test.go",
         "callersite_test.go",
         "logfields_test.go",

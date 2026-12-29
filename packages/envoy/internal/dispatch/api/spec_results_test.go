@@ -1522,6 +1522,10 @@ func TestAGitHubReadRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T) {
 			if strings.Contains(response.Body.String(), canary) {
 				t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())
 			}
+			lines := logged.Lines("a read that a result needs")
+			if !strings.Contains(lines, " code="+row.code+" ") || !strings.Contains(lines, `operation="POST /api/v1/projects/{key}/results"`) {
+				t.Errorf("no read log line names code=%s and the route: %s", row.code, lines)
+			}
 		})
 	}
 	if logs := logged.String(); strings.Contains(logs, canary) {

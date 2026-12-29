@@ -1124,8 +1124,8 @@ func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 	}
 }
 
-// A source's access refusal, on a put and on a sync, answers 409 SOURCE_ACCESS, and the log line
-// beside it names the code and the handler that met the refusal, not a helper on the way to it.
+// A source's access refusal, on a put and on a sync, answers 409 SOURCE_ACCESS, and its one log
+// line names the code, the route that met the refusal and one site in the handler's file.
 func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
@@ -1140,25 +1140,30 @@ func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 	putSource(t, handler, "CORE", "legion/arch", "main")
 	fake.repos["legion/arch"].branchMissing = true
 	for _, refused := range []struct {
-		name, site string
-		response   *httptest.ResponseRecorder
+		name, operation string
+		response        *httptest.ResponseRecorder
 	}{
-		{"a put", "putArchitectureSourceFrom:",
+		{"a put", `operation="PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}"`,
 			dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")},
-		{"a sync", "syncArchitectureSource:",
+		{"a sync", `operation="POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"`,
 			dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")},
 	} {
 		if code, _ := refusalOf(t, refused.response); refused.response.Code != http.StatusConflict || code != "SOURCE_ACCESS" {
 			t.Errorf("%s on a missing branch answered %d %s, want 409 SOURCE_ACCESS", refused.name, refused.response.Code, refused.response.Body.String())
 		}
-		line := ""
+		var lines []string
 		for _, entry := range strings.Split(logged.String(), "\n") {
-			if strings.Contains(entry, "access check") && strings.Contains(entry, refused.site) {
-				line = entry
+			if strings.Contains(entry, "access check") && strings.Contains(entry, refused.operation) {
+				lines = append(lines, entry)
 			}
 		}
-		if !strings.Contains(line, "SOURCE_ACCESS") {
-			t.Errorf("%s: no access-check log line names SOURCE_ACCESS and the site %s:\n%s", refused.name, refused.site, logged.String())
+		if len(lines) != 1 {
+			t.Errorf("%s: %d access-check log lines name %s, want one:\n%s", refused.name, len(lines), refused.operation, logged.String())
+			continue
+		}
+		if line := lines[0]; !strings.Contains(line, " code=SOURCE_ACCESS ") || strings.Count(line, " site=") != 1 ||
+			!strings.Contains(line, "architecture_source.go:") {
+			t.Errorf("%s: the access-check log line names no code=SOURCE_ACCESS or not one site in the handler's file: %s", refused.name, line)
 		}
 	}
 }

@@ -9,10 +9,11 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
-func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (agentwire.HelloAnswer, *agentwire.Error) {
+func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (agentwire.HelloAnswer, *apirefusal.AgentRefusal) {
 	if req.Instance == "" {
 		return agentwire.HelloAnswer{}, goingAgentRefusal(apicode.AgentBadRequest, "a hello names its instance")
 	}
@@ -33,7 +34,7 @@ func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (
 	return agentwire.HelloAnswer{Freed: freed}, nil
 }
 
-func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (agentwire.RenewAnswer, *agentwire.Error) {
+func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (agentwire.RenewAnswer, *apirefusal.AgentRefusal) {
 	answer := agentwire.RenewAnswer{Renewed: []agentwire.RenewedLease{}, Stopped: []string{}, Lost: []string{}}
 	if req.Instance == "" {
 		return answer, goingAgentRefusal(apicode.AgentBadRequest, "a renew names its instance")

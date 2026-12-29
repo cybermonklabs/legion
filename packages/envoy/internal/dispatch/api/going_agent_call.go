@@ -14,13 +14,14 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
+func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (answer agentwire.CallAnswer, refusal *apirefusal.AgentRefusal) {
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return answer, refusal
 	}
@@ -78,17 +79,17 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	return answer, nil
 }
 
-func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
+func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *apirefusal.AgentRefusal) {
 	return a.authorizeCallWith(ctx, a.s.deps.Store.Pool, request, a.s.goingGrantCaller)
 }
 
-func (a *AgentListener) authorizeCallOn(ctx context.Context, q queryer, request agentwire.CallRequest, hold bool) (resolvedCaller, *agentwire.Error) {
+func (a *AgentListener) authorizeCallOn(ctx context.Context, q queryer, request agentwire.CallRequest, hold bool) (resolvedCaller, *apirefusal.AgentRefusal) {
 	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
 		return a.s.goingGrantCallerOn(ctx, q, run, budgetEnds, hold)
 	})
 }
 
-func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, request agentwire.CallRequest, grant func(context.Context, string, time.Time) (resolvedCaller, error)) (resolvedCaller, *agentwire.Error) {
+func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, request agentwire.CallRequest, grant func(context.Context, string, time.Time) (resolvedCaller, error)) (resolvedCaller, *apirefusal.AgentRefusal) {
 	lease, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken)
 	if err != nil {
 		return resolvedCaller{}, a.s.goingWorkerError(agentwire.CallCall, request.Run, err)
@@ -97,7 +98,7 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 	var ended goingGrantEnded
 	switch {
 	case errors.As(err, &ended):
-		return resolvedCaller{}, agentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
+		return resolvedCaller{}, apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
 	case errors.Is(err, pgx.ErrNoRows):
 		return resolvedCaller{}, goingAgentRefusal(apicode.AgentGrantEnded, "the run has no grant")
 	case errors.Is(err, identity.ErrSignInUnavailable):
@@ -113,7 +114,7 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 	return caller, nil
 }
 
-func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.CallRequest, woken <-chan struct{}) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.CallRequest, woken <-chan struct{}) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	input := request.Decision
 	if input == nil || len(input.Questions) == 0 || len(input.State) == 0 {
 		return agentwire.CallAnswer{}, goingAgentRefusal(apicode.AgentBadRequest, "a decision needs state and typed questions")
@@ -163,7 +164,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		return agentwire.CallAnswer{}, refusal
 	}
 	if err != nil {
-		var refused *agentwire.Error
+		var refused *apirefusal.AgentRefusal
 		if errors.As(err, &refused) {
 			return agentwire.CallAnswer{}, refused
 		}
@@ -182,7 +183,7 @@ func goingAgentReadRoute(pattern string) bool {
 	return false
 }
 
-func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
 		return a.callApprovedRow(ctx, request, caller)
 	}
@@ -198,7 +199,7 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	return answer, nil
 }
 
-func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *agentwire.Error) {
+func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *apirefusal.AgentRefusal) {
 	var path string
 	switch request.Tool {
 	case "dispatch_whoami":
@@ -235,7 +236,7 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 	return path, nil
 }
 
-func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCaller, run, tool string, args json.RawMessage, saved []byte, checked map[string]bool) *agentwire.Error {
+func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCaller, run, tool string, args json.RawMessage, saved []byte, checked map[string]bool) *apirefusal.AgentRefusal {
 	req := agentwire.CallRequest{Run: run, Tool: tool, Arguments: args}
 	path, refusal := a.readPath(ctx, req)
 	if refusal != nil {

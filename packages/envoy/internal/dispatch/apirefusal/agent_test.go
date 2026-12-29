@@ -1,12 +1,14 @@
-package api
+package apirefusal_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 func TestAgentBodyKeepsTheCompactProtocol(t *testing.T) {
@@ -22,7 +24,7 @@ func TestAgentBodyKeepsTheCompactProtocol(t *testing.T) {
 		{"escaped message", apicode.AgentCallRefused, "a <b> & \"c\" é\u2028\n", `{"code":"CALL_REFUSED","message":"a \u003cb\u003e \u0026 \"c\" é\u2028\n"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := agentBody(row.code, row.message); string(got) != row.want {
+			if got := apirefusal.AgentBody(row.code, row.message); string(got) != row.want {
 				t.Errorf("body = %q, want %q", got, row.want)
 			}
 		})
@@ -34,18 +36,18 @@ func TestAgentFramesKeepTheirProtocolBytes(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		body    any
-		refusal *agentwire.Error
+		refusal *apirefusal.AgentRefusal
 		want    string
 	}{
 		{"success", json.RawMessage(`{"freed":2}`), nil, `{"body":{"freed":2}}`},
 		{"empty body", struct{}{}, nil, `{"body":{}}`},
-		{"empty reason", nil, agentError(apicode.Unauthorized, "no secret", ""), `{"error":{"code":"UNAUTHORIZED","message":"no secret"}}`},
-		{"reason", nil, agentError(apicode.AgentGrantEnded, "signed out", "SESSION_ENDED"), `{"error":{"code":"GRANT_ENDED","message":"signed out","reason":"SESSION_ENDED"}}`},
-		{"refusal takes precedence", func() {}, agentError(apicode.Unauthorized, "no secret", ""), `{"error":{"code":"UNAUTHORIZED","message":"no secret"}}`},
+		{"empty reason", nil, apirefusal.AgentError(apicode.Unauthorized, "no secret", ""), `{"error":{"code":"UNAUTHORIZED","message":"no secret"}}`},
+		{"reason", nil, apirefusal.AgentError(apicode.AgentGrantEnded, "signed out", "SESSION_ENDED"), `{"error":{"code":"GRANT_ENDED","message":"signed out","reason":"SESSION_ENDED"}}`},
+		{"refusal takes precedence", func() {}, apirefusal.AgentError(apicode.Unauthorized, "no secret", ""), `{"error":{"code":"UNAUTHORIZED","message":"no secret"}}`},
 		{"unencodable success", func() {}, nil, `{"error":{"code":"INTERNAL","message":"encode the agent answer"}}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, err := agentFrame(row.body, row.refusal, 4096)
+			got, err := apirefusal.AgentFrame(row.body, row.refusal, 4096)
 			if err != nil || string(got) != row.want {
 				t.Errorf("frame = %q, %v; want %q", got, err, row.want)
 			}
@@ -58,20 +60,20 @@ func TestAgentFrameBoundsTheEncodedEnvelope(t *testing.T) {
 	const limit = 128
 	padding := strings.Repeat("x", limit-len(`{"body":{"pad":""}}`))
 	atLimit := `{"body":{"pad":"` + padding + `"}}`
-	got, err := agentFrame(json.RawMessage(`{"pad":"`+padding+`"}`), nil, limit)
+	got, err := apirefusal.AgentFrame(json.RawMessage(`{"pad":"`+padding+`"}`), nil, limit)
 	if err != nil || len(got) != limit || string(got) != atLimit {
 		t.Fatalf("frame at the limit = %q, %v; want %q", got, err, atLimit)
 	}
 	for _, row := range []struct {
 		name    string
 		body    any
-		refusal *agentwire.Error
+		refusal *apirefusal.AgentRefusal
 	}{
 		{"success one byte over", json.RawMessage(`{"pad":"` + padding + `x"}`), nil},
-		{"refusal over", nil, agentError(apicode.AgentGrantEnded, strings.Repeat("x", limit), "SESSION_ENDED")},
+		{"refusal over", nil, apirefusal.AgentError(apicode.AgentGrantEnded, strings.Repeat("x", limit), "SESSION_ENDED")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, err := agentFrame(row.body, row.refusal, limit)
+			got, err := apirefusal.AgentFrame(row.body, row.refusal, limit)
 			const want = `{"error":{"code":"TOO_LARGE","message":"answer exceeds 128 bytes"}}`
 			if err != nil || string(got) != want {
 				t.Errorf("oversized frame = %q, %v; want %q", got, err, want)
@@ -80,18 +82,9 @@ func TestAgentFrameBoundsTheEncodedEnvelope(t *testing.T) {
 	}
 }
 
-func TestAgentRefusalCodesAreReadBackByTheirFrameNames(t *testing.T) {
-	t.Parallel()
-	for _, code := range []apicode.Code{apicode.AgentStaleLease, apicode.AgentGrantEnded, apicode.AgentCallRefused} {
-		if got, ok := agentFrameCodes[agentError(code, "a refusal", "").Code]; !ok || got != code {
-			t.Errorf("the refusal of %s reads back as %s (%t)", code, got, ok)
-		}
-	}
-}
-
-//nolint:paralleltest // each of its subtests swaps the default logger (captureLog, logtest.SetDefault).
+//nolint:paralleltest // each of its subtests swaps the default logger (recordLogs, logtest.SetDefault).
 func TestAgentRefusalRejectsCodesWithNoAgentName(t *testing.T) {
-	const canary = "canary-from-invalid-agent-refusal"
+	const canary = "credential-from-invalid-agent-refusal"
 	for _, row := range []struct {
 		name string
 		code apicode.Code
@@ -102,17 +95,21 @@ func TestAgentRefusalRejectsCodesWithNoAgentName(t *testing.T) {
 		{"relayed", apicode.Relayed("PEER_FAILURE", 502)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			logged := captureLog(t)
-			got, err := agentFrame(nil, agentError(row.code, canary, canary), 4096)
+			records := recordLogs(t)
+			got, err := apirefusal.AgentFrame(nil, apirefusal.AgentError(row.code, canary, canary), 4096)
 			const want = `{"error":{"code":"INTERNAL","message":"internal server error"}}`
 			if err != nil || string(got) != want {
 				t.Errorf("invalid refusal = %q, %v; want %q", got, err, want)
 			}
-			logs := logged.String()
-			if !strings.Contains(logs, "level=ERROR") || !strings.Contains(logs, "going_agent_frames_test.go:") {
-				t.Errorf("invalid-code log = %q, want an ERROR line naming the caller's site", logs)
+			logged := records.Records()
+			if len(logged) != 1 {
+				t.Fatalf("logged %d records, want one invalid-code record", len(logged))
 			}
-			if strings.Contains(logs, canary) {
+			attrs := attrsOf(logged[0])
+			if logged[0].Level != slog.LevelError || !strings.Contains(attrs["site"].String(), "agent_test.go:") {
+				t.Errorf("invalid-code log = %s %q %v, want ERROR with the caller's site", logged[0].Level, logged[0].Message, attrs)
+			}
+			if strings.Contains(logged[0].Message+fmt.Sprint(attrs), canary) {
 				t.Error("invalid-code log contains the refused message or reason")
 			}
 		})

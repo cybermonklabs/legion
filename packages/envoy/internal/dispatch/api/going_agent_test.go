@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -1056,5 +1057,14 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 			}
 			assertAgentClaimEnded(t, listener, run, instance, agentwire.StateFailed)
 		})
+	}
+}
+
+func TestAgentRefusalCodesAreReadBackByTheirFrameNames(t *testing.T) {
+	t.Parallel()
+	for _, code := range []apicode.Code{apicode.AgentStaleLease, apicode.AgentGrantEnded, apicode.AgentCallRefused} {
+		if got, ok := agentFrameCodes[apirefusal.AgentError(code, "a refusal", "").Code]; !ok || got != code {
+			t.Errorf("the refusal of %s reads back as %s (%t)", code, got, ok)
+		}
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 
@@ -78,7 +77,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	reader := specresults.NewRepository(s.deps.GitHub, run.Repository)
 	checkRun, err := s.specReads.CheckRun(ctx, reader, run.CheckRun)
 	if err != nil {
-		s.writeHandlerError(w, r, githubReadRefusal(err, fmt.Sprintf("check run %d of %s", run.CheckRun, run.Repository),
+		s.writeHandlerError(w, r, s.githubReadRefusal(r.Context(), err, fmt.Sprintf("check run %d of %s", run.CheckRun, run.Repository),
 			"as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven",
 			apicode.CheckRunNotShown, apicode.CheckRunUnreadable))
 		return
@@ -90,7 +89,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	}
 	files, err := s.specReads.FilesAt(ctx, reader, run.SHA)
 	if err != nil {
-		s.writeHandlerError(w, r, githubUnanswered(fmt.Sprintf("%s of %s at %s", specresults.Dir, run.Repository, run.SHA), apicode.FilesUnreadable, err))
+		s.writeHandlerError(w, r, s.githubUnanswered(r.Context(), fmt.Sprintf("%s of %s at %s", specresults.Dir, run.Repository, run.SHA), apicode.FilesUnreadable, err))
 		return
 	}
 	if files.Problems > 0 {
@@ -105,7 +104,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	}
 	job, leg, err := s.specReads.JobOfCheckRun(ctx, reader, run, checkRun, input.Check, check)
 	if err != nil {
-		s.writeHandlerError(w, r, jobRefusal(err))
+		s.writeHandlerError(w, r, s.jobRefusal(r.Context(), err))
 		return
 	}
 
@@ -155,29 +154,29 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 	return nil
 }
 
-func githubReadRefusal(err error, what, why string, notShown, unreadable apicode.Code) *apiError {
+func (s *server) githubReadRefusal(ctx context.Context, err error, what, why string, notShown, unreadable apicode.Code) *apiError {
 	if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
-		slog.Warn("dispatch: GitHub refused Dispatch a read that a result needs",
-			append([]any{"read", what, "code", notShown.String()}, apirefusal.LogFields(err)...)...)
+		s.log().Warn("dispatch: GitHub refused Dispatch a read that a result needs",
+			append([]any{"code", notShown.Name(), "operation", routeName(ctx), "read", what}, apirefusal.LogFields(err)...)...)
 		return errorf(notShown, "GitHub refuses Dispatch the read of %s, %s: the result is refused, and a write again is refused the same", what, why)
 	}
-	return githubUnanswered(what, unreadable, err)
+	return s.githubUnanswered(ctx, what, unreadable, err)
 }
 
-func githubUnanswered(what string, code apicode.Code, err error) *apiError {
-	slog.Warn("dispatch: GitHub did not answer a read that a result needs",
-		append([]any{"read", what, "code", code.String()}, apirefusal.LogFields(err)...)...)
+func (s *server) githubUnanswered(ctx context.Context, what string, code apicode.Code, err error) *apiError {
+	s.log().Warn("dispatch: GitHub did not answer a read that a result needs",
+		append([]any{"code", code.Name(), "operation", routeName(ctx), "read", what}, apirefusal.LogFields(err)...)...)
 	return errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again", what)
 }
 
-func jobRefusal(err error) error {
+func (s *server) jobRefusal(ctx context.Context, err error) error {
 	var notThisJob *specresults.NotThisJobError
 	if errors.As(err, &notThisJob) {
 		return errorf(apicode.CheckNotThisJobs, "%s", notThisJob.Words)
 	}
 	var unread *specresults.WorkflowReadError
 	if errors.As(err, &unread) {
-		return githubReadRefusal(unread.Err, unread.What, unread.Why, apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
+		return s.githubReadRefusal(ctx, unread.Err, unread.What, unread.Why, apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
 	}
 	return err
 }

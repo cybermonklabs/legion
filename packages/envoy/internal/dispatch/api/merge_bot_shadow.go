@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -144,7 +143,8 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, githubapp.ErrNoAppKey):
 		writeError(w, r, apicode.GitHubAppUnconfigured, "the app has no private key configured")
 	case errors.As(err, &unread):
-		slog.Warn("dispatch: the merge bot's shadow report could not read GitHub", append([]any{"read", unread.what}, apirefusal.LogFields(unread.err)...)...)
+		s.log().Warn("dispatch: the merge bot's shadow report could not read GitHub", append([]any{"code", apicode.GitHubUnreadable.Name(),
+			"operation", routeName(r.Context()), "read", unread.what}, apirefusal.LogFields(unread.err)...)...)
 		writeError(w, r, apicode.GitHubUnreadable, "Dispatch could not read "+unread.what+" from GitHub")
 	case err != nil:
 		s.writeHandlerError(w, r, err)

@@ -1057,4 +1057,8 @@ func TestTheShadowReportKeepsGitHubsWordsOutOfItsRefusalAndLog(t *testing.T) {
 	if logs := logged.String(); strings.Contains(logs, canary) {
 		t.Errorf("the log holds GitHub's words:\n%s", logs)
 	}
+	if line := logged.Lines("could not read GitHub"); !strings.Contains(line, " code=GITHUB_UNREADABLE ") ||
+		!strings.Contains(line, `operation="GET /api/v2/merge-bot/shadow"`) {
+		t.Errorf("no shadow log line names code=GITHUB_UNREADABLE and the route: %s", line)
+	}
 }
