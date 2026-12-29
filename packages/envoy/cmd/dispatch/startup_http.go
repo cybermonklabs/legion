@@ -75,7 +75,7 @@ func (state *startupState) exitBoot() {
 	state.cancel()
 	state.stopEarlyHTTP()
 	if state.registration != nil {
-		deregisterAfterDrain(state.registration)()
+		deregisterAfterDrain(clock.Real(), state.registration)(time.Now().Add(deregisterTimeout))
 	}
 	state.accessLines.Close(accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
@@ -270,15 +270,15 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
-	sendLastStamps := startCommitStamps(ctx, runner, state.broker.Delivery(), database.Pool)
-	deregister := deregisterAfterDrain(registration)
+	sendLastStamps := startCommitStamps(ctx, clock.Real(), runner, state.broker.Delivery(), database.Pool)
+	deregister := deregisterAfterDrain(clock.Real(), registration)
 	var exitDeadline time.Time
 	armExit := func(by time.Time) {
 		exitDeadline = by
 		background.ArmExit(by)
 	}
 	afterDrain := func() {
-		deregisterBeside(func() { sendLastStamps(exitDeadline) }, deregister)
+		deregisterBeside(func() { sendLastStamps(exitDeadline) }, func() { deregister(exitDeadline) })
 	}
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
@@ -349,11 +349,11 @@ func deregisterBeside(sendLast, deregister func()) {
 	sending.Wait()
 }
 
-func startCommitStamps(ctx context.Context, runner *jobRunner, delivery *events.LiveDelivery, pool *store.Pool) (sendLast func(by time.Time)) {
+func startCommitStamps(ctx context.Context, c clock.Clock, runner *jobRunner, delivery *events.LiveDelivery, pool *store.Pool) (sendLast func(by time.Time)) {
 	stopped := runner.startTrackedJob(jobCommitStamps, func() { delivery.Run(ctx, pool) })
 	return func(by time.Time) {
 		waitForJob(stopped)
-		sending, cancel := context.WithDeadline(context.WithoutCancel(ctx), by)
+		sending, cancel := c.WithDeadline(context.WithoutCancel(ctx), by)
 		defer cancel()
 		delivery.SendLast(sending, pool)
 	}

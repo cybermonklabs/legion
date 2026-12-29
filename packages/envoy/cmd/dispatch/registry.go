@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -99,9 +100,12 @@ func refreshRegistrySchema(ctx context.Context, registration *processes.Registra
 	}
 }
 
-func deregisterAfterDrain(registration *processes.Registration) func() {
-	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), deregisterTimeout)
+func deregisterAfterDrain(c clock.Clock, registration *processes.Registration) func(by time.Time) {
+	return func(by time.Time) {
+		if own := c.Now().Add(deregisterTimeout); own.Before(by) {
+			by = own
+		}
+		ctx, cancel := c.WithDeadline(context.Background(), by)
 		defer cancel()
 		if err := registration.Deregister(ctx); err != nil {
 			slog.Warn("dispatch: deregister this server process", "instance", registration.ID, "error", err)

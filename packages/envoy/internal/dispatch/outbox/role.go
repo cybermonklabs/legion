@@ -451,7 +451,10 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 		err := <-stored
 		if err == nil {
 			deps.observeSend(sendRoleKept, eventCreatedAt(item), deps.now())
-			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
+			var handedOver <-chan error
+			if handedOver, err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed); handedOver != nil {
+				f.busAnswer = handedOver
+			}
 		}
 		answer <- err
 	}()
@@ -570,21 +573,21 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // unless a drain that read the cursor before this handover reaches the agent subject ahead of it.
 // A keep the outbox retried stamps the retry's own time, the stream having kept the copy the
 // first publish stored.
-func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
-	err := handOverKeptCopy(ctx, deps, sender, role, item, keptAt, handed)
+func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) (busAnswer <-chan error, err error) {
+	busAnswer, err = handOverKeptCopy(ctx, deps, sender, role, item, keptAt, handed)
 	if err == nil || lostToContextEnd(ctx, err) {
-		return nil
+		return busAnswer, nil
 	}
 	if ctx.Err() == nil {
 		if probeErr := sender.Probe(probeTimeout); probeErr != nil {
 			slog.Error("dispatch outbox: the copy kept for a role was not handed to the holder that claimed it, and the handover's NATS connection does not answer",
 				"role", role, "event_id", item.EventID, "error", err, "probe_error", probeErr)
-			return fmt.Errorf("hand role %s's kept copy of %s over: %w: %w", role, item.EventID, errHandoverProbeFailed, probeErr)
+			return nil, fmt.Errorf("hand role %s's kept copy of %s over: %w: %w", role, item.EventID, errHandoverProbeFailed, probeErr)
 		}
 	}
 	slog.Warn("dispatch outbox: the copy kept for a role was not handed to the holder that claimed it",
 		"role", role, "event_id", item.EventID, "error", err)
-	return nil
+	return nil, nil
 }
 
 // keptHandoverBound is short because a batch stays open for its handovers, and once an event of
@@ -602,13 +605,13 @@ const keptHandoverBound = 5 * time.Second
 // counts only for the holder it reached (keptHandovers.handedTo), and because a keep is made for
 // a role no live holder can take: the resolution that still finds none ends the handover on one
 // claim read rather than on the lane's.
-func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
+func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) (busAnswer <-chan error, err error) {
 	if deps.KeptLanes == nil {
-		return nil
+		return nil, nil
 	}
 	left, searched := handed.left(role)
 	if left <= 0 {
-		return nil
+		return nil, nil
 	}
 	reads, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
@@ -616,15 +619,15 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	handover, seq, searched, err := leadingKeptCopy(reads, deps, role, item, handed, searched)
 	handed.read(role, time.Since(began), searched)
 	if err != nil || handover == nil {
-		return err
+		return nil, err
 	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
 	if err := <-handover.forward(deps, sender, item); err != nil {
-		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
+		return nil, fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
 	}
 	handed.handed(role, handover.holder, seq)
-	return nil
+	return handover.busAnswer, nil
 }
 
 func leadingKeptCopy(ctx context.Context, deps Deps, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, uint64, bus.KeptSearch, error) {

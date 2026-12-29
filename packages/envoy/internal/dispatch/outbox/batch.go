@@ -119,8 +119,9 @@ type batchEvent struct {
 	sends      []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a
 	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
-	held    []blocker
-	outcome outcome
+	held             []blocker
+	outcome          outcome
+	intentLeftToPass bool
 }
 
 // skippedSubject reports whether the batch made no send at all to subject for this event
@@ -628,7 +629,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.answer = failedAnswer(forward.err)
 		default:
 			send.answer = forward.send(ctx, deps, sender, routed, handed)
-			send.busAnswer = forward.busAnswer
 		}
 		inflight = append(inflight, c)
 	}

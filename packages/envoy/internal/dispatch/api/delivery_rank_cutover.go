@@ -119,9 +119,10 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("append the project.updated events of the delivery rank cutover: %w", err)
 	}
 	return func() {
+		committedAt := s.deps.Events.CommitReturned()
 		slog.Info("dispatch: made the delivery rank cutover: one board order across projects",
 			"stored", stored.RowsAffected(), "inserted", inserted.RowsAffected(), "events", len(appended))
-		s.publish(ctx, appended...)
+		s.publishAt(ctx, committedAt, appended...)
 	}, nil
 }
 

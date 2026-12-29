@@ -72,10 +72,9 @@ func TestCommitIDFormsUpsertHeadRowBase(t *testing.T) {
 			if err != nil || !applied {
 				t.Fatalf("upsertHeadRow = %t, %v; want the fake write applied", applied, err)
 			}
-			if write.sql != upsertHeadQuery || len(write.args) != 24 {
-				t.Fatalf("upsertHeadRow sent %d values to another statement; want upsertHeadQuery's 24", len(write.args))
+			if write.sql != upsertHeadQuery {
+				t.Fatal("upsertHeadRow sent its values to another statement; want upsertHeadQuery")
 			}
-			// $3 is head_sha, $15 merge_commit_sha and $24 base_sha.
 			if write.args[2] != tc.head || write.args[14] != tc.merge || write.args[23] != tc.wantBase {
 				t.Fatalf("upsertHeadRow(head %d, base %d digits) sent head %q, merge %q, base %q; want head %q, merge %q, base %q",
 					len(tc.head), len(tc.base), write.args[2], write.args[14], write.args[23], tc.head, tc.merge, tc.wantBase)

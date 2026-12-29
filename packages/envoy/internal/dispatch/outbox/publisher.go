@@ -1390,7 +1390,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			}
 		}
 		event.destinationsOf, event.resolveErr = to.list, err
-		event.directRefusals = to.directRefusals
+		event.directRefusals, event.intentLeftToPass = to.directRefusals, to.intentLeftToPass
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
@@ -1605,6 +1605,8 @@ type destinations struct {
 	// followers are the sessions the comment's thread reaches because they follow it, whose
 	// copies say so (destination.followsThread).
 	followers map[string]bool
+
+	intentLeftToPass bool
 }
 
 // markPostIntentCopy marks dest, a copy of a comment event that has delivery intents, as one D4
@@ -1702,7 +1704,11 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	// waiting under D2's newest rule, BEFORE any other copy of the event so that on any shared
 	// session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
-		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
+		if ei.intent.State != model.IntentPending {
+			continue
+		}
+		if ei.intent.Attempt != 1 || ei.waitingOnNewer {
+			d.intentLeftToPass = true
 			continue
 		}
 		intentCopy := ei.intent

@@ -398,3 +398,40 @@ func TestCommitTimesReachAnotherProcess(t *testing.T) {
 		return fmt.Sprintf("%g of %d", timed, written), timed == written
 	})
 }
+
+func TestANoticeThatHoldsAMalformedStampTimesNothing(t *testing.T) {
+	t.Parallel()
+	committed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	created := committed.Add(-time.Minute)
+	at, born := committed.UnixMicro(), created.UnixMicro()
+	own := fmt.Sprintf("[%d,1,%d]", at, born)
+	for name, notice := range map[string]string{
+		"no commit time":               fmt.Sprintf("[[null,1,%d]]", born),
+		"no event":                     fmt.Sprintf("[[%d,null,%d]]", at, born),
+		"no created_at":                fmt.Sprintf("[[%d,1,null]]", at),
+		"no stamp":                     "[null]",
+		"a stamp of two":               fmt.Sprintf("[[%d,1]]", at),
+		"a stamp of four":              fmt.Sprintf("[[%d,1,%d,9]]", at, born),
+		"a commit time of 0":           fmt.Sprintf("[[0,1,%d]]", born),
+		"a commit time below 0":        fmt.Sprintf("[[-1,1,%d]]", born),
+		"a fraction":                   fmt.Sprintf("[[1.5,1,%d]]", born),
+		"text":                         fmt.Sprintf(`[["%d",1,%d]]`, at, born),
+		"a good stamp and a bad one":   fmt.Sprintf("[%s,[null,2,%d]]", own, born),
+		"a good stamp and a short one": fmt.Sprintf("[%s,[%d,2]]", own, at),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			registry := metrics.New()
+			delivery := NewLiveDelivery(registry, clocktest.New(committed))
+			delivery.Heard(notice)
+			if len(delivery.events) != 0 {
+				t.Errorf("the notice %s left %d events, want none", notice, len(delivery.events))
+			}
+			delivery.Heard("[" + own + "]")
+			delivery.Delivered(DeliveredBus, 1, created, time.Time{}, committed.Add(2*time.Second))
+			if all, sum := delivered(t, registry, DeliveredBus, "+Inf"), deliverySample(t, registry, LiveDeliveryMetric+`_sum{path="bus"}`); all != 1 || sum != 2 {
+				t.Errorf("%v deliveries of %v s in all are observed after the event's own stamp, want one of 2 s", all, sum)
+			}
+		})
+	}
+}

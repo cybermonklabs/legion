@@ -351,11 +351,12 @@
 // lacks. On socket, replay is a frame of an event that committed before its page subscribed: the page
 // read it from the event log, as after a reconnect, or a relay behind the log sent it. On bus,
 // no_bus_answer is an event recorded as published whose last acknowledgement has no known time: the bus
-// refused its sends, an earlier batch had made them, a delivery intent settled with nothing sent, or the
-// outbox sent a copy of the event through Envoy's role service (outbox.Deps.RoleSender), which does not
-// say when the bus acknowledged it. On both, before_commit is a delivery more than 10 ms earlier than its
-// event's commit time: the two clocks differ, or the writer noted the commit late. An event that a page
-// got no frame for, because its subscription ended too far behind, is not counted.
+// refused its sends, an earlier batch had made them, a delivery intent settled with nothing sent, another
+// was still to be sent apart from the event, as a person's Retry is, or a copy of the event went through
+// Envoy's role service (outbox.Deps.RoleSender or api.Deps.RoleSender), which does not say when the bus
+// acknowledged it. On both, before_commit is a delivery more than 10 ms earlier than its event's commit
+// time: the two clocks differ, or the writer noted the commit late. An event that a page got no frame
+// for, because its subscription ended too far behind, is not counted.
 //
 // envoy_dispatch_live_delivery_commit_stamps_abandoned_total{reason} counts the commit times that
 // this process did not send: reason is backlog_full, where 262144 were unsent already, or shutdown,

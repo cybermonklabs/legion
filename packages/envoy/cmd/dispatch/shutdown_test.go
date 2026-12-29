@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -487,7 +488,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			close(entered)
 			<-release
 			background.Wait()
-		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, time.Time{}, shutdownProbes(0))
+		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, time.Now().Add(stopGrace), shutdownProbes(0))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -660,9 +661,10 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	if !warning.Deadline.Equal(exitDeadline) {
 		t.Errorf("outbox shutdown warning deadline = %s, want %s:\n%s", warning.Deadline, exitDeadline, line)
 	}
-	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
-		t.Fatal("shutdown left the pool open once its wait for the outbox was over")
-	}
+	testwait.Eventually(t, "the pool to close once shutdown's wait for the outbox was over", func() bool {
+		_, err := database.Pool.Exec(context.Background(), "select 1")
+		return err != nil
+	})
 }
 
 func intakeLeasesOf(t *testing.T, pool *store.Pool) delivery.IntakeLeases {
@@ -1015,7 +1017,7 @@ func TestAnUnsentCommitTimeDoesNotHoldUpAShutdownWithTheDatabaseUnanswering(t *t
 		broker.Committed(model.Event{ID: 1, Type: "issue.created"})
 		process, stop := context.WithCancel(context.Background())
 		defer stop()
-		sendLast = startCommitStamps(process, &jobRunner{roles: roles.All}, delivery, pool)
+		sendLast = startCommitStamps(process, fake, &jobRunner{roles: roles.All}, delivery, pool)
 		armed := testwait.Until(t, "the first send to be due", func() ([]time.Time, bool) {
 			armed := fake.Armed()
 			return armed, len(armed) > 0
@@ -1031,7 +1033,68 @@ func TestAnUnsentCommitTimeDoesNotHoldUpAShutdownWithTheDatabaseUnanswering(t *t
 	if now := sending.Stat().AcquireCount(); now != acquired {
 		t.Errorf("%d connections were acquired during the shutdown, want none", now-acquired)
 	}
-	testwait.Returns(t, "the last send to end at the exit deadline", func() { sendLast(time.Now()) })
+	testwait.Returns(t, "the last send to end at the exit deadline", func() { sendLast(time.Time{}) })
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestADatabaseSilentAfterTheDrainDoesNotHoldTheExitPastItsDeadline(t *testing.T) {
+	const pgxClosesACutOffConnectionIn = 15 * time.Second
+	ctx := context.Background()
+	pool, relay := relayedPool(t)
+	keys, err := auth.ParseSigningKeys("shutdown-exit-test-signing-key")
+	if err != nil {
+		t.Fatalf("parse the signing key: %v", err)
+	}
+	registration, err := processes.Register(ctx, pool, processes.Instance{
+		Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
+	}, nil)
+	if err != nil {
+		t.Fatalf("register the server process: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "select 1"); err != nil {
+		t.Fatalf("open a shared connection through the relay: %v", err)
+	}
+	testwait.Until(t, "the shared connection to come back", func() (store.ConnectionUse, bool) {
+		use := pool.Use()
+		return use, use.InUse == 0
+	})
+
+	logged := capturedLog(t)
+	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(began)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
+	delivery, broker := events.NewLiveDelivery(metrics.New(), fake), events.NewBroker()
+	broker.TimeDeliveries(delivery)
+	broker.Committed(model.Event{ID: 1, Type: "issue.created"})
+	process, stop := context.WithCancel(ctx)
+	sendLast := startCommitStamps(process, fake, &jobRunner{roles: roles.All}, delivery, pool)
+	stop()
+	deregister := deregisterAfterDrain(fake, registration)
+	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: broker})
+	probes := shutdownProbes(0)
+	probes.clock = fake
+	meter := testwait.StartStallMeter(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shutdown(fake, &http.Server{}, documentService, pool, func() { fake.Set(exitDeadline.Add(-time.Second)) }, func() {}, func() {
+			relay.freeze()
+			deregisterBeside(func() { sendLast(exitDeadline) }, func() { deregister(exitDeadline) })
+		}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+	}()
+	testwait.Until(t, "the last send and the row's delete to wait on the silent database", func() ([2]int32, bool) {
+		use := [2]int32{pool.Use().InUse, registration.PoolStat().AcquiredConns()}
+		return use, use[0] > 0 && use[1] > 0
+	})
+	reached := time.Now()
+	fake.Set(exitDeadline)
+	testwait.Receive(t, "the shutdown to return at its exit deadline", done)
+	testwait.OnTimeWithin(t, meter, "the shutdown whose exit deadline had come", reached, 0, pgxClosesACutOffConnectionIn/2)
+	for _, line := range []string{"dispatch: stopped with commit times unsent", "dispatch: deregister this server process"} {
+		if !strings.Contains(logged.String(), line) {
+			t.Errorf("the shutdown did not say %q:\n%s", line, logged.String())
+		}
+	}
 }
 
 func TestTheLastCommitTimesAndTheDeregistrationTakeOneBound(t *testing.T) {
@@ -1217,8 +1280,8 @@ func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t
 	}
 }
 
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
-func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *testing.T) {
+func closePoolOnALateTaker(t *testing.T, start, exitDeadline time.Time, bounds silenceBounds, untilReturned func(*clocktest.Fake, <-chan struct{})) string {
+	t.Helper()
 	ctx := context.Background()
 	pool, relay := relayedPool(t)
 	if _, err := pool.Exec(ctx, "select 1"); err != nil {
@@ -1237,37 +1300,65 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	waitForAConnectionInUse(t, pool, "the late taker taking the idle shared connection")
 
 	logged := capturedLog(t)
-	start := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
-	bounds := shutdownProbes(0)
 	bounds.clock = fake
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		closePool(pool, bounds)
+		closePool(fake, pool, exitDeadline, bounds)
 	}()
-	awaitArmed := func(what string, at time.Time, failed int) {
-		t.Helper()
-		if awaitArmedUnlessReturned(t, fake, returned, what+" armed on the fake clock for "+at.Format(time.RFC3339Nano), at) {
-			t.Fatalf("closePool returned after %d failed probes, want it to wait until %d had failed", failed, silentProbes)
-		}
-	}
-	at := start
-	for failed := range silentProbes {
-		at = at.Add(bounds.pause)
-		awaitArmed(fmt.Sprintf("the pause before probe %d", failed+1), at, failed)
-		fake.Set(at)
-		at = at.Add(bounds.probeTimeout)
-		awaitArmed(fmt.Sprintf("probe %d's timeout", failed+1), at, failed)
-		fake.Set(at)
-	}
-	testwait.Receive(t, fmt.Sprintf("closePool's return once probe %d failed", silentProbes), returned)
+	untilReturned(fake, returned)
 	select {
 	case err := <-taken:
 		t.Errorf("the late taker's connection came back (%v), want it held by the frozen database", err)
 	default:
 	}
-	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "closePool did not say it gave up")
+	return logged.String()
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *testing.T) {
+	start := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	bounds := shutdownProbes(0)
+	t.Run("once its last probe fails", func(t *testing.T) {
+		logged := closePoolOnALateTaker(t, start, start.Add(stopGrace), bounds, func(fake *clocktest.Fake, returned <-chan struct{}) {
+			awaitArmed := func(what string, at time.Time, failed int) {
+				t.Helper()
+				if awaitArmedUnlessReturned(t, fake, returned, what+" armed on the fake clock for "+at.Format(time.RFC3339Nano), at) {
+					t.Fatalf("closePool returned after %d failed probes, want it to wait until %d had failed", failed, silentProbes)
+				}
+			}
+			at := start
+			for failed := range silentProbes {
+				at = at.Add(bounds.pause)
+				awaitArmed(fmt.Sprintf("the pause before probe %d", failed+1), at, failed)
+				fake.Set(at)
+				at = at.Add(bounds.probeTimeout)
+				awaitArmed(fmt.Sprintf("probe %d's timeout", failed+1), at, failed)
+				fake.Set(at)
+			}
+			testwait.Receive(t, fmt.Sprintf("closePool's return once probe %d failed", silentProbes), returned)
+		})
+		requireSaysTheDatabaseStoppedAnswering(t, logged, "closePool did not say it gave up")
+	})
+	t.Run("at the exit deadline with a probe in flight", func(t *testing.T) {
+		probeStarts := start.Add(bounds.pause)
+		exitDeadline := probeStarts.Add(bounds.probeTimeout / 2)
+		probeEnds := probeStarts.Add(bounds.probeTimeout)
+		logged := closePoolOnALateTaker(t, start, exitDeadline, bounds, func(fake *clocktest.Fake, returned <-chan struct{}) {
+			fake.AwaitArmedAt(t, "the pause before the first probe", probeStarts)
+			fake.Set(probeStarts)
+			armed := fake.AwaitArmedCountAt(t, "the first probe's timeout and its health read's own bound", probeEnds, 2)
+			if want := []time.Time{exitDeadline, probeEnds, probeEnds}; !slices.EqualFunc(armed, want, time.Time.Equal) {
+				t.Fatalf("with the first probe in flight the fake holds %v, want %v: the exit deadline, then the probe's two bounds", armed, want)
+			}
+			fake.Set(exitDeadline)
+			testwait.Receive(t, "closePool's return at its exit deadline, before the first probe's own timeout", returned)
+		})
+		if !strings.Contains(logged, "dispatch: exit with the database pool still closing") {
+			t.Errorf("closePool did not say it left the pool closing at its exit deadline:\n%s", logged)
+		}
+	})
 }
 
 type databaseRelay struct {

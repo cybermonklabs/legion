@@ -180,6 +180,67 @@ func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
 	}
 }
 
+func TestAnEventIsNotTimedWhileTheIntentPassHasASendOfItToMake(t *testing.T) {
+	t.Parallel()
+	type attempt struct {
+		number  int
+		state   string
+		ofEvent bool
+	}
+	for _, test := range []struct {
+		name     string
+		attempts []attempt
+		untimed  float64
+	}{
+		{"a person's Retry is pending", []attempt{{1, model.IntentFailed, true}, {2, model.IntentPending, true}}, 1},
+		{"the first attempt waits behind a newer one", []attempt{{1, model.IntentPending, true}, {2, model.IntentPending, false}}, 1},
+		{"the first attempt was sent before this batch", []attempt{{1, model.IntentSent, true}}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			fake := clocktest.New(time.Now().Truncate(time.Microsecond))
+			registry, counter := publishedCounter()
+			broker := events.NewBroker()
+			delivery := events.NewLiveDelivery(registry, fake)
+			broker.TimeDeliveries(delivery)
+			post := uuid.NewString()
+			event := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.Message{ID: post, IssueKey: new("T-1"), Target: new("session:s1"), Body: "timed"},
+			})
+			broker.Committed(event)
+			delivery.SendLast(ctx, commitTimesTo{delivery})
+			for _, one := range test.attempts {
+				if _, err := database.Pool.Exec(ctx, `
+					insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state)
+					values ('message', $1, 'session:s1', $2, case when $3::boolean then $4::bigint end, 'T-1', $5, 's1', 'direct', 'steer', 'timed', $6)
+				`, post, one.number, one.ofEvent, event.ID, event.Seq, one.state); err != nil {
+					t.Fatalf("write attempt %d of the message's intent: %v", one.number, err)
+				}
+			}
+			fake.Advance(3 * time.Second)
+
+			holding(t, Deps{
+				Store: database, Publisher: newAcknowledgingPublisher(fake), Broker: broker, EventsPublished: counter, clock: fake.Now,
+			}).scan(ctx, unfenced{})
+
+			if publishedAt(t, database, event.ID) == nil {
+				t.Fatal("the event is not recorded as published")
+			}
+			if got := metricValue(t, registry, events.LiveDeliveryUntimedMetric+`{path="bus",reason="no_bus_answer"}`); got != test.untimed {
+				t.Errorf("%v events are counted as untimed, want %v", got, test.untimed)
+			}
+			count, sum := metricValue(t, registry, events.LiveDeliveryMetric+`_count{path="bus"}`), metricValue(t, registry, events.LiveDeliveryMetric+`_sum{path="bus"}`)
+			if want := 1 - test.untimed; count != want || sum != 3*want {
+				t.Errorf("%v deliveries of %v s in all are observed, want %v of 3 s each", count, sum, want)
+			}
+		})
+	}
+}
+
 func TestAnEventSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 	t.Parallel()
 	for _, outcome := range []rolesend.Outcome{rolesend.Delivered, rolesend.Stored} {

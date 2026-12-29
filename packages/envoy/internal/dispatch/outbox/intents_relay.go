@@ -176,6 +176,9 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model
 			}
 		}
 	}
+	if deps.relayed != nil {
+		fence.OnTakenByRoleService = func() { deps.relayed(time.Time{}) }
+	}
 	if deps.afterIntentSend != nil {
 		fence.OnAnswered = func() { deps.afterIntentSend(intent) }
 	}

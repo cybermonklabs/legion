@@ -135,7 +135,7 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	if waitUntilIdle(drained, pool, probes) {
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		deregister()
-		closePool(pool, probes)
+		closePool(c, pool, exitDeadline, probes)
 	}
 }
 
@@ -168,28 +168,33 @@ func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBoun
 			}
 		default:
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(context.Background(), pool, before) {
 			return false
 		}
 		<-bounds.clock.After(bounds.pause)
 	}
 }
 
-func closePool(pool *store.Pool, bounds silenceBounds) {
+func closePool(c clock.Clock, pool *store.Pool, by time.Time, bounds silenceBounds) {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		pool.Close()
 	}()
+	exit, cancel := c.WithDeadline(context.Background(), by)
+	defer cancel()
 	silent := silence{bounds: bounds}
 	for {
 		before := pool.Use()
 		select {
 		case <-closed:
 			return
+		case <-exit.Done():
+			slog.Warn("dispatch: exit with the database pool still closing", "deadline", by, "in_use", before.InUse)
+			return
 		case <-bounds.clock.After(bounds.pause):
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(exit, pool, before) {
 			return
 		}
 	}
@@ -200,8 +205,8 @@ type silence struct {
 	bounds silenceBounds
 }
 
-func (s *silence) probe(pool *store.Pool, before store.ConnectionUse) bool {
-	probing, cancel := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
+func (s *silence) probe(ctx context.Context, pool *store.Pool, before store.ConnectionUse) bool {
+	probing, cancel := s.bounds.clock.WithTimeout(ctx, s.bounds.probeTimeout)
 	defer cancel()
 	_, err := pool.HealthyOn(probing, s.bounds.clock)
 	after := pool.Use()

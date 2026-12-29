@@ -169,14 +169,17 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // point after a send (dispatch://INFRA-7343, plan v9 Decision 2's kill points): the relay calls
 // it once the listener has answered its send and before any write that records the answer, and
 // never for a relay that settles with no send - a deleted post, a mention an edit removed, an
-// attempt another sender finished. Nil does nothing, as in production. Deadline is when the hold
-// ends, nil for a relay that a test runs with no outbox: a send that waited before it left reads it,
-// and the relay answers ErrFencePassed where it had passed.
+// attempt another sender finished. Nil does nothing, as in production. OnDelivered hears the kind of
+// each destination that a send of the relay reached. OnTakenByRoleService follows it where Envoy's role
+// service took that send: its answer does not say when the bus acknowledged the copy. Deadline is when
+// the hold ends, nil for a relay that a test runs with no outbox: a send that waited before it left
+// reads it, and the relay answers ErrFencePassed where it had passed.
 type Fence struct {
-	Hold        func(ctx context.Context, tx pgx.Tx) error
-	OnAnswered  func()
-	OnDelivered func(destination string)
-	Deadline    func() time.Time
+	Hold                 func(ctx context.Context, tx pgx.Tx) error
+	OnAnswered           func()
+	OnDelivered          func(destination string)
+	OnTakenByRoleService func()
+	Deadline             func() time.Time
 }
 
 // ErrFencePassed is what a relay answers whose fence's Deadline passed before its send left. It sent
@@ -202,6 +205,13 @@ func (f Fence) Answered() {
 func (f Fence) Delivered(destination string) {
 	if f.OnDelivered != nil {
 		f.OnDelivered(destination)
+	}
+}
+
+// TakenByRoleService calls f.OnTakenByRoleService, where it is set.
+func (f Fence) TakenByRoleService() {
+	if f.OnTakenByRoleService != nil {
+		f.OnTakenByRoleService()
 	}
 }
 

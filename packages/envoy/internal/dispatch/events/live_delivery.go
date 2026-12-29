@@ -3,8 +3,10 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -62,8 +64,8 @@ const (
 	UntimedReplay UntimedReason = "replay"
 	// UntimedNoBusAnswer is an event that the outbox recorded as published and whose last
 	// acknowledgement has no known time: Envoy's bus refused its sends, an earlier batch made them, a
-	// delivery intent settled with nothing sent, or the outbox sent a copy of the event through Envoy's
-	// role service, which does not say when the bus acknowledged it.
+	// delivery intent settled with nothing sent, another was still to be sent apart from the event, or a
+	// copy of the event went through Envoy's role service, which does not say when the bus acknowledged it.
 	UntimedNoBusAnswer UntimedReason = "no_bus_answer"
 	// UntimedBeforeCommit is a delivery earlier than its event's commit time by more than two clocks
 	// that agree can differ.
@@ -93,8 +95,9 @@ const notifyCommitStampsSQL = `select pg_notify('` + CommitStampsChannel + `', s
 //
 // A delivery waits for its event's stamp. When none comes within a minute, the delivery of an event
 // created before the process first listened is timed from created_at, and any other is observed above
-// every limit: a lost stamp can fail a limit and never pass one. A process holds at most 262144 unsent
-// stamps, as many events and as many waiting deliveries.
+// every limit: a lost stamp can fail a limit and never pass one. A stamp that came is kept until newer
+// events need its room, so a delivery later than a minute is timed too. A process holds at most 262144
+// unsent stamps, as many events and as many waiting deliveries.
 //
 // A nil LiveDelivery times nothing.
 type LiveDelivery struct {
@@ -111,6 +114,7 @@ type LiveDelivery struct {
 	unsent    [][3]int64
 	events    map[eventKey]*timedEvent
 	mentioned []eventKey
+	timed     []eventKey
 	waiting   int
 }
 
@@ -144,7 +148,7 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 		unstamped: registry.NewCounter(LiveDeliveryUnstampedMetric,
 			"Live deliveries, by path, that "+LiveDeliveryMetric+" holds above every bucket because their event's commit time did not come within 60 s: they can have been fast."),
 		untimed: registry.NewCounter(LiveDeliveryUntimedMetric,
-			"Live deliveries that "+LiveDeliveryMetric+" lacks, by path and reason: replay, a frame of an event that committed while its page was not subscribed; no_bus_answer, an event recorded as published whose last acknowledgement by the bus has no known time (the bus refused its sends, an earlier batch made them, a delivery intent settled with nothing sent, or a copy went through Envoy's role service); or before_commit, a delivery more than 10 ms earlier than its event's commit time."),
+			"Live deliveries that "+LiveDeliveryMetric+" lacks, by path and reason: replay, a frame of an event that committed while its page was not subscribed; no_bus_answer, an event recorded as published whose last acknowledgement by the bus has no known time (the bus refused its sends, an earlier batch made them, a delivery intent settled with nothing sent, another was still to be sent apart from the event, or a copy went through Envoy's role service); or before_commit, a delivery more than 10 ms earlier than its event's commit time."),
 		abandoned: registry.NewCounter(abandonedStampsMetric,
 			"Commit times of events that this process did not send to the others, by reason: backlog_full, too many were unsent, or shutdown, the last send failed. Their deliveries are above every bucket of "+LiveDeliveryMetric+"."),
 		bound:  liveDeliveryBound,
@@ -187,10 +191,29 @@ func (d *LiveDelivery) Listening() {
 	}
 }
 
-// Heard takes the payload of one notice on CommitStampsChannel, this process's own included.
+var errCommitStamp = errors.New("a commit stamp is a commit time after 1970, an event id and a created_at, each an integer")
+
+func commitStamps(payload string) ([][3]int64, error) {
+	var notice [][]*int64
+	if err := json.Unmarshal([]byte(payload), &notice); err != nil {
+		return nil, err
+	}
+	stamps := make([][3]int64, len(notice))
+	for i, stamp := range notice {
+		if len(stamp) != len(stamps[i]) || slices.Contains(stamp, nil) || *stamp[0] <= 0 {
+			return nil, errCommitStamp
+		}
+		stamps[i] = [3]int64{*stamp[0], *stamp[1], *stamp[2]}
+	}
+	return stamps, nil
+}
+
+// Heard takes the payload of one notice on CommitStampsChannel, this process's own included. It takes
+// nothing of a notice that holds a malformed stamp: the first stamp of an event is the one that counts,
+// so a wrong one would stand against the event's own.
 func (d *LiveDelivery) Heard(payload string) {
-	var stamps [][3]int64
-	if err := json.Unmarshal([]byte(payload), &stamps); err != nil {
+	stamps, err := commitStamps(payload)
+	if err != nil {
 		slog.Warn("dispatch: a notice of commit times is not readable", "error", err)
 		return
 	}
@@ -243,7 +266,7 @@ func (d *LiveDelivery) Untimed(path DeliveryPath, reason UntimedReason) {
 func (d *LiveDelivery) eventLocked(key eventKey) *timedEvent {
 	event := d.events[key]
 	if event == nil {
-		if len(d.mentioned) == d.bound {
+		if len(d.events) == d.bound {
 			d.forgetOldestLocked()
 		}
 		event = &timedEvent{mentioned: d.clock.Now()}
@@ -254,9 +277,17 @@ func (d *LiveDelivery) eventLocked(key eventKey) *timedEvent {
 }
 
 func (d *LiveDelivery) forgetOldestLocked() {
-	key := d.mentioned[0]
+	if len(d.timed) > 0 {
+		d.forgetFirstLocked(&d.timed)
+		return
+	}
+	d.forgetFirstLocked(&d.mentioned)
+}
+
+func (d *LiveDelivery) forgetFirstLocked(keys *[]eventKey) {
+	key := (*keys)[0]
 	event := d.events[key]
-	d.mentioned = d.mentioned[1:]
+	*keys = (*keys)[1:]
 	delete(d.events, key)
 	for _, delivery := range event.waiting {
 		d.giveUpLocked(delivery)
@@ -328,8 +359,18 @@ func (d *LiveDelivery) giveUpOverdue() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	overdue := d.clock.Now().Add(-stampWait)
-	for len(d.mentioned) > 0 && !d.events[d.mentioned[0]].mentioned.After(overdue) {
-		d.forgetOldestLocked()
+	for len(d.mentioned) > 0 {
+		key := d.mentioned[0]
+		event := d.events[key]
+		switch {
+		case event.mentioned.After(overdue):
+			return
+		case event.committed.IsZero():
+			d.forgetFirstLocked(&d.mentioned)
+		default:
+			d.mentioned = d.mentioned[1:]
+			d.timed = append(d.timed, key)
+		}
 	}
 }
 

@@ -73,13 +73,20 @@ func (d Deps) observeSend(kind string, created, read time.Time) {
 }
 
 func (s *chainSend) acknowledgedAt(window bus.Sender) time.Time {
-	if s.busAnswer == nil {
+	answer := s.busAnswer
+	if s.dest.forward != nil {
+		answer = s.dest.forward.busAnswer
+	}
+	if answer == nil {
 		return s.relayedAt
 	}
-	return window.AcknowledgedAt(s.busAnswer)
+	return window.AcknowledgedAt(answer)
 }
 
 func (e *batchEvent) acknowledgedAt(window bus.Sender) (last time.Time, known bool) {
+	if e.intentLeftToPass {
+		return time.Time{}, false
+	}
 	for _, send := range e.sends {
 		if send.state != reached || !send.sent() {
 			continue
