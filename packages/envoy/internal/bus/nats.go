@@ -396,6 +396,7 @@ type Client struct {
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
 	afterInstall                func(*nats.Conn)
+	beforeFailedRelease         func()
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	consumerNames               consumernames.Mode
@@ -1402,6 +1403,9 @@ func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnec
 func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscription, subject) }
 
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
+	if c.beforeFailedRelease != nil {
+		c.beforeFailedRelease()
+	}
 	c.subscriptionsMu.Lock()
 	subscription := &c.subscriptions[transport]
 	c.awaitBindLocked(subscription)

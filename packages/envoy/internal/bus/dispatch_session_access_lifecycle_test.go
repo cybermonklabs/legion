@@ -13,24 +13,41 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestASessionAccessServiceWhoseStartFailedTakesNoRequestAfterAReconnect(t *testing.T) {
 	t.Parallel()
-	client, asker := sessionAccessClient(t), sessionAccessClient(t)
+	client, asker := testServerClient(t), testServerClient(t)
 	client.subscriptionsMu.Lock()
 	slot := &client.subscriptions[coreSubscription]
 	slot.binding = make(chan struct{})
 	client.subscriptionsMu.Unlock()
 	release := sync.OnceFunc(func() { _ = client.endBind(slot, nil, errors.New("the bind in flight failed"), false) })
 	t.Cleanup(release)
+	releasing, cleanup := make(chan struct{}), make(chan struct{})
+	continueCleanup := sync.OnceFunc(func() { close(cleanup) })
+	t.Cleanup(continueCleanup)
+	client.beforeFailedRelease = func() {
+		close(releasing)
+		<-cleanup
+	}
+	entered, finish := make(chan context.Context, 1), make(chan struct{})
+	cancelled := make(chan struct{})
+	finishHandler := sync.OnceFunc(func() { close(finish) })
+	t.Cleanup(finishHandler)
 
 	var failed, fresh atomic.Int32
 	var stop func()
 	start := startHeldCall(func() (err error) {
-		stop, err = ServeDispatchSessionAccess(t.Context(), client, allowSessions(&failed))
+		stop, err = ServeDispatchSessionAccess(t.Context(), client, func(ctx context.Context, _ DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error) {
+			failed.Add(1)
+			entered <- ctx
+			<-ctx.Done()
+			close(cancelled)
+			<-finish
+			return DispatchSessionAccessAnswer{Allowed: true}, nil
+		})
 		return err
 	})
 	testwait.UntilBeforeAnswer(t, "the start to wait for the bind in flight", "the start", start.answer, func() (string, bool) {
@@ -41,6 +58,27 @@ func TestASessionAccessServiceWhoseStartFailedTakesNoRequestAfterAReconnect(t *t
 	closed.Close()
 	testwait.Eventually(t, "the client to replace its closed connection", func() bool { return client.Connection() != closed })
 	release()
+	testwait.Receive(t, "the failed start to reach registration cleanup", releasing)
+	pending, err := client.restoreSubscriptions()
+	require.NoError(t, err)
+	require.False(t, pending)
+	require.NoError(t, client.Connection().Flush())
+	held := startHeldCall(func() error {
+		_, err := askSessionAccess(t, asker)
+		return err
+	})
+	call := testwait.Receive(t, "the restored failed start to handle a request before cleanup", entered)
+	continueCleanup()
+	testwait.Receive(t, "the failed start to cancel its running handler", call.Done())
+	require.ErrorIs(t, call.Err(), context.Canceled)
+	testwait.Receive(t, "the handler to observe cancellation before it finishes", cancelled)
+	testwait.UntilBeforeAnswer(t, "the failed start to wait for its running handler", "the start", start.answer, func() (string, bool) {
+		trace, live := goroutinetest.Trace(start.id)
+		header, _, _ := strings.Cut(trace, "\n")
+		return trace, live && strings.Contains(header, "[sync.WaitGroup.Wait") && strings.Contains(trace, "sync.(*WaitGroup).Wait(")
+	})
+	finishHandler()
+	testwait.Receive(t, "the held request to finish", held.answer)
 	require.ErrorIs(t, testwait.Receive(t, "the start on the closed connection to fail", start.answer), nats.ErrConnectionClosed)
 	require.Nil(t, stop)
 
@@ -50,25 +88,41 @@ func TestASessionAccessServiceWhoseStartFailedTakesNoRequestAfterAReconnect(t *t
 	waitForReconnect(t, conn, before)
 	testwait.Eventually(t, "the client to hold each subscription that it registered", client.subscriptionsHealthy)
 	require.NoError(t, conn.Flush())
-	_, err := askSessionAccess(t, asker)
+	_, err = askSessionAccess(t, asker)
 	require.ErrorIs(t, err, nats.ErrNoResponders, "the service whose start failed took %d request(s)", failed.Load())
-	require.Zero(t, failed.Load())
+	require.EqualValues(t, 1, failed.Load())
 
 	serveSessionAccess(t, t.Context(), client, &fresh)
 	answer, err := askSessionAccess(t, asker)
 	require.NoError(t, err)
 	require.True(t, answer.Allowed)
 	require.EqualValues(t, 1, fresh.Load())
-	require.Zero(t, failed.Load())
+	require.EqualValues(t, 1, failed.Load())
 }
 
 func TestASessionAccessServiceWhoseContextEndedLeavesEachRequestToAnother(t *testing.T) {
 	t.Parallel()
-	ending, serving, asker := sessionAccessClient(t), sessionAccessClient(t), sessionAccessClient(t)
+	ending, serving, asker := testServerClient(t), testServerClient(t), testServerClient(t)
 	ctx, end := context.WithCancel(t.Context())
 	t.Cleanup(end)
 	var ended, served atomic.Int32
-	stop := serveSessionAccess(t, ctx, ending, &ended)
+	entered, finish := make(chan struct{}), make(chan struct{})
+	finishHandler := sync.OnceFunc(func() { close(finish) })
+	stop, err := ServeDispatchSessionAccess(ctx, ending, func(context.Context, DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error) {
+		ended.Add(1)
+		close(entered)
+		<-finish
+		return DispatchSessionAccessAnswer{Allowed: true}, nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	t.Cleanup(finishHandler)
+	require.NoError(t, ending.Connection().Flush())
+	held := startHeldCall(func() error {
+		_, err := askSessionAccess(t, asker)
+		return err
+	})
+	testwait.Receive(t, "the ending service to hold a request", entered)
 	serveSessionAccess(t, t.Context(), serving, &served)
 	ending.subscriptionsMu.Lock()
 	registered := ending.subscriptions[coreSubscription].active
@@ -84,6 +138,16 @@ func TestASessionAccessServiceWhoseContextEndedLeavesEachRequestToAnother(t *tes
 		return fmt.Sprintf("registered with the client %t, subscribed %t", held, subscribed), !held && !subscribed
 	})
 	require.NoError(t, ending.Connection().Flush())
+	stopping := startHeldCall(func() error {
+		stop()
+		return nil
+	})
+	testwait.UntilBeforeAnswer(t, "stop to wait for the running handler", "stop", stopping.answer, func() (string, bool) {
+		trace, live := goroutinetest.Trace(stopping.id)
+		header, _, _ := strings.Cut(trace, "\n")
+		blocked := strings.Contains(header, "[sync.") || strings.Contains(header, "[semacquire")
+		return trace, live && blocked && (strings.Contains(trace, "sync.(*Once).doSlow(") || strings.Contains(trace, "sync.(*WaitGroup).Wait("))
+	})
 
 	const requests = 8
 	ask := func() {
@@ -95,21 +159,15 @@ func TestASessionAccessServiceWhoseContextEndedLeavesEachRequestToAnother(t *tes
 		ask()
 	}
 	require.EqualValues(t, requests, served.Load())
-	require.Zero(t, ended.Load())
+	require.EqualValues(t, 1, ended.Load())
 
-	testwait.Returns(t, "a stop after the context ended", stop)
+	finishHandler()
+	require.NoError(t, testwait.Receive(t, "stop after the held handler finished", stopping.answer))
+	testwait.Receive(t, "the held request to finish", held.answer)
 	testwait.Returns(t, "a second stop", stop)
 	ask()
 	require.EqualValues(t, requests+1, served.Load())
-	require.Zero(t, ended.Load())
-}
-
-func sessionAccessClient(t *testing.T) *Client {
-	t.Helper()
-	client, err := Connect([]string{testnats.URL(t)})
-	require.NoError(t, err)
-	t.Cleanup(client.Close)
-	return client
+	require.EqualValues(t, 1, ended.Load())
 }
 
 func allowSessions(calls *atomic.Int32) func(context.Context, DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error) {
