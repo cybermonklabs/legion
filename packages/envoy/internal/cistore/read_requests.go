@@ -593,6 +593,11 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64
 		switch {
 		case !held || ask.dues == nil:
 			ask = readAsk{dues: r.readDues, nextAt: r.readDues[0].at, until: until}
+			if marker, err := z.store.kv().NewestFromLeader(context.Background(), readKey(r.Owner, r.Repo, r.Number, r.SHA)); !held && err == nil && marker.Operation() != nats.KeyValuePut && marker.Created().UnixMilli() >= r.readDues[0].at {
+				ask.asked(r.readDues[0].at)
+				ask.served(r.readDues[0].at)
+				ask.nextAt = ask.next()
+			}
 		case !slices.Equal(ask.dues, r.readDues):
 			ask.dues, ask.until = r.readDues, until
 			ask.served(ask.servedAt)
