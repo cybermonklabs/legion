@@ -181,7 +181,9 @@ A page that another reading answers, such as keywords alone, has another ranking
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
 A key takes the short path of an issue-only search only where its project exists and the reader can read it, so a hidden project answers as a missing one does, and a word such as `utf-8` still gets the full search.
-A long number inside a link is not found by that number, because PostgreSQL's parser reads a link's path as one token.
+A present search of one bare number of at least 10 digits, with no kind named, checks only its existing candidates for that number as a whole word in their own text outside link addresses.
+Visible Markdown link words count as text, and a candidate found only by meaning receives the same lead.
+The check does not change candidates, quoted searches or the statement bound.
 Keep the page's project in `number_project`, not `project`, so a bare issue number can prefer that project without narrowing the search to it.
 Past-time search divides the fused scores of hits not promoted by key by `searchFusionK + 1` to retain the published `rank` scale.
 Without a status, author or `updated_since` filter, and with words to rank by, it leaves out deleted posts by an anti-join on the partial index of deleted ids, so that it reads far fewer posts' rows before it ranks the matches: 38,588 matched comments took 1.7 s of a first run to read.

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 const searchIssuesAlone = searchNoKind &^ (1 << searchIssueKind)
 
 const searchShapeIssueKey = "issue-key"
+
+var searchSpacedKeyDashesPattern = regexp.MustCompile(`\s+-[-\s]*`)
 
 var searchKeyProjectReadableSQL = `select exists (select from public.projects p
 	where p.key = any($1::text[]) and ` + access.ProjectClause("p.key", "$2") + `)`
@@ -66,6 +69,7 @@ func (s *server) readIssueKey(ctx context.Context, parameters searchParameters, 
 	}
 	parameters.noteShape(ctx, searchShapeIssueKey)
 	parameters.ownKeys = keys
+	parameters.text = searchSpacedKeyDashesPattern.ReplaceAllString(parameters.text, "-")
 	statement, arguments := parameters.issueKeyStatement(ctx)
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {

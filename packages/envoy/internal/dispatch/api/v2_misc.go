@@ -201,8 +201,10 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"first. Where kind= names issue alone and q is such a key, not the number alone, of a project the caller may "+
 	"read, that issue is the whole answer: no other search runs, and a key that names no issue, an issue the caller "+
 	"may not read or one that another filter leaves out answers an empty page with a total of 0. Where no kind is "+
-	"named, a q that is one number of 10 or more digits, such as the id of a GitHub run, puts the items that hold "+
-	"that number as a word, those the number in double quotes finds, ahead of every other item. The number of an "+
+	"named, a q that is one number of 10 or more digits, such as the id of a GitHub run, puts each item whose own "+
+	"text holds that number as a word outside a link's address ahead of every other item, whichever list found it; "+
+	"the visible words of a link are text. An issue that "+
+	"only its document brings in or lifts stays behind every item that holds the number itself. The number of an "+
 	"issue is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+

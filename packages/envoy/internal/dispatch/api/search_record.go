@@ -97,6 +97,12 @@ type searchRecordFilters struct {
 	AsOf          string   `json:"as_of,omitempty"`
 }
 
+func (p searchParameters) namingEveryKindReorders() bool {
+	unnamed := p
+	unnamed.kindsNamed = false
+	return p.versions == nil && p.kinds == 0 && p.listsWordsFirst() != unnamed.listsWordsFirst()
+}
+
 func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
 	filters := searchRecordFilters{NumberProject: parameters.numberProject, Status: parameters.status, Author: parameters.author}
 	switch {
@@ -113,6 +119,9 @@ func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
 		filters.Until = parameters.until.UTC().Format(time.RFC3339Nano)
 	}
 	filters.Kinds = parameters.kinds.ranked()
+	if parameters.namingEveryKindReorders() {
+		filters.Kinds = searchIndexedKinds[:]
+	}
 	if parameters.versions != nil {
 		filters.AsOf = parameters.versions.Cut.UTC().Format(time.RFC3339Nano)
 	}

@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -209,7 +211,7 @@ func TestANumberOfNineDigitsKeepsTheFusedOrder(t *testing.T) {
 	requireCounts(t, answer, 5)
 }
 
-func TestAnIssueStandsAboveItsDocumentThatHoldsABareRunID(t *testing.T) {
+func TestAnIssueWithoutABareRunIDStandsBehindTheItemsThatHoldIt(t *testing.T) {
 	t.Parallel()
 	const liftedTitle, liftedSpec = "Kestrel mapping effort", "Survey crew notes."
 	const nearTitle, nearSpec = "Heron census", "Count the nests."
@@ -222,7 +224,11 @@ func TestAnIssueStandsAboveItsDocumentThatHoldsABareRunID(t *testing.T) {
 	w := runIDWorld{handler: handler, names: map[string]string{}}
 	document := func(name, issue, body string) {
 		w.names[issue] = name
-		w.names[uploadSearchDocument(t, handler, issue, "notes.md", body).ID] = name + "'s document"
+		filename := "notes.md"
+		if name == "literal" {
+			filename = searchedRunID + ".md"
+		}
+		w.names[uploadSearchDocument(t, handler, issue, filename, body).ID] = name + "'s document"
 	}
 	document("added", createInteractionIssue(t, handler, "RUNS", "Pelican roster duties", "Weekly crew notes.").Key,
 		"# Rollout\n\nRun "+searchedRunID+" and again "+searchedRunID+".\n")
@@ -230,24 +236,252 @@ func TestAnIssueStandsAboveItsDocumentThatHoldsABareRunID(t *testing.T) {
 		"# Mapping\n\nThe crews mapped the whole north shore, from the quay to the far lighthouse, in run "+searchedRunID+" last autumn.\n")
 	document("found by meaning", createSearchIssue(t, handler, "RUNS", nearTitle, nearSpec),
 		"# Census\n\nThe nests by the quay, counted at dawn.\n")
+	document("literal", createSearchIssue(t, handler, "RUNS",
+		"Sanderling crew assignments for run "+searchedRunID+" along the coast from the harbour to the headland during the annual survey of the islands",
+		"Evening crew duties."), "# Roster\n\n"+searchedRunID+" "+searchedRunID+"\n")
 	processAllPending(t, database, embedder)
 
+	holders := []string{"literal", "literal's document", "added's document", "lifted's document"}
 	for _, row := range []struct {
 		name, keywordsOnly string
-		want               []string
-		total              int
+		nonholders         []string
+		total, reachable   int
 	}{
-		{"by words and meaning", "false", []string{"added's document", "lifted's document", "lifted", "added", "found by meaning"}, 4},
-		{"by keywords alone", "true", []string{"added's document", "lifted's document", "added", "lifted"}, 2},
+		{"by words and meaning", "false", []string{"lifted", "added", "found by meaning"}, 6, 7},
+		{"by keywords alone", "true", []string{"added", "lifted"}, 4, 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			answer := w.search(t, url.Values{"q": {searchedRunID}, "keywords_only": {row.keywordsOnly}})
-			if got := w.named(answer); !slices.Equal(got, row.want) {
-				t.Errorf("results = %q, want %q", got, row.want)
+			query := url.Values{"q": {searchedRunID}, "keywords_only": {row.keywordsOnly}}
+			answer := w.search(t, query)
+			got := w.named(answer)
+			if len(got) < len(holders) || !slices.Equal(got[:len(holders)], holders) {
+				t.Errorf("results = %q, want literal prefix %q with the literal issue directly above its document", got, holders)
 			}
-			if answer.Total != row.total || answer.Reachable != len(row.want) || answer.TotalCapped {
-				t.Errorf("total=%d reachable=%d total_capped=%t, want %d, %d and false", answer.Total, answer.Reachable, answer.TotalCapped, row.total, len(row.want))
+			withoutHolders := func(names []string) []string {
+				return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(holders, name) })
+			}
+			nonholders := withoutHolders(slices.Clone(got))
+			members := slices.Clone(nonholders)
+			wantMembers := slices.Clone(row.nonholders)
+			slices.Sort(members)
+			slices.Sort(wantMembers)
+			if !slices.Equal(members, wantMembers) {
+				t.Errorf("nonholders = %q, want membership %q", nonholders, row.nonholders)
+			}
+			query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
+			control := w.search(t, query)
+			if want := withoutHolders(w.named(control)); !slices.Equal(nonholders, want) {
+				t.Errorf("nonholders = %q, want unchanged order %q from the explicitly named kinds", nonholders, want)
+			}
+			if answer.Total != row.total || answer.Reachable != row.reachable || answer.TotalCapped {
+				t.Errorf("total=%d reachable=%d total_capped=%t, want %d, %d and false", answer.Total, answer.Reachable, answer.TotalCapped, row.total, row.reachable)
 			}
 		})
 	}
+}
+
+func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		searchedRunID:             queryVector(),
+		`"` + searchedRunID + `"`: queryVector(),
+	}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	w := runIDWorld{handler: handler, names: map[string]string{}}
+	host := createInteractionIssue(t, handler, "LINKS", "Harbour logbook", "Daily entries.").Key
+	for at, row := range []struct {
+		name, kind, body string
+		similarity       float64
+	}{
+		{"meaning alone", "message", "The quay is quiet.", 0.99},
+		{"larger number", "message", "Attempt 470110015221 passed.", 0.98},
+		{"inside a word", "message", "Attempt x" + searchedRunID + "y passed.", 0.97},
+		{"query address", "comment", "https://ci.example.org?run=" + searchedRunID, 0},
+		{"split address", "comment", "https://ci.example.org/daily_build_for_linux_arm64_debug_with_all_optional_checks_enabled_for_the_merge_train_run_" + searchedRunID, 0},
+		{"literal", "comment", "Run " + searchedRunID + " passed. " + searchedRunID, 0},
+		{"numeric label", "comment", "[" + searchedRunID + "](https://ci.example.org/build) [" + searchedRunID + "](https://ci.example.org/receipt)", 0},
+	} {
+		var id string
+		if row.kind == "message" {
+			id = searchIssueMessage(t, handler, host, "alice", row.body)
+		} else {
+			id = searchComment(t, handler, host, "alice", row.body)
+		}
+		w.names[id] = row.name
+		if row.similarity > 0 {
+			embedWindowsAs(t, database, embedder, row.kind+"_block", row.kind+"/"+id, angledVector(row.similarity, at+2))
+		}
+	}
+	processAllPending(t, database, embedder)
+	drainSearchItems(t, t.Context(), database)
+	var splitText string
+	for id, name := range w.names {
+		if name == "split address" {
+			if err := database.Pool.QueryRow(t.Context(), `select text from search_items where kind = 'comment' and id = $1`, id).Scan(&splitText); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !strings.Contains(splitText, "_ ") {
+		t.Fatalf("split-address fixture has no search_text split: %q", splitText)
+	}
+	holders := []string{"literal", "numeric label"}
+	for route, search := range map[string]func(*testing.T, url.Values) displaymodel.SearchResponse{"/api/v1": w.search, "/api/v2": w.searchV2} {
+		t.Run(route, func(t *testing.T) {
+			query := url.Values{"q": {searchedRunID}}
+			answer := search(t, query)
+			got := w.named(answer)
+			if len(got) != 7 {
+				t.Fatalf("results = %q, want seven returned candidates", got)
+			}
+			first := slices.Clone(got[:len(holders)])
+			slices.Sort(first)
+			if !slices.Equal(first, holders) {
+				t.Errorf("results = %q, want the literal and numeric-label holders first", got)
+			}
+			requireCounts(t, answer, 7)
+			query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
+			control := search(t, query)
+			controlNames := w.named(control)
+			for _, address := range []string{"query address", "split address"} {
+				if before, linked := slices.Index(controlNames, "meaning alone"), slices.Index(controlNames, address); before < 0 || linked <= before {
+					t.Fatalf("control = %q, want meaning alone before %q", controlNames, address)
+				}
+				if before, linked := slices.Index(got, "meaning alone"), slices.Index(got, address); before < 0 || linked <= before {
+					t.Errorf("results = %q, want meaning alone to stay before %q", got, address)
+				}
+			}
+			nonholders := func(names []string) []string {
+				return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(holders, name) })
+			}
+			if got, want := nonholders(slices.Clone(got)), nonholders(w.named(control)); !slices.Equal(got, want) {
+				t.Errorf("nonholders = %q, want unchanged order %q", got, want)
+			}
+			delete(query, "kind")
+			query.Set("limit", "2")
+			page := search(t, query)
+			first = w.named(page)
+			slices.Sort(first)
+			if !slices.Equal(first, holders) {
+				t.Errorf("first page = %q, want %q", first, holders)
+			}
+			requireCounts(t, page, 7)
+			delete(query, "limit")
+			query.Set("q", `"`+searchedRunID+`"`)
+			quoted := search(t, query)
+			query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
+			quotedControl := search(t, query)
+			if got, want := w.named(quoted), w.named(quotedControl); !slices.Equal(got, want) {
+				t.Errorf("quoted results = %q, want unchanged order %q", got, want)
+			}
+			if quoted.Total != quotedControl.Total || quoted.Reachable != quotedControl.Reachable || quoted.TotalCapped != quotedControl.TotalCapped {
+				t.Errorf("quoted counts = %d/%d/%t, want %d/%d/%t", quoted.Total, quoted.Reachable, quoted.TotalCapped,
+					quotedControl.Total, quotedControl.Reachable, quotedControl.TotalCapped)
+			}
+		})
+	}
+}
+
+func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		searchedRunID:             queryVector(),
+		`"` + searchedRunID + `"`: queryVector(),
+	}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	w := runIDWorld{handler: handler, names: map[string]string{}}
+	host := createInteractionIssue(t, handler, "MISSING", "Harbour logbook", "Daily entries.").Key
+	literal := searchIssueMessage(t, handler, host, "alice", "Run "+searchedRunID+" passed.")
+	near := searchIssueMessage(t, handler, host, "alice", "The quay is quiet.")
+	w.names[literal], w.names[near] = "literal", "meaning alone"
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+literal, angledVector(0.8, 2))
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+near, angledVector(0.95, 3))
+	processAllPending(t, database, embedder)
+	dropSearchIndex(t, database, searchBM25KindIndex("message"))
+	search := func(query url.Values) displaymodel.SearchResponse {
+		t.Helper()
+		answer := searchResponseOn(t, handler, "/api/v1/search/results", query.Encode())
+		if answer.Degraded != contracts.SearchDegradedIndexesBuilding {
+			t.Errorf("%v answered degraded %q, want %q", query, answer.Degraded, contracts.SearchDegradedIndexesBuilding)
+		}
+		return answer
+	}
+	query := url.Values{"q": {searchedRunID}, "author": {"alice"}, "keywords_only": {"true"}}
+	if got := w.named(search(query)); len(got) != 0 {
+		t.Fatalf("keyword results = %q, want no message through its missing index", got)
+	}
+	query.Set("keywords_only", "false")
+	answer := search(query)
+	if got, want := w.named(answer), []string{"literal", "meaning alone"}; !slices.Equal(got, want) {
+		t.Errorf("meaning results = %q, want %q", got, want)
+	}
+	requireCounts(t, answer, 2)
+	query.Set("limit", "1")
+	page := search(query)
+	if got, want := w.named(page), []string{"literal"}; !slices.Equal(got, want) {
+		t.Errorf("first page = %q, want %q", got, want)
+	}
+	requireCounts(t, page, 2)
+	delete(query, "limit")
+	query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
+	if got, want := w.named(search(query)), []string{"meaning alone", "literal"}; !slices.Equal(got, want) {
+		t.Errorf("explicitly named kinds = %q, want unchanged meaning order %q", got, want)
+	}
+	delete(query, "kind")
+	query.Set("q", `"`+searchedRunID+`"`)
+	quoted := search(query)
+	if got, want := w.named(quoted), []string{"literal"}; !slices.Equal(got, want) {
+		t.Errorf("quoted results = %q, want %q", got, want)
+	}
+	requireCounts(t, quoted, 1)
+}
+
+func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{searchedRunID: queryVector()}}
+	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder})
+	parent := rig.issue(t, brokerTestProject, "Harbour logbook", nil)
+	hidden := rig.issue(t, privateTestProject, "Private crew notes", nil)
+	status := storeLegacyStatusComment(t, rig, parent,
+		"Dispatch changed the issues below.\n\n- "+hidden+" moved from `run "+searchedRunID+"` to `done` (`include_children`)\n"+
+			"- "+parent+" moved from `https://ci.example.org?run="+searchedRunID+"` to `done` (`include_children`)")
+	literal := searchComment(t, rig.handler, parent, "alice", "Run "+searchedRunID+" passed. "+searchedRunID)
+	near := searchIssueMessage(t, rig.handler, parent, "alice", "The quay is quiet.")
+	embedWindowsAs(t, rig.database, embedder, "message_block", "message/"+near, angledVector(0.95, 4))
+	processAllPending(t, rig.database, embedder)
+	rig.makePrivate(t)
+	query := url.Values{"q": {searchedRunID}, "limit": {"10"}}
+	w := runIDWorld{names: map[string]string{status: "hidden text", literal: "literal", near: "meaning alone"}}
+	search := func() displaymodel.SearchResponse {
+		t.Helper()
+		response := rig.send(t, scopedToken, http.MethodGet, "/api/v1/search/results?"+query.Encode(), nil)
+		requireTaken(t, "search visible literal text", response, http.StatusOK)
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if answer.Degraded != "" {
+			t.Fatalf("visible literal search answered degraded %q", answer.Degraded)
+		}
+		return answer
+	}
+	answer := search()
+	names := w.named(answer)
+	if len(names) != 3 || names[0] != "literal" {
+		t.Fatalf("restricted results = %q, want the literal holder before both nonholders", names)
+	}
+	if chosen, status := slices.Index(names, "meaning alone"), slices.Index(names, "hidden text"); chosen < 0 || status <= chosen {
+		t.Errorf("restricted results = %q, want the chosen nonholder present before the status comment", names)
+	}
+	requireCounts(t, answer, 3)
+	query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
+	control := search()
+	controlNames := w.named(control)
+	if chosen, status := slices.Index(controlNames, "meaning alone"), slices.Index(controlNames, "hidden text"); chosen < 0 || status <= chosen {
+		t.Errorf("restricted explicit kinds = %q, want the chosen nonholder present before the status comment", controlNames)
+	}
+	nonholders := func(names []string) []string {
+		return slices.DeleteFunc(names, func(name string) bool { return name == "literal" })
+	}
+	if got, want := nonholders(names), nonholders(controlNames); !slices.Equal(got, want) {
+		t.Errorf("restricted nonholders = %q, want unchanged order %q", got, want)
+	}
+	requireCounts(t, control, 3)
 }

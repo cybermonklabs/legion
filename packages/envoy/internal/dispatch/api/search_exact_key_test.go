@@ -87,6 +87,11 @@ func requireAnsweredByKeyAlone(t *testing.T, what string, answer issueKeyAnswer,
 		t.Errorf("%s answers %v, total %d, reachable %d, capped %t, degraded %q; want %v of %d, with no mark",
 			what, got, answer.total, answer.reachable, answer.capped, answer.degraded, ids, total)
 	}
+	query, ok := answer.whole["query"].(map[string]any)
+	operators, valid := query["operators"].([]any)
+	if !ok || !valid || len(operators) != 0 {
+		t.Errorf("%s answers query %v, want no text operator for an accepted issue key", what, answer.whole["query"])
+	}
 	steps := searchStepNames(answer.record.Steps)
 	if !slices.Contains(steps, searchStepKeys) || slices.ContainsFunc(steps, func(step string) bool {
 		return slices.Contains(searchStepsOfAFullSearch, step)
@@ -122,6 +127,14 @@ func newIssueKeyWorld(t *testing.T) (w *searchAtCutWorld, named, mention string)
 	return w, named, createSearchIssue(t, w.handler, "INFRA", "Repeat the work of INFRA-481", "")
 }
 
+func everyIssueKeyFormOf(key string) []string {
+	forms := issueKeyFormsOf(key)
+	for _, separator := range []string{" - ", " -", "- ", "\t -", "--", " --", " -- ", "- - "} {
+		forms = append(forms, strings.Replace(key, "-", separator, 1))
+	}
+	return forms
+}
+
 func TestASearchOfIssuesForOneKeyAnswersThatIssueAlone(t *testing.T) {
 	t.Parallel()
 	w, named, _ := newIssueKeyWorld(t)
@@ -140,6 +153,15 @@ func TestASearchOfIssuesForOneKeyAnswersThatIssueAlone(t *testing.T) {
 				}
 			})
 		}
+	}
+	numbered := createSearchIssue(t, w.handler, "INFRA", "Berth 483 inspection", "")
+	if numbered != "INFRA-483" {
+		t.Fatalf("created %s, want INFRA-483, whose number its title holds", numbered)
+	}
+	for _, form := range everyIssueKeyFormOf(numbered) {
+		t.Run(form+" with its number in its title", func(t *testing.T) {
+			requireAnsweredByKeyAlone(t, form, searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form)), 1, numbered)
+		})
 	}
 }
 
@@ -162,7 +184,7 @@ func TestASearchOfIssuesForAKeyThatNamesNoIssueAnswersNothing(t *testing.T) {
 	w, _, _ := newIssueKeyWorld(t)
 	const absent = "INFRA-999"
 	mention := createSearchIssue(t, w.handler, "INFRA", "Superseded by "+absent, "")
-	for _, form := range issueKeyFormsOf(absent) {
+	for _, form := range everyIssueKeyFormOf(absent) {
 		requireAnsweredByKeyAlone(t, form, searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form)), 0)
 	}
 	every := searchForIssueKey(t, w, "alice", issueKeySearchPath, url.Values{"q": {absent}})
@@ -182,8 +204,8 @@ func TestASearchOfIssuesAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testi
 	cut := w.cut(t)
 	w.fill(t, cut)
 
-	absentForms := issueKeyFormsOf("INFRA-999")
-	for index, form := range issueKeyFormsOf(named) {
+	absentForms := everyIssueKeyFormOf("INFRA-999")
+	for index, form := range everyIssueKeyFormOf(named) {
 		for when, asOf := range map[string][]string{"now": nil, "at a past time": {asOfParameter, cut.String()}} {
 			t.Run(form+" "+when, func(t *testing.T) {
 				reserved := searchForIssueKey(t, w, "bob", issueKeySearchPath, issuesAlone(form, asOf...))
@@ -204,6 +226,9 @@ func TestASearchOfIssuesForOneKeyAppliesTheRequestsFilters(t *testing.T) {
 	t.Parallel()
 	w, named, _ := newIssueKeyWorld(t)
 	createInteractionIssue(t, w.handler, "DOCK", "Slipway winch", "")
+	spaced := strings.Replace(named, "-", " - ", 1)
+	requireAnsweredByKeyAlone(t, spaced+" through /api/v2",
+		searchForIssueKey(t, w, "alice", issueKeySearchPathV2, issuesAlone(spaced)), 1, named)
 	unfiltered := searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(named))
 	if len(unfiltered.hits) != 1 || unfiltered.hits[0].Issue == nil || unfiltered.hits[0].Issue.Status == "done" {
 		t.Fatalf("%s answers %+v, want the issue alone, in a status that is not done", named, unfiltered.hits)
@@ -248,6 +273,10 @@ func TestASearchOfIssuesForOneKeyAtAPastTimeAnswersTheIssueAsItStoodThen(t *test
 	const titleThen, titleNow = "Harbour crane inspection", "Harbour gantry repair"
 	named := createSearchIssue(t, w.handler, "INFRA", titleThen, "")
 	createSearchIssue(t, w.handler, "INFRA", "Repeat the work of "+named, "")
+	numbered := createSearchIssue(t, w.handler, "INFRA", "Berth 4 survey", "")
+	if numbered != "INFRA-4" {
+		t.Fatalf("created %s, want INFRA-4, whose number its title holds", numbered)
+	}
 	inALaterProject := createInteractionIssue(t, w.handler, "DOCK", "Slipway winch", "").Key
 	after := w.cut(t)
 	awaitDatabasePast(t, w.database, after.Time())
@@ -274,6 +303,14 @@ func TestASearchOfIssuesForOneKeyAtAPastTimeAnswersTheIssueAsItStoodThen(t *test
 			if len(then.hits) == 0 || len(ranked.hits) == 0 || !reflect.DeepEqual(then.hits[0], ranked.hits[0]) {
 				t.Errorf("%s among issues alone answers %+v, want the hit that heads the full search, %+v", form, then.hits, ranked.hits)
 			}
+		})
+	}
+	for _, form := range everyIssueKeyFormOf(numbered) {
+		t.Run(form+" with its number in its title", func(t *testing.T) {
+			then := searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form, asOfParameter, after.String()))
+			requireAnsweredByKeyAlone(t, form+" after the issue's creation", then, 1, numbered)
+			requireAnsweredByKeyAlone(t, form+" before the issue's creation",
+				searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form, asOfParameter, before.String())), 0)
 		})
 	}
 	t.Run("a filter at the past time", func(t *testing.T) {

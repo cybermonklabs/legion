@@ -624,49 +624,55 @@ func searchNamedKeyMeets(matches string) string {
 }
 
 func searchBM25Fused(addIssues bool, window searchWindow) string {
-	passageScore := fmt.Sprintf(`b.score - case when (select words_first from placement) and f.score < %[1]g then %[1]g else 0 end`, searchWordsFirstLead)
 	added := ""
 	if addIssues {
 		added = fmt.Sprintf(`
   union all
-  select 'issue', b.issue_key, false, b.score - case when (select words_first from placement) then %[2]g else 0 end + %[1]g,
-         b.document_id, b.score - case when (select words_first from placement) then %[2]g else 0 end
+  select 'issue', b.issue_key, false, b.score + %[1]g,
+         b.document_id, b.score
     from documents_best b, q
    where not exists (select 1 from fused_lists f where f.kind = 'issue' and f.id = b.issue_key)`,
-			searchIssueAboveItsDocument, searchWordsFirstLead) + searchIssueAddedFilters(window)
+			searchIssueAboveItsDocument) + searchIssueAddedFilters(window)
 	}
-	return fmt.Sprintf(`fused_lists as (
+	return searchLiteralItemsSQL + fmt.Sprintf(`fused_ranks as (
   select kind, id, bool_or(own) as own_lead,
          case when bool_or(own)
               then %[1]s
-              else sum(1.0 / ($8 + place))
-                   + case when (select words_first from placement) and bool_or(list <> 'meaning') then %[4]g else 0 end end as score
+              else sum(1.0 / ($8 + place)) end as base_score
     from (select kind, id, list, own,
                  row_number() over (partition by list order by r desc, updated_at desc, kind, id) as place
             from (select kind, id, list, bool_or(own) as own, max(r) as r, max(updated_at) as updated_at
                     from legs group by kind, id, list) per_list) placed
    group by kind, id
 ),
+fused_lists as (
+  select r.*, l.literal,
+         r.base_score + case when l.literal and not r.own_lead then %[4]g else 0 end as score
+    from fused_ranks r join literal_items l using (kind, id)
+),
 documents_best as (
-  select distinct on (l.issue_key) l.issue_key, d.id as document_id, d.score,
+  select distinct on (l.issue_key) l.issue_key, d.id as document_id,
+         case when issue_literal.literal
+              then d.score else d.base_score end as score,
          l.issue_title, l.issue_status, l.issue_author, l.updated_at
     from fused_lists d
     join (select distinct on (id) id, issue_key, issue_title, issue_status, issue_author, updated_at
             from legs where kind = 'document' order by id) l on l.id = d.id
+    left join literal_items issue_literal on issue_literal.kind = 'issue' and issue_literal.id = l.issue_key
    where d.kind = 'document' and l.issue_key is not null
-   order by l.issue_key, d.score desc, l.id
+   order by l.issue_key, score desc, l.id
 ),
 fused as (
   select f.kind, f.id, f.own_lead,
          case when f.kind = 'issue'
-              then greatest(f.score, coalesce(%[5]s + %[2]g, 0))
+              then greatest(f.score, coalesce(b.score + %[2]g, 0))
               else f.score end as score,
          case when f.kind = 'issue' then b.document_id end as passage_id,
-         case when f.kind = 'issue' and %[5]s + %[2]g >= f.score then %[5]s end as passage_score
+         case when f.kind = 'issue' and b.score + %[2]g >= f.score then b.score end as passage_score
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id%[3]s
 ),
-`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added, searchWordsFirstLead, passageScore)
+`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added, searchWordsFirstLead)
 }
 
 func searchIssueAddedFilters(window searchWindow) string {

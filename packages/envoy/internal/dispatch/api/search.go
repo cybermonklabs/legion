@@ -1403,9 +1403,13 @@ func (s *server) searchRequestKey(parameters searchParameters) string {
 	if parameters.versions != nil {
 		asOf = parameters.versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
-	normalized, _ := json.Marshal([]any{parameters.text, parameters.project, parameters.projects,
+	members := []any{parameters.text, parameters.project, parameters.projects,
 		parameters.numberProject, parameters.status, parameters.author, since, until, parameters.kinds,
-		parameters.limit, parameters.offset, parameters.keywordsOnly, parameters.trees, asOf})
+		parameters.limit, parameters.offset, parameters.keywordsOnly, parameters.trees, asOf}
+	if parameters.namingEveryKindReorders() {
+		members = append(members, searchIndexedKinds)
+	}
+	normalized, _ := json.Marshal(members)
 	mac := hmac.New(sha256.New, s.searchLogKey)
 	mac.Write(normalized)
 	return hex.EncodeToString(mac.Sum(nil)[:searchRequestKeyHex/2])
@@ -1551,6 +1555,9 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	}
 	trace := searchTraceOf(ctx)
 	response.Query.Operators = engine.operators()
+	if trace != nil && trace.shape == searchShapeIssueKey {
+		response.Query.Operators = []string{}
+	}
 	response.SearchID = trace.recordID()
 	if len(response.Results) == 0 {
 		return response, nil
