@@ -53,8 +53,9 @@ function answeredHead(answered: AnsweredAsk, mark: DoneMark | undefined): AskCar
       oneQuestion: true,
       openPage: newest.ref,
     },
-    issue: { elementTiming: "inbox-content" },
+    issue: { ...newest.owner.issue, elementTiming: "inbox-content" },
     mark: mark === undefined ? undefined : { kind: "thread", ...mark },
+    readsIssue: false,
   };
 }
 
@@ -87,7 +88,6 @@ function DoneAskCard({
         changing={changing}
         head={answeredHead(answered, mark)}
         key={`${answered.id}:${changing?.press ?? 0}`}
-        issue={answered.entries[0].owner.issue}
         owner={owner}
       >
         {children}
@@ -101,14 +101,12 @@ function PressedCard({
   changing,
   children,
   head,
-  issue,
   owner,
 }: {
   ask: AskRead;
   changing: DoneView["changing"];
   children: ReactNode;
   head: AskCardHead;
-  issue: OpenAskOwner["issue"];
   owner: OpenAskOwner["document"];
 }): ReactNode {
   const view = useContext(DoneViewContext);
@@ -125,11 +123,7 @@ function PressedCard({
   }, [changeEnded, changeOpened, press]);
   return (
     <AskCard
-      ask={{
-        ...ask.ask,
-        document: owner,
-        issue: issue === undefined ? undefined : { assignee: null, ...issue },
-      }}
+      ask={{ ...ask.ask, document: owner }}
       head={head}
       initialThread={ask}
       mode={opens ? "change" : "answer"}

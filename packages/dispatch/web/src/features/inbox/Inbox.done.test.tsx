@@ -822,6 +822,55 @@ test("an answered item in Done draws the card's own head and no head above the c
   }
 });
 
+test.each([
+  ["no issue read is cached", false],
+  ["the issue read is cached", true],
+] as const)(
+  "an answered item in Done names its issue from the answers row alone and reads no issue when %s",
+  async (_, cached) => {
+    const widthWas = widenToReadingPane();
+    doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    if (cached) {
+      client.setQueryData(["issue", "CORE-1"], {
+        closed_at: null,
+        key: "CORE-1",
+        priority: 1,
+        priority_from: null,
+        resolved_priority: null,
+        status: "in_progress",
+        title: "Release train",
+      });
+    }
+    const { unmount } = renderInbox("/?show=done", { client });
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const head = await waitFor(() => {
+        const found = pane.querySelector<HTMLElement>(
+          '[data-answer-card="ask-1"] [data-ask-card-head]'
+        );
+        if (found === null) throw new Error("no answered card head");
+        return found;
+      });
+      await waitFor(() =>
+        expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveTextContent(
+          "Release train"
+        )
+      );
+      await afterFrameAndTasks();
+      expect(api.getIssue).not.toHaveBeenCalled();
+      expect(head.querySelector("[data-ask-head-priority]")).toBeNull();
+      expect(head.querySelector("[data-status-glyph]")).toBeNull();
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
 test("a mark made through a personal token draws no Agreed and leaves Agree unpressed", async () => {
   const widthWas = widenToReadingPane();
   const earlier = "2026-10-08T02:00:00Z";
