@@ -493,6 +493,48 @@ sql_proxy_record() {
   jq -c '.sql_proxy // null | if . == null then null else {image, connection_name, servers, driver} end' "$STATE"
 }
 
+PRODUCTION_FLAGS="production-flags production-flags-no-record" PRODUCTION_FLAGS_MAX_AGE_SECONDS=86400
+PRODUCTION_FLAGS_FILE="" PRODUCTION_FLAGS_WHY="" FLAG_DIFFERS='{}'
+
+flag_differs_split() {
+  local name
+  REST_ARGS=() FLAG_DIFFERS='{}'
+  while [ $# -gt 0 ]; do
+    if [ "$1" != --flag-differs ]; then
+      REST_ARGS+=("$1")
+      shift
+      continue
+    fi
+    [ $# -ge 2 ] || die "$CMD: --flag-differs needs a value: NAME=REASON"
+    name=${2%%=*}
+    [[ $2 == *=*[![:space:]]* && $name =~ ^[a-z][a-z0-9_.]*$ && $2 != *$'\n'* ]] ||
+      die "$CMD: --flag-differs '$2' is not NAME=REASON: a database flag in which the instance may differ from production, and why, on one line"
+    # shellcheck disable=SC2016
+    jq -e --arg n "$name" 'has($n) | not' <<<"$FLAG_DIFFERS" >/dev/null || die "$CMD: --flag-differs names $name twice; give each flag once"
+    # shellcheck disable=SC2016
+    FLAG_DIFFERS=$(jq -c --arg n "$name" --arg why "${2#*=}" '. + {($n): $why}' <<<"$FLAG_DIFFERS") || die "$CMD: recording --flag-differs $name failed"
+    shift 2
+  done
+}
+
+production_flags_opts() {
+  local cmd=$1 need=${2:-required} file=${OPT[production-flags]:-} why=${OPT[production-flags-no-record]:-} read_at at
+  PRODUCTION_FLAGS_FILE=$file PRODUCTION_FLAGS_WHY=$why
+  if [ -z "$file" ]; then
+    [ "$FLAG_DIFFERS" = '{}' ] || die "$cmd: --flag-differs belongs to --production-flags: it admits a difference from the flags that file holds"
+    [ -n "$why" ] || [ "$need" = optional ] ||
+      die "$cmd: --production-flags FILE is required: production's database flags as loadgen production-flags read them, which the instance is held to before any load (a dry run that compares none says why with --production-flags-no-record WHY)"
+    return 0
+  fi
+  [ -z "$why" ] || die "$cmd: --production-flags and --production-flags-no-record were both given"
+  [ -f "$file" ] || die "$cmd: --production-flags '$file' is not a file"
+  read_at=$(jq -er 'select((.instance | type == "string" and . != "") and (.flags | type == "object" and length > 0 and all(.[]; type == "string"))) | .read_at | strings' "$file" 2>/dev/null) &&
+    valid rfc3339 "$read_at" && at=$(date -u -d "$read_at" +%s) ||
+    die "$cmd: --production-flags '$file' is no reading of loadgen production-flags: it needs the instance, read_at and at least one of its flags"
+  (($(now) - at <= PRODUCTION_FLAGS_MAX_AGE_SECONDS)) ||
+    die "$cmd: --production-flags '$file' was read at $read_at, over $((PRODUCTION_FLAGS_MAX_AGE_SECONDS / 3600)) hours ago, so production may run with others now: read them again with loadgen production-flags"
+}
+
 scratch_up_check() {
   [ -n "$IN_CLUSTER" ] || return 0
   (
@@ -609,6 +651,7 @@ seed_check_opts() {
 cmd_prepare() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   local rest=() i
   PREPARE_BEFORE=()
   for ((i = 0; i < ${#REST_ARGS[@]}; i++)); do
@@ -621,12 +664,13 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
   scratch_target_opts prepare
   scratch_tool_opts prepare
+  production_flags_opts prepare
   [ -n "${OPT[mark-sql]:-}" ] ||
     die "prepare: --mark-sql FILE is required: the SQL that marks the restored copy (copy_scratch.marker) before anything else connects, the recall check's own, so an input and no copy in the harness"
   [ -f "${OPT[mark-sql]}" ] || die "prepare: --mark-sql '${OPT[mark-sql]}' is not a file"
@@ -1231,7 +1275,7 @@ prepare_before_multiply() {
 }
 
 SCRATCH_SETTINGS_SQL="select name || '=' || current_setting(name) from pg_settings"
-SCRATCH_RAW_SETTINGS_SQL="select name || '=' || setting from pg_settings"
+SCRATCH_RAW_SETTINGS_SQL="select json_object_agg(name, json_build_array(setting, current_setting(name))) from pg_settings"
 SCRATCH_EXTENSIONS_SQL="select extname || '=' || extversion from pg_extension order by 1"
 
 scratch_track_io() {
@@ -1251,17 +1295,45 @@ scratch_track_io() {
     die "$CMD: recording $name's track_io_timing flag failed"
 }
 
-# A flag's value and pg_settings.setting are both in the parameter's own unit, where SHOW writes 16384 as 16GB.
+# A value may be in the parameter's own unit, as pg_settings.setting and the Admin API give it, or as SHOW writes it: 16384 or 16GB.
+SCRATCH_FLAG_FORM_JQ='def form: {"true": "on", "yes": "on", "on": "on", "false": "off", "no": "off", "off": "off"}[ascii_downcase] // (. as $v | try tonumber catch $v);'
+
 scratch_flags() {
-  local raw=$1 file=$CLUSTER_ROOT/instances/instance-$SCRATCH_SQL_NAME.json apart
+  local raw=$1 file=$RUN_DIR/instance.json name apart
+  name=$(jq -er .name "$file") || die "$CMD: the tool's answer $file names no instance"
   # shellcheck disable=SC2016
-  SCRATCH_FLAGS=$(jq -cn --slurpfile i "$file" --arg raw "$raw" '
-    ([$raw | split("\n")[] | select(contains("=")) | {key: sub("=.*$"; ""), value: sub("^[^=]*="; "")}] | from_entries) as $held
-    | ($i[0].databaseFlags // {}) | to_entries | map({name: .key, flag: (.value | tostring), setting: $held[.key]})') ||
-    die "$CMD: reading $SCRATCH_SQL_NAME's flags from the tool's answer $file beside the database's settings failed"
-  apart=$(jq -r 'def n: . as $v | try tonumber catch $v;
-    [.[] | select(.setting != null and (.setting | n) != (.flag | n)) | "\(.name) (the flag \(.flag), the database \(.setting))"] | join(", ")' <<<"$SCRATCH_FLAGS")
-  [ -z "$apart" ] || die "$CMD: the database of $SCRATCH_SQL_NAME does not run with the flags that the tool answers for it: $apart"
+  SCRATCH_FLAGS=$(jq -c --slurpfile i "$file" '. as $held
+    | ($i[0].databaseFlags // {}) | to_entries | map({name: .key, flag: (.value | tostring), setting: $held[.key][0]})' <<<"$raw") ||
+    die "$CMD: reading $name's flags from the tool's answer $file beside the database's settings failed"
+  apart=$(jq -r "$SCRATCH_FLAG_FORM_JQ"'
+    [.[] | select(.setting != null and (.setting | form) != (.flag | form)) | "\(.name) (the flag \(.flag), the database \(.setting))"] | join(", ")' <<<"$SCRATCH_FLAGS") ||
+    die "$CMD: comparing $name's flags with the database's settings failed"
+  [ -z "$apart" ] || die "$CMD: the database of $name does not run with the flags that the tool answers for it: $apart"
+  scratch_production_flags "$raw" "$file" "$name"
+}
+
+scratch_production_flags() {
+  local raw=$1 file=$2 name=$3 apart
+  if [ -z "$PRODUCTION_FLAGS_FILE" ]; then
+    # shellcheck disable=SC2016
+    SCRATCH_PRODUCTION_FLAGS=$(jq -cn --arg why "$PRODUCTION_FLAGS_WHY" '{reading: null, not_compared: $why, differences: []}') || die "$CMD: recording why no flag of production is compared failed"
+    note "$CMD: $name is not held to production's flags: $PRODUCTION_FLAGS_WHY"
+    return 0
+  fi
+  # shellcheck disable=SC2016
+  SCRATCH_PRODUCTION_FLAGS=$(jq -c --slurpfile i "$file" --slurpfile production "$PRODUCTION_FLAGS_FILE" --argjson why "$FLAG_DIFFERS" "$SCRATCH_FLAG_FORM_JQ"'
+    . as $held | $production[0].flags as $want
+    | {reading: $production[0], not_compared: null, differences: [$want + ($i[0].databaseFlags // {}) | keys[] | . as $n
+        | select(($want | has($n) | not) or ($held[$n] // [] | any(.[]; form == ($want[$n] | form)) | not))
+        | {name: $n, production: $want[$n], instance: $held[$n][0], reason: $why[$n]}]}' <<<"$raw") ||
+    die "$CMD: comparing the settings of $name's database with production's flags ($PRODUCTION_FLAGS_FILE) failed"
+  # shellcheck disable=SC2016
+  apart=$(jq -r --argjson why "$FLAG_DIFFERS" '[.differences[].name] as $differ
+    | [.differences[] | select(.reason == null) | "\(.name) (production \(.production // "none"), the instance \(.instance // "not in force"))"]
+      + [$why | keys[] | select(. as $n | $differ | index($n) | not) | "--flag-differs admits \(.), which does not differ"] | join("; ")' <<<"$SCRATCH_PRODUCTION_FLAGS") ||
+    die "$CMD: reading the differences of $name's flags from production's failed"
+  [ -z "$apart" ] || die "$CMD: $name does not run with production's flags, so no load runs on it: $apart"
+  note "$CMD: $name runs with production's flags as read at $(jq -r '.reading.read_at + if .differences == [] then "" else ", but for " + ([.differences[] | "\(.name) (production \(.production // "none"), the instance \(.instance // "not in force")): \(.reason)"] | join("; ")) end' <<<"$SCRATCH_PRODUCTION_FLAGS")"
 }
 
 scratch_settings() {
@@ -1277,8 +1349,8 @@ scratch_settings() {
     die "$CMD: database dispatch runs with track_io_timing ${track:-unset}, not on, though the tool answers the instance's flag on: the statements' and pg_stat_io's read times the judge reads are zero without it"
   scratch_flags "$raw"
   # shellcheck disable=SC2016
-  SCRATCH_SETTINGS=$(jq -cn --argjson f "$SCRATCH_FLAGS" --arg s "$(printf '%s\n' "$lines" | sha256sum | cut -d' ' -f1)" --argjson n "$(wc -l <<<"$lines")" --arg t "$track" --arg e "$exts" \
-    '{show_all_sha256: $s, show_all_settings: $n, track_io_timing: $t, flags: $f,
+  SCRATCH_SETTINGS=$(jq -cn --argjson f "$SCRATCH_FLAGS" --argjson pf "$SCRATCH_PRODUCTION_FLAGS" --arg s "$(printf '%s\n' "$lines" | sha256sum | cut -d' ' -f1)" --argjson n "$(wc -l <<<"$lines")" --arg t "$track" --arg e "$exts" \
+    '{show_all_sha256: $s, show_all_settings: $n, track_io_timing: $t, flags: $f, production_flags: $pf,
       extensions: [$e | split("\n")[] | select(. != "") | {name: sub("=.*$"; ""), version: sub("^[^=]*="; "")}]}') ||
     die "$CMD: recording database dispatch's settings failed"
   note "$CMD: database dispatch's SHOW ALL has sha256 $(jq -r .show_all_sha256 <<<"$SCRATCH_SETTINGS"), track_io_timing on, the instance's flags $(jq -r 'map("\(.name)=\(.setting // "not read")") | join(" ")' <<<"$SCRATCH_FLAGS"), and the extensions $(jq -r '[.extensions[] | "\(.name) \(.version)"] | join(", ")' <<<"$SCRATCH_SETTINGS")"
@@ -1668,8 +1740,9 @@ run_requests_of() {
 
 cmd_derive() {
   scratch_shape_split "$@"
+  flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   local up_flags=" $UP_VALUE_FLAGS "
-  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix" "$UP_BOOLEAN_FLAGS print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix production-flags" "$UP_BOOLEAN_FLAGS print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
     HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI SQL_PROXY=null
@@ -1679,6 +1752,7 @@ cmd_derive() {
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   scratch_target_opts derive
   scratch_tool_opts derive
+  production_flags_opts derive optional
   scratch_clone_opts derive "$prepared" "$part" "$delete_after"
   [[ ${OPT[shapes]:-} =~ ^[a-z0-9][-a-z0-9]*(,[a-z0-9][-a-z0-9]*)*$ ]] ||
     die "derive: --shapes NAME[,NAME...] is required: the shapes the derived copy serves, each of lower-case letters, digits and '-', which derive.json records for the campaign's move route"
@@ -1709,6 +1783,7 @@ derive_run() {
   scratch_up "$name"
   scratch_step up "$started"
   derive_snapshot
+  [ -z "$PRODUCTION_FLAGS_FILE" ] || scratch_settings
   scratch_freeze
   derive_ship "$prepared"
   down_run
@@ -1727,10 +1802,10 @@ derive_snapshot() {
 derive_ship() {
   # shellcheck disable=SC2016
   jq -n --arg p "$1" --slurpfile i "$RUN_DIR/instance.json" --argjson steps "$SCRATCH_STEPS" --argjson z "$SCRATCH_SIZE" \
-    --arg d "$DERIVE_SNAPSHOT" --arg fz "$SCRATCH_FROZEN_AT" --arg sh "${OPT[shapes]}" \
+    --arg d "$DERIVE_SNAPSHOT" --arg fz "$SCRATCH_FROZEN_AT" --arg sh "${OPT[shapes]}" --argjson set "$SCRATCH_SETTINGS" \
     '{prepared: $p, instance: $i[0], steps: $steps, database_size_bytes: $z, dump_snapshot: $d,
       finished_at: ([$steps[] | select(.step == "checkpoint")] | last | .ended_at), frozen_at: $fz, disk_type: $i[0].dataDiskType,
-      shapes: ($sh | split(","))}' \
+      shapes: ($sh | split(",")), settings: $set}' \
     >"$RUN_DIR/derive.json" || die "derive: writing $RUN_DIR/derive.json failed"
   runner_exec mkdir -p /work/steps/derive || die "derive: mkdir /work/steps/derive in the runner failed"
   runner_put "$RUN_DIR/instance.json" /work/steps/derive/instance.json
@@ -1761,13 +1836,14 @@ cmd_calibrate() {
         ;;
     esac
   done
-  set -- ${args[@]+"${args[@]}"}
-  parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns $SQL_PROXY_FLAGS" \
-    "$UP_BOOLEAN_FLAGS keep-instance no-trial" "$@"
+  flag_differs_split ${args[@]+"${args[@]}"}
+  parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns $SQL_PROXY_FLAGS $PRODUCTION_FLAGS" \
+    "$UP_BOOLEAN_FLAGS keep-instance no-trial" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} tier=${OPT[tier]:-}
   scratch_target_opts calibrate
   scratch_tool_opts calibrate
+  production_flags_opts calibrate
   sql_proxy_opts calibrate
   [ -n "${OPT[neighbour-profile]:-}" ] ||
     die "calibrate: --neighbour-profile FILE is required: the profile loadgen neighbour-profile wrote, which loadgen neighbour-seed makes the neighbour databases from and the first trial runs"
@@ -1986,11 +2062,11 @@ calibrate_ship() {
   local name=$1 tier=$2
   shift 2
   # shellcheck disable=SC2016
-  jq -n --arg i "$name" --arg t "$tier" --argjson b "$CALIBRATE_RELATIONS_BYTES" --argjson g "$CALIBRATE_STORAGE_GB" --argjson tio "$SCRATCH_TRACK_IO" --argjson fl "$SCRATCH_FLAGS" \
+  jq -n --arg i "$name" --arg t "$tier" --argjson b "$CALIBRATE_RELATIONS_BYTES" --argjson g "$CALIBRATE_STORAGE_GB" --argjson tio "$SCRATCH_TRACK_IO" --argjson fl "$SCRATCH_FLAGS" --argjson pf "$SCRATCH_PRODUCTION_FLAGS" \
     --argjson w "$CALIBRATE_WARMUP_S" --argjson ts "${CALIBRATE_TRIAL_START:-null}" --argjson tm "${CALIBRATE_TRIAL_MINUTES:-null}" --argjson td "${CALIBRATE_TRIAL_DURATION_S:-null}" --argjson d "$CALIBRATE_DURATION_S" \
     --argjson c "$REPLAY_NEIGHBOUR_CONNS" --argjson pw "${CALIBRATE_PROFILE_WAIT_S:-null}" --slurpfile stop "$CALIBRATE_STOP" \
     --arg ws "$CALIBRATE_WHOLE_SHA256" --argjson steps "$SCRATCH_STEPS" --argjson sp "$(sql_proxy_record)" \
-    '{instance: $i, tier: $t, relations_bytes: $b, storage_gb: $g, track_io_flag: $tio, flags: $fl, warmup_s: $w, trial_start_minute: $ts, trial_minutes: $tm, trial_duration_s: $td, duration_s: $d, conns: $c,
+    '{instance: $i, tier: $t, relations_bytes: $b, storage_gb: $g, track_io_flag: $tio, flags: $fl, production_flags: $pf, warmup_s: $w, trial_start_minute: $ts, trial_minutes: $tm, trial_duration_s: $td, duration_s: $d, conns: $c,
       profile_wait_s: $pw, trial_profiles_sha256: $ARGS.positional, whole_profile_sha256: (if $ws == "" then null else $ws end),
       stop: (if $stop == [] then null else {reason: $stop[0].stop, setting: $stop[0].setting} end), steps: $steps, sql_proxy: $sp}' \
     --args ${CALIBRATE_TRIAL_PROFILES[@]+"${CALIBRATE_TRIAL_PROFILES[@]}"} >"$RUN_DIR/calibrate.json" ||
