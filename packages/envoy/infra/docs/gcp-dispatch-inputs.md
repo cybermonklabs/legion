@@ -108,6 +108,11 @@ Name a repository only after one asynchronous squash merge of a stack's top laye
 An empty list is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
 
+`mergeBotCITimeoutMinutes` is the whole number of minutes that this operator's own `ci` workflow gives the Bazel build step, rendered in `DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES`.
+The merge bot takes a `ci` run that the step's own limit stopped only where GitHub's annotation of the check run names that number, because GitHub writes the limit the step carries into its message and each operator sets its own.
+0 is the default: the component omits the variable, and the bot reads 20 minutes.
+The component refuses a negative number and the input with `clusterOnly`.
+
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.

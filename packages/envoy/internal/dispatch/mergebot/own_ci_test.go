@@ -39,7 +39,6 @@ const (
 	ownCIHeadBranch  = "legion/INFRA-7159"
 	ownCILowerBranch = "legion/INFRA-7158"
 	ownCILowerBase   = "1111111111111111111111111111111111111111"
-	// The base branch as it stood when GitHub built the tested commit, after the event named its own.
 	ownCITestedBase  = "2222222222222222222222222222222222222222"
 	ownCIOtherHead   = "2222222222222222222222222222222222222222"
 	ownCIFixture     = "testdata/own-ci-run-51692048607"
@@ -250,43 +249,49 @@ const ownCIStartedTest = `{"id":{"started":{}},"started":{"uuid":"test","command
 const ownCIStreamOptions = `{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` +
 	ownCIBase + `","--repo_env=LEGION_BASE_KIND=pull-request"]}}`
 
-// The events Bazel writes for what it had not finished when something stopped it.
 const ownCIStreamInterrupted = `{"id":{"targetCompleted":{"label":"//packages/envoy:envoy"}},"aborted":{"reason":"USER_INTERRUPTED"}}`
 
-// ownCIStoppedRecord is the ending record of an invocation the deadline stopped, which carries the
-// length its stream had when ci.yaml took its snapshot, before the cleanup.
-func ownCIStoppedRecord(command string, stoppedAt int) []byte {
-	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
-		`"exit_code":124,"event_file":"incomplete","events_read":true,"failed_targets":[],"stopped_at":%d}`,
-		command, stoppedAt)
+func ownCIWithRecord(files map[string][]byte) map[string][]byte {
+	stream, held := files["bep.json"]
+	if !held || files["ci-failed-targets.json"] != nil {
+		return files
+	}
+	command := "test"
+	if bytes.Contains(stream, []byte(`"command":"build"`)) {
+		command = "build"
+	}
+	files = maps.Clone(files)
+	files["ci-failed-targets.json"] = ownCIStoppedRecord(command, len(stream))
+	return files
 }
 
-// ownCILongRecord is an ending record of at least size bytes, as a run of many tests leaves.
-func ownCILongRecord(command string, size int) []byte {
+func ownCIStoppedRecord(command string, stoppedAt int) []byte {
+	bound := "null"
+	if stoppedAt >= 0 {
+		bound = strconv.Itoa(stoppedAt)
+	}
+	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
+		`"exit_code":124,"event_file":"incomplete","events_read":true,"failed_targets":[],"stopped_at":%s}`,
+		command, bound)
+}
+
+func ownCILongRecord(command string, size, stoppedAt int) []byte {
 	var rows []string
 	for i := 0; len(strings.Join(rows, ",")) < size; i++ {
 		rows = append(rows, fmt.Sprintf(`{"label":"//packages/envoy/internal/dispatch/mergebot:case_%d",`+
 			`"configuration":"k8-fastbuild","status":"PASSED"}`, i))
 	}
-	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"exited",`+
-		`"exit_code":0,"event_file":"complete","events_read":true,"failed_targets":[],"stopped_at":null,`+
-		`"test_summaries":[%s]}`, command, strings.Join(rows, ","))
-}
-
-// ownCIFailedRecordNone is the ending record of a stopped invocation with no failed target.
-func ownCIFailedRecordNone(command string) []byte {
 	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
-		`"exit_code":124,"event_file":"incomplete","events_read":true,"stopped_at":null,"failed_targets":[]}`, command)
+		`"exit_code":124,"event_file":"incomplete","events_read":true,"failed_targets":[],"stopped_at":%d,`+
+		`"test_summaries":[%s]}`, command, stoppedAt, strings.Join(rows, ","))
 }
 
-// ownCIFailedRecord is the ending record of a stopped invocation whose failed target the workflow saw.
 func ownCIFailedRecord(command string) []byte {
 	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
 		`"exit_code":124,"event_file":"incomplete","events_read":true,"stopped_at":null,`+
 		`"failed_targets":[{"label":"//packages/envoy/cmd/dispatch:dispatch","kind":"build_failure"}]}`, command)
 }
 
-// ownCIGuardRecord is the ending record ci-failed-targets.py writes for the guard's invocation.
 func ownCIGuardRecord(exit int, termination string, failed ...string) []byte {
 	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":"test","termination":%q,`+
 		`"exit_code":%d,"event_file":"complete","events_read":true,"failed_targets":[%s]}`,
@@ -308,13 +313,17 @@ func ownCITestStream(lines ...string) []byte {
 }
 
 type ownCIEventRecord struct {
-	Number           int
-	BaseRef, BaseSHA string
+	Number                 int
+	BaseRef, BaseSHA, Base string
 }
 
 func (e ownCIEventRecord) file() []byte {
+	base := e.Base
+	if base == "" {
+		base = e.BaseSHA
+	}
 	data, _ := json.Marshal(map[string]any{"pull_request": e.Number, "base_ref": e.BaseRef, "base_sha": e.BaseSHA,
-		"head_sha": ownCIHead, "kind": "pull-request", "base": e.BaseSHA})
+		"head_sha": ownCIHead, "kind": "pull-request", "base": base})
 	return data
 }
 
@@ -557,7 +566,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 	event := ownCIEventRecord{Number: ownCINumber, BaseRef: "main", BaseSHA: ownCIBase}
 	fixture := func(t *testing.T, w *ownCIWorld, files map[string][]byte) {
 		t.Helper()
-		w.timeout(t, fixtureRun(t), files, ownCIBase)
+		w.timeout(t, fixtureRun(t), ownCIWithRecord(files), ownCIBase)
 	}
 	timeoutFiles := func(t *testing.T) map[string][]byte {
 		return map[string][]byte{"bep.json": ownCIBuildStream(t), "event.json": event.file()}
@@ -607,7 +616,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 	}
 	withTestOutcomes := func(result, summary string) func(*testing.T, *ownCIWorld) {
 		return func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"bep.json": ownCITestStream(
 					fmt.Sprintf(`{"id":{"testResult":{"label":"//:x","run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"status":%q}}`, result),
 					fmt.Sprintf(`{"id":{"testSummary":{"label":"//:x","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":%q}}`, summary))})
@@ -620,9 +629,8 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		required []string
 		results  mergebot.IssueResults
 		want     ownCIWant
-		// limit is the deployment's own CI limit in whole minutes, 0 for the default of 20.
-		limit int
-		check func(*testing.T, *ownCIWorld, mergebotgithub.Reads, mergewindow.PullRequest)
+		limit    int
+		check    func(*testing.T, *ownCIWorld, mergebotgithub.Reads, mergewindow.PullRequest)
 	}
 	rows := []row{
 		{name: "passed", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
@@ -653,10 +661,6 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "additional_failure_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, warning, failure})},
 		{name: "additional_failure_annotation_first", want: ownCINotReady, world: withAnnotations([]any{failure, warning, timeout})},
 		{name: "duplicate_timeout_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, timeout})},
-		// The limit is the deployment's setting, default 20 minutes, and GitHub writes the limit the
-		// step carries into its message. These four rows hold the code and each fixture as they are
-		// and change only the setting, so it is the setting that decides (Verification v130's
-		// c-timeout-ready).
 		{name: "stopped_at_limit_sixty", want: ownCIReady, limit: 60, world: withAnnotations([]any{
 			map[string]any{"annotation_level": "failure", "message": "The action 'Build and test' has timed out after 60 minutes."}, warning})},
 		{name: "stopped_at_limit_sixty_at_the_default_limit", want: ownCINotReady, world: withAnnotations([]any{
@@ -743,51 +747,40 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),
 				`{"id":{"targetCompleted":{"label":"//packages/envoy/internal/dispatch/mergebot:mergebot","configuration":{"id":"k8"}}},"completed":{"failureDetail":{"message":"compile error"}}}`)})
 		}},
-		{name: "build_stream_failed_then_test_cut", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "build_stream_failed_then_test_cut", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t),
 				`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"aborted":{"reason":"ANALYSIS_FAILURE"}}`,
 				`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`), "bep.json": ownCITestStream()})
 		}},
-		// The shape a stop in ci.yaml's test phase leaves: bep.json alone, because ci.yaml deletes
-		// test-build.json where that build passed (.github/workflows/ci.yaml:504) and its build phase
-		// never starts. Verification v130's c-timeout-ready requires this one as an unread fact.
 		{name: "test_stream_without_build_stream", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": ownCITestStream(
 				`{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + ownCIBase + `","--repo_env=LEGION_BASE_KIND=pull-request"]}}`)})
 		}},
-		// Two shapes a real stop of ci.yaml's job leaves. Its pull-request phases run in the order
-		// test-build, test, build, and each writes its own stream, so the invocation the limit stopped
-		// is the one that started last. A stop in the first phase leaves test-build.json alone, cut,
-		// since ci.yaml keeps that stream where its build did not pass. Before this read, the first
-		// shape was unread (test_stream_without_build_stream, which read neither file) and the second
-		// was not passed (bazel_failure).
-		{name: "stopped_in_the_test_build_phase", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "stopped_in_the_test_build_phase", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"test-build.json": withLines(withLines(nil, ownCIStartedBuild("1798157900000"), ownCIStreamOptions,
 					`{"id":{"targetCompleted":{"label":"//packages/envoy/checknames:checknames"}},"completed":{"success":true}}`),
 				)})
 		}},
-		{name: "stopped_in_the_build_phase", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "stopped_in_the_build_phase", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"bep.json":   withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
 				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
 		}},
 		{name: "stopped_stream_ends_interrupted", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
-				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted,
+				"bep.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted,
 					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"INTERRUPTED","code":8}}}`)})
 		}},
 		{name: "stopped_stream_ends_with_another_code", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
-				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted,
+				"bep.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted,
 					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`)})
 		}},
 		{name: "interrupted_before_the_stopped_stream", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"bep.json":   withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIStreamInterrupted, ownCIBuildSucceeded),
-				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+				"bep.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions,
+					`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"aborted":{"reason":"ANALYSIS_FAILURE"}}`)})
 		}},
 		{name: "stream_without_a_start_time", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
@@ -795,9 +788,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 					ownCIStreamOptions, ownCIBuildSucceeded),
 				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
 		}},
-		// ci.yaml can run a Go workspace guard between the tests and the build, in a test invocation
-		// of its own (phases=(test-build test guard build)), and uploads its stream with the rest.
-		{name: "failed_guard_before_the_stopped_build", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "failed_guard_before_the_stopped_build", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
 				"go-work-sum-bep.json": withLines(nil, ownCIStartedGuard, ownCIStreamOptions,
@@ -902,17 +893,15 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		}},
 		{name: "upper_layer_timeout_ready", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
 			lower := ownCIEventRecord{Number: 6801, BaseRef: ownCILowerBranch, BaseSHA: ownCILowerBase}
-			build := withLines(bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCILowerBase)),
-				`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}`)
+			build := bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCILowerBase))
 			run := fixtureRun(t)
 			run["pull_requests"] = []any{map[string]any{"number": 6801}}
-			w.timeout(t, run, map[string][]byte{"event.json": lower.file(), "build.json": build, "bep.json": ownCITestStream()}, "")
-			w.mergeBases[ownCILowerBase+"..."+ownCIHead] = ownCILowerBase
+			w.timeout(t, run, ownCIWithRecord(map[string][]byte{"event.json": lower.file(), "bep.json": build}), "")
 		}, pr: func(p *mergewindow.PullRequest) { p.Number, p.BaseRef = 6801, ownCILowerBranch }},
 		{name: "field_empty_own_record", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
 			run := fixtureRun(t)
 			run["pull_requests"] = []any{}
-			w.timeout(t, run, timeoutFiles(t), ownCIBase)
+			w.timeout(t, run, ownCIWithRecord(timeoutFiles(t)), ownCIBase)
 		}},
 		{name: "newest_run_names_other_pr", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"bep.json": ownCIBuildStream(t), "event.json": ownCIEventRecord{Number: 6802, BaseRef: "main", BaseSHA: ownCIBase}.file()})
@@ -991,30 +980,23 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 				"bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCITestedBase))})
 			w.mergeBases[ownCIBase+"..."+ownCITestedBase] = ownCILowerBase
 		}},
-		// GitHub rebuilds the tested commit against the base branch as it stands then, so the base
-		// ci.yaml states can be after the commit the event named. The stop is still this run's.
 		{name: "base_after_the_event", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, map[string][]byte{"event.json": event.file(),
+			after := ownCIEventRecord{Number: ownCINumber, BaseRef: "main", BaseSHA: ownCIBase, Base: ownCITestedBase}
+			fixture(t, w, map[string][]byte{"event.json": after.file(),
 				"bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCITestedBase))})
-			w.mergeBases[ownCIBase+"..."+ownCITestedBase] = ownCIBase
 		}},
-		// ci.yaml reads Bazel's NO_TESTS_FOUND as a pass in its own test phase, which writes
-		// bep.json, and nowhere else. For the guard that code keeps the failure Bazel means by it.
-		{name: "tests_end_with_no_tests_found", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "tests_end_with_no_tests_found", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions,
-					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"NO_TESTS_FOUND","code":4}}}`),
-				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"NO_TESTS_FOUND","code":4}}}`)})
 		}},
-		// ci-build-and-test.sh records the guard wherever that phase started, so a guard that ended
-		// before it opened its stream leaves this record and no stream at all.
-		{name: "failed_guard_record_without_a_stream", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "failed_guard_record_without_a_stream", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"ci-failed-targets-guard.json": ownCIGuardRecord(2, "exited", `{"label":"//bazel/go:check_go_work_sum"}`),
 				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
 				"build.json":                   withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
 		}},
-		{name: "guard_record_with_its_passed_stream", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "guard_record_with_its_passed_stream", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"ci-failed-targets-guard.json": ownCIGuardRecord(0, "exited"),
 				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
@@ -1029,42 +1011,42 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
 				"build.json":                   withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
 		}},
-		// ci.yaml snapshots each stream's length before its cleanup, because Bazel can outlive the step
-		// and the cleanup can make it report false failures, and the record carries that bound. A failure
-		// Bazel wrote after it is not the stopped invocation's.
 		{name: "failure_after_the_recorder_bound", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
 			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
-				"ci-failed-targets-build.json": ownCIStoppedRecord("build", len(stopped)),
-				"build.json": withLines(stopped,
+				"ci-failed-targets.json": ownCIStoppedRecord("build", len(stopped)),
+				"bep.json": withLines(stopped,
 					`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"completed":{"failureDetail":{"message":"cleanup removed the output"}}}`)})
+		}},
+		{name: "record_bound_past_the_stream", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json": ownCIStoppedRecord("build", len(stopped)+4096),
+				"bep.json":               stopped})
 		}},
 		{name: "failure_before_the_recorder_bound", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted,
 				`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"completed":{"failureDetail":{"message":"compile error"}}}`)
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
-				"ci-failed-targets-build.json": ownCIStoppedRecord("build", len(stopped)),
-				"build.json":                   stopped})
+				"ci-failed-targets.json": ownCIStoppedRecord("build", len(stopped)),
+				"bep.json":               stopped})
 		}},
-		// The record holds what the workflow saw. A stream whose last event lost its newline hides that
-		// event from this reader, so a failed target the record names is not read from the stream.
-		// A record holds a row for each test the invocation judged, so a real one passes 64 KiB: the
-		// recorder wrote 96,234 bytes for the 125 tests of one run, with no failed target in it.
 		{name: "long_record_of_many_tests", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
-				"ci-failed-targets.json":       ownCILongRecord("test", 96_234),
-				"ci-failed-targets-build.json": ownCIFailedRecordNone("build"),
-				"build.json":                   withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+				"ci-failed-targets.json": ownCILongRecord("build", 96_234, len(stopped)),
+				"bep.json":               stopped})
+		}},
+		{name: "stopped_record_without_a_bound", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json": ownCIStoppedRecord("build", -1),
+				"bep.json":               withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)})
 		}},
 		{name: "record_names_a_failed_target", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
-				"ci-failed-targets-build.json": ownCIFailedRecord("build"),
-				"build.json": append(stopped,
+				"ci-failed-targets.json": ownCIFailedRecord("build"),
+				"bep.json": append(stopped,
 					`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"completed":{"failureDetail":{"message":"compile error"}}}`...)})
 		}},
 		{name: "passed_guard_without_its_record", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
@@ -1075,7 +1057,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 					ownCIBuildSucceeded),
 				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
 		}},
-		{name: "guard_ends_with_no_tests_found", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "guard_ends_with_no_tests_found", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
 				"go-work-sum-bep.json": withLines(nil, ownCIStartedGuard, ownCIStreamOptions,
@@ -1090,14 +1072,14 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte("pull-request"), []byte("merged-range"))})
 		}},
 		{name: "failed_test_result", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"bep.json": ownCITestStream(`{"id":{"testResult":{"label":"//packages/envoy/x:x_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"status":"FAILED"}}`)})
 		}},
 		{name: "failed_test_summary", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"bep.json": ownCITestStream(`{"id":{"testSummary":{"label":"//packages/envoy/x:x_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"FAILED"}}`)})
 		}},
-		{name: "build_stream_finished_without_success", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+		{name: "build_stream_finished_without_success", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": ownCITestStream(),
 				"build.json": withLines(ownCIBuildStream(t), `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`)})
 		}},
@@ -1122,11 +1104,11 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			delete(w.runs[0], "run_started_at")
 		}},
 		{name: "test_result_without_status", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"bep.json": ownCITestStream(`{"id":{"testResult":{"label":"//packages/envoy/x:x_test","run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"testAttemptDurationMillis":"12"}}`)})
 		}},
 		{name: "test_summary_without_status", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, map[string][]byte{"event.json": event.file(), "build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded),
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
 				"bep.json": ownCITestStream(`{"id":{"testSummary":{"label":"//packages/envoy/x:x_test","configuration":{"id":"k8"}}},"testSummary":{"totalRunCount":1}}`)})
 		}},
 		{name: "ci_job_without_conclusion", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {

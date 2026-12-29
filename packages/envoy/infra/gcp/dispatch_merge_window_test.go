@@ -355,6 +355,48 @@ func TestMergeBotStacksRender(t *testing.T) {
 	}
 }
 
+func TestMergeBotCITimeoutMinutesRender(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES"
+	for _, row := range []struct {
+		name      string
+		minutes   int
+		wantValue string
+		wantError string
+	}{
+		{name: "unset"},
+		{name: "zero"},
+		{name: "the limit this operator's workflow gives the step", minutes: 60, wantValue: "60"},
+		{name: "one minute", minutes: 1, wantValue: "1"},
+		{
+			name: "a limit below zero", minutes: -1,
+			wantError: "mergeBotCITimeoutMinutes -1: the limit of the build step is a whole number of minutes of 0 or more",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a")
+			if row.minutes != 0 {
+				inputs["mergeBotCITimeoutMinutes"] = property.New(float64(row.minutes))
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			if row.wantError != "" {
+				require.ErrorContains(t, err, row.wantError)
+				require.Empty(t, m.Types(), "no resource registers with an invalid mergeBotCITimeoutMinutes")
+				return
+			}
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantValue == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
 func TestMergeWindowRepositoryRule(t *testing.T) {
 	t.Parallel()
 	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {

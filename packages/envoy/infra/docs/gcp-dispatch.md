@@ -15,6 +15,7 @@ It defaults to an empty list, which leaves the window off even if the worker run
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
 `mergeBotStacks` names the repositories whose stack route is proven; until a repository is in it, land mode leaves every layer of a GitHub stack out of its groups.
+`mergeBotCITimeoutMinutes` is the limit this operator's `ci` gives its Bazel build step, which the bot compares with GitHub's timeout annotation before it reads a stopped run.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5

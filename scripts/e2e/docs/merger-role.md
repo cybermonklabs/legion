@@ -18,26 +18,12 @@ python3 -B scripts/e2e/merger-role/probe.py all \
 Replace `all` with `cutover-real-stop` to drive a real failed `ci` whose `Build and test` step CI’s own budget stopped: run 52363200118 of #15158, whose GitHub answers `real-run-52363200118.json` holds.
 Its job listing, annotations, `event.json` and ending records are verbatim from GitHub.
 Its run listing holds that one run, the only pull-request run at that head.
-The run, artifact listing, commit and comparisons keep only the fields the merger reads, and the stream `test-build.json` is summarized by event kind.
+The run and the artifact listing keep only the fields the merger reads, and the stream `test-build.json` is summarized by event kind.
 Its annotations name no timeout of `Build and test` at all, so the approved rule reads it as an ordinary failure and the merger must write the note.
-`cutover-timeout` is a made-up stop of `bazel test`, and `cutover-timeout-build-stop` is a made-up stop whose `bazel build` stopped after its tests passed.
-`cutover-timeout-other-limit` is the same stop with GitHub’s annotation of a 20-minute limit, the bot’s default where a deployment sets none: this deployment’s limit is the 60 minutes `ci.yaml` gives the step, so the annotation names another limit and this is an ordinary failure.
-`cutover-timeout-cut-line` is a made-up stop whose last stream line is cut short inside a test result.
-`cutover-draft-run-after-stop` is a made-up stop with a newer run that skipped its one job, as a draft pull request’s run can.
-The merger must leave all five with the bot, and must read the run again after its last evidence read.
-`cutover-timeout-annotation-unread` is a made-up stop whose annotations GitHub refuses: the fact is unread, so the merger reads them, waits and writes no note.
-Each of these must produce a failure note:
-a `ci` whose one failed step is not `Build and test`, where every other fact of the stop holds, as `c-timeout-ready` requires of its `other_step_failed` case;
-a stop whose annotations hold no report of the step’s limit, or a second failure annotation beside it;
-a stop in attempt 2 of its run, and one whose only `bazel-bep` artifact is the first attempt’s;
-a stop beside a failed target in both its stream and its record, only in its record, or only in its stream,
-beside a failed action,
-or beside a second failed step before or after the stopped one;
-a stop whose tested commit’s parents are not the base and the head;
-a stop whose records’ base is not the merge base of the head with the base commit its `event.json` names;
-a stop whose only stream is the test invocation, with no build stream of its own;
-a stop whose only `bazel-bep` artifact expired, or was made before the attempt started.
-Each note must come after a read of the issue comments, and must give the full head, the run, the conclusion and the scenario’s reason (`reason` in `cases.json`).
+`cases.json` holds the whole list. Each scenario names what GitHub serves for it, the `expect` the merger must meet, the `verdict` the bot’s reader reaches on the same answers (`stop`, `unread` or `failure`), and, where the merger must write a note, the `reason` its text must match.
+A scenario of `expect` `bot` is one the merger leaves with the bot with no note: the stops the rule accepts, and the facts it cannot read, which are a refused annotations read, an artifact that holds the files of a job of another shape, a missing or contradicting `ci-failed-targets.json`, a lone `test` stream, an `event.json` of another pull request, and a stream whose `LEGION_BASE_SHA` is not `event.json`’s `base`.
+A scenario of `expect` `ci-failure` must produce one note, after a read of the issue comments, giving the full head, the run, the conclusion and the scenario’s `reason`.
+Each scenario that reads the artifact must read the run again after its last evidence read, and must read no commit and no comparison from GitHub: the artifact states the base of the run.
 The output directory keeps the loaded role, the fixture, the tool calls and the verdict for each turn.
 
 Run the scorer’s unit tests independently with:

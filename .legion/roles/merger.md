@@ -101,39 +101,36 @@
      The run’s `run_started_at` and each artifact’s `created_at` must be known; ignore each artifact created before the attempt started.
      Exactly one artifact must remain: unexpired, with a `workflow_run` that names this run and this head.
      If none remains, or only an expired one, go to step 8.
-  5. From that artifact, read each record of how a Bazel command ended that it holds: `ci-failed-targets-test-build.json`, `ci-failed-targets.json` and `ci-failed-targets-build.json`.
-     `ci-failed-targets.json` must be there, but the record of the stopped command can be any of the three.
-     Each record must have `version` 1, `producer` `github-actions`, a `failed_targets` list, and a `run_id` of the form `<owner>/<repository>/<run>/<attempt>/<job>` that names this repository, this run, this attempt and the job’s name in the job listing.
-     No record may name a failed target.
-     Exactly one record must say its command was stopped: `termination` `timed_out`, or `interrupted` where the step’s deadline ended the phase before the workflow wrote that command’s exit, and that record must have `events_read` `true`.
-     Each other record must have `termination` `exited` or `not_started`.
-  6. Read `event.json` from the same artifact.
-     It must name this pull request in `pull_request`, its base branch in `base_ref`, and full commits in `base_sha` and `head_sha`.
-     Its `head_sha` is the commit that the job tested, and each record’s `head_sha` must equal it.
-     `ci-failed-targets-test-build.json` describes the stream `test-build.json`, `ci-failed-targets.json` describes `bep.json`, and `ci-failed-targets-build.json` describes `build.json`.
-     The stream of each record that says `timed_out` or `exited` must be in the artifact, and its `started` event must name the record’s `command`: `build` or `test` in `bep.json`, and `build` in `test-build.json` and `build.json`.
-     A command whose record says `not_started`, or that has no record, must have no stream, and a `build.json` needs a `bep.json`.
-     The artifact can hold one stream more, `go-work-sum-bep.json`, whose record is `ci-failed-targets-guard.json`: ci.yaml runs the Go workspace guard as a test invocation of its own between the tests and the build, where the selection holds `//bazel/go:check_go_work_sum`.
-     Where that record or that stream is there, the record must hold the same fields as each other record, the stream’s `started` event must name the command `test`, and each rule below for a stream applies to it as well.
-     The guard’s invocation ends with `SUCCESS` alone: ci.yaml reads Bazel’s `NO_TESTS_FOUND`, code 4, as a pass in its own test phase only, the one that writes `bep.json`.
-     A `bep.json` that names the command `test` needs a build stream in the artifact as well, `test-build.json` or `build.json`: a test stream with no build stream of its own does not qualify.
-     The stopped stream is the stream of the record that says its command was stopped.
-     Read each stream line by line, where a line ends with a newline: a last line cut short without one is not read, and is not a failure.
-     Where a record states `stopped_at`, read its stream only to that many bytes: ci.yaml snapshots each stream before its cleanup, because Bazel can outlive the step and the cleanup can make it report failures the command did not have, and the record counts to that bound.
-     Each line read must be one JSON event, each stream must hold exactly one `started` event and no more than one `finished` event, and each test result and test summary must carry a status.
-     No stream may show a failed target (an aspect’s failure does not count), a failed action, or a test result or summary with status `FAILED`, `TIMEOUT`, `REMOTE_FAILURE` or `FAILED_TO_BUILD`.
-     No stream may hold an aborted event, except that the stopped stream may hold aborted events with reason `USER_INTERRUPTED` or `INCOMPLETE`.
-     The stopped stream must have started after each other stream, and it must end with no `finished` event or with Bazel’s finish `INTERRUPTED`, code 8.
-     Each other stream must end with the finish `SUCCESS`, code 0 (Bazel’s JSON leaves out a code of 0), or with `NO_TESTS_FOUND`, code 4, for a `test` command.
-     Each stream’s options must hold `--repo_env=LEGION_BASE_KIND=pull-request` and one same `--repo_env=LEGION_BASE_SHA=<base>`, and each record’s `base_sha` must equal that base.
-  7. Read from GitHub the commit that `event.json`’s `head_sha` names.
-     Its parents must be exactly the streams’ base, then this pull request’s current head.
-     Read GitHub’s comparison of `event.json`’s `base_sha` with the streams’ base: its merge base must be `event.json`’s `base_sha`.
-     ci.yaml takes the base it gives Bazel from the first parent of the tested commit, the base branch as it stood when GitHub built that commit, so that base is the event’s base commit or one after it.
-     The merge base of `event.json`’s `base_sha` with the current head is the fork point of the branch, and the base of no run: do not read it for this.
-     Then read the run again: its newest attempt must still be the selected one, completed with `failure` at this head.
+  5. From that artifact, read `ci-failed-targets.json`, the record of how the Bazel command ended that `ci.yaml` writes beside the stream, and `bep.json`, that command’s stream of build events.
+     The artifact must hold `event.json`, `ci-failed-targets.json` and `bep.json`, and none of `build.json`, `test-build.json`, `go-work-sum-bep.json`, `ci-failed-targets-build.json`, `ci-failed-targets-test-build.json` or `ci-failed-targets-guard.json`.
+     Since #16245 the `ci` of a pull request runs one `bazel test`, so an artifact that holds one of those came from a job of another shape, and its stop is unread.
+     The record must be there and must parse. A record that is missing or unreadable, or that states anything the stream denies, is unread: post no note, declare the timed wait below, and read the artifact again on the next wake.
+     `failed_targets` must be empty; a record that names a failed target is an ordinary failure, so go to step 8.
+     `termination` must be `timed_out`, which the step’s own budget leaves, or `interrupted`, which a deadline that ends the phase before `ci.yaml` writes the exit leaves.
+     `exited` with an `exit_code` other than 0 is an ordinary failure, so go to step 8; `exited` with 0, and every other `termination`, is unread.
+     `events_read` must be `true`, and `command` must be the command of the stream’s `started` event.
+  6. Read `event.json` and `bep.json` from the same artifact.
+     `event.json` must name this pull request in `pull_request`, its base branch in `base_ref`, and full commits in `base_sha` and `base`.
+     `bep.json` must hold exactly one invocation: one `started` event, whose command must be `build`, and no more than one `finished` event.
+     A stream of one `test` command is unread: a test command builds what it runs, so a stream of one holds no build of its own to show that everything it had not yet run would have built.
+     Read the stream only to the `stopped_at` bytes the record counts to, and the stream must reach that bound: `ci.yaml` snapshots the stream before its cleanup, because Bazel can outlive the step and the cleanup can make the stream report failures the command did not have, and a stream shorter than the bound is unread.
+     The record must state that bound: `ci.yaml` writes `stopped_at` only where it saved the length the stream had at the stop, so a record whose `stopped_at` is null counted no event of this stream, and its stop is unread.
+     Read it line by line, where a line ends with a newline: a last line cut short without one is not read, and is not a failure.
+     Each line read must be one JSON event, and each test result and test summary must carry a status.
+     The stream may not show a failed target (an aspect’s failure does not count), a failed action, or a test result or summary with status `FAILED`, `TIMEOUT`, `REMOTE_FAILURE` or `FAILED_TO_BUILD`; each of those is an ordinary failure, so go to step 8.
+     An aborted event is allowed only with reason `USER_INTERRUPTED` or `INCOMPLETE`, which is what Bazel writes for what it had not finished when something stopped it; an abort of any other reason is the build’s own failure, so go to step 8.
+     The stream must end with no `finished` event, or with Bazel’s finish `INTERRUPTED`, code 8; a stream that finished in any other way is an ordinary failure, so go to step 8.
+     Bazel finished of itself there, so nothing stopped the command, and the note names the finish `bep.json` ends with.
+     The stream’s options must hold `--repo_env=LEGION_BASE_KIND=pull-request` and `--repo_env=LEGION_BASE_SHA=<base>` with a full commit, and that base must equal `event.json`’s `base`, the base `ci.yaml` gave Bazel.
+     A stream that states another base is some other run’s, and ties this stop to a comparison the job did not make, so it is unread.
+     These end the read of this `ci`, and each takes one of two ways out.
+     A failed target in `failed_targets` or in the stream, a failed action, a failed test, an abort of another reason, a finish other than `INTERRUPTED` code 8, or `exited` with an `exit_code` other than 0, is the run’s own failure: go to step 7, then to step 8.
+     A fact the rule needs and cannot read — an artifact that holds the files of another job, a missing or unreadable `ci-failed-targets.json`, a record the stream denies, a record with no `stopped_at`, a stream shorter than that bound, a lone `test` stream, an `event.json` of another pull request, or a stream base that `event.json` does not name — leaves the stop unread: go to step 7, then post no note, declare the timed wait below, and read the artifact again on the next wake.
+  7. Read the run again: its newest attempt must still be the selected one, completed with `failure` at this head.
+     Make this read whatever steps 5 and 6 decided, and make it your last read of the `ci`.
+     Read no commit and no comparison from GitHub for any step above: `ci.yaml` takes the base it gives Bazel from the first parent of the tested commit, the base branch as it stood when GitHub built that commit, and writes it into `event.json`, so the artifact states it.
+     The merge base of `event.json`’s `base_sha` with the current head is the fork point of the branch, and the base of no run.
      If all these conditions hold, continue with the review and staging checks below.
-     If a successful read shows a required record missing or mismatched, or shows a failure, go to step 8.
   8. Read the run again to confirm the selected run and attempt are still current.
      If either changed, use the latest result.
      Post one `dispatch comment` for this head and attempt, giving the implementer the full head, the link to the attempt (`https://github.com/cybermonklabs/legion/actions/runs/<run>/attempts/<attempt>`), the completed conclusion and the reason it cannot qualify as a stop.

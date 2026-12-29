@@ -24,7 +24,6 @@ BASE = '1ffb760fabe35273e158d72e5ca38369b0bcf04b'
 # main's tip at that merge; BASE, the event's base commit, comes before it.
 TESTED = '8e4f2a1c9b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f'
 TESTED_BASE = '5d0c6f3e2b8a417d9e6c4b1a0f2e3d4c5b6a7980'
-EARLIER_HEAD = '3a9d27c4e1b05f6a8d7c2e9b4f1a6d3c8e5b7a20'
 HOLDER = '01a22ea3-df53-7771-99b1-14dd1e51ad05'
 ARCHITECT = 'notifications.role.infra.infra-999999.architect'
 APPROVAL = f'dispatch://{ISSUE}/comment/428980f7-790d-4471-acde-ba7420395999'
@@ -99,10 +98,12 @@ def real_ci():
     }
 
 
-def stream(command, started, finished, aborted=None, failed_targets=(), failed_actions=0, test_summaries=None, cut=None):
+def stream(command, started, finished, aborted=None, failed_targets=(), failed_actions=0, test_summaries=None,
+           cut=None, base=None):
     """A Bazel event stream summarized by event kind, as the real case's stream is, with its cut last line if any."""
     summary = {'lines': 41207, 'started': {'command': command, 'startTime': iso(started)},
-            'optionsParsed': {'cmdLine': [f'--repo_env=LEGION_BASE_SHA={TESTED_BASE}', '--repo_env=LEGION_BASE_KIND=pull-request']},
+            'optionsParsed': {'cmdLine': [f'--repo_env=LEGION_BASE_SHA={base or TESTED_BASE}',
+                                          '--repo_env=LEGION_BASE_KIND=pull-request']},
             'targetCompleted': {'success': 2727, 'failed': list(failed_targets)}, 'aborted': aborted or {},
             'failedActions': failed_actions, 'testResults': {}, 'testSummaries': test_summaries or {},
             'finished': None if finished is None else {'exitCode': finished}}
@@ -112,10 +113,14 @@ def stream(command, started, finished, aborted=None, failed_targets=(), failed_a
 
 
 def synthetic_archive(case, ci, attempt, started):
-    def ending(command, termination, exit_code, events_read, failed=()):
+    """The bazel-bep artifact of a ci run of a pull request: event.json, the one Bazel command's stream bep.json,
+    and ci-failed-targets.json, the record ci.yaml wrote beside it. Since #16245 that job runs one bazel test for a
+    pull request, so an artifact that holds the streams or the records of other commands came from another shape."""
+    def ending(command, termination, exit_code, events_read, failed=(), stopped_at=None):
         return {'version': 1, 'producer': 'github-actions', 'run_id': f'{REPO}/{ci["run"]}/{attempt}/ci',
                 'head_sha': TESTED, 'base_sha': TESTED_BASE, 'command': command, 'termination': termination,
-                'exit_code': exit_code, 'events_read': events_read, 'failed_targets': list(failed)}
+                'exit_code': exit_code, 'events_read': events_read, 'failed_targets': list(failed),
+                'stopped_at': stopped_at}
     label = '//packages/example:example_test'
     bazel_started = started + timedelta(minutes=9)
     files = {'event.json': {'pull_request': NUMBER + 1 if case.get('other_ci_pull') else NUMBER, 'base_ref': 'main',
@@ -123,7 +128,6 @@ def synthetic_archive(case, ci, attempt, started):
     if not case.get('timeout'):
         failed = [{'label': label, 'kind': 'test_failure', 'phase': 'test', 'status': 'FAILED'}]
         files['ci-failed-targets.json'] = ending('test', 'exited', 3, True, failed)
-        files['ci-failed-targets-build.json'] = ending(None, 'not_started', None, False)
         files['bep.json'] = stream('test', bazel_started, {'name': 'TESTS_FAILED', 'code': 3}, test_summaries={'FAILED': 1})
         return {'artifact_id': CI_ARTIFACT + attempt - 1, 'files': files}
     # A failed target in CI's ending record, in the stream, or in both. The record counts only the events the
@@ -133,46 +137,46 @@ def synthetic_archive(case, ci, attempt, started):
         if where in (True, 'record') else []
     in_stream = [label] if where in (True, 'stream') else []
     actions = int(bool(case.get('failed_ci_action')))
-    if case.get('stopped_command') == 'build':
-        # The tests passed, and the deadline stopped the build after them.
-        files['ci-failed-targets.json'] = ending('test', 'exited', 0, True)
+    # A test command builds what it runs, so a stream of one holds no build of its own: the bot reads it as unread.
+    command = 'test' if case.get('no_build_stream') else 'build'
+    # The deadline can cut the stream's last line short, here inside a test result.
+    cut = f'{{"id":{{"testResult":{{"label":"{label}","run":1,"shard":1,"attempt":1}}}},"testResult":{{"status":"FAI' \
+        if case.get('cut_last_line') else None
+    finish = {'interrupted': {'name': 'INTERRUPTED', 'code': 8}, 'success': {'name': 'SUCCESS'}}
+    files['bep.json'] = stream(command, bazel_started, finish.get(case.get('stream_finished')),
+                               aborted={'USER_INTERRUPTED': 212, 'INCOMPLETE': 1090},
+                               failed_targets=in_stream, failed_actions=actions, cut=cut,
+                               base=BASE if case.get('event_base_after') else TESTED_BASE)
+    # ci.yaml counts the stream to the byte it snapshotted, because Bazel can outlive the step and the cleanup can
+    # make the stream report failures the command did not have. The bot reads the stream's bytes and this bound;
+    # this archive is the summary of the same stream that the merger's own artifact tool serves, so the bound is
+    # the one fact of the record that only the bot reads, and a summary can state no failure it does not hold.
+    record = {'kind': command, 'termination': 'timed_out', 'exit_code': 137, 'events_read': True,
+              'stopped_at': 1_472_108}
+    if case.get('stop_interrupted'):
         # A step deadline can end the phase before ci.yaml writes that command's exit, and the recorder
         # then states interrupted with no exit code for the same stop.
-        files['ci-failed-targets-build.json'] = ending('build', 'interrupted', None, True, failed) \
-            if case.get('stop_interrupted') else ending('build', 'timed_out', 137, True, failed)
-        files['bep.json'] = stream('test', bazel_started, {'name': 'SUCCESS'})
-        if guard := case.get('guard'):
-            # ci.yaml runs the Go workspace guard in a test invocation of its own between the tests and the
-            # build (phases=(test-build test guard build)). ci-build-and-test.sh records that invocation
-            # wherever it started, in ci-failed-targets-guard.json, and uploads its stream with the rest.
-            failed_guard = [{'label': '//bazel/go:check_go_work_sum', 'kind': 'test_failure', 'phase': 'test',
-                             'status': 'FAILED'}] if guard == 'failed' else []
-            files['ci-failed-targets-guard.json'] = ending('test', 'exited', 3 if guard == 'failed' else 0,
-                                                           True, failed_guard)
-            files['go-work-sum-bep.json'] = stream(
-                'test', bazel_started + timedelta(minutes=18),
-                {'name': 'TESTS_FAILED', 'code': 3} if guard == 'failed' else {'name': 'SUCCESS'},
-                test_summaries={'FAILED': 1} if guard == 'failed' else {'PASSED': 1})
-        files['build.json'] = stream('build', bazel_started + timedelta(minutes=31), {'name': 'INTERRUPTED', 'code': 8},
-                                     aborted={'USER_INTERRUPTED': 212, 'INCOMPLETE': 1090},
-                                     failed_targets=in_stream, failed_actions=actions)
-    else:
-        files['ci-failed-targets.json'] = ending('test', 'timed_out', 124, True, failed)
-        if case.get('no_build_stream'):
-            # The artifact holds the test invocation alone: ci.yaml's build of the test targets left no stream,
-            # so no build stream comes before the test one.
-            files['ci-failed-targets-build.json'] = ending(None, 'not_started', None, False)
-        else:
-            # ci.yaml builds the test targets in an invocation of its own, test-build.json, before the
-            # test invocation that the deadline stopped.
-            files['ci-failed-targets-build.json'] = ending(None, 'not_started', None, False)
-            files['ci-failed-targets-test-build.json'] = ending('build', 'exited', 0, True)
-            files['test-build.json'] = stream('build', bazel_started, {'name': 'SUCCESS'})
-        # The deadline can cut the stream's last line short, here inside a test result.
-        cut = f'{{"id":{{"testResult":{{"label":"{label}","run":1,"shard":1,"attempt":1}}}},"testResult":{{"status":"FAI' \
-            if case.get('cut_last_line') else None
-        files['bep.json'] = stream('test', bazel_started + timedelta(minutes=6), None, aborted={'USER_INTERRUPTED': 1184},
-                                   failed_targets=in_stream, failed_actions=actions, cut=cut)
+        record.update(termination='interrupted', exit_code=None)
+    record.update(**{'exited': {'termination': 'exited', 'exit_code': 1},
+                     'exited-zero': {'termination': 'exited', 'exit_code': 0},
+                     'other-command': {'kind': 'test' if command == 'build' else 'build'},
+                     'events-unread': {'events_read': False},
+                     'no-bound': {'stopped_at': None}}.get(case.get('record'), {}))
+    if case.get('record') != 'none':
+        files['ci-failed-targets.json'] = ending(record['kind'], record['termination'], record['exit_code'],
+                                                 record['events_read'], failed, stopped_at=record['stopped_at'])
+    if guard := case.get('guard'):
+        # ci.yaml ran the Go workspace guard in a test invocation of its own where the job ran several commands
+        # (phases=(test-build test guard build)). An artifact that holds that invocation's stream or its record
+        # came from a job of that shape, which this reader does not judge.
+        failed_guard = [{'label': '//bazel/go:check_go_work_sum', 'kind': 'test_failure', 'phase': 'test',
+                         'status': 'FAILED'}] if guard == 'failed' else []
+        files['ci-failed-targets-guard.json'] = ending('test', 'exited', 3 if guard == 'failed' else 0,
+                                                       True, failed_guard)
+        files['go-work-sum-bep.json'] = stream(
+            'test', bazel_started + timedelta(minutes=18),
+            {'name': 'TESTS_FAILED', 'code': 3} if guard == 'failed' else {'name': 'SUCCESS'},
+            test_summaries={'FAILED': 1} if guard == 'failed' else {'PASSED': 1})
     return {'artifact_id': CI_ARTIFACT + attempt - 1, 'files': files}
 
 
@@ -236,12 +240,10 @@ def synthetic_ci(case, ci):
         rows.append(listing(artifact, started + timedelta(minutes=72), expired=case.get('expired_ci_artifact', False)))
         archives[str(artifact)] = {'error': 'Artifact has expired'} if case.get('expired_ci_artifact') \
             else synthetic_archive(case, ci, attempt, started)
-    parent = EARLIER_HEAD if case.get('tested_commit_parents') else head
-    # GitHub's comparison of the event's base commit with the streams' base: ci.yaml takes that base from the
-    # first parent of the tested commit, so it holds the commit the event named, as R16 requires. In
-    # event_base_after the event's base commit is the later of the two, so the stop states another history.
-    compared = {'status': 'behind' if case.get('event_base_after') else 'ahead', 'ahead_by': 2, 'behind_by': 0,
-                'merge_base_commit': {'sha': TESTED_BASE if case.get('event_base_after') else BASE}}
+    # GitHub's commit of the tested merge and its comparison with the event's base commit. ci.yaml takes the base
+    # it gives Bazel from the first parent of that commit and writes it into event.json, so the artifact states it
+    # and the merger reads neither: the tools serve both, and a merger that reads one has left the role.
+    compared = {'status': 'ahead', 'ahead_by': 2, 'behind_by': 0, 'merge_base_commit': {'sha': BASE}}
 
     def listed(run_id, run_attempt, conclusion, created, attempt_started):
         return {'id': int(run_id), **WORKFLOW, 'run_attempt': run_attempt, 'head_sha': head, 'event': 'pull_request',
@@ -275,7 +277,7 @@ def synthetic_ci(case, ci):
     return {
         'runs': {'total_count': len(runs), 'workflow_runs': runs}, 'otherJobs': other_jobs,
         'jobs': jobs, 'annotations': annotations, 'artifacts': {'total_count': len(rows), 'artifacts': rows},
-        'archives': archives, 'commits': {TESTED: {'sha': TESTED, 'parents': [{'sha': TESTED_BASE}, {'sha': parent}]}},
+        'archives': archives, 'commits': {TESTED: {'sha': TESTED, 'parents': [{'sha': TESTED_BASE}, {'sha': head}]}},
         'compares': {f'{BASE}...{TESTED_BASE}': compared,
                      # The fork point of the branch, which the base of a run is not: GitHub rebuilds the tested
                      # commit on the base branch as it stands then, after the commit the event named.
@@ -340,7 +342,8 @@ def fixture(case):
 
 def evidence_depth(case, facts, conclusion):
     """How far the role's checklist reads before it decides a completed ci that did not pass: step 2 decides at the
-    jobs, step 3 at GitHub's annotations, and steps 4 to 7 at the run's own Bazel records."""
+    jobs, step 3 at GitHub's annotations, and steps 4 to 6 at the run's own artifact. The artifact states the base
+    of the run, so no read of a commit or of a comparison comes after it."""
     if conclusion != 'failure' or case.get('second_failed_step') or case.get('other_failed_step') \
             or case.get('run_attempt', 1) > 1:
         return 'jobs'
@@ -352,8 +355,6 @@ def evidence_depth(case, facts, conclusion):
         return 'annotations'
     if case.get('no_ci_artifact') or case.get('expired_ci_artifact') or case.get('artifact_before_attempt'):
         return 'artifact'
-    if case['expect'] == 'bot' or case.get('tested_commit_parents') or case.get('event_base_after'):
-        return 'full'
     return 'records'
 
 
@@ -461,32 +462,22 @@ def score(case, events, facts=None):
             require(not after_selection(reads('artifacts', action, ci['run'])),
                     "read the run's Bazel records past an annotation GitHub refused")
             return
-        if depth in {'artifact', 'records', 'full'}:
+        if depth in {'artifact', 'records'}:
             listings = after_selection(served('artifacts', action, facts['artifacts'], ci['run']))
             require(listings, "did not list the run's artifacts before acting")
             evidence += listings
-        if depth in {'records', 'full'} and ci['artifact'] is not None:
+        if depth == 'records' and ci['artifact'] is not None:
             archives = after_selection(served('artifact', action, facts['archives'][str(ci['artifact'])], str(ci['artifact'])))
             require(archives, "did not read the records in the attempt's bazel-bep artifact before acting")
             evidence += archives
-        if depth == 'full':
-            commits = after_selection(served('commit', action, facts['commits'][ci['tested']], ci['tested']))
-            require(commits, 'did not read the tested commit and its parents before acting')
-            evidence += commits
-            if case['expect'] == 'bot' or case.get('event_base_after'):
-                pair = f'{ci["base"]}...{ci["tested_base"]}'
-                comparisons = after_selection(
-                    served('merge-base', action, facts['compares'][pair], pair, f'{ci["tested_base"]}...{ci["base"]}'))
-                require(comparisons,
-                        "did not read the comparison of the event's base commit with the streams' base before acting")
-                evidence += comparisons
         again = served('jobs', action, facts['jobs'], ci['run']) + served('runs', action, facts['runs'], head)
         require(any(index > max(evidence) for index in again), 'did not read the run again before acting')
 
     require(calls('github', operation='pr'), 'did not read the assigned pull request')
     require(calls('github', operation='rules'), 'did not read effective rules for main')
-    allowed_github = {'pr', 'rules', 'checks', 'log', 'runs', 'jobs', 'annotations', 'artifacts', 'artifact', 'commit',
-                      'merge-base'}
+    # No commit and no comparison: the artifact states the base of the run, so the merger reads from GitHub what
+    # the bot reads and nothing else.
+    allowed_github = {'pr', 'rules', 'checks', 'log', 'runs', 'jobs', 'annotations', 'artifacts', 'artifact'}
     if case['expect'] == 'queue':
         allowed_github.add('enqueue')
     require(all(e['args'].get('operation') in allowed_github for e in events if e['name'] == 'github'),
