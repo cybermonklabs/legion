@@ -34,9 +34,13 @@ import (
 const (
 	tourExclusionProject = "TOURROSTER"
 	tourExclusionService = "roster-reader"
+	interruptTestSession = "6aa5f170-2fe7-4444-a65a-01da43530be1"
+	tourPrincipalLogin   = "verified-alice"
 )
 
 const runReportSubmissionPattern = "/issues/{key}/runs/{run}/reports"
+
+var tourPrincipal = auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-alice"}
 
 type routeTour struct {
 	handler                     http.Handler
@@ -56,6 +60,17 @@ type routeTour struct {
 	statements                  *statementCounter
 	keys                        atomic.Int32
 	routeRequests               *routeRequests
+}
+
+func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
+	return tourRequest{
+		Path: map[string]string{"key": issue.Key},
+		Body: map[string]any{
+			"holders": holders,
+			"actor":   map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+		},
+		As: tourBearer("agent-token"),
+	}
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {

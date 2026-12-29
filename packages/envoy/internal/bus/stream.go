@@ -111,15 +111,16 @@ const (
 	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
 	// narrower than KVWrite (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
-	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
-	// present exactly while Dispatch's database holds the project private and deleted once it is
-	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
-	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
-	// alone, to hold each session to the projects its token names. The topology provisioner creates
-	// the bucket and Dispatch alone writes its keys. It is not a copied bucket (CopiedBuckets) and
-	// no static listener grant reaches it (ListenerBuckets). The auth service grants its calls to
-	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
-	// unsynced bucket is absent; thereafter either is a failed read.
+	// PrivateProjectsBucket holds one key for each Dispatch project that is private or turns
+	// private, the project's key, beside the writer's completion marker (PrivateProjectsSyncedKey).
+	// Each project key's value is the revision and the state of the switch it stands for in
+	// Dispatch's database, which only Dispatch reads: a listener reads the keys alone, to hold each
+	// session to the projects its token names. A key leaves only when a person makes its project
+	// public or cancels its switch, never because the database does not call the project private.
+	// The topology provisioner creates the bucket and Dispatch alone writes its keys. It is not a
+	// copied bucket (CopiedBuckets) and no static listener grant reaches it (ListenerBuckets). The
+	// auth service grants its calls to Dispatch and the listeners. Before a listener first sees a
+	// synced listing, a missing or unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
 	// RoleSuccessionBucket its succession records. No program of this module opens either; the

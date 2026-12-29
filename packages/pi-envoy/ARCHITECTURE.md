@@ -3,7 +3,7 @@
 `@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads: the Envoy tools, delivery of the session's messages from the Envoy listener, the `dispatch` command, and the Dispatch context it adds to model requests.
 A Legion pane also loads `@sjawhar/pi-legion`, which reaches this plugin only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow.
 claude-envoy is the same design for Claude Code.
-`AGENTS.md` has the rules for working here, and `README.md` how each part behaves.
+`AGENTS.md` has the rules for working here.
 
 ## Parts
 

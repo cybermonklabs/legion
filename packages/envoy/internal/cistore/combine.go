@@ -146,9 +146,10 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 }
 
 type batch struct {
-	pending []*pendingMutation
-	changed []bool
-	created bool
+	pending      []*pendingMutation
+	changed      []bool
+	created      bool
+	strictBounds bool
 }
 
 func (b *batch) apply(st *State, statuses, stored bool) bool {

@@ -1111,6 +1111,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/WIDGETS"
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repo)
+	seedProjectRepository(t, t.Context(), r.pool, deliveryProject, "Delivery", deliveryRepo)
 	fake.spelling = "acme/widgets"
 	fake.rulesETag = `"rules-v1"`
 	fake.restRetry = true

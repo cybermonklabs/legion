@@ -43,7 +43,7 @@ func isDispatchJudge(r *http.Request) bool {
 	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
-func (admission *JudgeAdmission) admits(r *http.Request) bool {
+func judgeAdmits(admission *JudgeAdmission, r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	if admission == nil || r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
 		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {

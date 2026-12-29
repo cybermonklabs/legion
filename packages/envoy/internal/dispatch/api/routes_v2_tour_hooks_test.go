@@ -242,9 +242,9 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 				request.Path[missing.Param] = missing.Value
 				answer := tour.send(t, route, request, "")
 				sent[route.Method+" "+route.Pattern] = true
-				if code, _ := refusalOf(t, answer); answer.Code != http.StatusForbidden || code != route.Caller.refusalCode().Name() {
+				if code, _ := refusalOf(t, answer); answer.Code != http.StatusForbidden || code != callerRuleRefusalCode(route.Caller).Name() {
 					t.Errorf("%s: a writer the rule refuses, on a key of no issue %q: answered %d %s, want 403 %s", step.name(), missing.Value,
-						answer.Code, answer.Body.String(), route.Caller.refusalCode().Name())
+						answer.Code, answer.Body.String(), callerRuleRefusalCode(route.Caller).Name())
 				}
 			}
 		}

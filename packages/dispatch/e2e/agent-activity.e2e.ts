@@ -520,3 +520,43 @@ test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44
     await context.close();
   }
 });
+
+// SLOW(>=2s): a live view opened on a phone's touch screen and a frame waited on
+test("on a phone a touch on the message box beside an open to-do list leaves the focus in the box for the next letter @webkit", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    await expectLongTurn(view);
+    await publishPlan(agent.id);
+    const pill = view
+      .getByTestId("agent-activity-pills")
+      .getByRole("button", { name: /^1\/2 done/ });
+    await expect(pill).toBeVisible();
+    const box = view.getByTestId("agent-composer").locator("textarea");
+    const edges = await box.boundingBox();
+    if (edges === null) throw new Error("the message box is not drawn");
+    await pill.tap();
+    const list = page.getByRole("dialog", { name: "To-do" });
+    await expect(list.getByTestId("agent-todo")).toHaveCount(2);
+    await page.touchscreen.tap(edges.x + edges.width / 2, edges.y + edges.height / 2);
+    await expect(list).toHaveCount(0);
+    await page.evaluate(() => {
+      const frames = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+      return frames.promise;
+    });
+    await expect(box).toBeFocused();
+    await page.keyboard.type("q");
+    await expect(box, "the letter typed after the touch").toHaveValue("q");
+  } finally {
+    await context.close();
+  }
+});
