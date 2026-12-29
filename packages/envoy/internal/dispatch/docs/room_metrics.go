@@ -35,7 +35,7 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 		"Document sockets that may write: answered writable and not ended since, one for each socket, not for each person",
 		s.schemaAdmissions.editors)
 	registry.NewGaugeFunc(roomResidentBytesGauge,
-		"Encoded bytes of the document histories the resident rooms loaded and of the updates they committed since: the loaded state, not Go heap",
+		"Encoded bytes of the document histories the resident rooms loaded and of the updates they took since, with those that wait for a missing edit: encoded state, not Go heap",
 		s.residentBytes.Load)
 	registry.NewGaugeFunc(roomAppendQueueMaxGauge,
 		"The most updates one room's persistence has yet to take: the longest room append queue",
@@ -44,7 +44,7 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 		"Notifications this process's document rooms sent to the other processes, by channel: a send through the room-sync sender once Postgres took it, and an announcement made inside a transaction once that transaction committed")
 	for _, channel := range []string{
 		documentHeadChannel, documentChangedChannel, documentAwarenessChannel,
-		documentRemovedChannel, documentQueryChannel, documentAnswerChannel,
+		documentRemovedChannel, documentQueryChannel, documentAnswerChannel, documentFoldedChannel,
 	} {
 		m.syncSends.Declare([2]string{"channel", channel})
 	}

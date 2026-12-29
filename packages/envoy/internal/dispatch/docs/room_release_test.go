@@ -29,9 +29,9 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
 	const roomCap = 10
-	service.roomCap = roomCap
 	const written, read, opened = roomCap / 2, roomCap / 2, 2 * roomCap
 	ids := createDocuments(t, database, written+read+opened+1)
+	service.roomSlots.limit = roomCap*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
 	writtenIDs, readIDs, openedIDs := ids[:written], ids[written:written+read], ids[written+read:len(ids)-1]
 	untouched := ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -68,8 +68,8 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
 	const roomCap = 10
-	service.roomCap = roomCap
 	ids := createDocuments(t, database, 2*roomCap+1)
+	service.roomSlots.limit = roomCap*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
 	touched, untouched := ids[:len(ids)-1], ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)

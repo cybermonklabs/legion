@@ -797,13 +797,49 @@ func countDocumentRender(markdown string) {
 	if record := documentRenders.Load(); record != nil {
 		record.record(markdown)
 	}
+	countStoredWork(StoredRender, len(markdown))
 }
 
-// RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
-// cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
-// DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
-func (s *Service) RoomCapsForTest() (rooms, connections int) {
-	return s.roomCap, s.connectionCap
+// StoredWorkKind names what a StoredWork counts.
+type StoredWorkKind string
+
+const (
+	// StoredDecode is a decode of an encoded document state or update.
+	StoredDecode StoredWorkKind = "decode"
+	// StoredRender is a render of a whole document as Markdown.
+	StoredRender StoredWorkKind = "render"
+)
+
+// StoredWork is one pass over a document's stored history or its whole text: a decode with the
+// bytes it read, or a render with the bytes of the Markdown it wrote.
+type StoredWork struct {
+	Kind  StoredWorkKind
+	Bytes int
+}
+
+var storedWork atomic.Pointer[func(StoredWork)]
+
+// CountStoredWorkForTest calls report with each StoredWork of this process until stop is called.
+// It counts for the whole process, from any goroutine, so report must be safe for concurrent use,
+// and a test that calls it runs beside no other. It does not see the renders inside
+// pmdoc.RefuseMisreadWrite and pmdoc.AgreeWithReadBack: an edit that adds a row or a block, or puts
+// two blocks in the place of one, reaches them and renders and reads back the whole document there.
+// pmdoc.CountReadBacksForTest counts the parse of each.
+func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
+	previous := storedWork.Swap(&report)
+	return func() { storedWork.Store(previous) }
+}
+
+func countStoredWork(kind StoredWorkKind, bytes int) {
+	if report := storedWork.Load(); report != nil {
+		(*report)(StoredWork{Kind: kind, Bytes: bytes})
+	}
+}
+
+// ConnectionCapForTest is the service's connection cap (reserveConnection). cmd/dispatch's
+// settings test reads it to see DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
+func (s *Service) ConnectionCapForTest() int {
+	return s.connectionCap
 }
 
 var (

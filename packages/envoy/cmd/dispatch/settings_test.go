@@ -857,8 +857,8 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	}
 }
 
-func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, connections int) int) {
-	t.Helper()
+func documentConnectionCapReachesTheService(t *testing.T) {
+	const name = "DISPATCH_MAX_DOC_CONNECTIONS"
 	for value, want := range map[string]int{"": 1000, " 25 ": 25} {
 		boot := resolveWith(t, map[string]string{name: value})
 		documents, _ := newDocumentService(boot, "", docs.Deps{})
@@ -867,7 +867,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 				t.Errorf("shut the document service down: %v", err)
 			}
 		})
-		if got := capOf(documents.RoomCapsForTest()); got != want {
+		if got := documents.ConnectionCapForTest(); got != want {
 			t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
 		}
 	}

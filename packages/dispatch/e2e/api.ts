@@ -1215,6 +1215,14 @@ export function quiesceDocuments(options: ApiOptions = {}) {
   return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
 }
 
+export function holdRoomLimit(full: boolean, options: ApiOptions = {}) {
+  return put("/api/v1/artifacts/_test/room-limit", { body: { full } }, options);
+}
+
+export function listOpenRooms(options: ApiOptions = {}) {
+  return get("/api/v1/artifacts/_test/rooms", {}, options);
+}
+
 export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
   return post("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
 }

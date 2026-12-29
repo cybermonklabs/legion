@@ -19,6 +19,7 @@ type docsTestOptions struct {
 	browserPeers          bool
 	noCompactionQueue     bool
 	documentRoomIdle      time.Duration
+	leavesOwedSettlements bool
 }
 
 func docsTestPersistence(options docsTestOptions, database *store.Store) docs.VersionedStore {

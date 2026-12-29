@@ -114,6 +114,10 @@ func (r *roomSync) handlers() []roomSyncHandler {
 			channels:  []roomSyncChannel{{name: documentRemovedChannel, notified: r.service.documentRemoved}},
 			connected: r.service.recheckRemovedRooms,
 		},
+		{
+			channels:  []roomSyncChannel{{name: documentFoldedChannel, notified: r.service.foldNotified}},
+			connected: r.service.reviseRoomCharges,
+		},
 		{channels: []roomSyncChannel{{name: documentQueryChannel, notified: r.service.roomQueries.query}}},
 		{channels: []roomSyncChannel{{name: documentAnswerChannel, notified: r.service.roomQueries.answer}}},
 	}

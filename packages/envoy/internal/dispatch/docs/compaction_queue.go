@@ -133,6 +133,7 @@ func (s *Service) tryCompaction(ctx context.Context, room string, retrying bool)
 	}
 	switch result.outcome {
 	case compactCompacted:
+		s.roomFolded(ctx, room)
 		return compactionAttempt{try: tryCompacted, check: check, deleted: result.deleted}
 	case compactDropped, compactBusy:
 		return compactionAttempt{try: tryLater, check: check}

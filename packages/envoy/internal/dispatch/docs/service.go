@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -70,7 +71,6 @@ const DocumentDeletedSinceReadMessage = "This document has been deleted since th
 const maxSettleFailures = 3
 
 const (
-	maxLiveRooms       = 1_000
 	maxRoomConnections = 1_000
 	roomIdleTimeout    = time.Minute
 )
@@ -86,7 +86,6 @@ type Deps struct {
 	Settle                        time.Duration
 	MarkWait                      time.Duration
 	UnrecordedMarkTTL             time.Duration
-	MaxLiveRooms                  int
 	MaxDocConnections             int
 	DeferBlockIndexBlocks         int
 	TestHooks                     bool
@@ -256,9 +255,11 @@ type Service struct {
 	instances                   sync.Map
 	roomLoads                   sync.Map
 	reads                       *documentReads
-	roomCap                     int
 	connectionCap               int
 	roomSlots                   roomSlots
+	limitTurn                   sync.Mutex
+	limitCloses                 atomic.Int64
+	busy                        busyRefusals
 	residentRooms               atomic.Int64
 	connections                 atomic.Int64
 	documentSockets             sync.Map
@@ -589,10 +590,7 @@ func New(deps Deps) *Service {
 	if deps.Events == nil {
 		deps.Events = events.NewBroker()
 	}
-	roomCap := deps.MaxLiveRooms
-	if roomCap <= 0 {
-		roomCap = maxLiveRooms
-	}
+	roomLimit := roomLimitFor(memorybudget.Limit())
 	connectionCap := deps.MaxDocConnections
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
@@ -635,7 +633,7 @@ func New(deps Deps) *Service {
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
-		roomCap:           roomCap,
+		roomSlots:         roomSlots{limit: roomLimit},
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
@@ -643,7 +641,7 @@ func New(deps Deps) *Service {
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
-		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
+		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
@@ -748,6 +746,10 @@ type RoomFigures struct {
 	ReadCache          ReadCacheFigures             `json:"read_cache"`
 	Preloads           int                          `json:"preloads"`
 	ResidentBytes      int64                        `json:"resident_bytes"`
+	ChargedBytes       int64                        `json:"charged_bytes"`
+	LimitBytes         int64                        `json:"limit_bytes"`
+	LimitCloses        int64                        `json:"limit_closes"`
+	RefusedPages       int64                        `json:"refused_pages"`
 	SettlementWakeups  uint64                       `json:"settlement_wakeups"`
 	HoldMs             map[string]map[string]uint64 `json:"hold_ms"`
 }
@@ -780,9 +782,16 @@ func (s *Service) RoomFigures() RoomFigures {
 		BatchSizes:        make(map[string]uint64, len(roomAppendBatchSizes)),
 		ReadCache:         s.reads.figures(),
 		ResidentBytes:     s.residentBytes.Load(),
+		LimitCloses:       s.limitCloses.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
 		HoldMs:            s.holdTimings.figures(),
 	}
+	s.roomSlots.mu.Lock()
+	figures.ChargedBytes, figures.LimitBytes = s.roomSlots.charged, s.roomSlots.limit
+	s.roomSlots.mu.Unlock()
+	s.busy.mu.Lock()
+	figures.RefusedPages = s.busy.total
+	s.busy.mu.Unlock()
 	lower := 1
 	for index, upper := range roomAppendBatchSizes {
 		label := strconv.Itoa(upper)
@@ -1799,6 +1808,7 @@ func (s *Service) stopAccepting() {
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
+	s.busy.stop()
 }
 
 func (s *Service) admit(group *duty.Work) bool {

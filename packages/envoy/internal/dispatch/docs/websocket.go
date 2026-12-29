@@ -284,7 +284,10 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 	if failed {
 		a.service.hooks.countLockWaitingCompaction(room)
 	}
-	_, err := a.store.compactRoom(ctx, room, tailRule, failed)
+	result, err := a.store.compactRoom(ctx, room, tailRule, failed)
+	if err == nil && result.outcome == compactCompacted {
+		a.service.roomFolded(ctx, room)
+	}
 	return err
 }
 
@@ -309,6 +312,7 @@ func validateUpdate(update []byte, maxPending int) error {
 }
 
 func decodeStoredState(doc *crdt.Doc, state []byte) error {
+	countStoredWork(StoredDecode, len(state))
 	return crdt.ApplyUpdateV1(doc, state, nil)
 }
 
@@ -401,11 +405,15 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err := s.roomFailure(room); err != nil {
 		return err
 	}
-	counted := s.roomLoaded(room)
+	var storedBytes int64
+	if held {
+		storedBytes = load.(*roomLoad).storedBytes()
+	}
+	counted := s.roomLoaded(room, storedBytes)
 	resident := false
 	defer func() {
 		if !resident {
-			s.roomUnloaded(room, counted)
+			s.roomLoadFailed(room, counted)
 		}
 	}()
 	if err := s.bootstrapLoadedState(room, doc, stored); err != nil {
@@ -473,7 +481,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	default:
 		askBlocks = askBlockIDs(rendered.tree)
 	}
-	s.countResidentBytes(counted, int64(size))
+	s.countLoadedBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
 	} else if current != deletes {
@@ -642,6 +650,10 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		}
 		state := s.lockState(room)
 		state.parked = append(state.parked, entries...)
+		for _, entry := range entries {
+			state.parkedUnstored += len(entry.update)
+			s.countTakenBytes(instance.resident, int64(len(entry.update)))
+		}
 		s.unlockState(room, state)
 	}
 	if held && bytes.Equal(logged.Update, emptyUpdateV1) {
@@ -651,11 +663,16 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		seq:            seq,
 		contentChanged: contentChanged,
 		cursor:         &instance.cursor,
-		resident:       instance.resident,
 		observed:       time.Now(),
 		admission:      instance.senderAdmission(logged.Origin),
 	}
-	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
+	// A catch-up counts the rows it reads, and the one update that applies them all is smaller. A
+	// landing places updates that were counted when they came to wait.
+	landing := isGuardedLanding(logged.Origin)
+	if !remote && !landing {
+		class.resident = instance.resident
+	}
+	if landing {
 		if ranges, err := insertedRanges(logged.Update); err == nil {
 			class.landed = ranges
 		} else {

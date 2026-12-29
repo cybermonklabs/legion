@@ -12,6 +12,7 @@ import (
 
 type documentTestHooks interface {
 	ResidentRooms() []string
+	HoldRoomLimit(full bool) error
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
@@ -81,6 +82,27 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 
 type residentRooms struct {
 	Rooms []string `json:"rooms"`
+}
+
+type roomLimitInput struct {
+	Full bool `json:"full" required:"true"`
+}
+
+func (s *server) holdRoomLimit(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	var input roomLimitInput
+	if err := decodeJSONTestHook(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := hooks.HoldRoomLimit(input.Full); err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type liveAskAttributes struct {

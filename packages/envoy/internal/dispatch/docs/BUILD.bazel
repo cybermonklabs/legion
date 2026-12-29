@@ -105,6 +105,7 @@ go_library(
         "room_sync.go",
         "room_unstored.go",
         "roomcursor.go",
+        "roomlimit.go",
         "roomstate.go",
         "schema_admission.go",
         "send_hold.go",
@@ -206,6 +207,12 @@ _CONDITIONAL_PLACEMENT_REBUILD = ["TestAConditionalInsertRefusedPastTheDecodeCap
 _RENDER_STORMS = [
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+]
+
+# keep
+_LIMIT_HEAP = [
+    "TestDocumentsThatOpenTogetherStayWithinTheLimit",
+    "TestTheChargeOfAnOpenDocumentCoversItsHeap",
 ]
 
 # keep
@@ -526,6 +533,8 @@ go_test(
         "room_head_test.go",
         "room_load_bench_test.go",
         "room_load_diagnostic_test.go",
+        "room_limit_heap_test.go",
+        "room_limit_test.go",
         "room_memory_test.go",
         "room_metrics_test.go",
         "room_peers_race_test.go",
@@ -594,6 +603,7 @@ go_test(
         "stored_text_read_test.go",
         "stored_update_credit_hooks_test.go",
         "stored_update_credit_test.go",
+        "stored_work_hooks_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_hooks_test.go",
@@ -661,6 +671,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/loadtest:open-docs-2026-11-30.json",  # keep
     ],  # keep
     deadline = 300,  # keep
     embed = [":docs"],
@@ -827,6 +838,21 @@ go_test_part(
         "-test.v",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_limit_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_LIMIT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
     shared = True,
 )
 

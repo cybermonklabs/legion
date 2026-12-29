@@ -39,6 +39,7 @@ type roomLoad struct {
 	reservations []*loadReservation
 	instance     *roomInstance
 	size         int
+	stored       int64
 	rendered     admissionRendering
 }
 
@@ -69,7 +70,13 @@ func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering
 	defer load.mu.Unlock()
 	load.head, load.generation = int64(loaded.Version), loaded.Generation
 	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update), rendered
-	load.guarded = loaded.guarded
+	load.guarded, load.stored = loaded.guarded, loaded.Bytes
+}
+
+func (load *roomLoad) storedBytes() int64 {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	return load.stored
 }
 
 func (load *roomLoad) takeState() []byte {

@@ -77,6 +77,9 @@ func (s *Service) appendParked(room string, state *roomState) {
 		s.safeDeleteHooks.AwaitParkedAppend(context.Background(), room)
 		for _, entry := range batch {
 			s.storeParkedEntry(room, entry)
+			state.mu.Lock()
+			state.parkedUnstored -= len(entry.update)
+			state.mu.Unlock()
 		}
 	}
 }

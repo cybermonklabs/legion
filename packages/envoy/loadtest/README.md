@@ -3009,8 +3009,8 @@ drive never reached is `null`.
 | `documents` | Each document held: `id` (its artifact id), `row`, `target_bytes` (its row's size), `stored_bytes` (`null` when its size was never read) and `sockets`. |
 | `sockets` | One record for each connection a socket made: `doc` (the artifact id, the room of its access line), `caller`, `process` (the Dispatch process the upgrade answer's `X-Dispatch-Process` header named, `""` for none), `opened` and `closed` (`""` for a connection that never closed). |
 | `connects` | The connections opened. |
-| `connect_failures` | The dials that failed, by reason: `http <status>` for an upgrade the server refused (`http 503` past the server's caps; The bounds, below), `dial` for any other. |
-| `closes` | The connections the server ended, by close code (`1006` for one with no close frame), or `read error`. The drive's own closes at its end are not among them. |
+| `connect_failures` | The dials that failed, by reason: `http <status>` for an upgrade the server refused, `dial` for any other. |
+| `closes` | The connections the server ended, by close code (`4503` past the server's limits; The bounds, below; `1006` for one with no close frame), or `read error`. The drive's own closes at its end are not among them. |
 | `updates` | `sent`; `acknowledged` and `refused`, the sent updates the room answered with SyncStatus 1 and 0; and `not_sent`, the updates due that were not sent, by reason (`disconnected`, `write failed`). Every socket types into its copy, so the editors' reason `no paragraph` never occurs here. |
 
 `series.json`, schema 1, is the form the judge reads: `open-docs-series` writes it of kind `run`,
@@ -3150,12 +3150,13 @@ drive.
 
 #### The bounds
 
-The server refuses a document socket once one process holds 1,000 live rooms or 1,000 document
-connections (`maxLiveRooms`, `maxRoomConnections`, `internal/dispatch/docs/service.go`). Multiple M
-opens 35 × M rooms and 49 × M sockets, so on the cluster copy's one Dispatch process the highest
-multiple that fits is 20 (700 rooms, 980 sockets). The drive does not refuse a higher multiple,
-since another surface can run more processes: it takes any whole number from 1 to 100, and its
-report counts each refused upgrade under `connect_failures` (`http 503`).
+The server closes a document socket with 4503 (`DOC_BUSY`) once one process holds 1,000 document
+connections (`maxRoomConnections`, `internal/dispatch/docs/service.go`), or once the document does
+not fit beside those in use within a quarter of the process's memory limit
+(`internal/dispatch/docs/roomlimit.go`). Multiple M opens 35 × M documents and 49 × M sockets, so on
+the cluster copy's one Dispatch process the connections allow a multiple of 20 at most (980 sockets).
+The drive does not refuse a higher multiple, since another surface can run more processes: it takes
+any whole number from 1 to 100, and its report counts each refused socket under `closes` (`4503`).
 
 The drive's own memory grows with the multiple. Each socket keeps its own copy of its document
 (`dialEditor` makes a new Yjs document for each connection), so at multiple 10 the drive holds 490

@@ -207,13 +207,22 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admission.joining.Store(true)
-	if !s.reserveConnection() {
+	if err := s.awaitRoomRetirement(r.Context(), room); err != nil {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	if !s.reserveRoom(room) {
-		s.releaseConnection()
+	stored, err := readStoredLog(r.Context(), s.queryFrom(r.Context()), room)
+	if err != nil {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	if !s.reserveConnection() {
+		s.refuseBusy(w, r, room, stored.bytes)
+		return
+	}
+	if !s.reserveRoom(room, stored.bytes) {
+		s.releaseConnection()
+		s.refuseBusy(w, r, room, stored.bytes)
 		return
 	}
 	admission.earlierPage, admission.deletes = earlier, deletes

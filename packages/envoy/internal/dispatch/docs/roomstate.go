@@ -39,6 +39,7 @@ type roomState struct {
 	idle              wakeSignal
 	parked            []parkedBytes
 	appendingParked   bool
+	parkedUnstored    int
 	shadow            *roomShadow
 	settle            clock.Timer
 	settleDue         time.Time
@@ -151,7 +152,7 @@ func (s *Service) releaseUnloadedRoom(_ context.Context, room string) {
 	if s.beforeUnloadEndsLoad != nil {
 		s.beforeUnloadEndsLoad(room)
 	}
-	s.roomUnloaded(room, nil)
+	s.roomUnloaded(room)
 	if state := s.lockExistingState(room); state != nil {
 		if state.warmed != nil && s.loadEnded(state.warmed.load) {
 			state.warmed = nil
@@ -246,7 +247,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 		state.recordRepairLocked(class)
 	}
 	state.queuedBytes += len(class.update)
-	s.countResidentBytes(class.resident, int64(len(class.update)))
+	s.countTakenBytes(class.resident, int64(len(class.update)))
 	if len(state.updateClasses) >= roomAppendBatchUpdates || state.queuedBytes >= roomAppendBatchBytes {
 		state.appendLinger.wake()
 	}
@@ -470,22 +471,50 @@ func (s *Service) releaseAdmission(room string, state *roomState) {
 	s.unlockState(room, state)
 }
 
+// roomSlots counts the documents this process holds open, or has promised to open, and what they
+// are charged against the limit on open documents.
 type roomSlots struct {
-	mu    sync.Mutex
-	rooms map[string]roomSlot
+	mu      sync.Mutex
+	rooms   map[string]roomSlot
+	limit   int64
+	charged int64
+	closing bool
 }
 
 type roomSlot struct {
 	sockets int
-	loads   []*residentLoad
+	// reserved is the charge of a document that its sockets have been promised and no load has taken.
+	reserved int64
+	loads    []*residentLoad
 }
 
 type residentLoad struct {
-	bytes int64
+	bytes  int64
+	charge int64
+	// taken only rises, so a charge read anew can add what the document took during the read.
+	taken int64
 	ended bool
 }
 
-func (s *Service) countResidentBytes(load *residentLoad, n int64) {
+// chargeLocked sets held, one of the charges that make up the sum, to charge. A document charged
+// more than the limit takes the whole limit, so that it opens when nothing else is charged.
+func (slots *roomSlots) chargeLocked(held *int64, charge int64) {
+	charge = min(charge, slots.limit)
+	slots.charged += charge - *held
+	*held = charge
+}
+
+func (s *Service) countLoadedBytes(load *residentLoad, n int64) {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	if load.ended {
+		return
+	}
+	load.bytes += n
+	s.residentBytes.Add(n)
+}
+
+func (s *Service) countTakenBytes(load *residentLoad, n int64) {
 	if load == nil {
 		return
 	}
@@ -496,10 +525,14 @@ func (s *Service) countResidentBytes(load *residentLoad, n int64) {
 	}
 	load.bytes += n
 	s.residentBytes.Add(n)
+	load.taken += n * roomHeapPerStoredByte
+	s.roomSlots.chargeLocked(&load.charge, load.charge+n*roomHeapPerStoredByte)
+	s.closeOverLimitLocked()
 }
 
 func (slots *roomSlots) setLocked(room string, slot roomSlot) {
 	if len(slot.loads) == 0 && slot.sockets <= 0 {
+		slots.chargeLocked(&slot.reserved, 0)
 		delete(slots.rooms, room)
 		return
 	}
@@ -509,12 +542,16 @@ func (slots *roomSlots) setLocked(room string, slot roomSlot) {
 	slots.rooms[room] = slot
 }
 
-func (s *Service) reserveRoom(room string) bool {
+// takeSocket counts a socket on room when its document is open, is opening, or fits.
+func (s *Service) takeSocket(room string, charge int64) bool {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	slot, held := s.roomSlots.rooms[room]
-	if !held && len(s.roomSlots.rooms) >= s.roomCap {
-		return false
+	slot := s.roomSlots.rooms[room]
+	if slot.reserved == 0 && !s.roomHeld(room) {
+		if s.roomSlots.charged+min(charge, s.roomSlots.limit) > s.roomSlots.limit {
+			return false
+		}
+		s.roomSlots.chargeLocked(&slot.reserved, charge)
 	}
 	slot.sockets++
 	s.roomSlots.setLocked(room, slot)
@@ -526,17 +563,26 @@ func (s *Service) releaseRoom(room string) {
 	defer s.roomSlots.mu.Unlock()
 	slot := s.roomSlots.rooms[room]
 	slot.sockets--
+	if slot.sockets <= 0 {
+		s.roomSlots.chargeLocked(&slot.reserved, 0)
+	}
 	s.roomSlots.setLocked(room, slot)
 }
 
-func (s *Service) roomLoaded(room string) *residentLoad {
+// roomLoaded counts a load of room from stored bytes of rows. The load takes over the charge that
+// the document's sockets reserved. A document that a write or a save opens has none and is charged
+// here, past the limit if need be.
+func (s *Service) roomLoaded(room string, stored int64) *residentLoad {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	load := &residentLoad{}
 	slot := s.roomSlots.rooms[room]
+	s.roomSlots.chargeLocked(&slot.reserved, 0)
+	s.roomSlots.chargeLocked(&load.charge, roomCharge(stored))
 	slot.loads = append(slot.loads, load)
 	s.roomSlots.setLocked(room, slot)
 	s.residentRooms.Add(1)
+	s.closeOverLimitLocked()
 	return load
 }
 
@@ -546,21 +592,33 @@ func (s *Service) roomLoadedHere(room string) bool {
 	return len(s.roomSlots.rooms[room].loads) > 0
 }
 
-func (s *Service) roomUnloaded(room string, load *residentLoad) {
+// roomLoadFailed ends load, which opened no document, and gives its charge back to the sockets of
+// room that have yet to join, for the next of them to load.
+func (s *Service) roomLoadFailed(room string, load *residentLoad) {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	slot := s.roomSlots.rooms[room]
-	at := -1
-	if load != nil {
-		at = slices.Index(slot.loads, load)
-	} else if len(slot.loads) > 0 {
-		at = 0
+	charge := load.charge
+	s.endLoadLocked(room, slices.Index(s.roomSlots.rooms[room].loads, load))
+	if slot := s.roomSlots.rooms[room]; slot.sockets > 0 && slot.reserved == 0 {
+		s.roomSlots.chargeLocked(&slot.reserved, charge)
+		s.roomSlots.setLocked(room, slot)
 	}
-	if at >= 0 {
-		load = slot.loads[at]
+}
+
+func (s *Service) roomUnloaded(room string) {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	s.endLoadLocked(room, 0)
+}
+
+func (s *Service) endLoadLocked(room string, at int) {
+	slot := s.roomSlots.rooms[room]
+	if at >= 0 && at < len(slot.loads) {
+		load := slot.loads[at]
 		slot.loads = slices.Delete(slot.loads, at, at+1)
 		load.ended = true
 		s.residentBytes.Add(-load.bytes)
+		s.roomSlots.chargeLocked(&load.charge, 0)
 	}
 	s.roomSlots.setLocked(room, slot)
 	s.residentRooms.Add(-1)
