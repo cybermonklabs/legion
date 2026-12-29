@@ -105,10 +105,18 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 			t.Fatalf("move to %s: status=%d body=%s", status, moved.Code, moved.Body.String())
 		}
 		got := map[string]string{}
+		recordIssueStatus := func(row string, issue *inboxIssue) {
+			t.Helper()
+			if issue == nil {
+				t.Errorf("after the move to %s, the %s row of ask %s carries no issue", status, row, askID)
+				return
+			}
+			got[row] = deref(issue.Status)
+		}
 		for _, item := range readUnifiedInboxAs(t, handler, "alice", "").Items {
 			switch {
 			case item.Ask != nil && item.Ask.ID == askID:
-				got["unified ask"] = deref(item.Ask.Issue.Status)
+				recordIssueStatus("unified ask", item.Ask.Issue)
 			case item.Thread != nil && item.Thread.ThreadID == root.ID:
 				got["unified thread"] = deref(item.Thread.IssueStatus)
 			}
@@ -120,14 +128,14 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 		}
 		for _, ask := range decodeBody[[]inboxAsk](t, listed) {
 			if ask.ID == askID {
-				got["v1 ask"] = deref(ask.Issue.Status)
+				recordIssueStatus("v1 ask", ask.Issue)
 			}
 		}
 		read := dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID, nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read ask: status=%d body=%s", read.Code, read.Body.String())
 		}
-		got["v2 ask"] = deref(decodeBody[askV2](t, read).Issue.Status)
+		recordIssueStatus("v2 ask", decodeBody[askV2](t, read).Issue)
 		want := map[string]string{"unified ask": status, "unified thread": status, "reply": status, "v1 ask": status, "v2 ask": status}
 		if !maps.Equal(got, want) {
 			t.Fatalf("issue status on the rows = %v, want %v", got, want)
