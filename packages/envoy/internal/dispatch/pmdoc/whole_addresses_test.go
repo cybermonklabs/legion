@@ -197,6 +197,8 @@ func TestATypedAddressBesideABlankOrALineBreakKeepsBoth(t *testing.T) {
 		{"an exclamation mark and a pipe in a table cell", "| h |\n| --- |\n| x |\n", []*Node{typedText("!https://x.test/a|b ")},
 			"| h |\n| --- |\n| " + `\![https://x.test/a\|b](https://x.test/a\|b)&#32;` + " |\n", nil},
 		{"an exclamation mark behind a backslash", paragraph, []*Node{typedText(`\!https://x.test/a> `)}, `\\\![https://x.test/a>](https://x.test/a>)&#32;` + "\n", nil},
+		{"two addresses behind a tag that italic text completes", paragraph, []*Node{typedText(`<b a="`), typedText("x", typedItalic), typedText(`"> https://x.test/b and https://x.test/a `)},
+			`\<b a="*x*"> https://x.test/b and <https://x.test/a>&#32;` + "\n", nil},
 		{"an exclamation mark before an address in angle brackets", paragraph, []*Node{typedText("wow!https://x.test/a ")}, "wow!<https://x.test/a>&#32;\n", nil},
 	} {
 		row.stores(t)
