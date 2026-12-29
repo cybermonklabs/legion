@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "startup",
     srcs = [
-        "cutover_notesthooks.go",  # keep
+        "cutover_nohooks.go",  # keep
         "cutover_testhooks.go",
         "started.go",
     ],

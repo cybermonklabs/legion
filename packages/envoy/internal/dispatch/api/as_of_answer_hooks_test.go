@@ -21,7 +21,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), testHooks: true})
 	settle := func() {
 		t.Helper()
-		asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+		quiesceDocumentRooms(t, handler)
 		awaitBackgroundWrites(t, served)
 		safeHorizon(t, served)
 	}
