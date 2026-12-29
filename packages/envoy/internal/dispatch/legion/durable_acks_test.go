@@ -9,9 +9,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,7 +20,7 @@ func stateAckLines(t *testing.T, lines *eventlinetest.Lines, seq uint64) []strin
 	t.Helper()
 	var got []string
 	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.durable_ack" && entry["durable"] == bus.DispatchLegionStateDurable && entry["stream_seq"] == float64(seq) {
+		if entry["event"] == "envoy.durable_ack" && entry["durable"] == envoybustest.DispatchLegionStateDurable && entry["stream_seq"] == float64(seq) {
 			got = append(got, fmt.Sprintf("%v %v %v", entry["subject_family"], entry["outcome"], entry["delivery_count"]))
 		}
 	}

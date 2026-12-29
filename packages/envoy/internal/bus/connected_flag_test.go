@@ -2,6 +2,8 @@ package bus
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 	t.Parallel()
 	old, replacement := downConnection(t), downConnection(t)
 	c := &Client{name: t.Name()}
+	observed := observeConnections(c, map[*nats.Conn]string{old: "old", replacement: "replacement"})
 	t.Cleanup(func() { forgetClient(c) })
 	if err := c.install(old, false, true); err != nil {
 		t.Fatalf("install the first connection: %v", err)
@@ -30,6 +33,23 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 	if c.Connected() {
 		t.Fatal("a late connect of the replaced connection set the flag after its replacement dropped")
 	}
+	want := []string{"installed(old, true)", "installed(replacement, true)", "ended(replacement)"}
+	if !slices.Equal(*observed, want) {
+		t.Fatalf("the observer heard %v, want %v: the replaced connection's events reach it as nothing", *observed, want)
+	}
+}
+
+func observeConnections(c *Client, names map[*nats.Conn]string) *[]string {
+	var observed []string
+	c.observer = &connectionObserver{
+		installed: func(nc *nats.Conn, up bool) {
+			observed = append(observed, fmt.Sprintf("installed(%s, %t)", names[nc], up))
+		},
+		began:   func(nc *nats.Conn) { observed = append(observed, fmt.Sprintf("began(%s)", names[nc])) },
+		ended:   func(nc *nats.Conn) { observed = append(observed, fmt.Sprintf("ended(%s)", names[nc])) },
+		refused: func(*nats.Conn, string, string) {},
+	}
+	return &observed
 }
 
 func downConnection(t *testing.T) *nats.Conn {

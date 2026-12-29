@@ -43,19 +43,19 @@ func TestRootFindsSelfAndDescendantOnly(t *testing.T) {
 	}
 	reg.Add(sess)
 	child := sleeper(t)
-	if got := reg.Root(self); got != sess {
+	if got, _ := reg.RootOrUnknown(self); got != sess {
 		t.Fatal("the root itself belongs to its session")
 	}
-	if got := reg.Root(child.Process.Pid); got != sess {
+	if got, _ := reg.RootOrUnknown(child.Process.Pid); got != sess {
 		t.Fatal("a child of the root belongs to its session")
 	}
-	if got := reg.Root(1); got != nil {
+	if got, _ := reg.RootOrUnknown(1); got != nil {
 		t.Fatal("pid 1 belongs to no session")
 	}
 	if !reg.Remove(sess) {
 		t.Fatal("Remove reports the removal")
 	}
-	if got := reg.Root(child.Process.Pid); got != nil {
+	if got, _ := reg.RootOrUnknown(child.Process.Pid); got != nil {
 		t.Fatal("a removed session matches nothing")
 	}
 	select {
