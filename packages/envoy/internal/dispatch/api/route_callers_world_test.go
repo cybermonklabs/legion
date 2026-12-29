@@ -254,6 +254,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	drive.mintTokens(t)
 	drive.seed(t)
 	drive.seedReportReads(t)
+	seedAsksAtOdds(t, drive.rig.handler, raw, driveProject)
 	awaitSettledDocuments(t, raw)
 	drainSearchItems(t, t.Context(), raw)
 	var definition string

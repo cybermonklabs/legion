@@ -192,6 +192,7 @@ type dispatchJournalEntry struct {
 	ID              int64                  `json:"id"`
 	Staging         string                 `json:"staging"`
 	Action          string                 `json:"action"`
+	DrainID         string                 `json:"drain_id,omitempty"`
 	MainBefore      string                 `json:"main_before"`
 	Layers          []dispatchJournalLayer `json:"layers"`
 	RefusedKind     string                 `json:"refused_kind"`

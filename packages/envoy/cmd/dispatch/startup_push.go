@@ -43,10 +43,10 @@ func pushMembership(membership *identity.Membership) func(context.Context, strin
 	return func(ctx context.Context, login string) error {
 		err := membership.ConfirmUntilCanceled(ctx, login)
 		switch {
+		case errors.Is(err, identity.ErrSignInUnavailable), errors.Is(err, identity.ErrSignInReplaced):
+			return push.ErrMembershipUnavailable
 		case errors.Is(err, identity.ErrNoIdentity):
 			return push.ErrMembershipEnded
-		case errors.Is(err, identity.ErrSignInUnavailable):
-			return push.ErrMembershipUnavailable
 		default:
 			return err
 		}
