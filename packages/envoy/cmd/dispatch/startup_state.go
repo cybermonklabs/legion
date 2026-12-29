@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
@@ -79,6 +80,8 @@ type startupState struct {
 	presence         *streamPresence
 	agentStream      agentstream.Source
 	agentPublisher   api.AgentPublisher
+	natsAccess       natsAccesses
+	roleSender       rolesend.Sender
 
 	database                  *store.Store
 	mergeWindow               []string

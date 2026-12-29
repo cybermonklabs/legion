@@ -72,7 +72,8 @@ type DeliveryIntent struct {
 	SettledAt *time.Time
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
 	// when it selects an intent, and the relay checks the clock again before sending.
-	PastBound bool
+	PastBound   bool
+	FoundNobody bool
 }
 
 // GivesUp reports whether the intent had reached its bound when the outbox read it.
