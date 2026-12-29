@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -167,13 +169,27 @@ func TestCodegraphEngineRegistrationAllowsTheOwnerProjectAdmin(t *testing.T) {
 	rig.broker.Says("registration-owner-admin", admin)
 	admin.Projects = []string{"OTHER"}
 	rig.broker.Says("registration-other-admin", admin)
+	rig.broker.Says("registration-owner-without-person", liveNamedToken(caller.jkt))
 	path := codegraphRegistrationPath + "?hash=" + registrationTestHash + "&test=false"
-	if answer := rig.serve(caller.presenting(t, http.MethodGet, path, "registration-owner-admin", nil)); answer.Code != http.StatusOK {
-		t.Fatalf("owner project administrator registration = %d %s, want 200", answer.Code, answer.Body)
-	}
-	if answer := rig.serve(caller.presenting(t, http.MethodGet, path, "registration-other-admin", nil)); answer.Code != http.StatusForbidden {
-		t.Fatalf("other project administrator registration = %d %s, want 403", answer.Code, answer.Body)
-	}
+	t.Run("owner_project_admin", func(t *testing.T) {
+		if answer := rig.serve(caller.presenting(t, http.MethodGet, path, "registration-owner-admin", nil)); answer.Code != http.StatusOK {
+			t.Fatalf("owner project administrator registration = %d %s, want 200", answer.Code, answer.Body)
+		}
+	})
+	t.Run("other_project_admin_refused", func(t *testing.T) {
+		if answer := rig.serve(caller.presenting(t, http.MethodGet, path, "registration-other-admin", nil)); answer.Code != http.StatusForbidden ||
+			decodeBody[refusalAnswer](t, answer).Code != apicode.AdminRequired.V1Name() {
+			t.Fatalf("other project administrator registration = %d %s, want 403 %s", answer.Code, answer.Body, apicode.AdminRequired.V1Name())
+		}
+	})
+	t.Run("owner_project_without_person_scope_refused", func(t *testing.T) {
+		if answer := rig.serve(caller.presenting(t, http.MethodGet, path, "registration-owner-without-person", nil)); answer.Code != http.StatusForbidden ||
+			decodeBody[refusalAnswer](t, answer).Code != apicode.OAuthScopeRequired.V1Name() ||
+			answer.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopePerson) {
+			t.Fatalf("owner project administrator without person scope = %d %s, challenge %q, want 403 with a person-scope challenge",
+				answer.Code, answer.Body, answer.Header().Get("WWW-Authenticate"))
+		}
+	})
 }
 
 func registrationTestConfig() CodegraphRegistrationConfig {

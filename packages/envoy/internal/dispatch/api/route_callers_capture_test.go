@@ -32,6 +32,15 @@ import (
 var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
 	"write testdata/caller_answers_base.json from this tree's answers, in place of holding the tree to it")
 
+var callerRoutesToCompare []string
+
+func init() {
+	flag.Func("caller-route", "compare the caller partitions that exercise this METHOD /path (repeatable)", func(route string) error {
+		callerRoutesToCompare = append(callerRoutesToCompare, route)
+		return nil
+	})
+}
+
 const (
 	callerReaderSession   = "ses_caller_reader01"
 	callerCutSession      = "ses_caller_cut0001"
@@ -551,6 +560,13 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 // no two mounts share a world in a part that shared none when the table was captured.
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
+	if len(callerRoutesToCompare) > 0 {
+		if *captureCallerAnswers {
+			t.Fatal("caller-route cannot be combined with capture-caller-answers")
+		}
+		compareCallerRoutes(t, callerRoutesToCompare)
+		return
+	}
 	began := time.Now()
 	mounts := callerMounts(t)
 	if !*captureCallerAnswers {

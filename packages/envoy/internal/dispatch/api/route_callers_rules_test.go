@@ -341,9 +341,10 @@ func (call callerCall) provesProjectDaemon(project string) bool {
 
 func callerAdminRule(w *callerWorld, mount callerMount, call callerCall) callerAdmission {
 	admin := !call.viewer.Restricted && slices.Contains(callerAdmins, call.viewer.Person)
-	if mount.route.ProjectOf == projectPathCodegraphOwner {
+	registration := mount.rule().Kind == CallerCodegraphRegistration
+	if registration || mount.route.ProjectOf == projectPathCodegraphOwner {
 		owner := w.deps.CodegraphOwnerProject
-		return callerExpect(admin && owner != "" && (call.human || slices.Contains(call.credential().Projects, owner)), false)
+		return callerExpect(admin && owner != "" && (call.human || slices.Contains(call.credential().Projects, owner)), registration)
 	}
 	return callerExpect(admin && call.human, true)
 }

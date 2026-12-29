@@ -1466,6 +1466,46 @@ func sharedCallerParts(t *testing.T) ([]callerMount, map[string]callerRequest, m
 	return callerShared.mounts, callerShared.requests, callerShared.want
 }
 
+func compareCallerRoutes(t *testing.T, names []string) {
+	t.Helper()
+	mounts, requests, want := sharedCallerParts(t)
+	expected := map[callerMounted]bool{}
+	for _, name := range names {
+		index := slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.name() == name })
+		if index < 0 {
+			t.Fatalf("UNKNOWN: no caller mount for %q", name)
+		}
+		for _, server := range callerServers {
+			if server.sends(mounts[index]) {
+				expected[callerMounted{server, name}] = true
+			}
+		}
+	}
+	if len(expected) == 0 {
+		t.Fatal("UNKNOWN: no caller route variants selected")
+	}
+	exercised := map[callerMounted]bool{}
+	for _, dealt := range dealtCallerParts(mounts) {
+		if !slices.ContainsFunc(dealt.mounts, func(mount callerMount) bool {
+			return expected[callerMounted{dealt.part.server, mount.name()}]
+		}) {
+			continue
+		}
+		t.Run(dealt.part.name(), func(t *testing.T) {
+			for row := range compareCallerMounts(t, dealt.part, dealt.mounts, requests, want) {
+				exercised[want[row].mounted()] = true
+			}
+		})
+	}
+	for mount := range expected {
+		if !exercised[mount] {
+			t.Errorf("UNKNOWN: no caller answer compared for %s", mount)
+			continue
+		}
+		t.Logf("compared caller answers for %s", mount)
+	}
+}
+
 func compareCallerPart(t *testing.T) {
 	t.Helper()
 	if *captureCallerAnswers {
@@ -1477,8 +1517,13 @@ func compareCallerPart(t *testing.T) {
 		t.Fatalf("callerParts does not list %s, so nothing says which mounts it sends", t.Name())
 	}
 	part := parts[at]
-	began := time.Now()
 	mounts, requests, want := sharedCallerParts(t)
+	compareCallerMounts(t, part, part.sends(mounts), requests, want)
+}
+
+func compareCallerMounts(t *testing.T, part callerPart, mounts []callerMount, requests map[string]callerRequest, want map[callerRow]callerAnswer) map[callerRow]bool {
+	t.Helper()
+	began := time.Now()
 	run := &callerRun{want: want, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
 	open := newCallerWrites
@@ -1487,7 +1532,7 @@ func compareCallerPart(t *testing.T) {
 	}
 	world := open(t, part.server, newServiceTokenIssuer(t), newCallerIAP(t))
 	sent := map[callerMounted]bool{}
-	for _, mount := range part.sends(mounts) {
+	for _, mount := range mounts {
 		sent[callerMounted{part.server, mount.name()}] = true
 		t.Run(mount.name(), func(t *testing.T) {
 			run.answers(t, world, mount, requests[mount.name()](t, world, mount))
@@ -1531,4 +1576,5 @@ func compareCallerPart(t *testing.T) {
 			}
 		})
 	}
+	return run.held
 }
