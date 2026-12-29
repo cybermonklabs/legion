@@ -32,8 +32,8 @@ import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { seedUnread } from "../threads/replies-fixture";
 import { quotableSelection, quoteSelection } from "../threads/quote-reply";
+import { seedUnread } from "../threads/replies-fixture";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
@@ -251,9 +251,7 @@ test.each([false, true])(
         root: {
           comment: {
             ...root,
-            ...(deletedRoot
-              ? { deleted_at: "2026-09-10T00:03:00Z", deleted_by: root.author }
-              : {}),
+            ...(deletedRoot ? { deleted_at: "2026-09-10T00:03:00Z", deleted_by: root.author } : {}),
           },
           kind: "comment",
         },

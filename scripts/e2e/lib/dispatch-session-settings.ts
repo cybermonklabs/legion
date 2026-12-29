@@ -766,9 +766,7 @@ async function lateDirectSend({ main, page, S, services }: Context): Promise<voi
           !userMessages(file).some((entry) => entry.message?.tag === sent.id),
           "the session wrote the delayed Send before it resumed"
         );
-        note(
-          `held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.id}`
-        );
+        note(`held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.id}`);
       }
     } finally {
       if (delayed) main.signal("SIGCONT");

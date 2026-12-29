@@ -466,8 +466,7 @@ test.describe("agents page", () => {
       await expect(reply, "Planner's conversation has loaded its Reply").toBeEnabled();
       const [sent] = await Promise.all([
         page.waitForRequest(
-          (request) =>
-            request.method() === "POST" && postPath.test(new URL(request.url()).pathname)
+          (request) => request.method() === "POST" && postPath.test(new URL(request.url()).pathname)
         ),
         clickSendThenReply(),
       ]);
