@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -22,10 +23,17 @@ func seedOwnerToRepair(t *testing.T, ctx context.Context, db *Store, document st
 	execFixture(t, ctx, db, "seed a document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1::text::uuid, 'LABL', 'doc-' || left($1::text, 1), 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
 	execFixture(t, ctx, db, "seed its windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		select 'document_block', $1 || '#b' || lpad(n::text, 2, '0'), 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from generate_series(1, $2::int) n`, document, windows)
+		select 'document_block', $1 || '#b' || lpad(n::text, greatest(2, length(n::text)), '0'), 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from generate_series(1, $2::int) n`, document, windows)
 	withoutTriggers(t, ctx, db, `update embeddings set model = 'second' where split_part(id, '#', 1) = '`+document+`'`)
 	execFixture(t, ctx, db, "queue its repair alone", `with gone as (delete from meaning_vectors_owner_repairs where owner_id = $1)
 		insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at) values ('document_block', $1, clock_timestamp())`, document)
+}
+
+var ownersThatNameNoItem = map[string][]string{
+	"document_block": {"document/" + repairedDocument, repairedDocument + "/x"},
+	"comment_block":  {"comment/" + repairedDocument + "/x", repairedDocument, "document/" + repairedDocument},
+	"message_block":  {"message/" + repairedDocument + "/x", repairedDocument, "comment/" + repairedDocument},
+	"ask_part":       {"ask/" + repairedDocument + "/x", repairedDocument, "comment/" + repairedDocument},
 }
 
 func withoutTriggers(t *testing.T, ctx context.Context, db *Store, statement string) {
@@ -65,25 +73,6 @@ func finishRepairs(t *testing.T, ctx context.Context, db *Store) {
 		left := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`)
 		return left, left == 0
 	})
-}
-
-func TestARepairThatTakesLongHoldsUpNoOtherOwner(t *testing.T) {
-	t.Parallel()
-	db := openLabelTestStore(t)
-	ctx := testwait.Context(t)
-	seedOwnerToRepair(t, ctx, db, repairedDocument, 20)
-	seedOwnerToRepair(t, ctx, db, documentBehind, 1)
-	slowCopies(t, ctx, db, "0.3", "")
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 10); err != nil {
-		t.Errorf("the pass that meets an owner with more than 5 s of work: %v", err)
-	}
-	if copies := copiesOf(t, db, documentBehind, "second"); copies != 1 {
-		t.Fatalf("the pass repaired %d copies of the owner behind the long one, want 1", copies)
-	}
-	finishRepairs(t, ctx, db)
-	if copies := copiesOf(t, db, repairedDocument, "second"); copies != 20 {
-		t.Errorf("in the end %d copies of the long owner are repaired, want 20", copies)
-	}
 }
 
 func TestAnErrorOfOneOwnerIsToldAndHoldsUpNoOther(t *testing.T) {
@@ -178,8 +167,9 @@ func TestAnInterruptedRepairGoesOnAndDropsNoLaterEntry(t *testing.T) {
 	if copies := copiesOf(t, db, repairedDocument, "second"); copies == 0 || copies == 10 {
 		t.Errorf("the interrupted repair left %d of 10 copies repaired, want a part", copies)
 	}
+	repair := claimedRepair(t, ctx, db)
 	execFixture(t, ctx, db, "queue the owner again", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
-	repairRun(t, db, 1, 1)
+	finishTurn(t, ctx, db, repair)
 	if left := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); left != 1 {
 		t.Errorf("once the owner is repaired %d entries are queued, want the one that was queued meanwhile", left)
 	}
@@ -207,6 +197,12 @@ func TestAMoveOfTheOwnerDuringItsRepairLeavesNoCopyBehind(t *testing.T) {
 	defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
 	readerSQL(t, holder, `select pg_advisory_xact_lock(`+holdKey+`)`)
 	ended := make(chan error, 1)
+	mover, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mover.Rollback(context.WithoutCancel(ctx)) }()
+	readerSQL(t, mover, `update artifacts set project_key = 'MVTO' where id = '`+repairedDocument+`'`)
 	go func() {
 		_, err := RepairMeaningVectorOwners(ctx, db.Pool, 10)
 		ended <- err
@@ -215,8 +211,7 @@ func TestAMoveOfTheOwnerDuringItsRepairLeavesNoCopyBehind(t *testing.T) {
 		waiting := repairCount(t, db, `select count(*) from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, int(holder.Conn().PgConn().PID()))
 		return waiting, waiting != 0
 	})
-	execFixture(t, ctx, db, "move the document", `update artifacts set project_key = 'MVTO' where id = $1::uuid`, repairedDocument)
-	if err := holder.Rollback(ctx); err != nil {
+	if err := errors.Join(mover.Commit(ctx), holder.Rollback(ctx)); err != nil {
 		t.Fatal(err)
 	}
 	if err := testwait.Receive(t, "the pass beside the move", ended); err != nil {
@@ -294,12 +289,12 @@ func queuedOwners(t *testing.T, ctx context.Context, db *Store) []string {
 
 func TestARepairDeletesTheCopiesOfItsOwnOwnerAlone(t *testing.T) {
 	t.Parallel()
-	const item = "11111111-1111-4111-8111-111111111111"
-	for _, owner := range []struct{ kind, name, mistake, make, remove string }{
-		{"document_block", item, "document/" + item, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, `delete from artifacts where id = $1::uuid`},
-		{"comment_block", "comment/" + item, "comment/" + item + "/x", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, `delete from comments where id = $1::uuid`},
-		{"message_block", "message/" + item, "message/" + item + "/x", `insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`, `delete from messages where id = $1::uuid`},
-		{"ask_part", "ask/" + item, "ask/" + item + "/x", `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, `delete from asks where id = $1::uuid`},
+	const item = repairedDocument
+	for _, owner := range []struct{ kind, name, make, remove string }{
+		{"document_block", item, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, `delete from artifacts where id = $1::uuid`},
+		{"comment_block", "comment/" + item, `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, `delete from comments where id = $1::uuid`},
+		{"message_block", "message/" + item, `insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`, `delete from messages where id = $1::uuid`},
+		{"ask_part", "ask/" + item, `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, `delete from asks where id = $1::uuid`},
 	} {
 		t.Run(owner.kind, func(t *testing.T) {
 			t.Parallel()
@@ -321,9 +316,10 @@ func TestARepairDeletesTheCopiesOfItsOwnOwnerAlone(t *testing.T) {
 				source(owner.name + window)
 			}
 			finishRepairs(t, ctx, db)
-			source(owner.mistake + "#bad")
-			if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{owner.mistake}) {
-				t.Fatalf("the source with a mistake in its id queued %q, want %q", queued, owner.mistake)
+			mistake := ownersThatNameNoItem[owner.kind][0]
+			source(mistake + "#bad")
+			if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{mistake}) {
+				t.Fatalf("the source with a mistake in its id queued %q, want %q", queued, mistake)
 			}
 			finishRepairs(t, ctx, db)
 			requireCopies("after the repair of an owner that does not exist", 3)
@@ -344,37 +340,28 @@ func TestMeaningVectorRepairOfAnOwnerThatNamesNoItemDeletesNoCopy(t *testing.T) 
 		select v.project_key, k.kind, k.noun || '/' || v.owner_id || '#b1', v.owner_id, v.author_kind, v.model, v.embedding
 		from meaning_vectors v cross join (values ('comment_block', 'comment'), ('message_block', 'message'), ('ask_part', 'ask')) k (kind, noun)
 		where v.kind = 'document_block'`)
-	for _, owner := range []struct{ kind, queued string }{
-		{"document_block", "document/" + repairedDocument},
-		{"document_block", repairedDocument + "/x"},
-		{"comment_block", repairedDocument},
-		{"comment_block", "document/" + repairedDocument},
-		{"comment_block", "comment/" + repairedDocument + "/x"},
-		{"message_block", repairedDocument},
-		{"message_block", "comment/" + repairedDocument},
-		{"message_block", "message/" + repairedDocument + "/x"},
-		{"ask_part", repairedDocument},
-		{"ask_part", "comment/" + repairedDocument},
-		{"ask_part", "ask/" + repairedDocument + "/x"},
-	} {
-		execFixture(t, ctx, db, "queue an owner that names no item", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ($1, $2)`, owner.kind, owner.queued)
-		finishRepairs(t, ctx, db)
-		if n := repairCount(t, db, `select count(*) from meaning_vectors where kind = $1 and owner_id = $2`, owner.kind, repairedDocument); n != 1 {
-			t.Fatalf("the repair of the %s owner %q left %d copies of %s, want 1", owner.kind, owner.queued, n, repairedDocument)
+	for kind, owners := range ownersThatNameNoItem {
+		for _, queued := range owners {
+			execFixture(t, ctx, db, "queue an owner that names no item", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ($1, $2)`, kind, queued)
+			finishRepairs(t, ctx, db)
+			if n := repairCount(t, db, `select count(*) from meaning_vectors where kind = $1 and owner_id = $2`, kind, repairedDocument); n != 1 {
+				t.Fatalf("the repair of the %s owner %q left %d copies of %s, want 1", kind, queued, n, repairedDocument)
+			}
 		}
 	}
 }
 
 func TestAnOwnerWithManyEntriesHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
+	const entries = meaningVectorRepairsLookedAt + 1
 	for _, owner := range []struct {
 		name, seconds, before string
 		written               bool
 		limit, errors, left   int
 	}{
-		{"an owner under an open write", "0", "", true, 1, 0, MeaningVectorOwnerRepairBatch},
-		{"an owner whose repair fails", "0", "raise exception 'this vector cannot be copied';", false, 2, 1, MeaningVectorOwnerRepairBatch},
-		{"an owner that needs more than its turn", "0.6", "", false, 2, 0, MeaningVectorOwnerRepairBatch - 1},
+		{"an owner under an open write", "0", "", true, 1, 0, entries},
+		{"an owner whose repair fails", "0", "raise exception 'this vector cannot be copied';", false, 2, 1, entries},
+		{"an owner that needs more than its turn", "0.6", "", false, 2, 0, entries - meaningVectorRepairsLookedAt},
 	} {
 		t.Run(owner.name, func(t *testing.T) {
 			t.Parallel()
@@ -382,7 +369,7 @@ func TestAnOwnerWithManyEntriesHoldsUpNoOther(t *testing.T) {
 			ctx := testwait.Context(t)
 			seedOwnerToRepair(t, ctx, db, repairedDocument, 3)
 			execFixture(t, ctx, db, "queue the owner many times", `insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at)
-				select 'document_block', $1, clock_timestamp() from generate_series(2, $2::int)`, repairedDocument, MeaningVectorOwnerRepairBatch)
+				select 'document_block', $1, clock_timestamp() from generate_series(2, $2::int)`, repairedDocument, entries)
 			seedOwnerToRepair(t, ctx, db, documentBehind, 1)
 			slowCopies(t, ctx, db, owner.seconds, owner.before)
 			times := func() string {
@@ -505,6 +492,12 @@ func TestARepairLeavesACopyThatGoesToAnotherOwnerMeanwhile(t *testing.T) {
 	defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
 	readerSQL(t, holder, `select pg_advisory_xact_lock(`+holdKey+`)`)
 	ended := make(chan error, 1)
+	giver, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = giver.Rollback(context.WithoutCancel(ctx)) }()
+	readerSQL(t, giver, `update meaning_vectors set owner_id = '`+documentBehind+`' where project_key = 'MVTO' and id = '`+repairedDocument+`#w0000'`)
 	go func() {
 		_, err := meaningVectorOwnerRepairs{pool: db.Pool, hold: time.Minute, turn: time.Minute, pass: time.Minute}.run(ctx, 1)
 		ended <- err
@@ -513,8 +506,7 @@ func TestARepairLeavesACopyThatGoesToAnotherOwnerMeanwhile(t *testing.T) {
 		waiting := repairCount(t, db, `select count(*) from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, int(holder.Conn().PgConn().PID()))
 		return waiting, waiting != 0
 	})
-	execFixture(t, ctx, db, "give the first copy to another owner", `update meaning_vectors set owner_id = $1 where project_key = 'MVTO' and id = $2 || '#w0000'`, documentBehind, repairedDocument)
-	if err := holder.Rollback(ctx); err != nil {
+	if err := errors.Join(giver.Commit(ctx), holder.Rollback(ctx)); err != nil {
 		t.Fatal(err)
 	}
 	if err := testwait.Receive(t, "the repair", ended); err != nil {

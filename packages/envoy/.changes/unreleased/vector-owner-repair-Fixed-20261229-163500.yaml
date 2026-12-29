@@ -1,5 +1,5 @@
 kind: Fixed
-body: The repair of an owner's vectors in `meaning_vectors` works in short batches. An owner with many windows no longer holds up the repairs of all others when its own does not end in time, nor does an owner with many entries in the queue, a write of a vector no longer waits for a whole repair, and the vector of a source that another transaction restores at that moment is no longer deleted. A source with a mistake in its id no longer costs a comment, a message or a question its copies.
+body: The repair of an owner's vectors in `meaning_vectors` works in short batches. The repair of an owner with thousands of windows now ends, and neither it nor an owner with many entries in the queue holds up the repairs of all others. A write of a vector no longer waits for a whole repair, and the vector of a source that another transaction restores at that moment is no longer deleted. A source with a mistake in its id no longer costs a comment, a message or a question its copies.
 time: 2026-12-29T16:35:00Z
 custom:
   Issue: vector-owner-repair
