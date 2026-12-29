@@ -105,3 +105,79 @@ func TestCampaignStartsNoRunUntilTheOwnerRulesOnACauseOutsideTheShape(t *testing
 		})
 	}
 }
+
+func TestBusySearchesSpendTheOutsideShapeBudget(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	testDegradedCauses(t, filepath.Dir(argAfter(tc.start, "-degraded-causes")), map[string]int64{searchClassBusy: 22})
+	err := tc.run(tc.start...)
+	var exit exitStatusError
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "busy") || len(tc.cluster.creates) != 0 {
+		t.Fatalf("2.2%% busy: %v, creates %v, want the outside-shape wait before every create", err, tc.cluster.creates)
+	}
+}
+
+func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
+	for _, broken := range []string{"complete", "missing alone", "missing shared", "not counted", "deciding reading", "void reading", "outside share"} {
+		t.Run(broken, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			var flags []string
+			for _, half := range []string{"alone", "shared"} {
+				if broken == "missing "+half {
+					continue
+				}
+				dir := filepath.Join(t.TempDir(), half)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				lines := []measure{
+					{ID: measureDBCPUP95, State: measureFail, Gated: true},
+					{ID: measureDBCPUMax, State: measurePass, Gated: true},
+					{ID: "family.search.read.p95", State: measurePass, Gated: true},
+					{ID: "family.search.read.p99", State: measurePass, Gated: true},
+					{ID: "family.search.read.5xx_rate", State: measurePass, Gated: true},
+					{ID: "route.GET /api/v1/search.p95", State: measurePass, Gated: true},
+					{ID: "route.GET /api/v1/search.p99", State: measurePass, Gated: true, Basis: &measureBasis{Total: 1000}},
+					{ID: "route.GET /api/v1/search.5xx_rate", State: measurePass, Gated: true},
+					{ID: "route.GET /api/v1/search.degraded.busy", State: measurePass, Value: new(0.0)},
+					{ID: "void.disk.write_limit", State: measurePass},
+					{ID: "void.search.graph_not_walkable", State: measurePass},
+					{ID: "void.dispatch.server.cpu_p95", State: measurePass},
+					{ID: "void.embed.query.p50", State: measurePass},
+					{ID: "void.embed.query.p95", State: measurePass},
+					{ID: "void.embed.query.p99", State: measurePass},
+				}
+				if half == "alone" {
+					switch broken {
+					case "deciding reading":
+						lines[2].State = measureUnmeasured
+					case "void reading":
+						lines[9].State = measureUnmeasured
+					case "outside share":
+						lines[8].Value = new(22.0)
+					}
+				}
+				if err := writeIndentedJSON(filepath.Join(dir, reportFile), report{Measures: lines}); err != nil {
+					t.Fatal(err)
+				}
+				name, c := "ep-32-cache", shapeAlone
+				if half == "shared" {
+					name, c = "seed-shared", shapeShared
+				}
+				sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{{Dir: dir, Counted: broken != "not counted"}}}}}
+				file := filepath.Join(dir, shapesReportFile)
+				if err := writeIndentedJSON(file, sum); err != nil {
+					t.Fatal(err)
+				}
+				flags = append(flags, "-dry-run-"+half, file)
+			}
+			err := tc.run(append(tc.start, flags...)...)
+			if broken == "complete" {
+				if err != nil || len(tc.cluster.creates) == 0 {
+					t.Fatalf("counted fail with complete readings must allow runs: %v, %v", err, tc.cluster.creates)
+				}
+			} else if err == nil || len(tc.cluster.creates) != 0 {
+				t.Fatalf("%s: %v, creates %v; want refusal before any create", broken, err, tc.cluster.creates)
+			}
+		})
+	}
+}
