@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -21,9 +22,7 @@ type UndeliveredEvent struct {
 	WrittenAt  time.Time           `json:"-" dispatch:"private"`
 	Stopped    time.Time           `json:"-" dispatch:"private"`
 	Document   undeliveredDocument `json:"-" dispatch:"private"`
-	// second is the key of the issue that the event tells its owner of: a child, or the issue that
-	// recorded a result for a check. Of a step or a plan it is the owner itself.
-	Second *string `json:"-" dispatch:"private"`
+	Payload    map[string]any      `json:"-" dispatch:"private"`
 }
 
 type undeliveredDocument struct {
@@ -47,11 +46,9 @@ func (e UndeliveredEvent) Project() string {
 // tellsOfAnotherProject says whether the event tells its owner of an issue of another project. A key
 // that names no project counts as one.
 func (e UndeliveredEvent) TellsOfAnotherProject() bool {
-	if e.Second == nil {
-		return false
-	}
-	project, ok := contracts.IssueProject(*e.Second)
-	return !ok || project != e.Project()
+	second, told := rolesend.SecondIssue(e.Payload)
+	project, ok := contracts.IssueProject(second)
+	return told && (!ok || project != e.Project())
 }
 
 func (e UndeliveredEvent) Owner() (issueKey, artifactID *string) {

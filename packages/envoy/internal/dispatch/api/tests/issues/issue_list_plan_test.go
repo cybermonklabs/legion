@@ -55,7 +55,7 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 			if node.NodeType == "Recursive Union" {
 				// A blocker's delivery follows its pull request to the one that landed it, over
 				// pull_request_heads alone. A walk of parents reads some other table.
-				for _, walked := range node.everyNode() {
+				for _, walked := range node.EveryNode() {
 					if walked.RelationName != "" && walked.RelationName != "pull_request_heads" {
 						t.Errorf("%s walks its issues' parents through %s, whose values issue_resolved holds:\n%s", read.name, walked.RelationName, text)
 					}

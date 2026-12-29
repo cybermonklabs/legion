@@ -33,6 +33,8 @@ type DeployResponseForTest = deployResponse
 
 type EditCommentInputForTest = editCommentInput
 
+var ErrStaleFixFindingForTest = errStaleFixFinding
+
 type ForwardMergesResponseForTest = forwardMergesResponse
 
 var HasLiveResumeForTest = hasLiveResume
@@ -118,11 +120,17 @@ func NewMergeBotShadowRunV2ForTest(f MergeBotShadowRunV2FieldsForTest) *mergeBot
 
 var ReadUndeliveredEventForTest = readUndeliveredEvent
 
+func ResolvedDeliveryBeforeSendForTest(v *resolvedDelivery) *func(context.Context, ResolvedMention) error {
+	return &v.beforeSend
+}
+
 var ResponderEventForTest = responderEvent
 
 var RoleOfAnotherProjectForTest = roleOfAnotherProject
 
 var RunDeliveryResumeOnForTest = runDeliveryResumeOn
+
+func SendOutcomeBeforeSendErrForTest(v *sendOutcome) error { return v.beforeSendErr }
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 

@@ -48,6 +48,7 @@ go_library(
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/going",
