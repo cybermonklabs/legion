@@ -1,0 +1,5 @@
+kind: Changed
+body: The Dispatch contract says that the DELETE of an issue's or a project document's subscriber is a request, which answers 202 in place of 204, with a JSON object that names whom the write reaches (`write_recipients`). `subscription.remove_requested` without `pending` true is the request, and `subscription.removed` with `reported` true is the report of the agent's own program. The v2 routes can answer EARLIER_PAGE_REFUSED and no longer answer ENVOY_UNSUBSCRIBE_FAILED, and `WEB_CAPABILITY_UNSUBSCRIBE_REQUEST` names a page that shows an unsubscribe as requested.
+time: 2026-12-27T14:50:00Z
+custom:
+  Issue: INFRA-9377

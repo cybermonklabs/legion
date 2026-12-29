@@ -38,6 +38,7 @@ go_library(
         "memory_other.go",
         "nats.go",
         "nkeys.go",
+        "options_server.go",
         "ordered_loss.go",
         "pipe.go",
         "process.go",

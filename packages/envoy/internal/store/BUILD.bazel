@@ -27,6 +27,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
@@ -45,6 +46,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "callers_loss_recovery_test.go",
+        "callers_recovery_drive_test.go",
         "conditional_interest_write_test.go",
         "conditional_role_claim_test.go",
         "delete_history_clock_test.go",
