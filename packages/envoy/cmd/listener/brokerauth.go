@@ -287,6 +287,7 @@ func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
 		return s.kv.CreateWithin(ctx, key, nil)
 	})
+	err = s.kv.ExpectedEmptyRefusal(key, err)
 	if bus.IsCASConflict(err) {
 		return true, nil
 	}
@@ -383,12 +384,19 @@ func brokerTokenExpires(r *http.Request) (time.Time, bool) {
 }
 
 func daemonCaller(r *http.Request) bool {
+	return provedDaemonProject(r) != ""
+}
+
+func provedDaemonProject(r *http.Request) string {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
-		return false
+		return ""
 	}
 	project := caller.Projects[0]
-	return project != "" && caller.Session == ciphertoken.LegionDaemonSessionPrefix+project
+	if project == "" || caller.Session != ciphertoken.LegionDaemonSessionPrefix+project {
+		return ""
+	}
+	return project
 }
 
 func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {

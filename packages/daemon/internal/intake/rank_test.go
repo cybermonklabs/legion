@@ -12,6 +12,49 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestAProjectUpdateDecodesDispatchsCommittedOrder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		typ     string
+		payload string
+		want    Fact
+		refused bool
+	}{
+		{name: "rank order", typ: "project.updated",
+			payload: `{"key":"CAPTURE","changed":["rank_order"],"rank_order":{"revision":3,"keys":["CAPTURE-9","CAPTURE-1"]}}`,
+			want:    RankOrder{Project: "CAPTURE", Seq: 6, Revision: 3, Keys: []string{"CAPTURE-9", "CAPTURE-1"}}},
+		{name: "no key placed", typ: "project.updated", payload: `{"key":"CAPTURE","rank_order":{"revision":4,"keys":[]}}`,
+			want: RankOrder{Project: "CAPTURE", Seq: 6, Revision: 4, Keys: []string{}}},
+		{name: "other type", typ: "project.created", payload: `{"key":"CAPTURE","rank_order":{"revision":3,"keys":["CAPTURE-1"]}}`},
+		{name: "revision 0", typ: "project.updated", payload: `{"key":"CAPTURE","rank_order":{"revision":0,"keys":["CAPTURE-1"]}}`, refused: true},
+		{name: "negative revision", typ: "project.updated", payload: `{"key":"CAPTURE","rank_order":{"revision":-1,"keys":["CAPTURE-1"]}}`, refused: true},
+		{name: "null keys", typ: "project.updated", payload: `{"key":"CAPTURE","rank_order":{"revision":3,"keys":null}}`, refused: true},
+		{name: "no keys", typ: "project.updated", payload: `{"key":"CAPTURE","rank_order":{"revision":3}}`, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := fmt.Sprintf(`{"id":206,"project":"CAPTURE","seq":6,"type":%q,"payload":%s}`, tc.typ, tc.payload)
+			live, liveErr := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", envelopeJSON(t, "dispatch-206", "dispatch", event), nil)
+			stored, storedErr := decodeProjectReadBack("CAPTURE", []byte(event))
+			if tc.refused {
+				if liveErr == nil || live.Fact != nil || storedErr == nil || stored.fact != nil {
+					t.Fatalf("%s decoded live to %#v, %v and read back to %#v, %v; want both refused", tc.payload, live.Fact, liveErr, stored.fact, storedErr)
+				}
+				return
+			}
+			if liveErr != nil || !reflect.DeepEqual(live.Fact, tc.want) {
+				t.Fatalf("decoded live = %#v, %v; want %#v", live.Fact, liveErr, tc.want)
+			}
+			if storedErr != nil || !reflect.DeepEqual(stored.fact, tc.want) {
+				t.Fatalf("read back = %#v, %v; want %#v", stored.fact, storedErr, tc.want)
+			}
+			if tc.want != nil && (live.Source != "dispatch" || live.EventID != "rank:CAPTURE:dispatch-206" || live.ProjectKey != "CAPTURE" || live.ClaimedSeq != 6) {
+				t.Errorf("decoded delivery = %+v, want dispatch's event dispatch-206 of project CAPTURE at sequence 6", live)
+			}
+		})
+	}
+}
+
 func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 	t.Parallel()
 	update := ProjectUpdated{Project: "CAPTURE", Seq: 6}
@@ -34,7 +77,7 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := envelopeJSON(t, "dispatch-206", "dispatch", fmt.Sprintf(`{"id":206,"project":"CAPTURE","seq":6,"type":%q,"payload":%s}`, tc.typ, tc.payload))
-			got, err := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", nil, nil, data, nil)
+			got, err := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", data, nil)
 			if err != nil || !reflect.DeepEqual(got.Fact, tc.want) {
 				t.Fatalf("decodeMessage = %v, %v, want %v and no error", got.Fact, err, tc.want)
 			}
@@ -55,7 +98,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	const subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
 	for _, watched := range []bool{false, true} {
 		calls := 0
-		got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, func(key string, blockers []string) bool {
+		got, err := decodeMessage(subject, "CAPTURE", data, func(key string, blockers []string) bool {
 			calls++
 			if key != "OTHER-7" || !slices.Equal(blockers, []string{"CAPTURE-3"}) {
 				t.Errorf("RankWatch = %q, %v, want OTHER-7 and CAPTURE-3", key, blockers)
@@ -75,7 +118,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 		}
 	}
 	for _, watch := range []func(string, []string) bool{nil, func(string, []string) bool { return true }} {
-		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
+		if got, err := decodeMessage(subject, "CAPTURE", []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)
 		}
 	}

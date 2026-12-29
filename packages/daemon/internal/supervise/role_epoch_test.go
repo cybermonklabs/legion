@@ -423,3 +423,112 @@ func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
 		}
 	})
 }
+
+func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
+	t.Parallel()
+	const why = "the confirmed task uses another model"
+	const nextRole = claim.RoleTester
+	for _, tc := range []struct {
+		name       string
+		lostAnswer bool
+	}{
+		{name: "a newer role answer reaches the store before the clear"},
+		{name: "the clear lands and its answer is lost", lostAnswer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.upOn(session)
+			role := string(h.token)
+			holder := notify.Holder{Epoch: 5, Side: notify.RoleService}
+			var losses []lostSession
+			h.deps.RoleHolder = func(context.Context, string) (notify.Holder, error) { return holder, nil }
+			h.deps.SessionLost = func(c Claim, cause SessionLoss, detail string) {
+				losses = append(losses, lostSession{claim: c, cause: cause, detail: detail})
+			}
+			h.store.setHold(sessionID(session), clearTaker)
+			h.restart()
+			before := h.claim()
+			stopCount, probeCount := len(h.calls("Stop")), len(h.calls("Probe"))
+			var lost error
+			if tc.lostAnswer {
+				lost = dialFailure(t)
+				h.store.onPut = func(c Claim) {
+					if c.Session == "" {
+						h.store.lostAnswer = lost
+					}
+				}
+			} else {
+				h.store.epochRead = func() { h.store.epochs[role], h.store.epochRead = 6, nil }
+			}
+
+			err := h.m.EndIncompatibleTaskSession(h.ctx, before, nextRole, why)
+			if tc.lostAnswer {
+				if !errors.Is(err, lost) || h.store.load(h.token).Session != "" {
+					t.Fatalf("replacement = %v, stored session %q, want the clear to land with its answer lost", err, h.store.load(h.token).Session)
+				}
+			} else {
+				var superseded *SupersededError
+				if !errors.As(err, &superseded) || superseded.Epoch != 5 || superseded.Highest != 6 {
+					t.Fatalf("replacement = %v, want the store to refuse epoch 5 after seeing 6", err)
+				}
+				stored := h.store.load(h.token)
+				if stored.Session != before.Session || stored.Role != before.Role || stored.State != before.State || !stored.ProcessEndedAt().IsZero() {
+					t.Fatalf("the store accepted part of the refused write: session %q, role %s, state %s, end %s",
+						stored.Session, stored.Role, stored.State, stored.ProcessEndedAt())
+				}
+			}
+			if memory := h.claim(); memory.Session != before.Session || memory.Role != before.Role || len(losses) != 0 {
+				t.Fatalf("the unconfirmed clear left session %q, role %s and %d loss notices; want the old session and role with no notice",
+					memory.Session, memory.Role, len(losses))
+			}
+
+			wantEpoch := uint64(7)
+			if tc.lostAnswer {
+				wantEpoch = 5
+				var replayedEpoch uint64
+				h.store.lostAnswer = nil
+				h.store.onPut = func(c Claim) { replayedEpoch = c.ClearedAtEpoch }
+				err = h.m.TakeReadmission(h.ctx, Readmission{Issue: "LEGION-208", Seq: 1})
+				h.store.onPut = nil
+				if replayedEpoch != wantEpoch {
+					t.Fatalf("repair used epoch %d, want the original answer's epoch %d", replayedEpoch, wantEpoch)
+				}
+			} else {
+				holder.Epoch = wantEpoch
+				err = h.m.EndIncompatibleTaskSession(h.ctx, before, nextRole, why)
+			}
+			if err != nil {
+				t.Fatalf("retry the clear: %v", err)
+			}
+			for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+				if c.Session != "" || c.Role != nextRole || c.State != StateQueued || c.Abandoned.Session != before.Session ||
+					c.Generation != before.Generation || c.Locator == nil || c.Locator.Incarnation != before.Locator.Incarnation ||
+					c.ProcessEnded.Generation != before.Generation || c.ProcessEnded.ObservedAt.IsZero() || c.ClearedAtEpoch != 0 {
+					t.Fatalf("the retried clear changed the old session's report identity or failed to leave it: %+v", c)
+				}
+			}
+			epoch, err := h.store.HighestRoleEpoch(h.ctx, role)
+			if err != nil || epoch != wantEpoch {
+				t.Fatalf("the role's epoch = %d, %v, want %d", epoch, err, wantEpoch)
+			}
+			stops, probes := h.calls("Stop")[stopCount:], h.calls("Probe")[probeCount:]
+			wantCalls := 2
+			if tc.lostAnswer {
+				wantCalls = 1
+			}
+			if len(stops) != wantCalls || len(probes) != wantCalls {
+				t.Fatalf("the replacement called stop %d times and probe %d times, want %d of each", len(stops), len(probes), wantCalls)
+			}
+			for _, call := range append(stops, probes...) {
+				if call.Locator.Claim != before.Token || call.Locator.Incarnation != before.Locator.Incarnation {
+					t.Fatalf("%s addressed %+v, want only the recorded process %s", call.Method, call.Locator, before.Locator.Incarnation)
+				}
+			}
+			if len(losses) != 1 || losses[0].claim.Token != before.Token || losses[0].claim.Generation != before.Generation ||
+				losses[0].claim.Abandoned.Session != before.Session || losses[0].claim.Role != nextRole ||
+				losses[0].cause != SessionLossTaskModelChanged || losses[0].detail != why {
+				t.Fatalf("replacement loss notices = %+v, want one for the old session and process generation", losses)
+			}
+		})
+	}
+}

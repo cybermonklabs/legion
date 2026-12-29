@@ -25,3 +25,32 @@ func TestAnIntentPastItsBoundGivesUpWhetherTriedOrNot(t *testing.T) {
 		}
 	}
 }
+
+// The relay tries an intent until its window bound, 72 hours from the earlier of its commit and its
+// attempt's creation, and an intent first tried inside its first day only until a day after its
+// commit where that comes first. An adopted intent's commit is its adoption, so an attempt opened
+// long before it shortens its window.
+func TestAnIntentsRetryDeadlineIsItsWindowOrItsDayWhereThatComesFirst(t *testing.T) {
+	t.Parallel()
+	commit := time.Date(2026, time.December, 18, 6, 0, 0, 0, time.UTC)
+	at := func(hours int) time.Time { return commit.Add(time.Duration(hours) * time.Hour) }
+	for _, row := range []struct {
+		name          string
+		firstTried    *time.Time
+		attemptOpened time.Time
+		now           time.Time
+		want          time.Time
+	}{
+		{"its first try now, inside its first day", nil, commit, at(1), at(24)},
+		{"first tried inside its first day, tried again later", new(at(1)), commit, at(23), at(24)},
+		{"its first try now, 30 hours after its commit", nil, commit, at(30), at(72)},
+		{"first tried 30 hours after its commit", new(at(30)), commit, at(40), at(72)},
+		{"its attempt opened 10 hours before its commit, first tried late", nil, at(-10), at(30), at(62)},
+		{"adopted 60 hours after its attempt opened, tried at its adoption", nil, at(-60), commit, at(12)},
+	} {
+		intent := DeliveryIntent{CreatedAt: commit, FirstTriedAt: row.firstTried}
+		if got := intent.RetryDeadline(row.attemptOpened, row.now); !got.Equal(row.want) {
+			t.Errorf("%s: RetryDeadline() = %s, want %s", row.name, got, row.want)
+		}
+	}
+}

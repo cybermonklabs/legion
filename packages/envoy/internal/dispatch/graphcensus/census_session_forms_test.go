@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -86,7 +87,7 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheSessionItNames(t *testing.T)
 		var parsed *string
 		var reaches bool
 		if err := writes.database.Pool.QueryRow(ctx,
-			`select `+model.DispatchFormSessionSQL("$1::text")+`, `+reachesANode("$1::text"), held.destination).Scan(&parsed, &reaches); err != nil {
+			`select `+subjectnames.AgentSessionSQL("$1::text")+`, `+reachesANode("$1::text"), held.destination).Scan(&parsed, &reaches); err != nil {
 			t.Fatalf("read the stored destination %q: %v", held.destination, err)
 		}
 		if held.node == "" && (parsed != nil || reaches) {

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The auth service's Go token client can say in each token request which mail paths its program can
+  run (`envoy_paths`) and, until the hub first admits the session, which sessions the session replaces
+  (`envoy_replaces`). It returns the path and the problem that the answer names, and reads both from a
+  token file. A client that is given neither list sends the same request as before.
+time: 2026-12-28T02:30:00Z
+custom:
+    Issue: INFRA-9351

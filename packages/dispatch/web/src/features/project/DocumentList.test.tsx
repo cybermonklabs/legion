@@ -12,7 +12,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactUploadResponse, ArtifactV2 } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DocumentList } from "./DocumentList";
 
@@ -199,7 +198,6 @@ test("New document makes an empty document and opens its document page", async (
 
 test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
   const user = userEvent.setup();
-  const stopFocusFixup = emulateChromiumFocusFixup();
   const { listProjectArtifacts, view } = renderList([]);
   try {
     const opener = await screen.findByRole("button", { name: "New document" });
@@ -215,7 +213,6 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
     disarm();
     view.unmount();
     listProjectArtifacts.mockRestore();
-    stopFocusFixup();
   }
 });
 

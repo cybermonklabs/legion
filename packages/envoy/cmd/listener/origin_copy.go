@@ -1,13 +1,11 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -85,15 +84,36 @@ func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Leve
 }
 
 type endedOriginCopy struct {
-	path, sentTo, origin string
-	mayHaveIt            string
-	sequence             uint64
-	item                 contracts.Envelope
-	refusal              error
+	path, origin   string
+	role, replaced string
+	sequence       uint64
+	item           contracts.Envelope
+	refusal        error
+}
+
+func (e endedOriginCopy) sentTo() string {
+	if e.role != "" {
+		return "role " + e.role
+	}
+	return "session " + e.replaced
+}
+
+func (e endedOriginCopy) told() (addressed, received string) {
+	if e.role != "" {
+		if e.path != originCopyLane || errors.Is(e.refusal, errRepeatTooLarge) {
+			received = rolenotice.FormerHolder
+		}
+		return e.sentTo(), received
+	}
+	session := sessionNamedBy(e.origin)
+	if session == "" {
+		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
+	}
+	return "session " + session, "Session " + session + ", or a session that replaced it, may have received the message."
 }
 
 func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerConfig) error {
-	attrs := []slog.Attr{slog.String("sent_to", e.sentTo), slog.String("error", e.refusal.Error())}
+	attrs := []slog.Attr{slog.String("sent_to", e.sentTo()), slog.String("error", e.refusal.Error())}
 	level := slog.LevelError
 	if _, publishers := contracts.PublisherOf(e.item.Source); e.item.SourceSession != "" && !publishers {
 		letter, key := e.deadLetter(cfg.now())
@@ -101,7 +121,7 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 		if refusal == nil {
 			refusal = cfg.publishDeadLetter(ctx, letter.Topic, letter, key)
 			if refusal != nil && !forwardRefused(refusal) {
-				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo, refusal)
+				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo(), refusal)
 			}
 		}
 		if refusal != nil {
@@ -116,22 +136,26 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 }
 
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
-	eventID := cmp.Or(e.item.EventID, "at "+strconv.FormatUint(e.sequence, 10)+" on "+e.origin)
-	key := deadLetterKeyPrefix + "origin." + keyedEventID(e.sentTo+"\x00"+eventID)
-	ended, remedy := "dropped", "Send a shorter message."
-	if e.mayHaveIt != "" {
-		ended, remedy = "did not hand on", "Session "+e.mayHaveIt+" may have received the message. Look there before you send it again. If it is not there, send a shorter message."
+	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo()+"\x00"+e.item.EventID)
+	addressed, received := e.told()
+	eventID := rolenotice.ShownEventID(e.item.EventID)
+	ended, remedy := "dropped", rolenotice.SendAgain(true, received != "")
+	if e.role != "" {
+		remedy = rolenotice.ReadRole + " " + remedy
+	}
+	if received != "" {
+		ended, remedy = "did not hand on", received+" "+remedy
 	}
 	return contracts.Envelope{
-		EventID:        keyedEventID(key),
+		EventID:        id.Keyed(key),
 		Source:         "envoy",
-		SourceEventID:  e.item.EventID,
+		SourceEventID:  eventID,
 		Topic:          contracts.LegacyAgentSubject(e.item.SourceSession),
 		DedupeKey:      key,
 		IssuedAt:       at.UnixMilli(),
-		PayloadSummary: "Envoy " + ended + " your message to " + e.sentTo + ": it is too large for the message bus.",
+		PayloadSummary: "Envoy " + ended + " your message to " + addressed + ": it is too large for the message bus.",
 		Payload: strings.Join([]string{
-			"Envoy " + ended + " a message to " + e.sentTo + " that names your session as its sender.",
+			"Envoy " + ended + " a message to " + addressed + " that names your session as its sender.",
 			"The event ID of the message is " + eventID + ".",
 			"The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header.",
 			remedy,
@@ -143,8 +167,8 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, item contracts.Envelope, refusal error) {
 	ctx, cancel := context.WithTimeout(context.Background(), roleForwardTimeout)
 	defer cancel()
-	ended := endedOriginCopy{path: originCopyLane, sentTo: "role " + role, origin: origin, item: item, refusal: refusal}
+	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, item: item, refusal: refusal}
 	if err := ended.end(ctx, cfg); err != nil {
-		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, 0, item, slog.String("sent_to", ended.sentTo), slog.String("error", errors.Join(refusal, err).Error()))
+		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, 0, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
 	}
 }
