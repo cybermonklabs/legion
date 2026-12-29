@@ -27,7 +27,6 @@ type entry struct {
 	item  Item
 	id    string
 	order uint64
-	after uint64
 	run   uint64
 	state entryState
 	given uint64
@@ -142,7 +141,7 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 		}
 	}
 	at := slices.IndexFunc(r.entries, func(e *entry) bool { return e.state == waiting })
-	if calls >= mostOpen || at < 0 || r.entries[at].after > r.reached {
+	if calls >= mostOpen || at < 0 || r.entries[at].order/ordersPerSeq > r.reached {
 		return nil, nil, 0, 0
 	}
 	e := r.entries[at]
@@ -220,6 +219,7 @@ func (r *row) answerLocked(e *entry, given uint64, a Answer) uint64 {
 }
 
 func (r *row) keepOpenLocked() {
+	r.reached = 0
 	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.Copy != nil })
 }
 
@@ -307,7 +307,7 @@ func (r *row) owes(gap Item, after uint64) {
 	if n := len(r.entries); n > 0 {
 		order = max(order, r.entries[n-1].order+1)
 	}
-	r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: gap, order: order, after: after, run: r.run})
+	r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: gap, order: order, run: r.run})
 	r.wake()
 }
 
@@ -317,7 +317,7 @@ func (r *row) add(copies []*entry, reached uint64, anew bool) {
 	if r.anew && !anew {
 		return
 	}
-	r.unread, r.reached = false, reached
+	r.unread, r.reached = false, max(r.reached, reached)
 	for _, c := range copies {
 		if r.knowsLocked(func(e *entry) bool { return e.id == c.id }) {
 			if r.giving != nil && r.giving.id == c.id {

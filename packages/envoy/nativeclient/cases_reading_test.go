@@ -2272,6 +2272,118 @@ func TestCase_G2_AKeptGapWaitsNoLongerThanItMust(t *testing.T) {
 	}
 }
 
+func TestCase_G2_AKeptGapHoldsUpNoReadThatStartsAnew(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const hidden = 2
+		r := newRig(t, reviewer)
+		r.config.Rights, r.host.answers = rights("narrow"), nil
+		for i := range hidden {
+			r.svc.store(reviewer, fmt.Sprintf("hidden %d", i))
+			r.svc.with(func() { r.svc.mail[reviewer][i].hidden = true })
+		}
+		r.svc.store(reviewer, "first")
+		r.start(t)
+		after(time.Second)
+		r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Truncate(time.Millisecond) })
+		r.svc.push(reviewer)
+		after(time.Second)
+		r.svc.store(reviewer, "second")
+		r.svc.push(reviewer)
+		after(time.Minute)
+		if open := r.host.open(reviewer); len(open) != 3 || open[0].Text != "first" || open[1].Item.Copy != nil || open[2].Text != "second" {
+			t.Fatalf("the host has %+v, want the first message, the gap and the second message", open)
+		}
+		r.svc.with(func() {
+			r.svc.pageLooksAt = hidden
+			r.svc.treat = func(q request, _ int) *treatment {
+				if q.Verb == native.RoleCallVerbCatchup && q.After == 0 {
+					return &treatment{delay: time.Second}
+				}
+				return nil
+			}
+		})
+		given := len(r.host.of(reviewer))
+		r.svc.push(reviewer)
+		after(500 * time.Millisecond)
+		for _, g := range r.host.open(reviewer) {
+			r.host.answer(g, nativeclient.NotNow)
+		}
+		r.host.mu.Lock()
+		r.host.answers = handles
+		r.host.mu.Unlock()
+		after(time.Minute)
+		var got []string
+		for _, g := range r.host.of(reviewer)[given:] {
+			if g.Item.Copy == nil {
+				got = append(got, "gap")
+			} else {
+				got = append(got, g.Text)
+			}
+		}
+		if want := []string{"first", "gap", "second"}; !slices.Equal(got, want) {
+			t.Errorf("a minute after the host put all three off it has got %q again, want %q", got, want)
+		}
+	})
+}
+
+func TestCase_G2_AKeptGapStandsBehindWhatTheHostHadBeforeIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const hidden = 2
+		r := newRig(t, reviewer)
+		r.config.Rights, r.host.answers = rights("narrow"), nil
+		for i := range hidden {
+			r.svc.store(reviewer, fmt.Sprintf("hidden %d", i))
+			r.svc.with(func() { r.svc.mail[reviewer][i].hidden = true })
+		}
+		r.svc.store(reviewer, "first")
+		r.start(t)
+		after(2 * time.Minute)
+		older := time.Now().Truncate(time.Millisecond)
+		newer, before := older.Add(time.Second), len(r.svc.sent(native.RoleCallVerbCatchup, reviewer))
+		r.svc.with(func() { r.svc.gaps[reviewer], r.svc.pageLooksAt = older, hidden })
+		r.svc.push(reviewer)
+		after(time.Second)
+		open := r.host.open(reviewer)
+		if reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)[before:]; reads[0].After != 0 || len(open) != 2 || open[0].Text != "first" || !open[1].Item.Gap.Equal(older) {
+			t.Fatalf("a read after %d leaves the host with %+v, want one from the start, and the message in front of the gap", reads[0].After, open)
+		}
+		paused := false
+		r.svc.with(func() {
+			r.svc.gaps[reviewer] = newer
+			r.svc.treat = func(q request, _ int) *treatment {
+				if q.Verb == native.RoleCallVerbCatchup && q.After == hidden && !paused {
+					paused = true
+					return &treatment{answer: unavailable(q.Verb, 10*time.Second)}
+				}
+				return nil
+			}
+		})
+		given := len(r.host.of(reviewer))
+		for _, g := range slices.Backward(open) {
+			r.host.answer(g, nativeclient.NotNow)
+		}
+		r.host.mu.Lock()
+		r.host.answers = handles
+		r.host.mu.Unlock()
+		r.svc.lose(nil)
+		after(time.Minute)
+
+		var got []string
+		for _, g := range r.host.of(reviewer)[given:] {
+			name := g.Text
+			if g.Item.Copy == nil {
+				name = g.Item.Gap.Format(time.TimeOnly)
+			}
+			got = append(got, name)
+		}
+		if want := []string{"first", older.Format(time.TimeOnly), newer.Format(time.TimeOnly)}; !slices.Equal(got, want) {
+			t.Errorf("the host gets %q again, want %q", got, want)
+		}
+	})
+}
+
 func TestCase_G2_AReadThatWasGivenUpNamesNoGap(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

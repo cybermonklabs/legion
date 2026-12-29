@@ -51,28 +51,32 @@ func TestNewRightsAreSeenOnlyOnceEveryRowStands(t *testing.T) {
 	}{{"the first row is busy", first, second}, {"the second row is busy", second, first}} {
 		t.Run(run.name, func(t *testing.T) {
 			s := &Session{turn: make(chan struct{}, 1), roles: map[Role]*holder{first.role: first, second.role: second}}
-			set, flows := make(chan struct{}), make(chan struct{})
+			for _, h := range s.roles {
+				h.row.flow()
+			}
+			set := make(chan struct{})
 			run.busy.row.mu.Lock()
 			go func() {
 				defer close(set)
 				s.SetRights(Rights{Context: "another"})
 			}()
-			go func() {
-				defer close(flows)
-				for _, change := s.present(); change == 0; _, change = s.present() {
-					runtime.Gosched()
+			for held := 0; held < 10_000; runtime.Gosched() {
+				if !s.mu.TryLock() {
+					held++
+					continue
 				}
-				run.next.row.flow()
-			}()
-			select {
-			case <-flows:
-			case <-time.After(200 * time.Millisecond):
+				seen := s.changes
+				s.mu.Unlock()
+				if seen != 0 {
+					t.Error("the new rights can be read while a row still flows")
+					break
+				}
+				held = 0
 			}
 			run.busy.row.mu.Unlock()
 			<-set
-			<-flows
-			if !run.next.row.flows {
-				t.Error("a connection under the new rights has let the row flow, and SetRights stops it after that")
+			if run.busy.row.flows || run.next.row.flows {
+				t.Error("a row still flows once SetRights has returned")
 			}
 		})
 	}
@@ -100,6 +104,21 @@ func TestNothingGoesOutOnceTheConnectionCloses(t *testing.T) {
 	}}}, false)
 	if !closed {
 		t.Error("the connection is not closed")
+	}
+}
+
+func TestAPageTakenInAfterTheMailStoodStillIsDroppedWithItsConnection(t *testing.T) {
+	t.Parallel()
+	h := loneHolder()
+	h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+	h.row.flow()
+	h.row.stop()
+	h.row.add([]*entry{{id: "one", order: ordersPerSeq, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	h.disconnected(false)
+	h.row.flow()
+	h.row.add(nil, 1, false)
+	if _, started, _, _ := h.row.next(); started != nil {
+		t.Errorf("over the new connection the host gets message %q, which only a page of the old one brought", started.id)
 	}
 }
 
