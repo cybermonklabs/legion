@@ -1618,19 +1618,24 @@ describe("FallbackReader", () => {
 
     const delivering = reader.deliver("msg-busy-reopen", [{ type: "text", text: "busy reopen" }])
     const t1 = await launcher.nextRequest("turn")
-    launcher.answer(t1.id, { state: "busy", turn: "turn-busy-reopen" })
 
-    // Close and reopen while waiting for the busy turn to end
+    // Close BEFORE answering. Wait for the reader to observe the close.
     launcher.sendConversationUpdate({ state: "not-open" })
-    await new Promise<void>((r) => setTimeout(r, 0))
+    await waitUntil("close observed", () => reader.state().conversation === undefined)
+
+    // Reopen with the same ID. Wait for the reader to observe it.
     launcher.sendConversationUpdate({
       state: "open",
-      conversation: "conv-1", // reopen same
+      conversation: "conv-1",
       cwd: "/work",
     })
+    await waitUntil("reopen observed", () => reader.state().conversation === "conv-1")
 
-    // The close fires fireAllBusyEnded, which wakes the busy waiter.
-    // The loop retries on the reopened conversation.
+    // NOW send the busy reply. fireAllBusyEnded already ran (from the close),
+    // so busySignalCounter advanced past signalBefore. The busy handler skips
+    // the await, continues, and the loop retries with reader.conversation = "conv-1".
+    launcher.answer(t1.id, { state: "busy", turn: "turn-busy-reopen" })
+
     const t2 = await launcher.nextRequest("turn")
     expect(t2.conversation).toBe("conv-1")
     expect(t2.message).toBe("msg-busy-reopen")
