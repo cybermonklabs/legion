@@ -165,13 +165,9 @@ type sessionDelivery struct {
 	noGrantUntil    time.Time
 	noGrantLogged   bool
 	grantedAt       time.Time
-	grantProbeMu    sync.Mutex
-	// createsMu guards the two maps below. creates holds each session whose consumer create is in
-	// flight (consumerCreate), from the moment a registration fixes its start under the session's
-	// lock until the create has landed or failed; kept holds the start of each session whose create
-	// failed after its registration was answered, which its next registration creates it at
-	// (keptCreate). Neither is a sessionLocks lock: a registration, a relay restart and a delete
-	// read them under the session's lock, and the create's own goroutine writes them without it.
+	grantProbe      chan struct{}
+	// createsMu protects consumer creates that outlive the session lock, and the
+	// starting positions that the next registration must reuse after a failed create.
 	createsMu sync.Mutex
 	creates   map[string]*consumerCreate
 	kept      map[string]keptCreate
@@ -230,7 +226,7 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	})
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
+	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now, grantProbe: make(chan struct{}, 1)}, nil
 }
 
 func (m *sessionDelivery) close() {
@@ -285,6 +281,18 @@ func (m *sessionDelivery) clk() clock.Clock {
 // has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake
 // begun just after its read waits for that attempt. The registration's answer waits for the repair.
 //
+// In the fixed naming mode, where a consumer is created again under the name it was deleted
+// under, one gap stays open. nats-server v2.15.1 can refuse the create of a one-copy consumer that
+// the delete of a same-name consumer just preceded, with code 500 and err_code 10012: a late state
+// write of the deleted consumer's flusher renames away the o.dat.tmp that the create wrote
+// (testnats.AwaitConsumerStored). The same race can also let the create succeed with the old
+// consumer's state. repairRegistered, which this call and deleteConsumer both run, does not retry
+// that create. The registration is answered 200 whatever the repair did. The session's relay
+// pauses until the session's next heartbeat creates the consumer again, which comes within one
+// heartbeat interval (contracts.SessionHeartbeat, 90 s, unless the client's ENVOY_HEARTBEAT_MS
+// sets another). The fresh naming mode creates each consumer under a new name, so it never meets
+// the race.
+//
 // unlock is the release of the session's lock the registration holds. A repair whose read or call
 // lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is
 // back, inside ctx, with that lock released while it waits and taken again after it
@@ -295,6 +303,9 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 	}
 	for {
 		repair := m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
+		if repair.created && !repair.gone {
+			m.rewriteAfterCreate(ctx, d, sessionID)
+		}
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
 			return repair
 		}
@@ -367,10 +378,7 @@ const (
 // that builds no target, or whose create failed or did not answer, asks for that rewrite where it
 // meets it (sessionRewrites), the rewrite's own leader read deciding whether the entry stands; and
 // a repair whose pass created the consumer leaves the rewrite to the delete, which makes it once
-// this returns (deleteConsumer), so it asks for none at a fence end left unconfirmed either. The
-// steps of a repair after a registration, or after the landing of a create its registration
-// answered before it landed (repairAfterCreate), ask for none: the registration's entry write moved
-// the revision.
+// this returns (deleteConsumer), so it asks for none at a fence end left unconfirmed either.
 //
 // The result records the last target revision, whether its consumer call was confirmed, whether
 // any pass created a consumer, whether a pass found no record of the session (gone), the fence's
@@ -1107,18 +1115,6 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	}
 }
 
-// land is the landing of a create whose registration answered before it ended (runCreate). A
-// create that failed is logged at WARN, naming the session, the start its registration was
-// answered and the cause; runCreate kept that start, and the session's next registration creates
-// the consumer there and says why (keptCreate). A create that landed is repaired as a
-// registration's confirm repairs its consumer (repairRegistered), under the session's lock and on
-// a bound of its own (createBound): the registrations made while it was in flight
-// skipped their confirm (registerPass), since that repair would have sent a second create. The
-// lock serializes it with any registration's confirm, a relay restart and a delete. A repair that
-// finds the session gone - a delete or a stop since the registration - does nothing more: no
-// consumer call and no relay. Otherwise the relay starts once the lock is let go
-// (sessionRelay.registered), so delivery begins only once the consumer is there, from the start the
-// registration was answered.
 func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *consumerCreate) {
 	if creating.err != nil {
 		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
@@ -1141,9 +1137,19 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 			break
 		}
 	}
+	heard := m.mark()
 	unlock()
 	if m.relay != nil {
-		m.relay.registered(sessionID, true, m.mark(), relayConsumerFloor{})
+		m.relay.registered(sessionID, true, heard, relayConsumerFloor{})
+	}
+	m.rewriteAfterCreate(ctx, d, sessionID)
+}
+
+func (m *sessionDelivery) rewriteAfterCreate(ctx context.Context, d *listenerDeps, sessionID string) {
+	_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
+	if outcome != session.RewriteLanded && outcome != session.RewriteEntryGone {
+		logRewriteFailed(m.logger, sessionID, outcome, err)
+		m.rewrites.ask(sessionID)
 	}
 }
 
@@ -1347,11 +1353,15 @@ func (m *sessionDelivery) grantKnown() (holds, known bool) {
 }
 
 func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) {
-	if m == nil || m.consumers == nil {
+	if m == nil || m.consumers == nil || m.noConsumerGrant {
 		return false, nil
 	}
-	m.grantProbeMu.Lock()
-	defer m.grantProbeMu.Unlock()
+	select {
+	case m.grantProbe <- struct{}{}:
+	case <-ctx.Done():
+		return false, fmt.Errorf("read the session consumers' grant: %w", ctx.Err())
+	}
+	defer func() { <-m.grantProbe }()
 	if holds, known := m.grantKnown(); known {
 		return holds, nil
 	}
@@ -1423,13 +1433,13 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 }
 
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
-	if err := writeFollowedTopics(ctx, d, sessionID, sent, false); err != nil {
+	if err := writeFollowedTopics(ctx, d, sessionID, storedTopics, sent, false); err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
 
-func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, refusal bool) error {
+func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, read topicsReader, sent bus.Sent, refusal bool) error {
 	var entry session.SessionEntry
 	if !refusal {
 		var err error
@@ -1438,15 +1448,15 @@ func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string,
 			return nil
 		}
 	}
-	topics, _, err := storedTopics(ctx, d.registry, sessionID)
+	topics, _, err := read(ctx, d.registry, sessionID)
 	if errors.Is(err, errInterestRowMissing) {
-		var read rebuildRead
+		var judged rebuildRead
 		var cause, delivery string
-		topics, _, read, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+		topics, _, judged, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
 		switch {
-		case read == rebuildSessionGone:
+		case judged == rebuildSessionGone:
 			return nil
-		case read == rebuildHeld:
+		case judged == rebuildHeld:
 			err = &interestRowHeldError{cause: cause, delivery: delivery}
 		}
 	}

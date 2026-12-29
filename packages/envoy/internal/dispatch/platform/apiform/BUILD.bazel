@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "apiform",
+    srcs = [
+        "session.go",
+        "times.go",
+        "unchanged.go",
+        "values.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/apiform",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

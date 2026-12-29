@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -387,7 +388,7 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 			drawn.lastReply, ask.ID)
 	}
 
-	answeredAt := timestampValue(first.Answer.At)
+	answeredAt := apiform.Timestamp(first.Answer.At)
 	answerAskForChange(t, handler, ask.ID, "bob", "Hold", &answeredAt)
 	changed := threadRowWrites(t, database, "alice", ask.ID)
 	if changed.lastReply != drawn.lastReply {
@@ -568,11 +569,6 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	}
 }
 
-// A page of a newer build may carry a member of its own in what it drew, and a release rolls
-// with that page's requests reaching this build, so a member a seen_replies entry's shape does
-// not declare is ignored, as the body around it ignores one (readInboxDismissSeenEntry, and
-// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). Both kinds of row here carry
-// such a member, and the dismissal lands on what this build read of each entry.
 func TestDismissIgnoresAMemberANewerPageAdds(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)

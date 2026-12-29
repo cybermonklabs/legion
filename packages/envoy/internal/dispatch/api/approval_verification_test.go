@@ -2,6 +2,9 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,6 +32,27 @@ type approvalRequestAsk struct {
 	Version int `json:"version"`
 }
 
+func requireTheApprovalListsTheAsksDocuments(t *testing.T, answer *httptest.ResponseRecorder, listed int) {
+	t.Helper()
+	answered := decodeBody[struct {
+		Ask struct {
+			Approval map[string]any `json:"approval"`
+		} `json:"ask"`
+		Approval map[string]any `json:"approval"`
+	}](t, answer)
+	documents, lists := answered.Approval["documents"]
+	if listed == 0 {
+		if lists {
+			t.Errorf("the request for one document answers the approval %s, want no list of documents", asJSON(t, answered.Approval))
+		}
+		return
+	}
+	asked, _ := answered.Ask.Approval["documents"].([]any)
+	if len(asked) != listed || !reflect.DeepEqual(documents, any(asked)) {
+		t.Fatalf("the request answers the approval %s beside the ask's %s, want the same %d documents in both", asJSON(t, answered.Approval), asJSON(t, answered.Ask.Approval), listed)
+	}
+}
+
 func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -54,6 +78,7 @@ func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 		request.Ask.Approval.Documents[1].ArtifactID != verification.Artifact.ID {
 		t.Fatalf("documents = %#v, want the spec then the Verification document", request.Ask.Approval.Documents)
 	}
+	requireTheApprovalListsTheAsksDocuments(t, requested, 2)
 	for _, artifactID := range []string{issue.PrimaryArtifactID, verification.Artifact.ID} {
 		read := readApproval(t, handler, artifactID)
 		if read.Approval == nil || read.Approval.State != "awaiting" || read.Approval.AskID == nil || *read.Approval.AskID != request.Ask.ID {
@@ -101,6 +126,7 @@ func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *test
 	if request.Ask == nil || len(request.Ask.Approval.Documents) != 1 || request.Ask.Question != "Approve spec.md (version 1)?" {
 		t.Fatalf("approval ask = %#v, want the spec alone", request.Ask)
 	}
+	requireTheApprovalListsTheAsksDocuments(t, requested, 0)
 	if read := readApproval(t, handler, verification.Artifact.ID); read.Approval == nil || read.Approval.State != "draft" {
 		t.Fatalf("Verification document while the spec's request is open = %#v, want draft", read.Approval)
 	}
@@ -112,6 +138,63 @@ func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *test
 	}
 	if reviews := listReviews(t, handler, verification.Artifact.ID); len(reviews) != 0 {
 		t.Fatalf("reviews of the Verification document = %#v, want none", reviews)
+	}
+}
+
+func TestAskingAgainWithTheVerificationDocumentAnswersBoth(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "VER", "Add the second", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
+	request := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		body["actor"] = sessionActor()
+		requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", body)
+		if requested.Code != http.StatusCreated {
+			t.Fatalf("request approval with %v: status=%d body=%s", body, requested.Code, requested.Body.String())
+		}
+		return requested
+	}
+	first := decodeBody[approvalRequestAsk](t, request(map[string]any{})).Ask.ID
+	uploadDocument(t, handler, owner, "spec.md", "A spec\n\nMore of it.\n")
+
+	both := request(map[string]any{"include_verification": true})
+	if joint := decodeBody[approvalRequestAsk](t, both).Ask; joint.ID != first || len(joint.Approval.Documents) != 2 {
+		t.Fatalf("asking again with both = %#v, want the open request %s with two documents", joint, first)
+	}
+	requireTheApprovalListsTheAsksDocuments(t, both, 2)
+
+	uploadDocument(t, handler, owner, "spec.md", "A spec\n\nMore of it, and an end.\n")
+	again := request(map[string]any{"summary": "The spec has an end."})
+	requireTheApprovalListsTheAsksDocuments(t, again, 2)
+	if asked := decodeBody[approvalRequestAsk](t, again).Ask.Approval.Documents; asked[0].RequestedVersion != 3 || asked[1].RequestedVersion != 1 {
+		t.Errorf("asking again about a newer spec asks about %s, want its version 3 and version 1 of the Verification document", asJSON(t, asked))
+	}
+}
+
+func TestARequestBesideAnApprovedSpecListsBothDocumentsEachTime(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "VER", "The spec stands approved", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	verification := uploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
+	for _, document := range []string{issue.PrimaryArtifactID, verification.Artifact.ID} {
+		reviewDocument(t, handler, document, "alice", "approved", "")
+	}
+	uploadDocument(t, handler, owner, "verification.md", "# Verification\n\nTwo.\n")
+
+	for _, status := range []int{http.StatusCreated, http.StatusOK} {
+		requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+			map[string]any{"actor": sessionActor(), "include_verification": true})
+		if requested.Code != status {
+			t.Fatalf("request approval of both beside an approved spec: status=%d body=%s, want %d", requested.Code, requested.Body.String(), status)
+		}
+		requireTheApprovalListsTheAsksDocuments(t, requested, 2)
+		if asked := decodeBody[approvalRequestAsk](t, requested).Ask.Approval.Documents; asked[0].Version != 1 || asked[0].RequestedVersion != 1 ||
+			asked[1].Version != 2 || asked[1].RequestedVersion != 2 {
+			t.Errorf("the request that answered %d asks about %s, want version 1 of the spec and version 2 of the Verification document", status, asJSON(t, asked))
+		}
 	}
 }
 
@@ -189,5 +272,16 @@ func TestANewVerificationVersionMovesTheRequestThatNamesBoth(t *testing.T) {
 	}
 	if read := readApproval(t, handler, verification.Artifact.ID); read.Approval.State != "awaiting" || read.Approval.WaitingOn != "agent" {
 		t.Fatalf("Verification document after its new version = %#v, want awaiting on the agent", read.Approval)
+	}
+
+	returned := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		map[string]any{"actor": sessionActor(), "summary": "Adds the second check."})
+	if returned.Code != http.StatusCreated {
+		t.Fatalf("hand the request of both back: status=%d body=%s", returned.Code, returned.Body.String())
+	}
+	requireTheApprovalListsTheAsksDocuments(t, returned, 2)
+	stated := requestedVersions(t, handler, issue.Key, askID)
+	if want := []string{"ask.opened 1 [1] [1]", "ask.edited 1 [1] [1]", "ask.edited 1 [1] [2]", "ask.handed_back 1 [1] [2]"}; !slices.Equal(stated, want) {
+		t.Fatalf("the request's events ask about %q, want %q", stated, want)
 	}
 }

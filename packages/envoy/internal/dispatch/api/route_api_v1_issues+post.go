@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -64,7 +65,7 @@ var routePostV1Issues = declareRoute(routeDecl{
 	Successor:  successorIs(http.MethodPost, "/issues"),
 	WriteClass: scopeProjectInBody,
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: model.Issue{}, Request: createIssueInput{}, Advice: writeAdvice{},
+		Status: http.StatusCreated, Response: model.Issue{}, Request: createIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
 		Refusals: []routeAnswer{
 			{Status: http.StatusConflict, Body: issueDuplicateError{}},

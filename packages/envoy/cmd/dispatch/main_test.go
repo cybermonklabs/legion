@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -1882,8 +1883,8 @@ func requireReportCounts(t *testing.T, output string, want map[string]int) {
 func TestWriteAnchorBlockBackfillReport(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Asks: 2, Comments: 3, Skipped: 1})
-	requireReportCounts(t, output.String(), map[string]int{"asks": 2, "comments": 3, "skipped": 1})
+	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Comments: 3, Skipped: 1})
+	requireReportCounts(t, output.String(), map[string]int{"comments": 3, "skipped": 1})
 }
 
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
@@ -2800,10 +2801,14 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
 	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
-	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine} {
+	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine, `msg="dispatch embedqueue: search coverage `} {
 		if process.logged(line) {
-			t.Fatalf("the refused process logged %s; want a keyword fill and a BM25 counts fill that never started:\n%s", line, process.Output.String())
+			t.Fatalf("the refused process logged %s; want a keyword fill, a BM25 counts fill and a search coverage report that never started:\n%s", line, process.Output.String())
 		}
+	}
+	var rounds int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from duty_passes where starts_with(lease, $1)`, embedqueue.ReportLease).Scan(&rounds); err != nil || rounds != 0 {
+		t.Fatalf("duty_passes holds %d rounds of the search coverage report that the refused process took (%v), want none", rounds, err)
 	}
 }
 

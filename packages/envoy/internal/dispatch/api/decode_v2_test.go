@@ -73,9 +73,9 @@ func decodeQuery(t *testing.T, route apiRoute, target string) (widgetQuery, erro
 }
 
 func refusalCodeOf(err error) string {
-	var refusal *apiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) {
-		return refusal.code.Name()
+		return refusal.Code.Name()
 	}
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {

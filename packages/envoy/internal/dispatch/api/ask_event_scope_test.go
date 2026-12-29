@@ -255,13 +255,13 @@ var askScopeScenarios = map[string]askScopeScenario{
 		block, _, _ := f.shapeBlock(t)
 		return map[byte]scopedAsk{scopeShapeBlock: block}
 	}},
-	"an issue's ask route": {producer: "api/asks.go openAsk", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"an issue's ask route": {producer: "usecases/asking/open.go Open", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		return map[byte]scopedAsk{scopeShapeAnchored: f.shapeAnchored(t, "quiet harbor"), scopeShapeIssueOnly: f.shapeIssueOnly(t)}
 	}},
-	"a project document's ask route": {producer: "api/asks.go openAsk, by /artifacts/{id}/asks", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"a project document's ask route": {producer: "usecases/asking/open.go Open, by /artifacts/{id}/asks", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		return map[byte]scopedAsk{scopeShapeProjectDoc: f.shapeProjectDoc(t)}
 	}},
-	"the edit route": {producer: "api/asks.go rewordAsk", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the edit route": {producer: "usecases/asking/reword.go Reword", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			edited := sessionRequest(t, f.handler, http.MethodPatch, "/api/v1/asks/"+asks[shape].id, map[string]any{
@@ -294,14 +294,14 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return map[byte]scopedAsk{scopeShapeBlock: block, scopeShapeBoth: both}
 	}},
-	"the answer route": {producer: "api/ask_transitions.go closeAskTx", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the answer route": {producer: "usecases/asking/endings.go Answer", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			f.answer(t, asks[shape].id)
 		}
 		return asks
 	}},
-	"the resolve route": {producer: "api/ask_transitions.go recordResolution to closeAskTx", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the resolve route": {producer: "usecases/asking/endings.go Resolve", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			resolved := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+asks[shape].id+"/resolve", map[string]any{
@@ -365,14 +365,14 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return map[byte]scopedAsk{scopeShapeBlock: block, scopeShapeBoth: both}
 	}},
-	"the hand-on route": {producer: "api/ask_asked_of.go handAskOn", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the hand-on route": {producer: "usecases/asking/followers.go HandTo", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			handAskOn(t, f.handler, asks[shape].id, "bob", "alice")
 		}
 		return asks
 	}},
-	"the follower routes": {producer: "api/ask_followers.go writeAskFollower", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the follower routes": {producer: "usecases/asking/followers.go Follow", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			target := "/api/v1/asks/" + asks[shape].id + "/followers/session-scope-follower"
@@ -385,7 +385,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return asks
 	}},
-	"the rewrite route": {producer: "api/ask_rewrite.go startAskRewrite, writeAskRewriteFailure", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the rewrite route": {producer: "usecases/asking/run.go RequestRun, FailRun", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			pressed := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+asks[shape].id+"/rewrites", nil, "alice")
@@ -398,7 +398,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return asks
 	}},
-	"a version of the anchor's document moves its quote": {producer: "docs/anchor_refresh.go anchorRefreshEvent", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"a version of the anchor's document moves its quote": {producer: "asks/anchors.go RefreshAnchors", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		anchored := f.shapeAnchored(t, "first lantern burns")
 		both, _, _ := f.shapeBoth(t)
 		edited := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.anchors+"/edits", map[string]any{
@@ -410,20 +410,20 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return map[byte]scopedAsk{scopeShapeAnchored: anchored, scopeShapeBoth: both}
 	}},
-	"an approval request on an issue's document": {producer: "api/reviews.go openApprovalAsk", key: "the issue's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"an approval request on an issue's document": {producer: "usecases/asking/approval.go RequestApproval", key: "the issue's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		request := approvalChain(t, f, f.approvals)
 		f.byShape[scopeShapeIssueOnly] = append(f.byShape[scopeShapeIssueOnly], request)
 		return map[byte]scopedAsk{scopeShapeIssueOnly: {id: request, scope: f.spec}}
 	}},
-	"a renewal that adds a follower to an issue's approval request":         {producer: "api/reviews.go renewApprovalAsk", key: "the issue's approval request"},
-	"a version that moves an issue's approval request":                      {producer: "docs/approval_ask.go rewriteApprovalAsk", key: "the issue's approval request"},
-	"a hand-back of an issue's approval request":                            {producer: "api/reviews.go handBackApprovalAsk", key: "the issue's approval request"},
-	"a carried approval that answers an issue's approval request":           {producer: "docs/approval_carry.go answerApprovalAsk", key: "the issue's approval request"},
-	"an approval request on a project document":                             {producer: "api/reviews.go openApprovalAsk", key: "the project document's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk { return projectApproval(t, f) }},
-	"a version that moves a project document's approval request":            {producer: "docs/approval_ask.go rewriteApprovalAsk", key: "the project document's approval request"},
-	"a hand-back of a project document's approval request":                  {producer: "api/reviews.go handBackApprovalAsk", key: "the project document's approval request"},
-	"a carried approval that answers a project document's approval request": {producer: "docs/approval_carry.go answerApprovalAsk", key: "the project document's approval request"},
-	"the issue's close": {producer: "api/issue_ask_lifecycle.go recordWithdrawnAsksTx", key: "the issue's close and reopen", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"a renewal that adds a follower to an issue's approval request":         {producer: "usecases/asking/approval.go RequestApproval", key: "the issue's approval request"},
+	"a version that moves an issue's approval request":                      {producer: "docs/approval_ask.go moveApprovalAsk", key: "the issue's approval request"},
+	"a hand-back of an issue's approval request":                            {producer: "usecases/asking/approval.go RequestApproval", key: "the issue's approval request"},
+	"a carried approval that answers an issue's approval request":           {producer: "docs/approval_carry.go carryNewestApproval", key: "the issue's approval request"},
+	"an approval request on a project document":                             {producer: "usecases/asking/approval.go RequestApproval", key: "the project document's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk { return projectApproval(t, f) }},
+	"a version that moves a project document's approval request":            {producer: "docs/approval_ask.go moveApprovalAsk", key: "the project document's approval request"},
+	"a hand-back of a project document's approval request":                  {producer: "usecases/asking/approval.go RequestApproval", key: "the project document's approval request"},
+	"a carried approval that answers a project document's approval request": {producer: "docs/approval_carry.go carryNewestApproval", key: "the project document's approval request"},
+	"the issue's close": {producer: "usecases/asking/issue.go Withdrawal.Write", key: "the issue's close and reopen", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		block, _, _ := f.shapeBlock(t)
 		both, _, _ := f.shapeBoth(t)
 		asks := map[byte]scopedAsk{
@@ -444,8 +444,8 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return asks
 	}},
-	"the issue's reopen": {producer: "api/issue_ask_lifecycle.go recordRestoredAsksTx", key: "the issue's close and reopen"},
-	"a reopen that leaves an approval request resolved": {producer: "api/issue_ask_lifecycle.go recordRestoredAsksTx", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the issue's reopen": {producer: "usecases/asking/issue.go RestoreOfIssue", key: "the issue's close and reopen"},
+	"a reopen that leaves an approval request resolved": {producer: "usecases/asking/issue.go RestoreOfIssue", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		tree := f.specForm
 		fault := formFaults[0]
 		reopened := createFormIssue(t, tree.handler, tree.outside, "Reopened under the root", fault.document(fault.broken))
@@ -523,9 +523,9 @@ var askScopeTable = map[string][5]askScopeCell{
 		driven("the resolve route"),
 	},
 	"ask.handed_back": {
-		excluded("api/reviews.go openApprovalAsk: only an approval request is handed back, and it is inserted with no anchor and no block"),
-		excluded("api/reviews.go openApprovalAsk: only an approval request is handed back, and it is inserted with no anchor and no block"),
-		excluded("api/reviews.go openApprovalAsk: only an approval request is handed back, and it is inserted with no anchor and no block"),
+		excluded("usecases/asking/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
+		excluded("usecases/asking/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
+		excluded("usecases/asking/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
 		driven("a hand-back of an issue's approval request"),
 		driven("a hand-back of a project document's approval request"),
 	},

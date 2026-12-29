@@ -154,6 +154,23 @@ Do not choose that plan from table statistics: hash equality within a row and st
 The coverage report and the window recount disable sort, parallel workers and JIT so estimates do not introduce a sorted aggregate, a slower parallel plan or compilation work absent from their measurements.
 Index scans remain enabled because oldest-wait probes need the first matching index entry.
 
+One `worker` process at a time writes the coverage report to its log, every 15 minutes, for an operator's alerts.
+A prober outside Dispatch cannot take its place: the routes that answer the report refuse it to a credential that may not read every project, so a prober with an ordinary credential is refused once one project is private.
+The worker reads as the owner of the tables, so its report counts the items of every project.
+More people can read the log than the report, so its lines hold sums over all projects and name no item and no project.
+A round that could not read the report writes one error and no counts.
+A round that runs before any recount has ended does the same, because the counts are then too low and can be zero although items lack a vector.
+The last group of a recount writes a row of the kind `recounted` for this, which no trigger writes and no answer counts.
+The row of a counted kind would not prove it, since a fold writes that row too.
+A server that starts on a database without the row `recounted` can write this error once before its first recount ends, so an alert on the error itself needs two in a row.
+The error gives its cause from a closed list, and the `sqlstate` where PostgreSQL gave one, but never the text of PostgreSQL's error, because that text can quote a value or a key.
+The report starts only after the registry of live server processes has admitted its process, so a process that the registry refuses takes no round from the workers that serve.
+A round is whole when its last line, `search coverage reported`, is written.
+Where a kind lacks items and the report holds no age for them, the round writes its lines of kinds and then the error in place of that last line: the other kinds are judged, and the alert for a missing report still opens.
+`duty_passes` records a round after its lines are written, so a worker that stops between the two has the round written twice, and one that stops while it reads can leave the round missing.
+So an alert for a missing report asks for at least one whole report in a time that spans several rounds, and never for exactly one in each.
+A log rule cannot work out how long is too long, since that depends on the number of items, so the worker does and writes the window and its verdict in each line of a kind ([configuration reference](/legion/dispatch/reference/configuration/), `DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE`).
+
 A queue must start after its process registers so processes starting with different embedders agree on one active identity rather than dropping each other's vectors.
 A process with a different identity can return keyword-only results without a degradation mark because search compares only vectors of its own identity.
 After an identity change, meaning search finds only text embedded under the new identity until the queue catches up, and a search at a past time never finds by meaning what was embedded again after that time; the absence of a degradation mark does not prove complete coverage.

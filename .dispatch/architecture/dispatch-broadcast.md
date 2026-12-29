@@ -3,6 +3,7 @@ title: Multi-agent broadcast
 parent: dispatch-api
 depends_on:
   contracts: build
+  dispatch-documents: build
   dispatch-events: build
   dispatch-model: build
   dispatch-refs: build

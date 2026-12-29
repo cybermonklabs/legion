@@ -13,18 +13,22 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	open, err := s.lockOwnerOfComment(ctx, tx, id)
+	_, open, err := s.lockOwnerOfComment(ctx, tx, id)
 	if err != nil {
 		return model.Comment{}, err
 	}
@@ -34,11 +38,13 @@ func (s *server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model
 	return s.loadComment(ctx, tx, id)
 }
 
-func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	if _, err := s.lockOwnerOfComment(ctx, tx, id); err != nil {
-		return model.Comment{}, err
+func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, error) {
+	lock, _, err := s.lockOwnerOfComment(ctx, tx, id)
+	if err != nil {
+		return model.Comment{}, store.OwnerLock{}, err
 	}
-	return s.loadComment(ctx, tx, id)
+	comment, err := s.loadComment(ctx, tx, id)
+	return comment, lock, err
 }
 
 func (s *server) requireCommentReads(w http.ResponseWriter, r *http.Request) bool {
@@ -59,7 +65,7 @@ func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplie
 func (s *server) lockedCommentForCorrection(
 	w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, verb string,
 ) (model.Comment, bool) {
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+	comment, _, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
@@ -92,13 +98,13 @@ func writerNamed(actor model.Actor) string {
 	return actor.Kind + " " + actor.ID
 }
 
-func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (store.OwnerLock, bool, error) {
 	unlockedComment, err := s.loadComment(ctx, tx, id)
 	if err != nil {
-		return false, err
+		return store.OwnerLock{}, false, err
 	}
-	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx), readsDeleted)
-	return open, err
+	lock, _, open, err := holdOwner(ctx, tx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), readsDeleted)
+	return lock, open, err
 }
 
 func (s *server) resolveComment(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +188,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.publish(r.Context(), *event)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
 type editCommentInput struct {
@@ -218,8 +224,8 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
+	var parties threads.Parties
+	threads.ReadParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
 	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
@@ -272,7 +278,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		existingTargets[m.Target] = struct{}{}
 	}
 	var addedMentions []model.Mention
-	for _, target := range parties.targets {
+	for _, target := range parties.Targets {
 		if len(existingMentions)+len(addedMentions) >= maxCommentMentions {
 			break
 		}
@@ -300,7 +306,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	previousBody := comment.Body
 	comment.Body = input.Body
-	comment.EditedAt = timestampPtr(&editedAt)
+	comment.EditedAt = apiform.TimestampPtr(&editedAt)
 	comment.Mentions = allMentions
 	addedAttempts := make([]model.CommentDelivery, len(addedMentions))
 	for index, mention := range addedMentions {
@@ -424,7 +430,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
 // (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
@@ -532,7 +538,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+			WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 			return
 		}
 		if comment.Anchor.ArtifactID != effect.Artifact || comment.Anchor.MarkID != comment.ID {
@@ -578,7 +584,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		comment.Resolved = true
 		comment.ResolvedBy = &actor
-		comment.ResolvedAt = timestampPtr(&resolvedAt)
+		comment.ResolvedAt = apiform.TimestampPtr(&resolvedAt)
 	case "accept", "reject":
 		if comment.DeletedAt != nil {
 			s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
@@ -632,7 +638,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 						s.writeHandlerError(w, r, err)
 						return
 					}
-					WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+					WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 					return
 				}
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -700,7 +706,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 		comment.ResolvedBy = &actor
-		comment.ResolvedAt = timestampPtr(&resolvedAt)
+		comment.ResolvedAt = apiform.TimestampPtr(&resolvedAt)
 	}
 	s.registerCommentAnchor(ledger, comment, actor, true)
 	if comment.Anchor != nil {
@@ -767,7 +773,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	s.publish(r.Context(), appendedEvents(events...)...)
 	if action == "accept" {
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r))}
+		accepted := acceptedComment{ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r))}
 		if known {
 			gone := len(lost) > 0
 			accepted.Lost = &gone
@@ -775,11 +781,11 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		WriteJSON(w, http.StatusOK, accepted)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
 type acceptedComment struct {
-	shapedComment
+	displaymodel.ShapedComment
 	Lost *bool `json:"lost"`
 }
 
