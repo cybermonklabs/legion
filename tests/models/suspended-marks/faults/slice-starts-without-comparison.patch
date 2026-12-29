@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -559,7 +559,7 @@
+@@ -565,7 +565,7 @@
    pure def known(x: World, f: str): Set[str] = SESSIONS.filter(s =>
      x.follows.get(f).get(s).st != "missing" or x.mail.get(s).st != "missing")
    // At the start of a slice, after a loss, and once a minute.

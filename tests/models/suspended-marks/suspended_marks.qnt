@@ -145,7 +145,10 @@ module suspended_marks {
   // What a reader concludes from the mark and `complete`, read in the store `store`.
   pure def keeps(mark: Mark, complete: Complete, store: int): bool =
     isOn(mark) or (mark.st == "missing" and complete.store != store)
-  pure def kept(x: World, s: str): bool = keeps(x.marks.get(s), x.complete.get(s), x.ids.get("marks"))
+  // Whether a mark of s can stand, by what is in the store and not by what a service concludes from it: anything but an end, and
+  // nothing at all only where `complete` names this store.
+  pure def kept(x: World, s: str): bool =
+    if (x.marks.get(s).st == "missing") x.complete.get(s).store != x.ids.get("marks") else x.marks.get(s).st != "ended"
 
   // A change of a key is news to the owner's reader, from which any process of the owner may take it.
   pure def tell(x: World, s: str, key: str): World = { ...x, news: x.news.setBy(s, old => old.union(Set(key))) }
@@ -295,7 +298,8 @@ module suspended_marks {
   pure def knows(r: Record, id: int): bool = names(r, id) or r.mail.id == id or r.roles.id == id
   pure def isKnown(r: Record, seen: Mark, id: int): bool = knows(r, id) or (seen.st == "ended" and seen.id == id)
   pure def owesKnown(r: Record, id: int): Record =
-    { ...bare(r), st: "running", id: id, open: if (r.id == id) r.open else r.id, mail: r.mail, roles: r.roles, drains: true, asks: false }
+    if (r.id == id) { ...hears(r), st: "running", openStore: 0, isOver: false }
+    else { ...bare(r), st: "running", id: id, open: r.id, mail: r.mail, roles: r.roles, drains: true, asks: false }
   pure def owesFor(x: World, s: str, id: int, seen: Mark): World = {
     val r = x.records.get(s)
     if (id == 0) setRecord(x, s, { ...hears(r), st: "running" })
@@ -374,13 +378,15 @@ module suspended_marks {
     ((x.mail.get(s).st != "missing" and x.mail.get(s).id == id) or (x.roles.get(s).st != "missing" and x.roles.get(s).id == id))
   // An agent can sleep under a mark that its record did not name. So whatever a look finds, no end of its owner goes out
   // before the agent has reported. stranger is the mark that a look has shown so, by what it has found alone: the mark itself, or
-  // where none stands the one that an answer names.
+  // where none stands the one that an answer names. Beside an end by somebody else, which the owner answers first, nobody has
+  // looked at the answers yet.
   pure def stranger(x: World, op: Op): int = {
     val r = x.records.get(op.s)
     val left = leftOf(x, op.s)
     val shown = if (op.mark.st == "damaged") DAMAGED else op.mark.id
+    val isAnsweredFirst = op.mark.st == "ended" and op.mark.stays and (op.mark.word == 0 or isUnanswered(r, op.mark))
     if (r.st == "running" and isOn(op.mark)) (if (names(r, shown) or shown == r.found) 0 else shown)
-    else if (left > 0 and not(isKnown(r, op.mark, left)) and left != r.found and
+    else if (left > 0 and not(isAnsweredFirst) and not(isKnown(r, op.mark, left)) and left != r.found and
       ((r.st == "running" and not(isOwed(r)) and not(r.mustReport) and r.drains) or (r.st == "suspending" and endId(r) == 0 and op.mark.word == 0))) left
     else 0
   }
@@ -681,7 +687,7 @@ module suspended_marks {
     if (op.at == 1) go(x, "judge", { ...op, mark: x.marks.get(op.s), complete: x.complete.get(op.s), isTold: x.freed.get(op.s) })
     else if (op.at == 2) go(x, "judge", { ...op, verdict:
       if (about(op) == 0 or (op.answer.st != "missing" and isProvenEnd(op, x.ids.get("marks")))) "missing"
-      else if (op.answer.st == "waits" or waits) "waits" else "none" })
+      else if (op.answer.st == "waits" or waits or (op.answer.st == "none" and op.mark.st == "damaged")) "waits" else "none" })
     else if (op.verdict == op.answer.st or (op.verdict == "none" and saysGone(op, x.ids.get("marks")))) drop(x, "judge")
     else if (op.answer.rev != x.roles.get(op.s).rev) drop(lookAt(x, "R", Set(op.s)), "judge")
     else drop(putRoles(x, op, op.verdict), "judge")

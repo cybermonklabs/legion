@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -507,7 +507,7 @@
+@@ -523,7 +523,7 @@
  // id: the owner's own end of the last suspend says nothing about this one. An answer to a mark that the record does not know
  // can be left as well.
  func (a Agent) FoundSuspended() Agent {
@@ -9,12 +9,12 @@
  		return a
  	}
  	a = a.leavesSuspending()
-@@ -756,7 +756,7 @@
+@@ -774,7 +774,7 @@
  		id = mark.ID
  	}
  	switch {
 -	case isStanding && !a.IsDeleted && !a.HasMark(id) && !a.hasFound(id, found):
 +	case false && a.hasFound(id, found):
  		return ActAdopt
- 	case isEnded && a.isUnanswered(mark), found.isByAnother(mark) && !slices.Contains(a.OwedEnds, OwedEnd{mark.ID, mark.Reason}):
+ 	case isEnded && a.isUnanswered(mark), a.isNews(found, mark):
  		return ActAnswer

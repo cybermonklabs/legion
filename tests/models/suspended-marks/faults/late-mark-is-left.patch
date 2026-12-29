@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -405,7 +405,8 @@
+@@ -411,7 +411,8 @@
      val y = if (isNameless) { ...x, nextId: x.nextId + 1 } else x
      if (op.at == 1) {
        if (isUnsure(x, op.s)) drop(x, p)

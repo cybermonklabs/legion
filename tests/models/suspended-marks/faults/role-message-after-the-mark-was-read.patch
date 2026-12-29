@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -671,7 +671,7 @@
+@@ -677,7 +677,7 @@
      tell({ ...keepsNote(x, op, st), seqs: x.seqs.set("roles", rev), oldRoles: x.oldRoles.setBy(op.s, old => old.union(Set(x.roles.get(op.s)))), roles: x.roles.set(op.s,
        { st: st, id: if (st == "missing") 0 else about(op), upTo: 0, stores: 0, rev: rev }) }, op.s, "roles")
    }
@@ -9,7 +9,7 @@
    pure def judge(x: World, s: str): World =
      if (not(isIdle(x, "judge")) or not(x.todo.get("R").contains(s))) x
      else begin({ ...x, todo: x.todo.setBy("R", old => old.exclude(Set(s))) }, "judge",
-@@ -694,9 +694,9 @@
+@@ -700,9 +700,9 @@
      seqs: x.seqs.setBy("mailbox", n => n + 1),
      posts: x.posts.union(Set({ s: s, sent: x.serial + 1, n: 0, c: x.seqs.get("mailbox") + 1, role: true })) }
    pure def sendStep(x: World, op: Op): World = {

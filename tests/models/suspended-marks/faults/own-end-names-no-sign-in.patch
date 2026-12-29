@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -778,7 +778,7 @@
+@@ -784,7 +784,7 @@
    }
    pure def leaveStep(x: World, op: Op): World = {
      val entry = x.lists.get(op.s)

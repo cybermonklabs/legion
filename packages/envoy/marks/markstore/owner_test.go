@@ -592,3 +592,26 @@ func TestAnOwnerFindsNothingForADamagedValueAndTheStoreTakesNoWriteOverIt(t *tes
 	again := look(t, side, native.MarkKindMark, "ses_a")
 	require.Equal(t, marks.ActStart, marks.Agent{State: marks.AgentSuspended, MarkID: first, MarkStore: "identity-a"}.JudgeMark("identity-a", again.Found, &damaged.Found))
 }
+
+// An end by fan-out stays until its owner has written it again. The owner's look and its reader both tell the two apart.
+func TestTheStoreTellsAnEndThatStaysFromOneThatExpires(t *testing.T) {
+	t.Parallel()
+	r := startOwners(t, 0)
+	ctx := testwait.Context(t)
+	side := r.open(t)
+	outside := over(t, testnats.Connect(t, r.server.AdminURL, nats.ReconnectBufSize(-1)))
+	set(t, side, "ses_a", first)
+	reading, err := outside.Read(ctx, owner, "ses_a")
+	require.NoError(t, err)
+	_, err = outside.End(ctx, reading, native.MarkEndMoved, time.Now())
+	require.NoError(t, err)
+	at := look(t, side, native.MarkKindMark, "ses_a")
+	require.False(t, at.Expires, "a look at fan-out's end")
+	require.False(t, changes(t, side, native.MarkKindMark, 1)[native.MarkKindMark+".ses_a"].Expires, "the reader brings fan-out's end")
+	end, err := native.DecodeMark(at.Data)
+	require.NoError(t, err)
+	_, err = side.Set(ctx, "identity-a", at, end)
+	require.NoError(t, err)
+	require.True(t, look(t, side, native.MarkKindMark, "ses_a").Expires, "a look at the owner's own end")
+	require.True(t, changes(t, side, native.MarkKindMark, 1)[native.MarkKindMark+".ses_a"].Expires, "the reader brings the owner's own end")
+}

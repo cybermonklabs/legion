@@ -259,6 +259,11 @@ func (f Found) isByAnother(end native.Mark) bool {
 	return end.State == native.MarkStateEnded && !f.Expires && !isOwnReason(end.Reason) && end.Reason != native.MarkEndOperator
 }
 
+// isNews reports whether found holds end, which somebody else wrote and which the record does not owe yet.
+func (a Agent) isNews(found Found, end native.Mark) bool {
+	return found.isByAnother(end) && !slices.Contains(a.OwedEnds, OwedEnd{end.ID, end.Reason})
+}
+
 func isOwnReason(reason string) bool {
 	return reason == native.MarkEndResumed || reason == native.MarkEndGaveUp || reason == native.MarkEndDeleted
 }
@@ -287,6 +292,9 @@ func (a Agent) endOver(end native.Mark, id string) string {
 // Ended is the agent once end, by somebody else, was found. The owner writes its own end over that one only after this
 // (OwnEnd), so an operator's end in the store without its time in the record is one that nobody has answered. id is for the
 // end that is owed where neither the record nor end names a mark (endOver).
+//
+// The end of a mark that the record of an agent at work or away does not name says nothing about the present suspend. It is
+// owed beside what the record has, and a suspend that has no mark yet is given up for it: that end goes out first.
 func (a Agent) Ended(end native.Mark, id string) Agent {
 	other := ""
 	if end.ID != "" && end.ID == a.OpenID {
@@ -295,7 +303,7 @@ func (a Agent) Ended(end native.Mark, id string) Agent {
 		}
 		a.MarkID = end.ID
 	}
-	isOfRecord := a.HasMark(end.ID) || cmp.Or(a.MarkID, a.OpenID) == ""
+	isOfRecord := a.HasMark(end.ID) || a.State == AgentRunning && cmp.Or(a.MarkID, a.OpenID) == "" && end.ID != native.UndecodableMarkID
 	switch {
 	case end.Reason == native.MarkEndOperator:
 		a.OperatorEndedAt, a.MarkEndedAs = end.At, end.Reason
@@ -303,7 +311,10 @@ func (a Agent) Ended(end native.Mark, id string) Agent {
 		if owed := (OwedEnd{end.ID, end.Reason}); !slices.Contains(a.OwedEnds, owed) {
 			a.OwedEnds = append(slices.Clip(a.OwedEnds), owed)
 		}
-		if a.State == AgentRunning && (!isOfRecord || end.ID == native.UndecodableMarkID) {
+		if !isOfRecord {
+			if a.State == AgentSuspending {
+				a = a.Start()
+			}
 			return a.Hears()
 		}
 		a.MarkEndedAs = end.Reason
@@ -374,6 +385,9 @@ const (
 	EndNeedsAnswers
 	// EndLooksAgain is a second look at them after SecondLookAfter.
 	EndLooksAgain
+	// EndStays is nothing, since the key shows the last end that the owner has written, and an answer waits for it. One that
+	// goes by its age soon is owed again (EndOwes).
+	EndStays
 	// EndOwes is the record that owes the end which the key shows, since an answer waits for it (Agent.Owes).
 	EndOwes
 	// EndGoes is the owner's own end written over what was found.
@@ -424,6 +438,8 @@ func (a Agent) OwnEnd(found Found, left, before *Left) Ending {
 	switch {
 	case left == nil:
 		return Ending{Step: EndNeedsAnswers, ID: mark.ID}
+	case left.MarkID(mark.ID) == mark.ID && a.IsMarkOver && mark.ID == a.MarkID:
+		return Ending{Step: EndStays, ID: mark.ID}
 	case left.MarkID(mark.ID) == mark.ID:
 		return Ending{Step: EndOwes, ID: mark.ID}
 	case before == nil || !left.Equal(*before):
@@ -455,10 +471,10 @@ func (a Agent) reasonOf(id string) string {
 	}
 }
 
-// Over is the agent once the store has taken the owner's own end of the mark with id, with this reason (ActEnd). No mark of the agent stands
-// from then on, and no write that is under way lands any more. Where that was an end by somebody else beside one that the owner
-// owes for its own mark, that one is still owed. The record goes on naming the other mark of the suspend, since an answer to
-// that one can still wait for its end.
+// Over is the agent once the store has taken the owner's own end of the mark with id, with this reason (ActEnd). No mark of
+// the agent stands from then on, and no write that is under way lands any more. Where that was an end by somebody else beside
+// one that the owner owes for its own mark, that one is still owed. The record goes on naming the other mark of the suspend,
+// since an answer to that one can still wait for its end.
 func (a Agent) Over(id, reason string) Agent {
 	if own := cmp.Or(a.MarkID, a.OpenID); id != native.UndecodableMarkID && (own == "" || own == id) {
 		if id == a.OpenID {
@@ -650,12 +666,12 @@ const (
 	ActStart
 	// ActEnded is that end kept (Agent.Ended), in the change that starts the agent (ActStart).
 	ActEnded
-	// ActClear is a look at both answers of a session whose agent runs and is owed no end but an answer can be left. An answer that is left names a
-	// mark whose end its service has not found. The owner owes that end (Agent.Owes), and once none is left the agent is
-	// at rest (Agent.Rest).
+	// ActClear is a look at both answers of an agent that runs and is owed no end while an answer can be left
+	// (Agent.Clears). One that is left names a mark whose end its service has not found. The owner owes that end
+	// (Agent.Owes), and once none is left the agent is at rest (Agent.Rest).
 	ActClear
-	// ActAnswer is an end by somebody else kept in the record of an agent that runs (Agent.Ended). The owner owes its own
-	// end from then on, and writes it over that one.
+	// ActAnswer is an end by somebody else kept in the record (Agent.Ended), where the agent runs or a mark would go over that
+	// end. The owner owes its own write of that end from then on.
 	ActAnswer
 	// ActHear is an answer noted in a record that would not wait for its end otherwise (Agent.Hears). For an agent that runs, a
 	// look at its mark follows.
@@ -733,6 +749,8 @@ func (a Agent) JudgeMark(store string, found Found, before *Found) Act {
 		return ActStart
 	case found.Data == nil && before != nil && before.Data == nil:
 		return ActStart
+	case a.isNews(found, mark):
+		return ActAnswer
 	default:
 		return ActMark
 	}
@@ -758,7 +776,7 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 	switch {
 	case isStanding && !a.IsDeleted && !a.HasMark(id) && !a.hasFound(id, found):
 		return ActAdopt
-	case isEnded && a.isUnanswered(mark), found.isByAnother(mark) && !slices.Contains(a.OwedEnds, OwedEnd{mark.ID, mark.Reason}):
+	case isEnded && a.isUnanswered(mark), a.isNews(found, mark):
 		return ActAnswer
 	case a.OwnEnd(found, nil, nil).Step == EndWaits:
 		return ActNone

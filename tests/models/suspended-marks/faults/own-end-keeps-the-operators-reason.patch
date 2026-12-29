@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -455,7 +455,7 @@
+@@ -461,7 +461,7 @@
        else if (op.verdict == "end") go(putEnded(x, op.s, op.mark, "resumed"), p, op)
        else if (op.verdict == "again") drop(keepsFreed(x, putEnded(x, op.s, op.mark, "resumed"), op.s), p)
        else if (op.verdict == "over") go(keepsFreed(x, putEnded(breaks(x, "othersEndStays", op.mark.st == "ended" and op.mark.stays and

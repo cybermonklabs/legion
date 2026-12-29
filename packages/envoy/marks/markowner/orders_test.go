@@ -91,6 +91,17 @@ func (r *rig) endStored() (id, reason string) {
 	return mark.ID, mark.Reason
 }
 
+// other runs a second process whose reader of mail brings only what it is given.
+func (r *rig) other() (other *process, loop *markowner.Loop, stop func()) {
+	other = &process{hub: r.hub, mail: make(chan markstore.Look, 10)}
+	ctx, cancel := context.WithCancel(r.Context())
+	done := make(chan struct{})
+	loop = r.loopOf(other)
+	go func() { defer close(done); loop.Run(ctx) }()
+	r.after(time.Second)
+	return other, loop, func() { cancel(); <-done }
+}
+
 // An answer to C could not be noted, and waits on the list. The program suspends the agent, and no server answers until it gives
 // that suspend up. The process runs all along.
 func TestAnAnswerSurvivesASuspendThatIsGivenUp(t *testing.T) {
@@ -192,11 +203,7 @@ func TestAnAnswerThatOnlyTheOtherProcessHears(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			begins(t, func(r *rig) { r.keepsAnswers = true }, func(r *rig) {
 				r.after(time.Second)
-				other := &process{hub: r.hub, mail: make(chan markstore.Look, 10)}
-				ctx, stop := context.WithCancel(r.Context())
-				done := make(chan struct{})
-				go func() { defer close(done); r.loopOf(other).Run(ctx) }()
-				r.after(time.Second)
+				other, _, stop := r.other()
 				reached := false
 				r.set(func() {
 					r.revision = 9
@@ -229,7 +236,6 @@ func TestAnAnswerThatOnlyTheOtherProcessHears(t *testing.T) {
 				r.tenMinutes()
 				id, _ := r.endStored()
 				stop()
-				<-done
 				r.failures = nil
 				require.True(r, reached)
 				require.Equal(r, orderD, id, "the answer to D waits for its end")
@@ -396,4 +402,278 @@ func TestNoFirstMarkBesideAnAnswerSeenWhileTheStoreIsAsked(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The agent sleeps, and its record has come back from before the suspend. Somebody else has ended its mark D as moved. A service that
+// is away keeps an answer to D. The owner starts the agent, and protects its mail with a new mark until it has reported back. In the
+// end the answer to D gets the end of D, with the reason that it had.
+func TestARestoredRecordKeepsTheEndOfSomebodyElse(t *testing.T) {
+	t.Parallel()
+	mark, roles := keyOf(native.MarkKindMark, session), keyOf(native.MarkKindRoles, session)
+	for name, record := range map[string]marks.Agent{
+		"the record names D":               {State: marks.AgentStarting, ReportID: "1", MarkID: orderD, MarkStore: "one", MayHaveAnswers: true},
+		"the record is from before D":      {State: marks.AgentStarting, ReportID: "1", MayHaveAnswers: true},
+		"a restored suspend from before D": {State: marks.AgentSuspending, MayHaveAnswers: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			begins(t, func(r *rig) {
+				r.keepsAnswers = true
+				r.revision = 9
+				r.values[mark] = marks.Found{Data: r.markData(orderD, native.MarkStateEnded, native.MarkEndMoved), Revision: 9}
+				r.values[roles] = marks.Found{Data: r.encoded(native.Answer{ID: orderD, State: native.AnswerStateNone}), Revision: 7}
+				r.record.agents[session] = record
+			}, func(r *rig) {
+				r.after(20 * time.Second)
+				for range 12 {
+					r.after(markowner.PassEvery)
+					r.record.changes(reportsBack)
+				}
+				id, reason := r.endStored()
+				require.Equal(r, []string{orderD, native.MarkEndMoved}, []string{id, reason}, "an answer waits for the end of that mark, which has a reason of its own")
+				r.failures = nil
+			})
+		})
+	}
+}
+
+// A record is at rest although an answer to D is left, as after a restore, and the reader has brought that answer long ago. The program
+// suspends the agent, and the owner looks at once. The program gives the suspend up before a second look.
+func TestAFirstLookKeepsTheAnswerThatItFinds(t *testing.T) {
+	t.Parallel()
+	mail, roles := keyOf(native.MarkKindMail, session), keyOf(native.MarkKindRoles, session)
+	for name, row := range map[string]struct {
+		at, silent native.MarkKeyName
+		upTo       time.Duration
+	}{
+		"given up after 2 s":                           {at: mail, upTo: 2 * time.Second},
+		"given up after 2 s, and roles cannot be read": {mail, roles, 2 * time.Second},
+		"given up after a pass and its second look":    {at: mail, upTo: markowner.PassEvery + 10*time.Second},
+		"given up after a pass without mail":           {roles, mail, markowner.PassEvery + 10*time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			begins(t, func(r *rig) {
+				r.keepsAnswers = true
+				r.record.agents[session] = marks.Agent{}
+				r.values[row.at] = marks.Found{Data: r.waitsFor(orderD), Revision: 7}
+			}, func(r *rig) {
+				r.after(5 * time.Second)
+				isFound := false
+				r.set(func() {
+					r.silent = func(key native.MarkKeyName) bool {
+						isFound = isFound || key == row.at
+						return key == row.silent
+					}
+				})
+				r.record.changes(marks.Agent.Suspend)
+				_ = r.loop.Look(r.Context(), session)
+				r.after(row.upTo)
+				require.True(r, isFound)
+				if r.record.get().State == marks.AgentSuspending {
+					r.record.changes(marks.Agent.Start)
+				}
+				r.set(func() { r.silent = nil })
+				r.tenMinutes()
+				id, _ := r.endStored()
+				r.failures = nil
+				require.Equal(r, orderD, id, "the answer to D waits for its end")
+			})
+		})
+	}
+}
+
+// The owner's own end of C is stored, and an answer to C is left at a service that is away. The record owes the end of D too, which
+// somebody else has ended. The owner waits for that service, and writes nothing meanwhile.
+func TestAnEndThatTheStoreHasTakenIsNotWrittenAgainAndAgain(t *testing.T) {
+	t.Parallel()
+	mark, mail := keyOf(native.MarkKindMark, session), keyOf(native.MarkKindMail, session)
+	for name, owed := range map[string][]marks.OwedEnd{"it owes D too": {{ID: orderD, As: native.MarkEndMoved}}, "it owes C alone": nil} {
+		t.Run(name, func(t *testing.T) {
+			writes := 0
+			begins(t, func(r *rig) { r.keepsAnswers = true }, func(r *rig) {
+				r.after(time.Second)
+				r.set(func() {
+					r.delay = 20 * time.Millisecond
+					r.overtakes = func(string, markstore.Look, native.Mark) { writes++ }
+					r.revision = 9
+					r.values[mark] = marks.Found{Data: r.markData(orderC, native.MarkStateEnded, native.MarkEndResumed), Revision: 9, Expires: true}
+					r.values[mail] = marks.Found{Data: r.waitsFor(orderC), Revision: 7}
+					r.record.agents[session] = marks.Agent{MarkID: orderC, MarkStore: "one", IsMarkOver: true, MayHaveAnswers: true, OwedEnds: owed}
+					r.record.version[session]++
+				})
+				_ = r.loop.Look(r.Context(), session)
+				r.after(2 * time.Minute)
+				away := writes
+				r.keeps(false)
+				r.set(func() { delete(r.values, mail) })
+				r.after(4 * markowner.PassEvery)
+				r.failures = nil
+				require.Zero(r, away, "the end of C is there already")
+				require.True(r, r.record.get().IsAtRest())
+			})
+		})
+	}
+}
+
+// Two processes look at the answers under the same question of the record. One has found none two times and is about to save that. An
+// answer to D lands, and the other one finds it by its own look, but cannot save that. The reader brings it to nobody.
+func TestAnAnswerThatOnlyALookFindsWhileTheOtherProcessRests(t *testing.T) {
+	t.Parallel()
+	mail := keyOf(native.MarkKindMail, session)
+	for name, fails := range map[string]bool{"its save is refused": true, "its save lands": false} {
+		t.Run(name, func(t *testing.T) {
+			begins(t, func(r *rig) { r.keepsAnswers = true }, func(r *rig) {
+				r.after(time.Second)
+				_, other, stop := r.other()
+				reached := false
+				r.set(func() {
+					r.revision = 9
+					r.values[keyOf(native.MarkKindMark, session)] = marks.Found{Data: r.markData(orderC, native.MarkStateEnded, native.MarkEndResumed), Revision: 9, Expires: true}
+					r.record.agents[session] = marks.Agent{MarkID: orderC, MarkStore: "one", IsMarkOver: true, MayHaveAnswers: true, RestID: "1"}
+					r.record.version[session]++
+					r.record.before = func(call, _ string) {
+						if call != "save" || reached {
+							return
+						}
+						reached = true
+						r.set(func() {
+							r.revision++
+							r.values[mail] = marks.Found{Data: r.waitsFor(orderD), Revision: r.revision}
+							if fails {
+								r.record.saveErr = errors.New("no database")
+							}
+						})
+						_ = other.Look(r.Context(), session)
+						r.set(func() { r.record.saveErr = nil })
+					}
+				})
+				_ = r.loop.Look(r.Context(), session)
+				r.after(6 * time.Second)
+				_ = r.loop.Look(r.Context(), session)
+				r.after(3 * time.Second)
+				r.tenMinutes()
+				id, _ := r.endStored()
+				stop()
+				r.failures = nil
+				require.True(r, reached)
+				require.Equal(r, orderD, id, "the answer to D waits for its end")
+			})
+		})
+	}
+}
+
+// A look that found no answer under an earlier question of the record says nothing for the next one. An answer to D has come between
+// the two, and one more look misses it.
+func TestALookUnderAnEarlierQuestionDoesNotCount(t *testing.T) {
+	t.Parallel()
+	mail := keyOf(native.MarkKindMail, session)
+	for name, isNew := range map[string]bool{"a new question": true, "the same question": false} {
+		t.Run(name, func(t *testing.T) {
+			begins(t, func(r *rig) { r.keepsAnswers = true }, func(r *rig) {
+				r.after(time.Second)
+				r.set(func() {
+					r.revision = 9
+					r.values[keyOf(native.MarkKindMark, session)] = marks.Found{Data: r.markData(orderC, native.MarkStateEnded, native.MarkEndResumed), Revision: 9, Expires: true}
+					r.record.agents[session] = marks.Agent{MarkID: orderC, MarkStore: "one", IsMarkOver: true, MayHaveAnswers: true, RestID: "1"}
+					r.record.version[session]++
+				})
+				_ = r.loop.Look(r.Context(), session)
+				r.after(time.Second)
+				r.set(func() {
+					if isNew {
+						r.values[mail] = marks.Found{Data: r.waitsFor(orderD), Revision: 12}
+						// The look that the owner repeats by itself after 5 s misses it.
+						r.next[mail] = make([]marks.Found, 1)
+						r.record.agents[session] = r.record.agents[session].Hears().AsksRest()
+						r.record.version[session]++
+					}
+				})
+				r.after(7 * time.Second)
+				rest := r.record.get().IsAtRest()
+				r.tenMinutes()
+				id, _ := r.endStored()
+				r.failures = nil
+				require.Equal(r, !isNew, rest)
+				if isNew {
+					require.Equal(r, orderD, id)
+				}
+			})
+		})
+	}
+}
+
+// The agent is suspending, and the record says already that an answer can be left. One process has found none two times and is about to
+// save the first mark. The other process hears of an answer to D.
+func TestNoFirstMarkBesideAnAnswerThatTheOtherProcessHears(t *testing.T) {
+	t.Parallel()
+	mail := keyOf(native.MarkKindMail, session)
+	for name, isHeard := range map[string]bool{"it hears of one": true, "it hears of none": false} {
+		t.Run(name, func(t *testing.T) {
+			begins(t, func(r *rig) { r.keepsAnswers = true }, func(r *rig) {
+				other, _, stop := r.other()
+				isOpening, reached := false, 0
+				r.set(func() {
+					r.record.agents[session] = marks.Agent{State: marks.AgentSuspending, MayHaveAnswers: true}
+					r.record.version[session]++
+				})
+				r.set(func() {
+					r.record.before = func(call, _ string) {
+						// The save after two looks at both answers that found none is the one of the first mark.
+						if call != "save" || !isOpening || reached > 0 {
+							return
+						}
+						reached++
+						if !isHeard {
+							return
+						}
+						r.hub.mu.Lock()
+						r.revision++
+						look := markstore.Look{Key: mail, Found: marks.Found{Data: r.waitsFor(orderD), Revision: r.revision}}
+						r.values[mail] = look.Found
+						r.hub.mu.Unlock()
+						other.mail <- look
+						time.Sleep(500 * time.Millisecond)
+					}
+				})
+				_ = r.loop.Look(r.Context(), session)
+				r.after(time.Second)
+				r.set(func() { isOpening = true })
+				r.after(8 * time.Second)
+				key, err := native.DecodeMark(r.hub.values[keyOf(native.MarkKindMark, session)].Data)
+				stands := err == nil && key.State == native.MarkStateStands
+				stop()
+				r.failures = nil
+				require.NotZero(r, reached)
+				require.Equal(r, !isHeard, stands)
+			})
+		})
+	}
+}
+
+// A pass finds the answer to D at its key, and the save of that is refused. The other process rests then.
+func TestWhatAPassFindsIsKeptWhereItsSaveIsRefused(t *testing.T) {
+	t.Parallel()
+	mail := keyOf(native.MarkKindMail, session)
+	begins(t, func(r *rig) { r.keepsAnswers = true }, func(r *rig) {
+		r.after(2 * time.Second)
+		r.set(func() {
+			r.revision = 9
+			r.values[keyOf(native.MarkKindMark, session)] = marks.Found{Data: r.markData(orderC, native.MarkStateEnded, native.MarkEndResumed), Revision: 9, Expires: true}
+			r.values[mail] = marks.Found{Data: r.waitsFor(orderD), Revision: 12}
+			r.record.agents[session] = marks.Agent{MarkID: orderC, MarkStore: "one", IsMarkOver: true, MayHaveAnswers: true, RestID: "1"}
+			r.record.version[session]++
+			r.record.saveErr = errors.New("no database")
+		})
+		r.after(markowner.PassEvery + time.Second)
+		r.set(func() {
+			r.record.saveErr = nil
+			r.record.agents[session] = r.record.agents[session].Rest()
+			r.record.version[session]++
+		})
+		rest := r.record.get().IsAtRest()
+		r.tenMinutes()
+		id, _ := r.endStored()
+		r.failures = nil
+		require.True(r, rest)
+		require.Equal(r, orderD, id)
+	})
 }

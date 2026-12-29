@@ -50,8 +50,8 @@ const none = "="
 // sleepsOn reports whether the agent sleeps on the answers that its record has kept, under the mark that they are about.
 func (s scene) sleepsOn() bool {
 	is := s.record
-	on := marks.Left{Mail: is.Mail, Roles: is.Roles}.MarkID(is.MarkID)
-	return is.State == marks.AgentSuspended && s.isAsleep && on == is.MarkID && s.at.mark.State == native.MarkStateStands && s.at.mark.ID == is.MarkID &&
+	on := is.MarkID
+	return is.State == marks.AgentSuspended && s.isAsleep && (idIn(is.Mail) == on || idIn(is.Roles) == on) && s.at.mark.State == native.MarkStateStands && s.at.mark.ID == is.MarkID &&
 		s.mail == none+on && s.roles == none+on
 }
 
@@ -189,7 +189,14 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 			}
 			s := s
 			s.record = open
-			turns = append(turns, st.writes(s, at, st.mark(native.MarkStateStands, open.OpenID, ""), marked(open))...)
+			wrong := ""
+			if isByAnother(at) && !slices.Contains(is.OwedEnds, marks.OwedEnd{ID: at.mark.ID, As: at.mark.Reason}) {
+				wrong = "a mark takes the place of an end by somebody else that the record does not owe"
+			}
+			for _, turn := range st.writes(s, at, st.mark(native.MarkStateStands, open.OpenID, ""), marked(open)) {
+				turn.wrong = cmp.Or(turn.wrong, wrong)
+				turns = append(turns, turn)
+			}
 		case marks.ActEnd:
 			endings := []marks.Ending{is.OwnEnd(at.found, nil, nil)}
 			if endings[0].Step == marks.EndNeedsAnswers {
@@ -415,7 +422,6 @@ func (st *stage) rests(s scene) (trace []string, isCalm bool) {
 // key tells two scenes apart, in which the marks are named by the order in which they come.
 func (s scene) key() string {
 	is := s.record
-	left := marks.Left{Mail: is.Mail, Roles: is.Roles}
 	by := map[string]string{"": "-", native.UndecodableMarkID: "0", newer: "n"}
 	name := func(id string) string {
 		if isNone := strings.HasPrefix(id, none); isNone && by[id] == "" {
@@ -430,7 +436,7 @@ func (s scene) key() string {
 		return by[id]
 	}
 	key := make([]byte, 0, 96)
-	for _, part := range []string{name(is.MarkID), name(is.OpenID), name(is.FoundID), name(left.MarkID()), is.MarkStore, is.OpenStore, is.MarkEndedAs, is.UnmarkedIn,
+	for _, part := range []string{name(is.MarkID), name(is.OpenID), name(is.FoundID), name(cmp.Or(idIn(is.Mail), idIn(is.Roles))), is.MarkStore, is.OpenStore, is.MarkEndedAs, is.UnmarkedIn,
 		s.at.mark.State, name(s.at.mark.ID), s.at.mark.Reason, name(s.mail), name(s.roles)} {
 		key = append(append(key, part...), ' ')
 	}
@@ -488,8 +494,7 @@ func meetsWhatIsNewer(t *testing.T, isOfSuspend bool) {
 			from = append(from, s)
 		}
 	}
-	records, _ := recordsOf(t)
-	for _, is := range records {
+	for _, is := range recordsOf(t) {
 		if (is.State == marks.AgentSuspending || is.State == marks.AgentSuspended) != isOfSuspend {
 			continue
 		}

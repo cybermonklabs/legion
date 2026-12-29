@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -232,7 +232,7 @@
+@@ -235,7 +235,7 @@
    pure def suspend(x: World, p: str): World = {
      val s = sessionOf(p)
      val r = x.records.get(s)

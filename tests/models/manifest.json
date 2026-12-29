@@ -2237,6 +2237,12 @@
           "tests": ["sliceStartsWithoutTheMarksTest"]
         },
         {
+          "name": "renewal-ignores-a-damaged-mark",
+          "patch": "tests/models/suspended-marks/faults/renewal-ignores-a-damaged-mark.patch",
+          "violates": "listStays",
+          "tests": ["renewalKeepsAListBesideADamagedMarkTest"]
+        },
+        {
           "name": "renewal-ignores-an-unknown-mark",
           "patch": "tests/models/suspended-marks/faults/renewal-ignores-an-unknown-mark.patch",
           "violates": "listStays",
@@ -2311,6 +2317,7 @@
               "members": [
                 "list-of-a-lost-log-counts",
                 "missing-list-is-not-noticed",
+                "renewal-ignores-a-damaged-mark",
                 "renewal-ignores-an-unknown-mark",
                 "answer-names-no-stores"
               ]
@@ -2426,7 +2433,7 @@
           "name": "damaged-mark-says-that-nothing-waits",
           "patch": "tests/models/suspended-marks/faults/damaged-mark-says-that-nothing-waits.patch",
           "violates": "holdsInEachRun",
-          "tests": ["damagedMarkKeepsItsAgentTest"]
+          "tests": ["damagedMarkHearsMailWithoutItsOwnerTest"]
         },
         {
           "name": "end-by-somebody-else-is-left",

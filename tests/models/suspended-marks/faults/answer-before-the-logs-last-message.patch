@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -648,7 +648,7 @@
+@@ -654,7 +654,7 @@
    pure def lookStep(x: World, f: str, op: Op): World = {
      if (op.at == 1 and x.isMute) (if (op.answer.st != "none") drop(x, f) else go(x, f, { ...op, at: 2, serial: -1 }))
      else if (op.at == 1) go(x, f, { ...op, mark: x.marks.get(op.s), complete: x.complete.get(op.s), isTold: x.freed.get(op.s) })

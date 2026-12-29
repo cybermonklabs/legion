@@ -69,13 +69,20 @@
 //
 // What a look has shown before another process found an answer proves nothing. So the record itself asks for the two looks
 // (marks.Agent.RestID), each answer that any process finds takes that question away (marks.Agent.Hears), and only looks
-// for the question that is still there bring the agent to rest.
+// for the question that is still there bring the agent to rest. A look at both answers notes one that it finds before anything is
+// decided by it, also where the other could not be read: the second look can come to an agent at rest, and say nothing of it.
 //
 // The key holds one end. So the owner writes the end of a mark over that of another one only once two looks have shown that no
 // answer waits for that one. Where an answer does, the owner owes that end first.
 //
 // The end of a mark by somebody else stays in the store until the owner writes over it. So the record owes the owner's own
-// write of that end, with its reason, also where the store has refused it or its key is lost (marks.Agent.OwedEnds).
+// write of that end, with its reason, also where the store has refused it or its key is lost (marks.Agent.OwedEnds). A look can
+// also find such an end over an agent that is away, whose record is from before that mark. It is no end of the present suspend.
+// So the owner notes it, and then writes the mark that keeps the agent's roles over it. A suspend that has no mark yet is given
+// up for it instead.
+//
+// The last end that the store has taken stays there while an answer waits for it, whatever else is owed. It is written again only
+// once half of its time is over.
 //
 // The owner looks at both answers before the first mark of a suspend, too: its record can be from before a suspend that
 // they are about. An answer counts as gone only once a second look, begun marks.SecondLookAfter after the first one, has

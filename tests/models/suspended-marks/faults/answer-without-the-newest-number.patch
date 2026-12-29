@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -651,7 +651,7 @@
+@@ -657,7 +657,7 @@
      else if (op.at == 2) go(x, f, { ...op, serial: if (op.mark.st == "stands" and op.answer.st == "missing") x.seqs.get("log") else 0 })
      else if (op.at == 3) {
        val verdict = judgeMail(x, op)

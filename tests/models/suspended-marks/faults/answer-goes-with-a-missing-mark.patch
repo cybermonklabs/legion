@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -603,7 +603,7 @@
+@@ -609,7 +609,7 @@
    pure def about(op: Op): int = if (op.answer.st != "missing") op.answer.id else if (op.mark.st == "stands") op.mark.id else 0
    // What a service has read ends the mark that its answer is about: an end that names it, or an owner that is gone and no
    // mark that stands.

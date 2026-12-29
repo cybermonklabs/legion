@@ -1,10 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -349,6 +349,8 @@
+@@ -360,6 +360,9 @@
  	id := left.MarkID(a.EndID(), mark.ID)
  	isThere := id != "" && id == mark.ID && mark.State == native.MarkStateEnded
  	switch drain := left.Judge(before, a.EndID()); {
-+	case a.RestID != "" && isWhole:
++	case isWhole && before != nil:
++		a.RestID = "two looks"
 +		return a.Rest(), true
  	case left.IsNone():
  		if !isWhole {

@@ -6,6 +6,6 @@
    pure def keeps(mark: Mark, complete: Complete, store: int): bool =
 -    isOn(mark) or (mark.st == "missing" and complete.store != store)
 +    mark.st == "stands" or (mark.st == "missing" and complete.store != store)
-   pure def kept(x: World, s: str): bool = keeps(x.marks.get(s), x.complete.get(s), x.ids.get("marks"))
- 
-   // A change of a key is news to the owner's reader, from which any process of the owner may take it.
+   // Whether a mark of s can stand, by what is in the store and not by what a service concludes from it: anything but an end, and
+   // nothing at all only where `complete` names this store.
+   pure def kept(x: World, s: str): bool =

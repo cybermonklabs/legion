@@ -663,15 +663,24 @@ const bothAnswers = "both answers"
 
 // findsLeft looks at both answers of a session, after a look that has found at under the key of its mark. before is what an
 // earlier look at least SecondLookAfter ago has found, nil for none: one beside the same mark and under the same question of the
-// record (marks.Agent.AsksRest), and not one from before the last pass. An older look than this process has seen is noted for no second one. Where err is set, left holds what the other look
-// found. Whoever acts on what left does not show asks isCurrent once more.
-func (l *Loop) findsLeft(ctx context.Context, agent marks.Agent, at markstore.Look) (left marks.Left, before *marks.Left, err error) {
+// record (marks.Agent.AsksRest), and not one from before the last pass. An older look than this process has seen is noted for no
+// second one. Where err is set, left holds what the other look found. Whoever acts on what left does not show asks isCurrent once
+// more.
+//
+// Each answer that is found is in the record before anything is decided by it, since a second look can find the agent at rest and
+// say nothing of it. isHeard says that the record has changed for that, so agent is no longer what it holds.
+func (l *Loop) findsLeft(ctx context.Context, agent marks.Agent, at markstore.Look) (left marks.Left, before *marks.Left, isHeard bool, err error) {
 	session, began := at.Key.Session, time.Now()
 	mail, noMail := l.finds(ctx, native.MarkKindMail, session)
 	roles, noRoles := l.finds(ctx, native.MarkKindRoles, session)
 	left = marks.Left{Mail: mail.Found, Roles: roles.Found}
+	if !left.IsNone() {
+		if isHeard, err = l.admits(ctx, mail, roles); err != nil || isHeard {
+			return left, nil, isHeard, errors.Join(noMail, noRoles, err)
+		}
+	}
 	if err := errors.Join(noMail, noRoles); err != nil {
-		return left, nil, err
+		return left, nil, false, err
 	}
 	mark, _ := native.DecodeMark(at.Data)
 	isCurrent := l.isCurrent(at, left, true)
@@ -684,13 +693,37 @@ func (l *Loop) findsLeft(ctx context.Context, agent marks.Agent, at markstore.Lo
 	case !isCurrent:
 		delete(l.first, key)
 	case isSame && l.isOld(first, began):
-		return left, first.left, nil
+		return left, first.left, false, nil
 	case !isSame && agent.IsAtRest() && left.IsNone():
 		delete(l.first, key)
 	case !isSame:
 		l.first[key] = note{left: &left, at: time.Now(), markID: mark.ID, restID: agent.RestID}
 	}
-	return left, nil, nil
+	return left, nil, false, nil
+}
+
+// admits notes in the record, read after the looks, that an answer is left (marks.Agent.Hears), where it does not say so. One that it
+// cannot note is tried again in each pass (hearsAgain).
+func (l *Loop) admits(ctx context.Context, looks ...seen) (isHeard bool, err error) {
+	for range 3 {
+		var row Row
+		var agent marks.Agent
+		if row, agent, err = l.loads(ctx, looks[0].Key.Session); err != nil {
+			break
+		}
+		if !slices.ContainsFunc(looks, func(look seen) bool { return agent.JudgeAnswer(look.Key.Kind, look.Found, nil) == marks.ActHear }) {
+			return false, nil
+		}
+		if err = row.Save(ctx, agent.Hears(), ""); !errors.Is(err, ErrChanged) {
+			break
+		}
+	}
+	if err != nil {
+		for _, look := range looks {
+			l.isUnheard(look)
+		}
+	}
+	return err == nil, err
 }
 
 // sees keeps the number of the mark or the answer that look has found, or of its removal.
@@ -720,14 +753,18 @@ func (l *Loop) isCurrent(look markstore.Look, left marks.Left, isWhole bool) boo
 	return is(native.MarkKindMark, look.Revision, true) && is(native.MarkKindMail, left.Mail.Revision, !isWhole) && is(native.MarkKindRoles, left.Roles.Revision, !isWhole)
 }
 
-// replies keeps an end by somebody else over a session whose agent runs, and then goes on with the look: the owner writes that end
-// again, or its own over one of an operator.
+// replies keeps an end by somebody else, and then goes on with the look: the owner writes that end again once the agent runs, or its
+// own over one of an operator.
 func (l *Loop) replies(ctx context.Context, row Row, agent marks.Agent, look seen) error {
 	ended, err := native.DecodeMark(look.Data)
 	if err != nil {
 		return err
 	}
-	if err := row.Save(ctx, agent.Ended(ended, marks.NewID(rand.Reader)), ""); err != nil {
+	why := ""
+	if agent.State == marks.AgentSuspending {
+		why = "the end of an earlier mark comes first"
+	}
+	if err := row.Save(ctx, agent.Ended(ended, marks.NewID(rand.Reader)), why); err != nil {
 		return err
 	}
 	return l.judgesMark(ctx, look, nil)
@@ -737,7 +774,10 @@ func (l *Loop) replies(ctx context.Context, row Row, agent marks.Agent, look see
 // changes the record by what they say (marks.Agent.Clears). The two looks that prove that none is left begin once the record
 // has asked for them.
 func (l *Loop) clears(ctx context.Context, row Row, agent marks.Agent, look seen) error {
-	left, before, unread := l.findsLeft(ctx, agent, look.Look)
+	left, before, isHeard, unread := l.findsLeft(ctx, agent, look.Look)
+	if isHeard {
+		return errors.Join(unread, l.judgesMark(ctx, look, nil))
+	}
 	ended, _ := native.DecodeMark(look.Data)
 	next, isChanged := agent.Clears(look.Found, left, before, unread == nil, goesSoon(ended))
 	if !isChanged || !l.isCurrent(look.Look, left, unread == nil) {
@@ -856,7 +896,10 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	session := look.Key.Session
 	var none *marks.Left
 	if agent.State == marks.AgentSuspending && agent.EndID() == "" {
-		left, before, err := l.findsLeft(ctx, agent, look.Look)
+		left, before, isHeard, err := l.findsLeft(ctx, agent, look.Look)
+		if isHeard && err == nil {
+			return l.judgesMark(ctx, look, nil)
+		}
 		if err != nil || !l.isCurrent(look.Look, left, true) {
 			return err
 		}
@@ -945,13 +988,19 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	session := look.Key.Session
 	ending := agent.OwnEnd(look.Found, nil, nil)
 	if ending.Step == marks.EndNeedsAnswers {
-		left, before, err := l.findsLeft(ctx, agent, look.Look)
+		left, before, isHeard, err := l.findsLeft(ctx, agent, look.Look)
+		if isHeard && err == nil {
+			return l.judgesMark(ctx, look, nil)
+		}
 		if err != nil {
 			return err
 		}
 		if ending = agent.OwnEnd(look.Found, &left, before); !l.isCurrent(look.Look, left, true) {
 			return nil
 		}
+	}
+	if ended, _ := native.DecodeMark(look.Data); ending.Step == marks.EndStays && goesSoon(ended) {
+		ending.Step = marks.EndOwes
 	}
 	switch ending.Step {
 	case marks.EndGoes:

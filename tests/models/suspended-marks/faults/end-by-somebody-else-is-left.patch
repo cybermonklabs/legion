@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -411,7 +411,7 @@
+@@ -417,7 +417,7 @@
          drop(setRecord(x, op.s, { ...r, id: op.mark.id, open: other(r, op.mark.id), openStore: 0, isEnded: true, isOver: false, drains: true, asks: false }), p)
        else if (r.st == "running" and r.mustReport and not(isUnanswered(r, op.mark))) drop(x, p)
        // An end by somebody else of a mark that the record does not name is written again in its place, before any other end.

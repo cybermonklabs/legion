@@ -58,9 +58,10 @@ module suspended_marks_record_test {
     .then(reportsTo("P")).then(asks("P", "mark"))
     .expect(w.marks.get("a").st == "ended" and w.marks.get("a").id == 9 and w.records.get("a").isOver and w.records.get("a").found == 0)
     .then(rests).expect(w.broken == Set())
-  // The record comes back from before the suspend, and the agent runs again. The owner hears of an answer to the mark that stands before
-  // it sees that mark. The end of it waits for the report all the same.
-  run markOfAnUnknownAnswerWaitsForTheReportTest = from(asleep).then(do(forgotten(w))).then(asks("P", "mail")).then(asks("P", "mark")).expect(w.broken == Set())
+  // The record comes back from before the suspend, and the agent runs again. A look at a server that is behind finds no mark, and the
+  // answer to the one that stands. The end of that mark waits for the report all the same.
+  run markOfAnUnknownAnswerWaitsForTheReportTest = from(asleep).then(do(forgotten(w))).then(asks("P", "mail"))
+    .then(whole(lookAtMark(w, "P", NO_MARK), "P")).then(asks("P", "mark")).expect(w.broken == Set())
     .then(reportsTo("P")).then(asks("P", "mark")).then(rests).expect(w.broken == Set() and settle(w).mail.get("a").st == "missing")
   // The key shows an earlier end, and an answer waits for it. The owner writes the end that it owes only after that answer has gone.
   run endThatAnAnswerWaitsForStaysTest = from({ ...asleep, records: asleep.records.setBy("a", r => { ...rest(r), st: "running", id: 9, drains: true }),
@@ -211,10 +212,13 @@ module suspended_marks_record_test {
   run answerAfterTheRecordIsAtRestTest = from(asleep).then(resumesFrom("P")).then(clears("P")).expect(isAtRest(w.records.get("a")))
     .then(do(answerLate(w, 1))).then(asks("Q", "mail")).expect(not(isAtRest(w.records.get("a")))).then(rests).expect(w.broken == Set())
 
-  // Nobody can decode the mark of an agent that sleeps. It keeps its role, mail wakes it, and its owner writes its mark again.
+  // Nobody can decode the mark of an agent that sleeps. It keeps its role, both services say that mail waits, and its owner writes its
+  // mark again.
   run damagedMarkKeepsItsAgentTest = from(asleep).then(do(damage(w, "a"))).then(claims).expect(markedKeepsRole and w.lease.get("a").held)
-    .then(answers("F")).expect(w.mail.get("a").st == "waits")
+    .then(answers("F")).expect(w.mail.get("a").st == "waits" and w.roles.get("a").st == "waits")
     .then(asks("P", "mark")).expect(w.records.get("a").st == "starting" and w.marks.get("a").st == "stands").then(rests).expect(w.broken == Set())
+  // No process of its owner runs, and mail comes.
+  run damagedMarkHearsMailWithoutItsOwnerTest = from(asleep).then(goesDown).then(do(damage(w, "a"))).then(mails).then(rests).expect(w.broken == Set())
   // P is about to end the mark of an agent that runs. The value becomes one that nobody can decode, so the store refuses that end, and
   // the next one waits for a report: the agent could sleep under it.
   run markIsDamagedBeforeItsEndLandsTest = from(asleep).then(do(wake(w, "a"))).then(do(startAgent(w, "P"))).then(whole(signIn(w, "a"), "sign"))

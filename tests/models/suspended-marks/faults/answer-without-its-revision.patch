@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -661,7 +661,6 @@
+@@ -667,7 +667,6 @@
      } else {
        val st = if (op.verdict == "ended") "missing" else op.verdict
        if (st == op.answer.st or (st == "none" and saysGone(op, x.ids.get("marks")))) drop(x, f)

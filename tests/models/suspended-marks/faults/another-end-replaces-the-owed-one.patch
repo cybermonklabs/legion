@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -414,7 +414,7 @@
+@@ -420,7 +420,7 @@
        else if (r.st == "running" and op.mark.st == "ended" and op.mark.stays and op.mark.word == 0 and not(names(r, op.mark.id)))
          go(x, p, { ...op, verdict: "again" })
        else if (r.st == "running" and isOn(op.mark))

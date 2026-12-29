@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -259,7 +259,7 @@
+@@ -262,7 +262,7 @@
      val r = x.records.get(s)
      val z = if (r.isOver and not(r.isEnded)) bare(r) else leaves(r)
      val y = if (z.openStore == 0) { ...z, open: 0 } else z

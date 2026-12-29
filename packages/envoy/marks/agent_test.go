@@ -410,23 +410,26 @@ func TestAnAgentThatSleepsAgainstItsRecordIsStarted(t *testing.T) {
 		record, want                  marks.Agent
 		missing, stands, ended, older marks.Act
 	}{
-		"its record is from before the suspend":  {marks.Agent{OperatorEndedAt: noon}, with(marks.Agent{OperatorEndedAt: noon}), marks.ActMark, marks.ActMark, marks.ActMark, marks.ActMark},
-		"it is about to get its mark":            {marks.Agent{State: marks.AgentSuspending}, starts, marks.ActMark, marks.ActMark, marks.ActMark, marks.ActMark},
-		"the only mark can still be written":     {opened, with(marks.Agent{MarkID: own, SuspendedAt: noon}), marks.ActMark, marks.ActMark, marks.ActEnded, marks.ActMark},
-		"it has its mark and no answers":         {given, with(given), marks.ActMark, free, marks.ActEnded, marks.ActMark},
-		"that suspend was given up":              {given.Start(), with(given), marks.ActMark, free, marks.ActEnded, marks.ActMark},
-		"it was given up before that":            {opened.Start(), with(marks.Agent{MarkID: own, SuspendedAt: noon}), marks.ActMark, marks.ActMark, marks.ActEnded, marks.ActMark},
-		"and its end is written":                 {given.Start().Over(own, native.MarkEndResumed), starts, marks.ActMark, marks.ActMark, marks.ActMark, marks.ActMark},
+		"its record is from before the suspend":  {marks.Agent{OperatorEndedAt: noon}, with(marks.Agent{OperatorEndedAt: noon}), marks.ActMark, marks.ActMark, marks.ActAnswer, marks.ActAnswer},
+		"it is about to get its mark":            {marks.Agent{State: marks.AgentSuspending}, starts, marks.ActMark, marks.ActMark, marks.ActAnswer, marks.ActAnswer},
+		"the only mark can still be written":     {opened, with(marks.Agent{MarkID: own, SuspendedAt: noon}), marks.ActMark, marks.ActMark, marks.ActEnded, marks.ActAnswer},
+		"it has its mark and no answers":         {given, with(given), marks.ActMark, free, marks.ActEnded, marks.ActAnswer},
+		"that suspend was given up":              {given.Start(), with(given), marks.ActMark, free, marks.ActEnded, marks.ActAnswer},
+		"it was given up before that":            {opened.Start(), with(marks.Agent{MarkID: own, SuspendedAt: noon}), marks.ActMark, marks.ActMark, marks.ActEnded, marks.ActAnswer},
+		"and its end is written":                 {given.Start().Over(own, native.MarkEndResumed), starts, marks.ActMark, marks.ActMark, marks.ActAnswer, marks.ActAnswer},
 		"somebody else has ended that mark":      {closed, with(closed), free, free, free, free},
 		"and the owner has written its own end":  {closed.Over(own, native.MarkEndResumed), with(closed.Over(own, native.MarkEndResumed)), free, free, free, free},
-		"an answer that names no mark is left":   {marks.Agent{}.Owes("", false), starts, marks.ActMark, marks.ActMark, marks.ActMark, marks.ActMark},
-		"it is starting already, without a mark": {starts, with(starts), marks.ActMark, marks.ActMark, marks.ActMark, marks.ActMark},
+		"an answer that names no mark is left":   {marks.Agent{}.Owes("", false), starts, marks.ActMark, marks.ActMark, marks.ActAnswer, marks.ActAnswer},
+		"it is starting already, without a mark": {starts, with(starts), marks.ActMark, marks.ActMark, marks.ActAnswer, marks.ActAnswer},
 	} {
 		found := row.record.FoundSuspended()
 		require.Equal(t, asking(t, row.want, found), found, name)
 		require.Equal(t, []marks.Act{row.missing, row.stands, row.ended, row.older}, []marks.Act{
 			found.JudgeMark(here, nothing, nil), found.JudgeMark(here, stands, nil), found.JudgeMark(here, ended, nil), found.JudgeMark(here, older, nil),
 		}, name)
+		if row.older == marks.ActAnswer {
+			row.older = marks.ActMark
+		}
 		require.Equal(t, row.older, found.JudgeMark(here, resumed, nil), "%s: an end of the owner's own is from before that", name)
 		require.False(t, found.HasOpenMark(here), "%s: no process writes the only mark of a suspend again", name)
 	}

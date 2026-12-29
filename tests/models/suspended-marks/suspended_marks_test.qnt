@@ -140,6 +140,10 @@ module suspended_marks_test {
     .then(whole(renew(w, "a"), "renew")).then(do(expireEntry(w, "a")))
     .expect(listStays)
 
+  // The same, and nobody can decode the mark.
+  run renewalKeepsAListBesideADamagedMarkTest = from(asleep).then(do(ageList(damage(w, "a"), "a"))).then(whole(renew(w, "a"), "renew"))
+    .then(do(expireEntry(w, "a"))).expect(listStays)
+
   // The list of a suspended agent ends by the log's age: the read service was down for so long, or it had
   // judged the silent session before the mark was set.
   run listEndsInAnOutageTest = from(asleep).then(do(stop(w, "D"))).then(do(expireEntry(ageList(w, "a"), "a")))

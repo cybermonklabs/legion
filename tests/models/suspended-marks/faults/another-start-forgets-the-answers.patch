@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -257,10 +257,10 @@
+@@ -260,10 +260,10 @@
    // record, and so does each reading of a record that says that the agent runs or is suspending.
    pure def found(x: World, s: str): World = {
      val r = x.records.get(s)
@@ -13,7 +13,7 @@
      else x
    }
    // What a reading of the record brings. An error, where the runtime does not say that the agent runs, stops the act.
-@@ -514,7 +514,7 @@
+@@ -520,7 +520,7 @@
      val s = sessionOf(p)
      val r = x.records.get(s)
      if (not(isIdle(x, p)) or not(awaits(r)) or not(x.reported.contains(s)) or x.isBlind or frozen(x, s)) x

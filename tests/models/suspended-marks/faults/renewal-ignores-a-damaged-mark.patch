@@ -1,0 +1,11 @@
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -740,7 +740,7 @@
+     if (op.at == 1) go(x, "renew", { ...op, complete: x.complete.get(op.s) })
+     else if (op.at == 2) go(x, "renew", { ...op, mark: x.marks.get(op.s), serial: x.serial })
+     else if (op.n != entry.n) drop(x, "renew")
+-    else if (keeps(op.mark, op.complete, x.ids.get("marks")) or not(x.silent.get(op.s)))
++    else if ((op.mark.st != "damaged" and keeps(op.mark, op.complete, x.ids.get("marks"))) or not(x.silent.get(op.s)))
+       drop(writeEntry(x, op.s, { ...entry, age: 0 }), "renew")
+     else drop({ ...x, lists: x.lists.set(op.s, { ...entry, age: 2, judged: op.serial }) }, "renew")
+   }

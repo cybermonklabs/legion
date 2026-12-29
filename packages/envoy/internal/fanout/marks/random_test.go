@@ -140,9 +140,10 @@ type turn struct {
 	ended map[string]bool
 	// leaves holds the marks whose answers may go since the slice has read the end of their session's list, and then that the log is
 	// still the one of that end. It counts for the work alone that has read it, which begins with the stored answer. That work asks
-	// for the log right after the list, so the first such question from then on is its own: asksLog holds the sessions of those.
+	// for the log in the moment in which it has the list. Others can ask then too, and nobody knows who asks: asksLog is what
+	// all of those have heard.
 	leaves  map[string]*listEnd
-	asksLog []string
+	asksLog *logReads
 	// readings holds what the slice has read last of each mark.
 	readings map[string]markstore.Reading
 }
@@ -474,21 +475,24 @@ func (t *turn) listOf(session string) marks.List {
 
 func (t *turn) LogEnd(ctx context.Context) (marks.Position, error) {
 	t.asks("end of the log")
-	var of *listEnd
 	t.mu.Lock()
-	if len(t.asksLog) > 0 {
-		of, t.asksLog = t.leaves[t.asksLog[0]], t.asksLog[1:]
-	}
+	now := t.logReads()
 	t.mu.Unlock()
 	end, err := reads(ctx, t.world, func() marks.Position {
 		return marks.Position{Log: t.world.stores.Log, Number: uint64(len(t.log))}
 	})
-	if err == nil && of != nil {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		of.isPresent = of.log == end.Log
-	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now.logs = append(now.logs, end.Log)
 	return end, err
+}
+
+// logReads are the reads of the log that begin now.
+func (t *turn) logReads() *logReads {
+	if t.asksLog == nil || !t.asksLog.at.Equal(time.Now()) {
+		t.asksLog = &logReads{at: time.Now()}
+	}
+	return t.asksLog
 }
 
 func (t *turn) FirstHeld(ctx context.Context) (rules.Copy, error) {
@@ -511,8 +515,7 @@ func (t *turn) LastOfList(ctx context.Context, session string) (marks.List, erro
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		if delete(t.leaves, session); last.IsEnded {
-			t.leaves[session] = &listEnd{ids: under, log: last.Log}
-			t.asksLog = append(t.asksLog, session)
+			t.leaves[session] = &listEnd{ids: under, log: last.Log, reads: t.logReads()}
 		}
 	}
 	return last, err
@@ -539,13 +542,25 @@ func (t *turn) Stored(ctx context.Context, text string) (markstore.Value, error)
 }
 
 type listEnd struct {
-	ids       []string
-	log       string
-	isPresent bool
+	ids   []string
+	log   string
+	reads *logReads
 }
 
-func (e *listEnd) allows(id string) bool {
-	return e != nil && e.isPresent && slices.Contains(e.ids, id)
+// logReads are the reads of the log that began at one moment, with the log that each has named: none for one that failed.
+type logReads struct {
+	at   time.Time
+	logs []string
+}
+
+// allows reports whether the end has been read, and then its log, for the answer to the mark with id. isUnsure says that of the reads
+// at that moment some have named that log, and others not.
+func (e *listEnd) allows(id string) (isAllowed, isUnsure bool) {
+	if e == nil || !slices.Contains(e.ids, id) || !slices.Contains(e.reads.logs, e.log) {
+		return false, false
+	}
+	isUnsure = slices.ContainsFunc(e.reads.logs, func(log string) bool { return log != e.log })
+	return !isUnsure, isUnsure
 }
 
 // authority is what the slice has read of a session when it sends a write. What it reads later says nothing about that write.
@@ -561,7 +576,7 @@ func (t *turn) authority(session string) authority {
 	defer t.mu.Unlock()
 	by := authority{known: t.sleepers[session].known[t], ended: maps.Clone(t.ended), reading: t.readings[session]}
 	if leaves := t.leaves[session]; leaves != nil {
-		by.leaves = &listEnd{ids: leaves.ids, log: leaves.log, isPresent: leaves.isPresent}
+		by.leaves = &listEnd{ids: leaves.ids, log: leaves.log, reads: &logReads{logs: slices.Clone(leaves.reads.logs)}}
 	}
 	return by
 }
@@ -574,7 +589,8 @@ func (a authority) replacesTooSoon(displaced markstore.Value, data []byte) bool 
 	if displaced.Revision < a.known.revision && (data != nil && next.ID == a.known.ID || data == nil && a.known.endedID != "") {
 		return false
 	}
-	return last.ID != "" && next.ID != last.ID && !a.ended[last.ID] && !a.leaves.allows(last.ID) && !a.reading.Ends(last.ID)
+	isAllowed, isUnsure := a.leaves.allows(last.ID)
+	return last.ID != "" && next.ID != last.ID && !a.ended[last.ID] && !isAllowed && !isUnsure && !a.reading.Ends(last.ID)
 }
 
 func (t *turn) Write(ctx context.Context, text string, data []byte, revision uint64) error {
@@ -602,7 +618,7 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 		t.says("%s of %s: %s", at.Kind, at.Session, data)
 		if at.Kind == native.MarkKindMail {
 			s.by = t
-			if data == nil && by.leaves.allows(removed.ID) {
+			if isAllowed, isUnsure := by.leaves.allows(removed.ID); data == nil && (isAllowed || isUnsure) {
 				s.wasAnswered = false
 			}
 			if by.replacesTooSoon(displaced, data) {
@@ -1059,11 +1075,12 @@ func (w *world) checkMeasure(within time.Duration) {
 	for _, session := range w.names {
 		s := w.sleepers[session]
 		isUnread := w.fails == "read mail" && s.by != w.turn
-		answer, err := native.DecodeAnswer(w.bucket[mailOf(session)].Data)
+		stored := w.bucket[mailOf(session)]
+		answer, err := native.DecodeAnswer(stored.Data)
 		known := s.known[w.turn]
 		hasEnded := answer.ID == known.endedID
 		isUnsure := (within != untilReadAnew || w.isHanging) && s.isLost || w.isUnheard(session) || w.isLeft(session) || isUnread || s.isUnreadable
-		isKnown := answer.State == native.AnswerStateWaits && known.State == answer.State && known.ID == answer.ID && !s.isUnreadable
+		isKnown := stored.Revision == known.revision && !s.isUnreadable
 		if isUnsure && !isKnown || err == nil && w.turn.ended[answer.ID] && (!hasEnded || known.wasEmpty) {
 			mayAdd = true
 			continue

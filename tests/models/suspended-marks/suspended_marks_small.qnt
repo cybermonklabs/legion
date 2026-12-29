@@ -32,8 +32,10 @@ module suspended_marks_small {
     val mark = if (op.at != 2) S::NO_MARK
       else if (rev == OLD or (op.mark.st == "missing" and x.marks.get("a").st != "missing")) { ...S::NO_MARK, st: op.mark.st, rev: rev }
       else { ...op.mark, rev: rev }
-    if (op.kind == "idle" or (op.isStale and (op.at == 3 or op.verdict == "rest"))) S::IDLE
-    else { ...op, mark: mark, complete: { ...op.complete, rev: if (op.complete.rev != x.complete.get("a").rev) OLD else if (op.complete.rev > 0) 1 else 0 },
+    // An act that has written a mark notes that it stands, whatever has become of the record meanwhile.
+    val isStale = op.isStale and op.verdict != "mark"
+    if (op.kind == "idle" or (isStale and (op.at == 3 or op.verdict == "rest"))) S::IDLE
+    else { ...op, isStale: isStale, mark: mark, complete: { ...op.complete, rev: if (op.complete.rev != x.complete.get("a").rev) OLD else if (op.complete.rev > 0) 1 else 0 },
       gen: 1,
       was: if (op.was == (if (op.verdict == "mark") x.records.get("a").id else S::endId(x.records.get("a")))) op.was else 0 }
   }

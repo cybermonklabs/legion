@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -732,7 +732,7 @@
+@@ -748,7 +748,7 @@
  		}
  		return ActStart
  	case found.Data == nil && before != nil && before.Data == nil:
 -		return ActStart
 +		return ActNone
+ 	case a.isNews(found, mark):
+ 		return ActAnswer
  	default:
- 		return ActMark
- 	}

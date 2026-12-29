@@ -1,9 +1,9 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -682,7 +682,7 @@
+@@ -688,7 +688,7 @@
      else if (op.at == 2) go(x, "judge", { ...op, verdict:
        if (about(op) == 0 or (op.answer.st != "missing" and isProvenEnd(op, x.ids.get("marks")))) "missing"
-       else if (op.answer.st == "waits" or waits) "waits" else "none" })
+       else if (op.answer.st == "waits" or waits or (op.answer.st == "none" and op.mark.st == "damaged")) "waits" else "none" })
 -    else if (op.verdict == op.answer.st or (op.verdict == "none" and saysGone(op, x.ids.get("marks")))) drop(x, "judge")
 +    else if (op.verdict == op.answer.st) drop(x, "judge")
      else if (op.answer.rev != x.roles.get(op.s).rev) drop(lookAt(x, "R", Set(op.s)), "judge")

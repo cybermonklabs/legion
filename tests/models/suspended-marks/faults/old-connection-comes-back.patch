@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -798,7 +798,7 @@
+@@ -804,7 +804,7 @@
    pure def goSilent(x: World, s: str): World =
      if (x.silent.get(s)) x else { ...x, serial: x.serial + 1, silent: x.silent.set(s, true), beat: x.beat.set(s, x.serial + 1) }
    pure def outlived(x: World, op: Op, s: str): Op =

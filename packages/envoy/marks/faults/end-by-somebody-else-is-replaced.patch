@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -415,7 +415,7 @@
+@@ -429,7 +429,7 @@
  	}
  	goes := Ending{EndGoes, id, reason}
  	isSame := mark.State == native.MarkStateEnded && mark.ID == id && mark.Reason != native.MarkEndOperator && !a.owesEndOf(id)

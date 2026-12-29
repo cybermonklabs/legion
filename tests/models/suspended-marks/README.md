@@ -255,6 +255,10 @@ A loss of the role service's leases together with its keys of suspended roles be
 - The mailbox of a session that this one replaced.
   Mail also waits while that mailbox is not finished, which the read service judges.
 
+- An end by somebody else of a mark that the record of a sleeping agent does not name, as after a restore of that record.
+  The owner notes that end before its new mark goes over it, and writes it again once the agent runs, which the two searches and the tests of `packages/envoy/marks` show.
+  In the model the new mark takes its place, and that end is over.
+
 - Answers that nobody can decode.
   The owner begins no suspend beside such an answer, which the tests of `packages/envoy/marks/markowner` show.
 

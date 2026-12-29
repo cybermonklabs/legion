@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -423,7 +423,7 @@
+@@ -429,7 +429,7 @@
        }
        else if (isOwed(r) and op.mark.st == "ended" and op.mark.id != endId(r) and isAwaited(x, op.s, op.mark.id))
          drop(setRecord(x, op.s, owesKnown(r, op.mark.id)), p)
