@@ -43,6 +43,9 @@ const itemTypes = [
   "next_due",
   "followed",
   "owner_answer",
+  "decision_observed",
+  "deployment_pending",
+  "follow_claim",
 ];
 const proxyTypes = [
   "start",
@@ -52,6 +55,10 @@ const proxyTypes = [
   "report",
   "principle_line",
   "principle_retired",
+  "principle_target",
+  "principle_update",
+  "learning_skipped",
+  "learning_attribution",
   "mode_hold",
   "mode_hold_cleared",
   "round",
@@ -59,6 +66,14 @@ const proxyTypes = [
   "handled",
   "event_wait",
   "cover_cutoff",
+  "daily_report",
+  "daily_review",
+  "review_unreviewed",
+  "review_withdrawn",
+  "review_repaired",
+  "review_repair_attempt",
+  "mode_hold_ask",
+  "mode_hold_notice",
 ];
 const registered = new Map<string, (entry: ProxyEntry) => Record<string, unknown> | undefined>();
 const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
