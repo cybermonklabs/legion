@@ -71,11 +71,14 @@ func publishesIn(requests []listenerRequest) []listenerRequest {
 	return publishes
 }
 
-// heldListener listens on a loopback port its socket binds by number. A socket bound by number
-// keeps its port when it stops listening, so after refuse a dial to the address is refused and no
-// other socket can bind the address while the test runs.
+// heldListener listens on a loopback port its socket binds by number, and holds a second
+// descriptor of that socket until the test ends. A socket bound by number keeps its port when it
+// stops listening. The second descriptor keeps the socket open when the broker's server closes its
+// listener, which http.Server.Serve does once its accept fails after refuse. So after refuse a dial
+// to the address is refused, and no other socket can bind the address while the test runs.
 type heldListener struct {
 	*net.TCPListener
+	socket *os.File
 }
 
 func listenHeld(t *testing.T) heldListener {
@@ -90,7 +93,12 @@ func listenHeld(t *testing.T) heldListener {
 		_ = probe.Close()
 		listener, err := net.Listen("tcp", address)
 		if err == nil {
-			return heldListener{listener.(*net.TCPListener)}
+			held := heldListener{TCPListener: listener.(*net.TCPListener)}
+			if held.socket, err = held.File(); err != nil {
+				t.Fatalf("hold a second descriptor of the broker's socket at %s: %v", address, err)
+			}
+			t.Cleanup(func() { _ = held.socket.Close() })
+			return held
 		}
 		if !errors.Is(err, syscall.EADDRINUSE) {
 			t.Fatalf("listen for the broker at %s: %v", address, err)
@@ -106,7 +114,7 @@ func listenHeld(t *testing.T) heldListener {
 // address and listen there.
 func (l heldListener) refuse(t *testing.T) {
 	t.Helper()
-	raw, err := l.SyscallConn()
+	raw, err := l.socket.SyscallConn()
 	if err != nil {
 		t.Fatalf("reach the broker's socket at %s: %v", l.Addr(), err)
 	}
