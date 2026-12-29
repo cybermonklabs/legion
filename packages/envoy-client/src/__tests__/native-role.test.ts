@@ -7,6 +7,13 @@ import { newRole, type RoleEvent, type RoleRequest, step } from "../native/role"
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
+const HOLDER = {
+  session: "s1",
+  client_instance_id: "p1",
+  holder_state: "live",
+  last_seen: null,
+  handed_back: false,
+} as const;
 const HELD = { result: "held", holder_epoch: 7n } as const;
 const DONE = { result: "done" } as const;
 const NO_ANSWER = { result: "unavailable", retry_after_ms: 60 * SECOND } as const;
@@ -445,14 +452,7 @@ describe("a lost connection", () => {
       .wait(3 * MINUTE);
     expect(told.since()).toContain("told silent");
     expect(told.on({ kind: "no-rights" }).wait(MINUTE).since()).toEqual([]);
-    const holder = {
-      session: "s1",
-      client_instance_id: "p1",
-      holder_state: "live",
-      last_seen: null,
-      handed_back: false,
-    } as const;
-    const lease = { result: "lease", holder, holder_epoch: 7n } as const;
+    const lease = { result: "lease", holder: HOLDER, holder_epoch: 7n } as const;
     told.on({ kind: "rights" }).answer("read", lease).answer("catchup", page([]));
     expect(told.since()).toContain("told answers");
     const quiet = new Rig().holds().on({ kind: "who", ask: 1 }).wait(MINUTE);
@@ -727,16 +727,8 @@ describe("a role that the host lets go", () => {
   });
 
   test("E3: past a lost lease it looks for what an unanswered claim has won, and waits for the host", () => {
-    const holder = {
-      session: "s1",
-      client_instance_id: "p1",
-      holder_state: "live",
-      last_seen: null,
-      handed_back: false,
-    } as const;
-    const won = { result: "lease", holder, holder_epoch: 8n } as const;
-    const isSentSecond = [true, false];
-    for (const isAskedAgain of isSentSecond) {
+    const won = { result: "lease", holder: HOLDER, holder_epoch: 8n } as const;
+    for (const isAskedAgain of [true, false]) {
       const rig = new Rig()
         .holds(1)
         .on({ kind: "who", ask: 1 })
@@ -749,6 +741,24 @@ describe("a role that the host lets go", () => {
       expect(rig.word("m1", "handled").since()).toEqual(["receipt 8 m1"]);
       expect(rig.answer("receipt", DONE).since()).toEqual(["release 8"]);
     }
+  });
+
+  test("E3: it releases the epoch that a read has named, though the claim for it is told to wait", () => {
+    const rig = new Rig().holds(1).on({ kind: "who", ask: 1 });
+    rig.on({ kind: "who", ask: 2 }).answer("read", { result: "no_lease" });
+    rig.answer("read", { result: "lease", holder: HOLDER, holder_epoch: 8n });
+    rig.answer("claim", { result: "unavailable", retry_after_ms: MINUTE }).since();
+    expect(letGo(rig).since()).toEqual([]);
+    expect(rig.word("m1", "handled").since()).toEqual(["receipt 8 m1"]);
+    expect(rig.answer("receipt", DONE).since()).toEqual(["release 8"]);
+  });
+
+  test("an answer for the epoch before does not end the one that a read has named", () => {
+    const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "who", ask: 1 });
+    rig.on({ kind: "who", ask: 2 }).answer("read", { result: "no_lease" });
+    rig.answer("read", { result: "lease", holder: HOLDER, holder_epoch: 8n }).since();
+    expect(rig.answer("receipt", { result: "superseded" }).wait(SECOND).since()).toEqual([]);
+    expect(rig.answer("claim", { ...HELD, holder_epoch: 8n }).since()).toContain("receipt 8 m1");
   });
 
   test("E3: it does not wait behind a read without an answer, and has repeats of its own", () => {

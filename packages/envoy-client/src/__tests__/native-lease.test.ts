@@ -782,7 +782,7 @@ describe("the host's request", () => {
     expect(nextCall(heartbeat(newLease(ME), 0), 0, true)).toEqual({});
   });
 
-  test("a lease that a late claim gave is looked for again where the host gives the role up first", () => {
+  test("a lease that a read has named is released though the host gives the role up before the next claim", () => {
     const now = 13 * MINUTE;
     const claimed = sent(take(newLease(ME), undefined), { verb: "claim", mode: "hard" }, 0);
     const found = readAnswered(
@@ -792,7 +792,9 @@ describe("the host's request", () => {
       least
     );
     const looked = heartbeat(giveUp(found.lease, "release"), now);
-    expect(nextCall(looked, now, true)).toEqual({ call: { verb: "read" } });
+    expect(nextCall(looked, now, true)).toEqual({
+      call: { verb: "release", epoch: 1n, mode: "release" },
+    });
   });
 
   test("a newer epoch of a role that is on its way out is read from the start, and then released", () => {

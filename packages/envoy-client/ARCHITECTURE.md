@@ -62,10 +62,13 @@ It does not ask how long the waits are, but for the first one of a pending role,
 `RoleWire` is the one way out to the services.
 What stands behind it, the connection with its rights, is not written here yet.
 
-`step` has seven duties towards the lease, which the lease does not check:
+`step` has nine duties towards the lease, which the lease does not check:
 
-- It keeps one call open at most, and asks `nextCall` only while none is.
-  `again` says what goes in place of an open call that had no answer.
+- It keeps one call open at most: `nextCall` says what goes while none is open, and `again` what goes in place of an open one that had no answer.
+
+- Before that it asks `kept`, which keeps an epoch whose release has not gone out once the host wants the role again.
+
+- It says `putOff` where the service answers `unavailable`, so that this try no longer counts as one that can still arrive.
 
 - It asks `holderBy` at the time that the lease's `holderBy` names, since `nextCall` does not give that time.
 
@@ -93,8 +96,9 @@ What stands behind it, the connection with its rights, is not written here yet.
   In place of a claim by force that named no epoch and had no answer goes a `read`, and that one ends the wish too where it names another holder.
   Neither the answer to an older claim, nor the word `lost`, nor new rights end it: another session can have taken the role and let it go since the older claim went out, and then nobody would have the role.
 
-- An epoch that a `superseded` or a `not_allowed` has ended never holds again, also where the answer to an older claim still brings it.
+- An epoch that a `superseded` has ended never holds again, also where the answer to an older claim still brings it.
   Each new holder gets a higher one, and the host would take mail for a role that another session has.
+  One that a `not_allowed` has ended holds again only where the rights come back before its release has gone out.
 
 - After a `superseded` the `read` goes at once, also beside a soft claim that has no answer yet.
   That claim can be the one that won the role anew, and its answer can be lost: after 5 seconds the host would hear `lost`, and the role would be given back.
@@ -142,7 +146,7 @@ What stands behind it, the connection with its rights, is not written here yet.
   Where the service has lost the lease and a claim since then has no answer, the library first looks for the epoch that this claim may have won.
   Behind a `read` or a claim without an answer it waits 5 seconds at most, and behind a pause that was named for another call not at all.
   On a new connection the release waits up to 5 seconds for their answers, since one that overtakes them has the same effect.
-  After the answer `claim_again` it waits for nothing: the service holds that epoch no longer.
+  After the answer `claim_again` it waits for no receipt: the service holds that epoch no longer.
 
 - A role that the host wants again before a release can have reached the service stays held, with no release at all.
   Else it would be free for a moment, and its messages would come again.
@@ -161,7 +165,6 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
-  Each presence that has no answer yet can still be written after it, so the end goes once more after the last of them.
   A presence that had no answer when the end began can still be written after that end, so the end goes once more when it is answered or its time for an answer is over.
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.

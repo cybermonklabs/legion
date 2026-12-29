@@ -232,8 +232,11 @@ class Step {
         this.#set({ lease: take(lease, event.seen) });
         break;
       case "let-go":
-        this.#set({ letGoBy: now + END_MS, letsGo: this.#role.letsGo + 1 });
-        this.#setLease(giveUp(lease, event.mode));
+        this.#set({
+          lease: giveUp(lease, event.mode),
+          letGoBy: now + END_MS,
+          letsGo: this.#role.letsGo + 1,
+        });
         this.#stopReading();
         break;
       case "who":
@@ -331,12 +334,8 @@ class Step {
     });
   }
 
-  #setLease(lease: Lease): void {
-    this.#set({ lease, ...(isGone(lease) ? { hasLetGo: this.#role.letsGo } : {}) });
-  }
-
   #changeLease(change: LeaseChange): void {
-    this.#setLease(change.lease);
+    this.#set({ lease: change.lease });
     for (const notice of change.tell) this.#tell(notice);
     if (change.mail === "hold") {
       this.#stopReading();
@@ -467,6 +466,7 @@ class Step {
 
   finish(): RoleStep {
     this.#changeLease(holderBy(this.#role.lease, this.#now));
+    if (isGone(this.#role.lease)) this.#set({ hasLetGo: this.#role.letsGo });
     this.#reply(({ by }) => by <= this.#now, "not-known");
     const isLeaving = this.#role.lease.leaving !== undefined;
     if (isLeaving) this.#callEndings();

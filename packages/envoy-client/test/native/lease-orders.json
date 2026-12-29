@@ -449,6 +449,39 @@
         "release",
         "time"
       ]
+    },
+    {
+      "name": "E3: a release after a read has named a new epoch, and the claim for it is told to wait",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "heartbeat",
+        "request arrives",
+        "answer arrives",
+        "request arrives",
+        "answer lost",
+        "rights go",
+        "rights come",
+        "request arrives",
+        "answer arrives",
+        "told to wait",
+        "release"
+      ]
+    },
+    {
+      "name": "a release after a read has named the epoch of a claim whose answer was lost, and the next claim is told to wait",
+      "events": [
+        "take blind",
+        "request arrives",
+        "answer lost",
+        "time",
+        "request arrives",
+        "answer arrives",
+        "told to wait",
+        "release"
+      ]
     }
   ]
 }
