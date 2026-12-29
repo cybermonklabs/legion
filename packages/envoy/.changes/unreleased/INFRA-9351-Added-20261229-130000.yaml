@@ -4,8 +4,9 @@ body: |-
   carry the tag `closed`, the auth service lets in the operator's entry of `BROKER_NATS_SERVICES` alone
   and refuses every other sign-in `hub_closed`. It answers the operator's users as while the hold's row
   reads `held`, whatever the row says. Each user of a store account can then also create and update each
-  store of its account. For `ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS`, which a mirror copies, it can
-  create, reset and delete every consumer, but not pull from, acknowledge or pause one. A hold on a hub
+  store of its account and take a snapshot of it. For `ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS`, which
+  a mirror copies, it can read a stored message, and create, reset and delete every consumer, but not
+  pull from, acknowledge or pause one. A hold on a hub
   in use gives none of these rights. No render writes the tag. An earlier release of the auth service
   ignores it and lets everybody in, so run this release for a new hub before its servers start.
 
