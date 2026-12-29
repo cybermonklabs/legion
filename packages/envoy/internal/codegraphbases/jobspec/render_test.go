@@ -53,6 +53,11 @@ func renderOptions(kind jobspec.Kind) jobspec.Options {
 	if kind == jobspec.Full {
 		opts.DiskProfile.ComputeClass = opts.OnDemandClass
 	}
+	if kind == jobspec.List {
+		opts.Request = json.RawMessage(`{"attempt":17,"run":"00000000-0000-4000-8000-000000000031"}`)
+		opts.DiskProfile.RepositoryID = 0
+		opts.DiskProfile.EngineHash = ""
+	}
 	if kind == jobspec.FetchProbe {
 		opts.WorkerCluster = "example-worker"
 	}
@@ -135,6 +140,48 @@ func TestRenderRequiresADiskProfileForEveryKind(t *testing.T) {
 			opts := renderOptions(kind)
 			opts.DiskProfile = jobspec.DiskProfile{}
 			requireDiskProfileError(t, opts)
+		})
+	}
+}
+
+func TestRenderListUsesVersionedModeAndClassWithoutRepository(t *testing.T) {
+	t.Parallel()
+	opts := renderOptions(jobspec.List)
+	pod := renderedJob(t, opts).Spec.Template.Spec
+	class, err := jobspec.ComputeClassFor(opts)
+	if err != nil || class != opts.SpotClass || class != pod.NodeSelector["cloud.google.com/compute-class"] {
+		t.Fatalf("profile selector gave %q, rendered Job uses %q, err = %v", class, pod.NodeSelector["cloud.google.com/compute-class"], err)
+	}
+	main := pod.Containers[0]
+	if request := main.Resources.Requests.StorageEphemeral().Value(); request != 60_000_000_071 {
+		t.Fatalf("list storage request = %d", request)
+	}
+	for name, change := range map[string]func(*jobspec.Options){
+		"repository profile": func(opts *jobspec.Options) { opts.DiskProfile.RepositoryID = fixtureRepositoryID },
+		"engine profile":     func(opts *jobspec.Options) { opts.DiskProfile.EngineHash = fixtureEngineHash },
+		"wrong class":        func(opts *jobspec.Options) { opts.DiskProfile.ComputeClass = opts.OnDemandClass },
+		"wrong version":      func(opts *jobspec.Options) { opts.DiskProfile.Version++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := renderOptions(jobspec.List)
+			change(&opts)
+			requireDiskProfileError(t, opts)
+		})
+	}
+}
+
+func TestRenderListRefusesRepositoryAndEngineFields(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{
+		`"repo":"github.com/example/source"`, `"repositoryId":1`, `"engine":{"hash":"` + fixtureEngineHash + `"}`,
+		`"repo":null`, `"RepositoryID":0`, `"engine":{}`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			opts := renderOptions(jobspec.List)
+			opts.Request = json.RawMessage(`{"attempt":17,` + field + `}`)
+			if job, err := jobspec.Render(opts); job != nil || err == nil || !strings.Contains(err.Error(), "requires no repository or engine") {
+				t.Fatalf("list request %s rendered a Job = %t, err = %v", opts.Request, job != nil, err)
+			}
 		})
 	}
 }

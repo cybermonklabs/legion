@@ -189,7 +189,9 @@ func TestRequestRequiresExactSealedSourceIdentity(t *testing.T) {
 				name   string
 				mutate func(*Request)
 			}{
+				{"missing request repository", func(r *Request) { r.Repo = "" }},
 				{"missing request ID", func(r *Request) { r.RepositoryID = 0 }},
+				{"missing request engine hash", func(r *Request) { r.Engine.Hash = "" }},
 				{"out-of-range request ID", func(r *Request) {
 					r.RepositoryID = 1 << 53
 					r.Sources.Sources[0].RepositoryID = r.RepositoryID
@@ -215,12 +217,43 @@ func TestRequestRequiresExactSealedSourceIdentity(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []jobspec.Kind{jobspec.Withdraw, jobspec.Retire, jobspec.List, jobspec.BucketGC} {
+	for _, kind := range []jobspec.Kind{jobspec.Withdraw, jobspec.Retire, jobspec.BucketGC} {
 		req := sourceBuildRequest()
 		req.Sources.Sources = nil
 		if err := req.Validate(kind); err != nil {
 			t.Errorf("%s request for a removed source: %v", kind, err)
 		}
+	}
+}
+
+const fixtureListRun = "00000000-0000-4000-8000-000000000031"
+
+func sourceListRequest() Request {
+	fixture := sourceBuildRequest()
+	return Request{
+		Run: fixtureListRun, Attempt: 1, Sources: codegraphbases.Sources{Revision: 2},
+		Buckets: fixture.Buckets, TestBuckets: fixture.TestBuckets, ProductionBuckets: fixture.ProductionBuckets,
+	}
+}
+
+func TestListRequestRejectsUnverifiedIdentity(t *testing.T) {
+	if err := sourceListRequest().Validate(jobspec.List); err != nil {
+		t.Fatalf("tenant list request with no sources: %v", err)
+	}
+	for name, change := range map[string]func(*Request){
+		"fake repository": func(r *Request) { r.Repo = "github.com/example/synthetic" },
+		"fake ID":         func(r *Request) { r.RepositoryID = 1 },
+		"zero hash":       func(r *Request) { r.Engine.Hash = strings.Repeat("0", 64) },
+		"bad run":         func(r *Request) { r.Run = "../../other" },
+		"bad revision":    func(r *Request) { r.Sources.Revision = -1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := sourceListRequest()
+			change(&req)
+			if err := req.Validate(jobspec.List); err == nil {
+				t.Fatal("accepted an invalid list request")
+			}
+		})
 	}
 }
 
@@ -273,7 +306,7 @@ func TestRequestRequiresTwoDisjointRegionalBucketPairs(t *testing.T) {
 		{"production targets in test mode", func(r *Request) { r.Test = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := sourceBuildRequest()
+			req := sourceListRequest()
 			tc.mutate(&req)
 			if err := req.Validate(jobspec.List); err == nil {
 				t.Fatal("accepted an invalid bucket configuration")

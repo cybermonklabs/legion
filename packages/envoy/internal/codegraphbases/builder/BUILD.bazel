@@ -4,18 +4,24 @@ go_library(
     name = "builder",
     srcs = [
         "backend.go",
+        "disk_measurement.go",
         "engine.go",
+        "engine_phases.go",
         "fault.go",
+        "forge.go",
         "identity.go",
         "measure.go",
+        "phase.go",
         "request.go",
         "retention.go",
         "run.go",
         "source.go",
+        "source_bundle.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/codegraphbases/builder",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/codegraphbases",
         "//packages/envoy/internal/codegraphbases/jobspec",
@@ -33,18 +39,27 @@ go_test(
     name = "builder_test",
     size = "small",  # keep
     srcs = [
+        "disk_measurement_test.go",
+        "engine_phases_test.go",
         "engine_test.go",
+        "execute_test.go",
         "fault_test.go",
+        "forge_test.go",
         "identity_test.go",
         "measure_test.go",
+        "phase_test.go",
         "publish_storage_test.go",
         "publish_test.go",
         "result_test.go",
         "retention_test.go",
         "run_test.go",
+        "source_bundle_test.go",
         "source_test.go",
     ],
-    data = ["//packages/envoy/internal/codegraphbases:run_result_schema"],  # keep
+    data = [
+        "//packages/envoy/internal/codegraphbases:list_run_result_schema",  # keep
+        "//packages/envoy/internal/codegraphbases:run_result_schema",  # keep
+    ],
     embed = [":builder"],
     deps = [
         "//packages/envoy/internal/codegraphbases",

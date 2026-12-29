@@ -89,11 +89,16 @@ func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
 			}
 			equal := publicationEntry(7, 4, now.Add(5*time.Minute))
 			result, _, err = store.PublishPreparedGeneration(t.Context(), bucket, publicationRepo, engine, equal, preparePublicationFixture(t, equal, "different target, equal sequence"), nil)
-			if err != nil || result != "superseded" {
-				t.Fatalf("equal-sequence publication = (%q, %v), want superseded", result, err)
+			if result != "upload" || err == nil || !strings.Contains(err.Error(), "run sequence 4 cannot append after listed sequence 4") {
+				t.Fatalf("equal-sequence publication = (%q, %v), want a reported sequence refusal", result, err)
 			}
-			if _, exists := fake.object(bucket, publicationObject(engine, equal.Generation, "manifest.json")); exists {
-				t.Fatal("equal-sequence publication wrote a manifest")
+			for _, leaf := range []string{"manifest.json", "codegraph.db.zst"} {
+				if _, exists := fake.object(bucket, publicationObject(engine, equal.Generation, leaf)); exists {
+					t.Errorf("equal-sequence publication wrote %s", leaf)
+				}
+			}
+			if ids := publicationIDs(readPublicationIndex(t, store, bucket, engine).Entries); !reflect.DeepEqual(ids, want) {
+				t.Fatalf("equal-sequence publication moved index to %v, want %v", ids, want)
 			}
 			for _, at := range []time.Time{now.Add(24 * time.Hour), now.Add(24*time.Hour + time.Second)} {
 				if _, err := BucketGC(t.Context(), store, bucket, publicationRepo, publicationRepositoryID, engine, at); err != nil {

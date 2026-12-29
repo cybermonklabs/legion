@@ -46,7 +46,7 @@ func runBuildWithTerminationLog(ctx context.Context, args []string, out, diag io
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	_, request, err := readBuildRequest(*input)
+	_, request, err := readBuildRequest(*input, kind)
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,8 @@ func renderBuild(args []string, out, diag io.Writer) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	body, request, err := readBuildRequest(*input)
+	opts.Kind = jobspec.Kind(*kind)
+	body, request, err := readBuildRequest(*input, opts.Kind)
 	if err != nil {
 		return err
 	}
@@ -123,7 +124,7 @@ func renderBuild(args []string, out, diag io.Writer) error {
 			return err
 		}
 	}
-	opts.Kind, opts.Attempt, opts.Request = jobspec.Kind(*kind), request.Attempt, body
+	opts.Attempt, opts.Request = request.Attempt, body
 	if opts.Kind == jobspec.FetchProbe && opts.SpotClass == "" {
 		opts.SpotClass = "build-nosandbox-spot"
 	}
@@ -190,7 +191,7 @@ func applyBuildBucketFlags(request *builder.Request, test, production string) er
 	return nil
 }
 
-func readBuildRequest(input string) (json.RawMessage, builder.Request, error) {
+func readBuildRequest(input string, kind jobspec.Kind) (json.RawMessage, builder.Request, error) {
 	if input == "" {
 		return nil, builder.Request{}, errors.New("--request is required")
 	}
@@ -210,6 +211,11 @@ func readBuildRequest(input string) (json.RawMessage, builder.Request, error) {
 	}
 	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		return nil, builder.Request{}, errors.New("builder request must hold exactly one JSON object")
+	}
+	if kind == jobspec.List {
+		if err := jobspec.ValidateListRequestIdentity(data); err != nil {
+			return nil, builder.Request{}, err
+		}
 	}
 	return data, request, nil
 }
