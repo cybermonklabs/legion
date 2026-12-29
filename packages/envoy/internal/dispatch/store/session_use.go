@@ -172,8 +172,8 @@ const sessionEvents = `
 			(e.actor -> 'act' ->> 'session', null)
 		) writer (session, project)
 		where e.ctid >= $1::tid and e.ctid < $2::tid
-			and e.created_at < (select migration.applied_at from public.schema_migrations migration where migration.name like '%\_agent\_sessions.up.sql')
 			and writer.session <> '' and octet_length(writer.session) <= 1024
+			and not exists (select from public.agent_sessions known where known.id = writer.session and known.first_at <= e.created_at)
 	)`
 
 const newSessionsOfEvents = sessionEvents + `

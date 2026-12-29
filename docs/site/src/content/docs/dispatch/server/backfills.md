@@ -36,7 +36,7 @@ Where a row takes keys from another row of its table, as a reply does in a direc
 What a crash leaves out there, the next walk finds, because it compares each such row with its source.
 
 Three steps fill `agent_sessions` before any other table, since other rows take their project from a session.
-The first walks `events` and stores a row for each agent session that wrote before the table existed.
+The first walks `events` and stores a row for each agent session that wrote an entry before it had one, also after the table existed.
 The second, `agent_sessions_projects`, gives such a session the project of its earliest entry that notes one which still exists.
 It reads the entries of one session in pages, each in a transaction of its own, so a session with very many entries that note no project does not stop it.
 Its `filled` counts the sessions that it looked at, and a session whose entries note no project stays without one.

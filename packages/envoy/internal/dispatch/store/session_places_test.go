@@ -109,6 +109,30 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 	}
 }
 
+// TestTheKeyFillRecordsASessionThatWroteBeforeItsRowAndNoOther: the table is there before the server records uses, so a
+// session can write after the migration and still have no row. Of a session whose use is recorded, a later entry says
+// nothing new, and least of all that nobody knows its person.
+func TestTheKeyFillRecordsASessionThatWroteBeforeItsRowAndNoOther(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	fillClock(t, database)
+	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "recorded", Person: "carol", Project: "SEEDB", Projects: []string{"SEEDB"}, Broker: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []string{"recorded", "without a row"} {
+		plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "session", "id": session, "project": "SEEDB"}})
+	}
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()[:2]); err != nil {
+		t.Fatalf("fill the sessions: %v", err)
+	}
+	for session, want := range map[string]string{"recorded": "SEEDB broker carol {SEEDB}", "without a row": "SEEDB broker - {SEEDB}"} {
+		if held := readSessionRow(t, database, session); held != want {
+			t.Errorf("the session %q holds %q, want %q", session, held, want)
+		}
+	}
+}
+
 // TestNoNumberOfSilentEntriesStopsTheStepThatPlacesSessions: the control reads one page, which ends before the entry
 // that notes a project.
 func TestNoNumberOfSilentEntriesStopsTheStepThatPlacesSessions(t *testing.T) {
