@@ -421,7 +421,38 @@ _LIVE_BINARIES = [_PLAIN_BINARY] + [
 ]
 
 # keep
+_ROLE_SERVICE_PROGRAMS = {
+    "envoy-listener": "//packages/envoy/cmd/listener",
+    "envoy-role-service": "//packages/envoy/cmd/role-service",
+}
+
+# keep
 _DISPATCH_TEST_PARTS = [
+    dict(
+        cases = [
+            "TestAFormerHoldersEffectIsRefused",
+            "TestTheRoleServiceAloneSaysWhoHoldsARole",
+        ],
+        rule = dict(
+            name = "dispatch_role_service_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = _ROLE_SERVICE_PROGRAMS.values(),
+            deadline = 60,
+            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY] + [
+                {
+                    "binaries": [{
+                        "flags": [],
+                        "path": "$(rlocationpath %s)" % label,
+                    }],
+                    "command": command,
+                }
+                for command, label in _ROLE_SERVICE_PROGRAMS.items()
+            ])},
+            shared = True,
+        ),
+    ),
     dict(
         cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
         rule = dict(

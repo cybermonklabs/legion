@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolefence"
 )
 
 const replyForbiddenSession = "session may reply only to its own delivery, to one sent for a role it holds while it is live, or to one the listener handed it from a session it replaced"
@@ -23,6 +24,7 @@ func attemptIsFor(attemptSession, session string) bool {
 type roleHolderReply struct {
 	route string
 	named bool
+	epoch uint64
 }
 
 func (r roleHolderReply) allows(route string) bool {
@@ -70,10 +72,12 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 	case "role":
 		holder, err := s.deps.Envoy.Role(ctx, parsed.ID)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			return verdict, errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery: %s", route, err.Error())
+			return verdict, roleHolderUnread(route, err)
 		}
 		verdict.named = err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive
+		if verdict.named {
+			verdict.epoch = holder.HolderEpoch
+		}
 	case "session":
 		if attemptSession == nil {
 			return verdict, nil
@@ -90,6 +94,43 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 		verdict.named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)
 	}
 	return verdict, nil
+}
+
+func roleHolderUnread(route string, err error) error {
+	return errorf(apicode.EnvoyUnavailable,
+		"Envoy did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery: %s", route, err.Error())
+}
+
+func (s *server) answerForRole(w http.ResponseWriter, r *http.Request, actor model.Actor, reply func(held *roleHolderReply) (superseded string)) {
+	role := reply(nil)
+	if role == "" {
+		return
+	}
+	route := "role:" + role
+	holder, err := s.deps.RoleHolders.Holder(r.Context(), role)
+	switch {
+	case err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive:
+		if reply(&roleHolderReply{route: route, named: true, epoch: holder.Epoch}) == "" {
+			return
+		}
+	case err != nil && !errors.Is(err, dispatchenvoy.ErrNoRoleHolder):
+		s.writeHandlerError(w, r, roleHolderUnread(route, err))
+		return
+	}
+	writeError(w, r, apicode.RoleHolderSuperseded,
+		"another session has held "+route+" and acted for it since this session did, so this answer is not the role's")
+}
+
+func (s *server) raiseRole(ctx context.Context, tx pgx.Tx, target string, epoch uint64) (superseded string, err error) {
+	role := routeRole(target)
+	if s.deps.RoleHolders == nil || role == "" || epoch == 0 {
+		return "", nil
+	}
+	err = rolefence.Raise(ctx, tx, role, epoch)
+	if errors.Is(err, rolefence.ErrSuperseded) {
+		return role, nil
+	}
+	return "", err
 }
 
 func actsForSuccessorPrincipal(actor model.Actor, actsFor, principal string) bool {

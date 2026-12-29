@@ -547,6 +547,7 @@ func TestAKeepAgainEndsAfterTheLimit(t *testing.T) {
 			return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
 		})
 		rig.keepAgain(t)
+		rig.keepAgain(t)
 		if got := sends.Load(); got != 1 {
 			t.Errorf("the copy was sent %d times, want no smaller retry after its limit", got)
 		}
@@ -691,9 +692,7 @@ func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 		select id, 'session', 's-follower', 'follower', 99, false, true, created_at from events where id = $1
 	`, tried.ID)
 
-	if _, err := store.DeleteUnlistedRecipients(t.Context(), rig.database.Pool, time.Now().Add(-25*time.Hour), func() bool { return false }); err != nil {
-		t.Fatalf("run the deletion pass: %v", err)
-	}
+	deleteUnlistedRecipients(t, rig.database)
 
 	var sessions int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from event_recipients where addressee_kind = 'session'`).Scan(&sessions); err != nil {
