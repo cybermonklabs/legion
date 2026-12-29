@@ -27,6 +27,7 @@ BUN_VERSION = "1.4.4"
 OUTPUT = "test.outputs/registrations.json"
 DISCOVERY_OUTPUT = "test.outputs/discovery.json"
 DISCOVERY_ENV = "LEGION_BUN_REGISTRATION_DISCOVERY"
+DISCOVERY_METADATA = "LEGION_BUN_DISCOVERY"
 EVIDENCE_FIELDS = {"format", "target", "bun", "directory", "arguments", "entries"}
 RECORDER = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
 TRUSTED_TIMEOUT = "bazel/bun/case-timeout.sh"
@@ -43,7 +44,7 @@ BRIDGE_REGIONS = {
          b'  [[ -x "$case_checker" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||\n'),
         (b'  excludes=()\n  if [ "$junit" = true ]; then\n',
          b'      if [[ "$path" == "$TEST_SRCDIR/_main/"* ]]; then\n'),
-        (b'  (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")\nfi\n\n', b'cd "$ws/$directory"\n'),
+        (b'if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then\n', b'cd "$ws/$directory"\n'),
         MODE_CALL,
     ),
     "bazel/bun/defs.bzl": (
@@ -267,8 +268,8 @@ def decode_json(data):
     return json.loads(data, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
 
 
-def events_for(path, invocation, tree, targets, output_name=OUTPUT):
-    starts, finishes, completions, results, summaries = [], [], {}, {}, {}
+def events_for(path, invocation, tree, targets, output_name=OUTPUT, *, binding=None, retained=None):
+    starts, finishes, metadata, completions, results, summaries = [], [], [], {}, {}, {}
     last = False
     with path.open(encoding="utf-8") as stream:
         for line in stream:
@@ -281,6 +282,8 @@ def events_for(path, invocation, tree, targets, output_name=OUTPUT):
                 starts.append(event["started"])
             if "buildFinished" in identifier:
                 finishes.append(event["finished"])
+            if "buildMetadata" in identifier:
+                metadata.append(event["buildMetadata"].get("metadata", {}).get(DISCOVERY_METADATA))
             for kind, table in (("targetCompleted", completions), ("testResult", results), ("testSummary", summaries)):
                 if kind not in identifier:
                     continue
@@ -295,10 +298,18 @@ def events_for(path, invocation, tree, targets, output_name=OUTPUT):
                 table[label] = (event_id, event)
 
     if (not last or len(starts) != 1 or starts[0].get("uuid") != invocation
-            or starts[0].get("command") != "test" or starts[0].get("workspaceDirectory") != str(tree)):
+            or starts[0].get("command") != "test"
+            or (tree is not None and starts[0].get("workspaceDirectory") != str(tree))):
         raise CaptureError("build events do not identify the completed capture invocation")
     if len(finishes) != 1 or finishes[0].get("exitCode", {}).get("name") != "SUCCESS":
         raise CaptureError("Bazel did not finish the capture successfully")
+    if binding is not None and metadata != [binding]:
+        raise CaptureError("build events do not identify the discovery side, tree, registration or workflow")
+    if retained is not None:
+        retained.extend([
+            {"id": {"started": {}}, "started": {key: starts[0][key] for key in ("command", "uuid")}},
+            {"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": {DISCOVERY_METADATA: metadata[0]}}},
+        ])
 
     for label in sorted(targets):
         if label not in completions or label not in results or label not in summaries:
@@ -323,7 +334,18 @@ def events_for(path, invocation, tree, targets, output_name=OUTPUT):
         outputs = [item for item in detail.get("testActionOutput", ()) if item.get("name") == output_name]
         if len(outputs) != 1:
             raise CaptureError(f"{label} did not declare exactly one {output_name} in this invocation")
+        if retained is not None:
+            retained.extend([
+                {"id": {"targetCompleted": completed_id},
+                 "completed": {"success": completed["completed"]["success"]},
+                 "children": [{"testResult": result_id}, {"testSummary": summary_id}]},
+                {"id": {"testResult": result_id},
+                 "testResult": {"status": detail["status"], "testActionOutput": [{"name": outputs[0]["name"]}]}},
+                {"id": {"testSummary": summary_id}, "testSummary": summary["testSummary"]},
+            ])
         yield label, outputs[0]
+    if retained is not None:
+        retained.append({"id": {"buildFinished": {}}, "finished": finishes[0], "lastMessage": last})
 
 
 def local_receipt(output, output_base, label, output_name=OUTPUT):
@@ -466,29 +488,39 @@ def check_output_base(startup, tree, expected):
         raise CaptureError(f"Bazel used {actual} instead of the capture output base {expected}")
 
 
-def capture_invocation(startup, tree, labels, event_file, *, discovery):
-    invocation = str(uuid4())
+def discovery_metadata(side, tree, registration, identity):
+    return json.dumps([side, tree, registration, identity], sort_keys=True, separators=(",", ":"))
+
+
+def capture_invocation(startup, tree, labels, event_file, invocation, *, binding=None, retained=None):
+    discovery = binding is not None
     output_name = DISCOVERY_OUTPUT if discovery else OUTPUT
+    metadata = [f"--build_metadata={DISCOVERY_METADATA}={binding}"] if discovery else []
     run_bazel([
         *startup, "test", "--config=ci",
         "--remote_cache=", "--remote_executor=", "--remote_download_outputs=all", "--nocache_test_results",
         "--strategy=TestRunner=linux-sandbox", "--test_env=LEGION_BUN_REGISTRATIONS=1",
         f"--test_env={DISCOVERY_ENV}={int(discovery)}",
         "--zip_undeclared_test_outputs=false", f"--invocation_id={invocation}",
-        f"--build_event_json_file={event_file}", *labels,
+        f"--build_event_json_file={event_file}", *metadata, *labels,
     ], cwd=tree)
-    return invocation, events_for(event_file, invocation, tree, set(labels), output_name)
+    return events_for(event_file, invocation, tree, set(labels), output_name, binding=binding, retained=retained)
 
 
-def capture_side(root, work, bundle, side, commit, trusted, recorder, labels, tree, output_base, startup, *, legacy):
+def capture_side(root, work, bundle, side, commit, trusted, recorder, labels, tree, output_base, startup, *,
+                 legacy, identity=None):
     (bundle / side).mkdir()
     snapshot = git_id(root, commit, "tree")
     files = {}
     invocation = discovery_invocation = None
     if labels:
         install_recorder(root, tree, trusted, recorder, side, legacy=legacy)
-        discovery_invocation, outputs = capture_invocation(
-            startup, tree, labels, work / f"{side}.discovery.bep.json", discovery=True,
+        discovery_invocation, invocation = str(uuid4()), str(uuid4())
+        binding = discovery_metadata(side, snapshot, invocation, identity)
+        retained = []
+        outputs = capture_invocation(
+            startup, tree, labels, work / f"{side}.discovery.bep.json", discovery_invocation,
+            binding=binding, retained=retained,
         )
         discoveries = {}
         for label, output in outputs:
@@ -500,7 +532,16 @@ def capture_side(root, work, bundle, side, commit, trusted, recorder, labels, tr
                 "file": relative, "digest": sha256(data).hexdigest(), "side": side,
                 "snapshot": snapshot, "invocation": discovery_invocation,
             }}
-        invocation, outputs = capture_invocation(startup, tree, labels, work / f"{side}.bep.json", discovery=False)
+        # Bazel can declare a local output without a digest. Bind the bytes
+        # read from that declaration before the next invocation can replace them.
+        for event in retained:
+            if "testResult" in event["id"]:
+                label = event["id"]["testResult"]["label"]
+                event["testResult"]["testActionOutput"][0]["digest"] = files[label]["discovery"]["digest"]
+        (bundle / f"{side}.discovery.bep.json").write_text(
+            "".join(json.dumps(event) + "\n" for event in retained), encoding="utf-8",
+        )
+        outputs = capture_invocation(startup, tree, labels, work / f"{side}.bep.json", invocation)
         for label, output in outputs:
             data = local_receipt(output, output_base, label)
             check_receipt(data, label, discoveries[label])
@@ -581,8 +622,10 @@ def artifact_file(root, name):
     return path
 
 
-def file_hashes(bundle):
-    return {name: sha256(artifact_file(bundle, name).read_bytes()).hexdigest() for name in WORKFLOW_FILES}
+def file_hashes(bundle, manifest):
+    paths = (*WORKFLOW_FILES, *(f"{side}.discovery.bep.json" for side in ("base", "head")
+                               if manifest[side].get("discovery_invocation") is not None))
+    return {name: sha256(artifact_file(bundle, name).read_bytes()).hexdigest() for name in paths}
 
 
 def workflow_invocations(manifest):
@@ -591,12 +634,28 @@ def workflow_invocations(manifest):
         "discovery_invocations": {side: manifest[side].get("discovery_invocation") for side in ("base", "head")},
     }
 
+def verify_discovery_completion(bundle, manifest, trees, expected, identity):
+    for side, tree, labels in zip(("base", "head"), trees, expected, strict=True):
+        if not labels:
+            continue
+        record = manifest[side]
+        binding = discovery_metadata(side, tree, record["invocation"], identity)
+        events = artifact_file(bundle, f"{side}.discovery.bep.json")
+        try:
+            for label, output in events_for(events, record["discovery_invocation"], None, set(labels),
+                                            DISCOVERY_OUTPUT, binding=binding):
+                if output.get("digest") != record["targets"][label]["discovery"]["digest"]:
+                    raise CaptureError(f"{label} bytes disagree with the completed discovery output")
+        except (CaptureError, KeyError, TypeError, ValueError) as error:
+            raise CaptureError(f"{side} Bun discovery: {error}") from error
+
+
 
 def write_workflow_binding(bundle, identity, trusted, manifest):
     binding = {
         "format": 2, "run": identity, "recorder": trusted,
         **workflow_invocations(manifest),
-        "hashes": file_hashes(bundle),
+        "hashes": file_hashes(bundle, manifest),
     }
     (bundle / "workflow.json").write_text(json.dumps(binding, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -629,7 +688,7 @@ def verify_workflow_artifact(args):
             or any(binding[key] != value for key, value in workflow_invocations(manifest).items())):
         raise CaptureError("the workflow artifact's invocations do not match its receipts")
     hashes = binding.get("hashes")
-    actual_hashes = file_hashes(bundle)
+    actual_hashes = file_hashes(bundle, manifest)
     if not isinstance(hashes, dict) or hashes.keys() != actual_hashes.keys():
         raise CaptureError("the workflow artifact's file bindings are incomplete")
     for name, digest in actual_hashes.items():
@@ -650,6 +709,7 @@ def verify_workflow_artifact(args):
         read_bundle = committed_module(root, trusted, RECEIPT_READER, work)["read_bundle"]
         read_bundle(bundle, "head", *trees, *expected, recorder_digest=sha256(b"\0".join(recorder)).hexdigest(),
                     allow_empty=True)
+        verify_discovery_completion(bundle, manifest, trees, expected, binding["run"])
     print(f"Test inventory: verified the workflow capture artifact for {len(expected[0])} base and "
           f"{len(expected[1])} head actions", flush=True)
 
@@ -716,7 +776,8 @@ def capture(args):
                 if labels:
                     startup = command(executable)
                 manifest[side] = capture_side(root, work, bundle, side, commit, trusted, recorder, labels,
-                                              tree, output_base, startup, legacy=legacy and side == "base")
+                                              tree, output_base, startup, legacy=legacy and side == "base",
+                                              identity=identity)
         (bundle / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
         if identity:
             (bundle / "packages.json").write_text(json.dumps(sorted(packages)) + "\n", encoding="utf-8")

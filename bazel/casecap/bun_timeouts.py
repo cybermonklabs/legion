@@ -553,18 +553,12 @@ def committed_setters(path, preload, worker, ids, scanned):
 
 def position_before(row, setter, files_by_phase, calls):
     site, preload, _ = setter
-    # A helper's declaration can be elsewhere. Its caller in a launch file
-    # determines whether it ran before a top-level setter in that file.
-    origin = None
-    for point in (row["site"], row["caller"]):
-        if point is None or not any(point[0] in paths for paths in files_by_phase.values()):
-            continue
-        call = calls.get(tuple(point))
-        if call and call["registrationContext"] is not None:
-            continue
-        origin = point
-        break
-    if origin is None:
+    origin = tuple(row["site"])
+    call = calls.get(origin)
+    if (call is None or call["registrationContext"] is not None or call["kind"] != row["kind"]
+            or (row["kind"] == "hook" and json.loads(call["key"])[-2] != row["name"])
+            or (row["kind"] == "row" and not (call["computed"] or call["table"])
+                and call["id"][-1] != row["name"])):
         raise ValueError(f"{row['entry']}: cannot establish registration order against the Bun default setter at "
                          f"{site[0]}:{site[1]}")
     origin_is_preload = origin[0] in files_by_phase[True]

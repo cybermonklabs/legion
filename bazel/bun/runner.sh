@@ -241,7 +241,8 @@ PATH=$absolute
 export PATH
 
 if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
-  (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
+  (cd "$ws" && env -u LEGION_BUN_REGISTRATIONS -u LEGION_BUN_REGISTRATION_DISCOVERY \
+    bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
 
 resolve_bun_command() {

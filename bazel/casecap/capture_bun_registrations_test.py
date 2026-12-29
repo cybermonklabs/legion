@@ -63,10 +63,12 @@ def receipt_data(discovery, operand):
     }
 
 
-def write_build_events(path, invocation, tree, outputs, *, result_fields=None):
+def write_build_events(path, invocation, tree, outputs, *, result_fields=None, metadata=None):
     events = [{"id": {"started": {}}, "started": {
         "uuid": invocation, "command": "test", "workspaceDirectory": str(tree),
     }}]
+    if metadata is not None:
+        events.append({"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": metadata}})
     for label, output in outputs.items():
         target = {"label": label, "configuration": {"id": "k8"}}
         result = {**target, "run": 1, "shard": 1, "attempt": 1}
@@ -165,6 +167,7 @@ class CaptureBunRegistrationsTest(TestCase):
         artifact = self.root / "artifact"
         artifact.mkdir()
         recorder = sha256(b"\0".join((self.root / name).read_bytes() for name in capture.RECORDER)).hexdigest()
+        identity = {"repository": "example/fixture", "id": "123456", "attempt": "1"}
         manifest = {"format": 2}
         for side, revision, target, invocation, discovery_invocation, operand in (
             ("base", base, "//pkg:fixture_test", "7ae15c60-af45-453e-a27e-4d9015b34a90",
@@ -182,13 +185,20 @@ class CaptureBunRegistrationsTest(TestCase):
             payload = discovery_data(target)
             write_json(discovery, payload)
             write_json(receipt, receipt_data(payload, operand))
+            digest = sha256(discovery.read_bytes()).hexdigest()
+            write_build_events(
+                artifact / f"{side}.discovery.bep.json", discovery_invocation, self.root,
+                {target: {"name": "test.outputs/discovery.json", "digest": digest}},
+                metadata={"LEGION_BUN_DISCOVERY": json.dumps([side, tree, invocation, identity],
+                                                             sort_keys=True, separators=(",", ":"))},
+            )
             manifest[side] = {
                 "snapshot": tree, "side": side, "invocation": invocation,
                 "discovery_invocation": discovery_invocation, "recorder_digest": recorder,
                 "targets": {target: {
                     "file": f"{stem}.json", "digest": sha256(receipt.read_bytes()).hexdigest(),
                     "discovery": {
-                        "file": f"{stem}.discovery.json", "digest": sha256(discovery.read_bytes()).hexdigest(),
+                        "file": f"{stem}.discovery.json", "digest": digest,
                         "side": side, "snapshot": tree, "invocation": discovery_invocation,
                     },
                 }},
@@ -196,13 +206,14 @@ class CaptureBunRegistrationsTest(TestCase):
         write_json(artifact / "packages.json", ["pkg"])
         write_json(artifact / "manifest.json", manifest)
         write_json(artifact / "workflow.json", {
-            "format": 2, "run": {"repository": "example/fixture", "id": "123456", "attempt": "1"},
+            "format": 2, "run": identity,
             "recorder": base if protocol_on_base else head,
             "invocations": {side: manifest[side]["invocation"] for side in ("base", "head")},
             "discovery_invocations": {side: manifest[side]["discovery_invocation"] for side in ("base", "head")},
             "hashes": {
                 name: sha256((artifact / name).read_bytes()).hexdigest()
-                for name in ("base.snapshot", "head.snapshot", "manifest.json", "packages.json")
+                for name in ("base.snapshot", "head.snapshot", "manifest.json", "packages.json",
+                             "base.discovery.bep.json", "head.discovery.bep.json")
             },
         })
         return base, head, artifact
@@ -394,6 +405,27 @@ class CaptureBunRegistrationsTest(TestCase):
                 self.refresh_workflow_hash(artifact, "manifest.json")
                 self.assert_artifact_refused("head Bun discovery", base, head, artifact)
 
+    def test_workflow_artifact_refuses_relabelled_stale_discovery(self):
+        base, head, artifact = self.workflow_artifact(protocol_on_base=True)
+        clean = self.verify_artifact(base, head, artifact)
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+
+        unexecuted = "1d016d06-055d-4e6d-a731-260dad069327"
+        manifest_path = artifact / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        side = manifest["head"]
+        record = side["targets"]["//pkg:renamed_test"]["discovery"]
+        side["discovery_invocation"] = record["invocation"] = unexecuted
+        write_json(manifest_path, manifest)
+
+        workflow_path = artifact / "workflow.json"
+        workflow = json.loads(workflow_path.read_bytes())
+        workflow["discovery_invocations"]["head"] = unexecuted
+        write_json(workflow_path, workflow)
+        self.refresh_workflow_hash(artifact, "manifest.json")
+
+        self.assert_artifact_refused("head Bun discovery", base, head, artifact)
+
     def test_workflow_artifact_refuses_modified_discovery_bytes(self):
         base, head, artifact = self.workflow_artifact()
         manifest = json.loads((artifact / "manifest.json").read_bytes())
@@ -401,6 +433,18 @@ class CaptureBunRegistrationsTest(TestCase):
         with (artifact / record["file"]).open("a", encoding="utf-8") as stream:
             stream.write("\n")
         self.assert_artifact_refused("head Bun discovery", base, head, artifact)
+
+    def test_workflow_artifact_refuses_discovery_bytes_other_than_the_completed_output(self):
+        base, head, artifact = self.workflow_artifact()
+        manifest_path = artifact / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        record = manifest["head"]["targets"]["//pkg:renamed_test"]["discovery"]
+        discovery = artifact / record["file"]
+        discovery.write_bytes(discovery.read_bytes() + b"\n")
+        record["digest"] = sha256(discovery.read_bytes()).hexdigest()
+        write_json(manifest_path, manifest)
+        self.refresh_workflow_hash(artifact, "manifest.json")
+        self.assert_artifact_refused("bytes disagree with the completed discovery output", base, head, artifact)
 
     def test_workflow_artifact_refuses_a_different_discovery_command_with_matching_digests(self):
         base, head, artifact = self.workflow_artifact()
@@ -478,7 +522,15 @@ class CaptureBunRegistrationsTest(TestCase):
                 data = discovery_data(label)
                 write_json(path, data if mode else receipt_data(data, 5000))
                 outputs[label] = {"uri": path.as_uri(), "name": name_in_bep}
-            write_build_events(event_file, invocation, cwd, outputs)
+            key = "--build_metadata=LEGION_BUN_DISCOVERY="
+            metadata = [arg.removeprefix(key) for arg in argv if arg.startswith(key)]
+            if mode:
+                self.assertEqual(len(metadata), 1)
+                self.assertEqual(json.loads(metadata[0])[:2], ["head", snapshot])
+            else:
+                self.assertEqual(metadata, [])
+            write_build_events(event_file, invocation, cwd, outputs,
+                               metadata={"LEGION_BUN_DISCOVERY": metadata[0]} if mode else None)
 
         with patch.object(capture, "run_bazel", side_effect=fake_run):
             side = capture.capture_side(

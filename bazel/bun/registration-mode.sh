@@ -8,6 +8,7 @@ bun_registration_unknown() {
 bun_registration_mode() {
   local recorder=$TEST_SRCDIR/_main/bazel/bun/registrations.ts
   local state receipt status=0 arg option entry index=0 parallel=serial no_isolate=false mode=registrations
+  local shard=false timings=false
   local -a bun_launch bun_args capped_args capture_args=() discovery_args=() operands=() selected=() worker_carrier=()
   if ! resolve_bun_command "$@" || ! bun_case_timeout_args "${bun_args[@]}"; then
     bun_registration_unknown 'could not resolve the Bun test command'
@@ -76,7 +77,9 @@ bun_registration_mode() {
         fi
         case "$option" in
           --timeout) LEGION_BUN_REGISTRATION_TIMEOUT=${flag[1]:-${arg#*=}} ;;
-          --shard|--path-ignore-patterns|--loader) discovery_args+=("${flag[@]}") ;;
+          --shard) shard=true; discovery_args+=("${flag[@]}") ;;
+          --timings) timings=true ;;
+          --path-ignore-patterns|--loader) discovery_args+=("${flag[@]}") ;;
         esac
         if [ "$option" != --shard ] && [ "$option" != --path-ignore-patterns ]; then
           capture_args+=("${flag[@]}")
@@ -86,6 +89,10 @@ bun_registration_mode() {
       *) operands+=("$arg") ;;
     esac
   done
+  if $shard && $timings; then
+    bun_registration_unknown '--shard with --timings has unsupported weighted selection'
+    return 2
+  fi
 
   local LEGION_BUN_REGISTRATION_DIR=$state
   local LEGION_BUN_REGISTRATION_ROOT=$ws

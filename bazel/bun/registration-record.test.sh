@@ -171,7 +171,7 @@ reject() {
     exit 1
   fi
   grep -F 'UNKNOWN' "$scratch/$arm.log"
-  grep -F "$reason" "$scratch/$arm.log"
+  grep -F -- "$reason" "$scratch/$arm.log"
   test ! -e "$scratch/$arm/outputs/registrations.json"
   test ! -e "$scratch/$arm/outputs/discovery.json"
 }
@@ -347,12 +347,39 @@ inert_discovery() (
   BUN_REGISTRATION_TEST_DIRECTORY=pkg/inert run inert-discovery \
     --preload ./cli.ts --test-name-pattern $' space\tand\nnewline ' -t '' ./created.test.ts
   BUN_REGISTRATION_TEST_DIRECTORY=. run root-discovery ./pkg/inert/created.test.ts
-  for arm in inert-discovery root-discovery; do
+  local guarded='[[ ! -v LEGION_BUN_REGISTRATIONS && ! -v LEGION_BUN_REGISTRATION_DISCOVERY ]] && '"$before"
+  BUN_RUNNER_BEFORE="$guarded" BUN_REGISTRATION_TEST_DIRECTORY=pkg/inert \
+    run ordinary-setup-discovery ./created.test.ts
+  for arm in inert-discovery root-discovery ordinary-setup-discovery; do
     test ! -e "$scratch/$arm/outputs/registrations.json"
     test ! -e "$scratch/$arm/junit.xml"
     test -f "$scratch/$arm/outputs/discovery.json"
   done
 )
+
+weighted_shard() (
+  mkdir -p "$pkg/weighted"
+  for name in a b c d; do
+    printf 'import { test } from "bun:test"; test("%s", () => {});\n' "$name" \
+      > "$pkg/weighted/$name.test.ts"
+  done
+  printf '%s\n' '{"version":1,"files":{"a.test.ts":12000,"b.test.ts":8000,"c.test.ts":4000,"d.test.ts":1000}}' \
+    > "$pkg/weighted/timings.json"
+  export BUN_REGISTRATION_TEST_DIRECT=1 BUN_REGISTRATION_TEST_DIRECTORY=pkg/weighted
+  local reason='--shard with --timings has unsupported weighted selection'
+  reject weighted-registration "$reason" --shard=1/2 --timings=timings.json
+  LEGION_BUN_REGISTRATION_DISCOVERY=1 reject weighted-discovery "$reason" --timings timings.json --shard 2/2
+)
+
+if [ "${1:-}" = --weighted-shard ]; then
+  weighted_shard
+  exit
+fi
+
+if [ "${1:-}" = --inert-discovery ]; then
+  inert_discovery
+  exit
+fi
 
 if [ "${1:-}" = --native-defaults ]; then
   native_defaults
@@ -414,6 +441,7 @@ native_defaults
 timeout_precedence_matrix
 ordered_default_events
 inert_discovery
+weighted_shard
 
 REGISTRATION_HARNESS_SCRATCH="$scratch" "$runfiles/bun" --no-env-file -e '
 import assert from "node:assert/strict";
@@ -552,6 +580,7 @@ assert.deepEqual(ordered.rows.map(({ entry, name, default: fallback, timeout, pr
 for (const [arm, directory, args] of [
   ["inert-discovery", "pkg/inert", ["--preload", "./cli.ts", "--test-name-pattern", " space\tand\nnewline ", "-t", "", "./created.test.ts"]],
   ["root-discovery", "", ["./pkg/inert/created.test.ts"]],
+  ["ordinary-setup-discovery", "pkg/inert", ["./created.test.ts"]],
 ]) {
   const found = await Bun.file(`${process.env.REGISTRATION_HARNESS_SCRATCH}/${arm}/outputs/discovery.json`).json();
   assert.deepEqual(Object.keys(found), ["format", "target", "bun", "directory", "arguments", "entries"]);

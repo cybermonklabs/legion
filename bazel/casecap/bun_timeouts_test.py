@@ -1009,6 +1009,14 @@ class BunTimeoutTest(TestCase):
         limits = phase_limits(prior, current, head)
         findings = compare_target(before, head, 300000, 300000, {}, {}, fallback_limits=limits)
         self.assertEqual(findings, [f"{preload}:3: Bun hook afterEach in {target}: timeout rose from 5000 to 20000 ms"])
+
+        forged = deepcopy(head)
+        forged["rows"][1]["site"] = [preload, 5, 1]
+        forged["rows"][1]["default"] = 300000
+        forged["defaults"][0]["setters"][0]["position"] = 1
+        with self.assertRaisesRegex(ValueError, "cannot establish registration order"):
+            timeline(forged, after_ids)
+
         for side, receipt, ids in (("base", before, before_ids), ("head", head, after_ids)):
             for change in ("omit", "insert", "site", "phase", "value", "position", "forged row default"):
                 with self.subTest(side=side, change=change):
