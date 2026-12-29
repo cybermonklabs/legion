@@ -1085,14 +1085,18 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 	})
 }
 
+// copyShifted is the value the time shift gives a column. The shift runs with the table's triggers
+// off, so it writes the whole hour of a member's newest event as priority_members_event_hour does.
 func copyShifted(table string, c copyColumn, expr, shift string) (out, origin string, timed bool) {
 	switch {
 	case c.Generated:
-	case c.TimeTZ:
-		if shift != "" {
-			return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
-		}
+	case c.TimeTZ && shift == "":
 		return expr, "", true
+	case table == "priority_members" && c.Name == "newest_event_hour":
+		return `case when last_seq > 0 and last_event_at_seq = last_seq
+			then date_bin('1 hour', last_event_at + make_interval(secs => ` + shift + `), timestamptz '2000-01-01 00:00:00+00') end`, "", true
+	case c.TimeTZ:
+		return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
 	case table == "events" && c.Name == "payload":
 		out, origin = copyOriginRewrite(expr, c.UDT)
 		kind := quoteIdent("type")

@@ -758,6 +758,7 @@ go_test(
 # gazelle:exclude copied_fixture_test.go
 # gazelle:exclude copy_fixture_test.go
 # gazelle:exclude copy_multiply_test.go
+# gazelle:exclude copy_newer_schema_test.go
 # gazelle:exclude copy_source_test.go
 # gazelle:exclude copy_test_target_test.go
 # gazelle:exclude version_delta_test.go
@@ -769,11 +770,12 @@ go_test(
         "copied_fixture_test.go",
         "copy_fixture_test.go",
         "copy_multiply_test.go",
+        "copy_newer_schema_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "testmain_test.go",
     ],
-    data = ["//packages/envoy/cmd/dispatch-seed"],
+    data = glob(["testdata/newer-schema/*"]) + ["//packages/envoy/cmd/dispatch-seed"],
     embed = [":loadtest_lib"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode([
@@ -1156,12 +1158,14 @@ go_test(
         "bootwork_named_test.go",
         "copy_compaction_test.go",
         "copy_largest_test.go",
+        "copy_newer_schema_test.go",
         "copy_rules_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_workflow_test.go",
         "testmain_test.go",
     ],
+    data = glob(["testdata/newer-schema/*"]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
     tags = ["cpu:4"],

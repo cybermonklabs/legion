@@ -66,17 +66,27 @@ func isGlobalTextType(udtName string) bool {
 }
 
 // TestEveryTableOfTheSchemaHasACopyRule is the inventory test of Part B step 5: every base table
-// of the migrated public schema has a rule in copyRules; every rule names an existing table and
-// only columns its table holds; every omit rule states why; every replicate table with TextCols
+// of the migrated public schema has a rule in copyRules; every omit rule states why; every replicate table with TextCols
 // lets scrubWhereClause select its private rows (it has PrivateScrubWhere, ProjectKeyCol, or
 // IssueKeyCol); every text-bearing column, uuid column, and key-named column of a replicate table
 // is classified by its rule, PKCols aside, which names the key the scrub updates by and no class;
 // every text, varchar, json, jsonb and text array column of a global table, copied once, is
 // classified by its rule in the same way; and every pgvector column of a replicate table the copy
 // writes is in VectorCols, a generated one aside, whose value follows the columns it is made from.
+// It holds this branch's schema and the newer one to that, and every rule names a table and columns
+// that the newer one holds.
 func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	for _, schema := range copySchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			requireCopyRulesFitTheSchema(t, schema.open(t), schema.newer)
+		})
+	}
+}
+
+func requireCopyRulesFitTheSchema(t *testing.T, database *store.Store, newest bool) {
+	t.Helper()
 	ctx := context.Background()
 
 	tableRows, err := database.Pool.Query(ctx, `
@@ -160,7 +170,7 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		classified := map[string]bool{}
 		addList := func(kind string, names []string, classes bool) {
 			for _, n := range names {
-				if !colSet[n] {
+				if newest && !colSet[n] {
 					failures = append(failures, fmt.Sprintf("table %q %s names unknown column %q", table, kind, n))
 				}
 				if classes {
@@ -237,7 +247,7 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 
 	var extra []string
 	for table := range copyRules {
-		if !tableSet[table] {
+		if newest && !tableSet[table] {
 			extra = append(extra, table)
 		}
 	}
@@ -451,6 +461,35 @@ func requireServersSearchTerms(t *testing.T, ctx context.Context, database *stor
 	}
 }
 
+// searchWordRows are the word counts of search_items, empty where the schema keeps none.
+func searchWordRows(t *testing.T, ctx context.Context, pool *store.Pool, kept bool) string {
+	t.Helper()
+	if !kept {
+		return ""
+	}
+	var found string
+	if err := pool.QueryRow(ctx, `select concat_ws(e'\n',
+		(select string_agg(project_key || ' ' || word || ' ' || items, e'\n' order by project_key, word) from search_word_counts),
+		(select string_agg(concat_ws(' ', project_key, items, listed, cursor_kind || cursor_id, relists), e'\n' order by project_key) from search_word_projects))`).Scan(&found); err != nil {
+		t.Fatal(err)
+	}
+	if found == "" {
+		t.Error("the database keeps the word counts of search_items and holds none")
+	}
+	return found
+}
+
+func emptySearchTables(t *testing.T, ctx context.Context, pool *store.Pool, wordsKept bool) {
+	t.Helper()
+	tables := "search_term_stats, search_term_totals, search_items"
+	if wordsKept {
+		tables += ", search_word_counts, search_word_projects"
+	}
+	if _, err := pool.Exec(ctx, "truncate "+tables+" cascade"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func requireServersSearchItems(t *testing.T, ctx context.Context, database *store.Store, wrote map[string]string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `truncate search_items cascade`); err != nil {
@@ -479,12 +518,24 @@ func requireServersSearchItems(t *testing.T, ctx context.Context, database *stor
 // one-time fill of search_items, and its worker writes what the queue names one batch at a time
 // under one lock, too slow for a tenfold copy. So the copy writes every item's row itself, with
 // several workers and shard by shard. A stopped copy goes on at the shards left, with the table's
-// indexes still dropped. At its end the rows are those the server's fill writes over the same
-// copy, the BM25 counts of a long item among them, the indexes are the ones the clone held, and
-// the fill is recorded done.
+// indexes still dropped, and writes them side by side: while another transaction holds an item of
+// one shard, the copy writes every other. At its end the rows are those the server's fill writes
+// over the same copy, the BM25 counts of a long item among them, the indexes are the ones the clone
+// held, and the fill is recorded done. The term statistics are those the server's refresh writes,
+// and, on the newer schema, the word counts those that its triggers count as the server's fill
+// writes the rows, with no project left to walk.
 func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	for _, schema := range copySchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			requireCopyWritesServersSearch(t, schema.open(t), schema.newer)
+		})
+	}
+}
+
+func requireCopyWritesServersSearch(t *testing.T, database *store.Store, wordsKept bool) {
+	t.Helper()
 	ctx := context.Background()
 	writeResumeCopySource(t, database)
 	for _, change := range []string{
@@ -553,16 +604,23 @@ func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 			t.Errorf("%s the steps record holds %d rows of the shards, want one for each of the %d kinds", when, shards, len(searchKinds))
 		}
 	}
+	requireServers := func(when string) {
+		t.Helper()
+		items, words := searchItemRows(t, ctx, database.Pool), searchWordRows(t, ctx, database.Pool, wordsKept)
+		requireServersSearchTerms(t, ctx, database)
+		emptySearchTables(t, ctx, database.Pool, wordsKept)
+		requireServersSearchItems(t, ctx, database, items)
+		if server := searchWordRows(t, ctx, database.Pool, wordsKept); server != words {
+			t.Errorf("%s the copy holds the word counts\n%.2000s\nthe server's triggers count\n%.2000s", when, words, server)
+		}
+	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
 	requireWritten("after the copy")
-	requireServersSearchTerms(t, ctx, database)
-	requireServersSearchItems(t, ctx, database, searchItemRows(t, ctx, database.Pool))
+	requireServers("after the copy")
 
-	if _, err := database.Pool.Exec(ctx, `truncate search_term_stats, search_term_totals, search_items cascade`); err != nil {
-		t.Fatal(err)
-	}
+	emptySearchTables(t, ctx, database.Pool, wordsKept)
 	if _, err := database.Pool.Exec(ctx, `delete from public.loadtest_copy_progress where step like 'search-items%' or step like '%index search_items%'`); err != nil {
 		t.Fatal(err)
 	}
@@ -580,12 +638,129 @@ func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 	if err := checkCopyComplete(ctx, database, opts.CopyID, nil); err == nil || !strings.Contains(err.Error(), copyStepSearch) {
 		t.Errorf("checkCopyComplete of the stopped copy = %v, want it to name the step %s", err, copyStepSearch)
 	}
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+	const shardsLeft = ` from loadtest_copy.search_items_shards k where not exists (select from public.loadtest_copy_progress p
+		where p.copy_id = $1 and p.step = $2 and p.table_name = k.kind and p.replica = k.number)`
+	var kind, id string
+	if err := database.Pool.QueryRow(ctx, `select k.kind, k.upto`+shardsLeft+` and k.upto is not null order by array_position($3::text[], k.kind), k.number limit 1`,
+		opts.CopyID, copyStepSearch, searchKinds).Scan(&kind, &id); err != nil {
+		t.Fatalf("find the first shard the stopped copy left: %v", err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search) values ($1, $2, 'RES', now(), $1, $2, '', '')`, kind, id); err != nil {
+		t.Fatalf("hold the %s %s: %v", kind, id, err)
+	}
+	copyCtx, stopCopy := context.WithCancel(ctx)
+	defer stopCopy()
+	target, resumed := newStoreTestCopyTarget(t, database), make(chan error, 1)
+	go func() {
+		_, err := copyDatabase(copyCtx, target, opts)
+		resumed <- err
+	}()
+	testwait.Until(t, "the copy to write every shard but the one whose "+kind+" "+id+" another transaction holds", func() (int, bool) {
+		var left int
+		if err := database.Pool.QueryRow(ctx, `select count(*)`+shardsLeft, opts.CopyID, copyStepSearch).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		return left, left == 1
+	})
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the copy to end after the stop", resumed); err != nil {
 		t.Fatalf("copyDatabase after the stop: %v", err)
 	}
 	requireWritten("after the stop and the rest")
-	requireServersSearchTerms(t, ctx, database)
-	requireServersSearchItems(t, ctx, database, searchItemRows(t, ctx, database.Pool))
+	requireServers("after the stop and the rest")
+}
+
+// TestTheCopyTakesASourceOfEitherSchema copies a public and a private project from this branch's
+// schema, which lacks the tables and columns a newer release makes, and from the newer one, which
+// this branch's migrations leave as it is. The copy replaces the private repository's tree SHAs,
+// the one whose notes the importer refused among them, and keeps the public one's; the time of
+// that refusal still equals the time of the sync that found it. The copy holds none of production's
+// lease generations or event recipients, and each trigger fires as the source's does.
+func TestTheCopyTakesASourceOfEitherSchema(t *testing.T) {
+	t.Parallel()
+	for _, schema := range copySchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			database := schema.open(t)
+			ctx := context.Background()
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatalf("%s: %v", firstLine(sql), err)
+				}
+			}
+			read := func(sql string) string {
+				t.Helper()
+				var found string
+				if err := database.Pool.QueryRow(ctx, sql).Scan(&found); err != nil {
+					t.Fatalf("%s: %v", firstLine(sql), err)
+				}
+				return found
+			}
+			writeSmallCopySource(t, database, "OPEN", 1)
+			writeSmallCopySource(t, database, "SHUT", 1)
+			const (
+				lastTree   = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
+				failedTree = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c"
+				build      = "0123456789abcdef0123456789abcdef01234567"
+			)
+			exec(`insert into architecture_sources (id, project_key, repo, branch, installation_id, created_by, last_sync_at, last_tree_sha) values
+				(1, 'OPEN', 'octo/open', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '5 days', $1),
+				(2, 'SHUT', 'octo/shut', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '5 days', $1)`, lastTree)
+			shas := `select string_agg(id || ' ' || last_tree_sha, e'\n' order by id) from architecture_sources`
+			want := "1 " + lastTree
+			omitted := []string{"duty_lease_generations", "event_recipients", "event_recipients_written", "event_recipients_catch_up"}
+			if schema.newer {
+				exec(`update architecture_sources set failed_tree_sha = $1, failed_tree_kind = 'parse', failed_tree_build = $2, failed_tree_at = last_sync_at, succeeded_at = '-infinity'`, failedTree, build)
+				exec(`insert into duty_lease_generations (name, generation) values ('merge-window', 41)`)
+				exec(`insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+					select id, 'role', 'OPEN.controller', 'controller', 1, false, true, created_at from events`)
+				exec(`insert into event_recipients_written (event_id) select id from events`)
+				exec(`insert into event_recipients_catch_up (published_at, event_id) select now(), max(id) from events`)
+				shas = `select string_agg(concat_ws(' ', id, last_tree_sha, failed_tree_sha), e'\n' order by id) from architecture_sources`
+				want += " " + failedTree
+			}
+			const triggers = `select string_agg(concat_ws(' ', tgrelid::regclass, tgname, tgenabled), e'\n' order by tgrelid::regclass::text, tgname) from pg_trigger where not tgisinternal`
+			fired := read(triggers)
+			if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+				Multiple: 2, PrivateProjects: []string{"SHUT"}, RecoveryPoint: time.Now().Add(-72*time.Hour - 25*time.Minute).UTC(),
+			}); err != nil {
+				t.Fatalf("copyDatabase: %v", err)
+			}
+			open, shut, _ := strings.Cut(read(shas), "\n")
+			if open != want {
+				t.Errorf("the public source holds %q, want its id and tree SHAs kept, %q", open, want)
+			}
+			if len(strings.Fields(shut)) != len(strings.Fields(want)) || strings.Contains(shut, lastTree) || strings.Contains(shut, failedTree) {
+				t.Errorf("the private source holds %q, want each of its tree SHAs replaced", shut)
+			}
+			if after := read(triggers); after != fired {
+				t.Errorf("the copy's triggers are\n%s\nwant the source's\n%s", after, fired)
+			}
+			for _, table := range omitted {
+				held := read(`select (to_regclass('public.` + table + `') is not null)::text`)
+				if held != fmt.Sprint(schema.newer) {
+					t.Errorf("the copy holds the table %s: %s, want %t as in its source", table, held, schema.newer)
+				}
+				if schema.newer && countTable(t, ctx, database.Pool, table) != 0 {
+					t.Errorf("%s holds %d of production's rows, want none", table, countTable(t, ctx, database.Pool, table))
+				}
+			}
+			if schema.newer {
+				if got, want := read(`select string_agg(concat_ws(' ', failed_tree_kind, failed_tree_build, failed_tree_at = last_sync_at, succeeded_at), ', ' order by id) from architecture_sources`),
+					"parse "+build+" t -infinity"; got != want+", "+want {
+					t.Errorf("the refused trees' kind, build, time and success are %q, want %q for each source", got, want)
+				}
+			}
+		})
+	}
 }
 
 // TestCopyMultipliesRowsThatAConstraintWouldRefuse: production adds some checks NOT VALID over rows

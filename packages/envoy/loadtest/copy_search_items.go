@@ -119,9 +119,7 @@ func copySearchIndexSet(opts copyOptions) copyIndexSet {
 }
 
 // writeSearchItems writes the row of every item of the copy, which the server's own worker writes
-// one batch at a time under one lock, and records the server's one-time fill as done. A database
-// that keeps the search word counts serves already: there it keeps the table's indexes and writes
-// one shard at a time under the server's lock, since two concurrent merges of one word's count fail.
+// one batch at a time under one lock, and records the server's one-time fill as done.
 func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logger, opts copyOptions) error {
 	if done, err := mp.progress.done(ctx, copyStepSearch, "", 0); err != nil || done {
 		return err
@@ -129,14 +127,11 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 	if _, err := mp.db.Pool.Exec(ctx, "create schema if not exists "+copyScratchSchema); err != nil {
 		return err
 	}
-	var serves bool
-	if err := mp.db.Pool.QueryRow(ctx, "select to_regclass('public.search_word_projects') is not null").Scan(&serves); err != nil {
+	set := copySearchIndexSet(opts)
+	if err := mp.dropIndexes(ctx, set); err != nil {
 		return err
 	}
-	set, workers := copySearchIndexSet(opts), copySearchItemWorkers
-	if serves {
-		workers = 1
-	} else if err := mp.dropIndexes(ctx, set); err != nil {
+	if err := mp.pauseSearchWordCounts(ctx); err != nil {
 		return err
 	}
 	form, err := versions.ReadForm(ctx, mp.db.Pool)
@@ -154,15 +149,13 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 		return fmt.Errorf("cut the search items into shards: %w", err)
 	}
 	began := time.Now()
-	logger.Printf("%s: writing %d shards of search_items with %d workers", copyStepSearch, len(shards), workers)
-	if err := mp.writeSearchShards(ctx, shards, workers, serves); err != nil {
+	logger.Printf("%s: writing %d shards of search_items with %d workers", copyStepSearch, len(shards), copySearchItemWorkers)
+	if err := mp.writeSearchShards(ctx, shards); err != nil {
 		return err
 	}
 	logger.Printf("%s: wrote them in %s", copyStepSearch, time.Since(began).Round(time.Millisecond))
-	if !serves {
-		if err := mp.writeSearchTerms(ctx, logger); err != nil {
-			return err
-		}
+	if err := mp.writeSearchTerms(ctx, logger); err != nil {
+		return err
 	}
 	if err := mp.buildIndexesLeft(ctx, logger, opts.EndBy, set); err != nil {
 		return err
@@ -180,7 +173,25 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 	return err
 }
 
-// writeSearchTerms writes each project's term statistics as the server's full rebuild leaves them.
+const sqlCopyHoldsSearchWordCounts = "select to_regclass('public.search_word_projects') is not null"
+
+// pauseSearchWordCounts turns off the trigger that counts the words of the rows a statement inserts,
+// until writeSearchTerms counts them all. Two shards that insert one word's count at once would
+// fail on its key, and every shard would wait for the counts of the words it shares with another.
+func (mp *copyMultiplier) pauseSearchWordCounts(ctx context.Context) error {
+	_, err := mp.runStep(ctx, copyStepSearch+" pause word counts", "", 0, func(tx pgx.Tx) error {
+		var counted bool
+		if err := tx.QueryRow(ctx, sqlCopyHoldsSearchWordCounts).Scan(&counted); err != nil || !counted {
+			return err
+		}
+		_, err := tx.Exec(ctx, "alter table search_items disable trigger search_items_word_counts_insert")
+		return err
+	})
+	return err
+}
+
+// writeSearchTerms writes each project's term statistics as the server's full rebuild leaves them,
+// and its word counts, where the database keeps them, as the triggers on search_items would have.
 // The server rebuilds a project with one serial statement under a time limit that a tenfold project
 // passes, and from then on takes only the changes since the snapshot it recorded.
 func (mp *copyMultiplier) writeSearchTerms(ctx context.Context, logger *log.Logger) error {
@@ -189,14 +200,26 @@ func (mp *copyMultiplier) writeSearchTerms(ctx context.Context, logger *log.Logg
 		if err := allowScanWorkers(ctx, tx); err != nil {
 			return err
 		}
-		for _, statement := range []string{
+		var counted bool
+		if err := tx.QueryRow(ctx, sqlCopyHoldsSearchWordCounts).Scan(&counted); err != nil {
+			return err
+		}
+		statements := []string{
 			`set local work_mem = '1GB'`,
 			`create table ` + copyScratchSchema + `.search_terms as select s.project_key, w.word, count(*)::integer as items
 				from search_items s cross join lateral unnest(tsvector_to_array(s.search)) as w (word) where s.project_key is not null group by 1, 2`,
 			`insert into search_term_stats (project_key, lexeme, ndoc) select project_key, word, items from ` + copyScratchSchema + `.search_terms order by 1, 2`,
 			`insert into search_term_totals (project_key, items, refreshed_at, snapshot, snapshot_at)
 				select p.key, (select count(*) from search_items s where s.project_key = p.key), now(), pg_current_snapshot(), now() from projects p`,
-		} {
+		}
+		if counted {
+			statements = append(statements,
+				`insert into search_word_counts (project_key, word, items) select project_key, word, items from `+copyScratchSchema+`.search_terms order by 1, 2`,
+				`insert into search_word_projects (project_key, items) select s.project_key, count(*)::integer
+					from search_items s where s.project_key is not null and length(s.search) > 0 group by 1 order by 1`,
+				`alter table search_items enable trigger search_items_word_counts_insert`)
+		}
+		for _, statement := range statements {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				return fmt.Errorf("write the search terms (%s): %w", firstLine(statement), err)
 			}
@@ -246,17 +269,12 @@ func (mp *copyMultiplier) searchShards(ctx context.Context, sources []copySearch
 	return shards, nil
 }
 
-func (mp *copyMultiplier) writeSearchShards(ctx context.Context, shards []copySearchShard, workers int, locked bool) error {
+func (mp *copyMultiplier) writeSearchShards(ctx context.Context, shards []copySearchShard) error {
 	var stopping sync.Mutex
-	return inParallel(ctx, workers, shards, func(ctx context.Context, shard copySearchShard) error {
+	return inParallel(ctx, copySearchItemWorkers, shards, func(ctx context.Context, shard copySearchShard) error {
 		if _, err := mp.runStep(ctx, copyStepSearch, shard.source.kind, shard.number, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan"); err != nil {
 				return err
-			}
-			if locked {
-				if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)"); err != nil {
-					return err
-				}
 			}
 			return shard.write(ctx, tx)
 		}); err != nil {

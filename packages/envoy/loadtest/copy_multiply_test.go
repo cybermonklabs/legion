@@ -100,6 +100,55 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	}
 }
 
+// TestCopyShiftKeepsThePriorityMembersEventHour copies issues that advance a priority, on the newer
+// schema, from a recovery point 72 h 25 min old. Its priorities read finds the rows of the newest
+// hour by equality, so newest_event_hour is, on each row of the source and of its replica, the
+// whole UTC hour of the member issue's newest event after the shift, as that release's own census
+// of the table reads it, and null on the row of an issue whose stored event pair is behind.
+func TestCopyShiftKeepsThePriorityMembersEventHour(t *testing.T) {
+	t.Parallel()
+	database := openNewerSchema(t)
+	ctx := context.Background()
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"HOUR","name":"Event hours"}`)
+		copyTestPost(t, handler, "/api/v1/priorities", `{"id":"keep-hours","title":"Keep hours","description":"Date each priority by its newest event.","owner":"alice"}`)
+		for _, title := range copySmallTitles[:3] {
+			copyTestPost(t, handler, "/api/v1/issues", `{"project":"HOUR","title":"`+title+`","advances":["keep-hours"],"force":true}`)
+		}
+	})
+	if tag, err := database.Pool.Exec(ctx, `update issues set last_event_at_seq = last_seq - 1 where key = 'HOUR-3'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("leave HOUR-3's event pair behind: %v (%s)", err, tag)
+	}
+	hours := func() (whole, behind, wrong int, newest time.Time) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select count(m.newest_event_hour), count(*) - count(m.newest_event_hour),
+				count(*) filter (where m.newest_event_hour is distinct from case when i.last_seq > 0 and i.last_event_at_seq = i.last_seq
+					then date_bin('1 hour', i.last_event_at, timestamptz '2000-01-01 00:00:00+00') end),
+				max(m.newest_event_hour)
+			from priority_members m join issues i on i.key = m.issue_key`).Scan(&whole, &behind, &wrong, &newest); err != nil {
+			t.Fatal(err)
+		}
+		return whole, behind, wrong, newest
+	}
+	whole, behind, wrong, before := hours()
+	if whole != 2 || behind != 1 || wrong != 0 {
+		t.Fatalf("the source holds %d rows with their event's hour, %d with none and %d with a wrong one, want 2, 1 and 0", whole, behind, wrong)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().Add(-72*time.Hour - 25*time.Minute).UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	whole, behind, wrong, after := hours()
+	if whole != 4 || behind != 2 || wrong != 0 {
+		t.Errorf("the copy holds %d rows with an hour, %d with none and %d whose hour is not their newest event's, want 4, 2 and 0; the newest is %s", whole, behind, wrong, after)
+	}
+	if moved := after.Sub(before); moved != 72*time.Hour && moved != 73*time.Hour {
+		t.Errorf("the newest event's hour moved by %s, want 72 or 73 whole hours", moved)
+	}
+}
+
 // TestCopyShiftsAnIssueSessionPairOnce copies a clone whose issue holds two events of one session,
 // with the issue_sessions pair 20261204124951's insert trigger keeps for them, from a recovery
 // point three days old, and finds the pair's first_at equal to the earliest created_at of its

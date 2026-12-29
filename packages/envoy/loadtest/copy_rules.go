@@ -192,10 +192,10 @@ var copyRules = map[string]copyTableRule{
 	},
 	"architecture_sources": {
 		Table:         copyRuleGlobal,
-		MetaTextCols:  []string{"created_by"},
+		MetaTextCols:  []string{"created_by", "failed_tree_kind", "failed_tree_build"},
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
-		TextCols:      []string{"branch", "last_commit", "last_error", "last_tree_sha"},
+		TextCols:      []string{"branch", "last_commit", "last_error", "last_tree_sha", "failed_tree_sha"},
 		RepoCols:      []string{"repo"},
 		PKCols:        []string{"project_key", "id"},
 		Why:           "per-project architecture source configuration",
@@ -519,6 +519,12 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "process rows: live process duty passes",
 	},
+	"duty_lease_generations": {
+		Table: copyRuleOmit,
+		Why: "leases: the generation of each lease or hold that fences its holder's writes (migration 20261225072844); a holder advances its " +
+			"lease's row, which it makes where there is none, before its first write, and only the generation it took then is compared with the row " +
+			"(duty.AdvanceGeneration, duty.BeginFenced), so no process of the copy reads one that production's holders left",
+	},
 	"embedder_active": {
 		Table: copyRuleOmit,
 		Why:   "process row: the embedder identity the running server sets",
@@ -733,6 +739,17 @@ var copyRules = map[string]copyTableRule{
 			"row by foreign key, on delete cascade; emptied with search_items, which the copy empties, and " +
 			"written again by search_items_bm25_terms_insert as the copy's search-items step writes each " +
 			"item's row; a read of an item with no counts scores it from its text",
+	},
+	"search_word_counts": {
+		Table: copyRuleOmit,
+		Why: "how many of a project's rows of search_items hold each word (migration 20261219040000), which statement triggers on search_items " +
+			"keep; a private project's words are private text. The copy empties search_items with a truncate, which fires none of them, and its " +
+			"search-items step counts the words of the rows it writes (copy_search_items.go)",
+	},
+	"search_word_projects": {
+		Table: copyRuleOmit,
+		Why: "per project, its rows of search_items that hold a word and where the server's walk of an uncounted project stands (migration " +
+			"20261219040000), the word it was last found wrong at among them; written with search_word_counts, with no project left to walk",
 	},
 	"search_term_queue": {
 		Table: copyRuleOmit,
@@ -2444,6 +2461,20 @@ var copyRules = map[string]copyTableRule{
 	"delivery_owed_envelopes": {
 		Table: copyRuleOmit,
 		Why:   "production's merge and deploy envelopes whose timeline facts the delivery intake could not store, each with its subject and its payload as production's bus carried it, which the delivery reconcile replays (delivery/owed_deliveries.go); the copy replays no message of production's, and a payload is production's data, a pull request's text among it",
+	},
+	"event_recipients": {
+		Table: copyRuleOmit,
+		Why: "the static recipients of an event whose write recorded them (migration 20261223090100); no server code calls their writers " +
+			"(store.CatchUpRecipients, store.DeleteUnlistedRecipients) or reads them, so the outbox finds every event's recipients through its lookups, " +
+			"as it does for an event with no mark in event_recipients_written",
+	},
+	"event_recipients_written": {
+		Table: copyRuleOmit,
+		Why:   "the mark of each event whose recipients event_recipients holds, omitted with them",
+	},
+	"event_recipients_catch_up": {
+		Table: copyRuleOmit,
+		Why:   "the cursor of the pass that writes event_recipients for the events published before them, which its first run makes; omitted with them",
 	},
 	"event_write_ids": {
 		Table: copyRuleOmit,

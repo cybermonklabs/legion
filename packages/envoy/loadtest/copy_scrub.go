@@ -378,6 +378,10 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 	tables := orderedScrubTables()
 	for _, table := range tables {
 		rule := copyRules[table]
+		rule.TextCols = slices.DeleteFunc(slices.Clone(rule.TextCols), func(col string) bool {
+			_, held := colTypes[table][col]
+			return !held
+		})
 		if len(scrubbedTextCols(table, rule)) == 0 {
 			continue
 		}
@@ -1203,6 +1207,8 @@ func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVer
 	return sendCopyBatch(ctx, tx, after)
 }
 
+// truncateNonKeptTables empties the tables whose rule keeps none of their rows. A dump holds the
+// tables of the release that wrote it, so a rule may name one that this database lacks.
 func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 	var tables []string
 	for table, rule := range copyRules {
@@ -1212,12 +1218,18 @@ func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 			tables = append(tables, quoteIdent(table))
 		}
 	}
-	slices.Sort(tables)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	rows, err := tx.Query(ctx, `select t.name from unnest($1::text[]) t (name) where to_regclass('public.' || t.name) is not null order by t.name`, tables)
+	if err != nil {
+		return err
+	}
+	if tables, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
 		return err
 	}
