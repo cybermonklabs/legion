@@ -1802,15 +1802,17 @@ func requireCIStopCauseLoggedError(t *testing.T, rig *exactCIRepairRig, objectID
 	t.Errorf("object %d has no logged error containing %v: %s", objectID, causes, rig.logs.String())
 }
 
-// A claim marks its transaction with the status-version rule (SettleReceiptsByStatusVersion)
-// before it writes, so a database failure of that statement is a database failure of the claim,
-// as one of its begin, lock, update or commit is: on a page with a selected unknown sequence the
-// interior pass saves and wraps nothing (TestCIStopCauseClaimDatabaseFailureKeepsCheckpoint). The
+// A claim's first statement is the save of the statement_timeout that ExecLockWait sends before the
+// insert of the claim's row in ci_receipt_repairs, the pass's only lock wait, so a database failure
+// of that statement is a database failure of the claim, as one of its begin, lock, update or commit
+// is: on a page with a selected unknown sequence the interior pass saves and wraps nothing
+// (TestCIStopCauseClaimDatabaseFailureKeepsCheckpoint). The claim no longer marks its transaction
+// with the status-version rule (dispatch.ci_receipt_rule), which the fault also refuses. The
 // refusing row runs the pass on a second pool whose search_path finds a set_config that refuses
-// that rule alone; the control row makes the same claim on the rig's own pool, in a database that
-// holds the same function.
-// Mutant: the rule's failure returned as an ordinary error (the pass wraps its cursor back to the
-// sweep's start; fails).
+// those two settings alone; the control row makes the same claim on the rig's own pool, in a
+// database that holds the same function.
+// Mutant: the statement's failure returned as an ordinary error (the pass wraps its cursor back to
+// the sweep's start; fails).
 func TestCIStopCauseStatusVersionRuleFailureKeepsCheckpoint(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1836,10 +1838,6 @@ func TestCIStopCauseStatusVersionRuleFailureKeepsCheckpoint(t *testing.T) {
 			requireCIAllowanceRequests(t, rig, 0,
 				"GET /repos/octo-org/octo-repo/installation", "POST /app/installations/1/access_tokens")
 			requireCIStopCauseReadableFirstPage(t, rig)
-			// #15956's claim names no status-version rule (it claims on ci_receipt_repairs, not on the
-			// receipt rows), so the refusal also takes the claim's first statement of its own: the
-			// save of the statement_timeout that ExecLockWait sends before the claim row's insert, the
-			// pass's only lock wait.
 			if _, err := rig.pool.Exec(testwait.Context(t), `create schema ci_rule_fault;
 				create function ci_rule_fault.set_config(p_name text, p_value text, p_local boolean) returns text
 				language plpgsql as $$
@@ -1879,14 +1877,17 @@ func TestCIStopCauseStatusVersionRuleFailureKeepsCheckpoint(t *testing.T) {
 	}
 }
 
-// A read whose answer settles nothing gives its claim back, as a read never sent does, so a
-// database failure of that give-back is a database failure of the repair: on a page with a
-// selected unknown sequence the interior pass saves and wraps nothing
+// A read whose answer settles nothing keeps its claim and counts the read toward
+// CIRepairUnprovedReads in ci_receipt_ends (recordUnproved) before it publishes the answer, so a
+// database failure of that count is a database failure of the repair: on a page with a selected
+// unknown sequence the interior pass saves and wraps nothing
 // (TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint). The notification stream receipt here
 // names the version of its status, 202, and the REST status list that the repair reads names 201
-// as the newest status of that second, so the answer settles nothing. The control row gives the
-// claim back, counts the read, and saves the cursor past the receipt.
-// Mutant: the give-back's failure returned as an ordinary error (the pass saves its cursor past the
+// as the newest status of that second, so the answer settles nothing. The refusing row publishes no
+// answer and keeps the claim. The control row counts the read, publishes the answer and saves the
+// cursor past the receipt; the CI intake then applies the answer, which ends the claim of the
+// answer's own generation.
+// Mutant: the count's failure returned as an ordinary error (the pass saves its cursor past the
 // receipt; fails).
 func TestCIStopCauseUnsettledReadGiveBackFailureKeepsCheckpoint(t *testing.T) {
 	t.Parallel()
@@ -1946,9 +1947,7 @@ func TestCIStopCauseUnsettledReadGiveBackFailureKeepsCheckpoint(t *testing.T) {
 				t.Fatalf("apply the status receipt: %+v", r)
 			}
 			if row.refuse {
-				// #15956 gives no claim back after an answer that settles nothing: it counts the read
-				// toward CIRepairUnprovedReads in ci_receipt_ends (recordUnproved) and keeps the claim, so
-				// the refusal takes that count's write.
+				// The refusal takes recordUnproved's write of the read's count.
 				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_give_back() returns trigger language plpgsql as $$
 					begin raise exception 'give-back refused by test' using errcode = 'P0001'; end $$;
 					create trigger refuse_ci_give_back before insert or update of unproved_reads on ci_receipt_ends
