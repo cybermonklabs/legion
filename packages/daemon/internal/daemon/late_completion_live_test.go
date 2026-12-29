@@ -91,6 +91,7 @@ type lateCompletionLive struct {
 	implementerCall, testerCall     *paneCall
 	implementRecord, testRecord     handoffRecord
 	implementerRepeat, testerRepeat lateAnswer
+	hasWorkflowImports              bool
 }
 
 type lateAnswer struct {
@@ -323,6 +324,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test report names: it passes.", "verdict": "pass",
 			"report": r.report("test")}, true)
 	r.seedLateCompletionFixture()
+	if r.hasWorkflowImports {
+		r.captureTaskWorkflowImport()
+	}
 	r.daemon = newRecordingLog(r.log())
 	if inputs == nil {
 		r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
@@ -451,6 +455,9 @@ func (r *lateCompletionLive) implementerCompletes() {
 	t := r.t
 	implementer := r.token(claim.RoleImplementer)
 	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
+	if r.hasWorkflowImports {
+		r.captureTaskWorkflowImport()
+	}
 	mark := time.Now()
 	r.implementerCall.release()
 	result := r.implementerCall.awaitResult(t, 2*time.Minute)
@@ -489,6 +496,9 @@ func (r *lateCompletionLive) testerCompletes() {
 	t := r.t
 	tester := r.token(claim.RoleTester)
 	held := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
+	if r.hasWorkflowImports {
+		r.captureTaskWorkflowImport()
+	}
 	mark := time.Now()
 	r.testerCall.release()
 	result := r.testerCall.awaitResult(t, 2*time.Minute)
@@ -591,6 +601,13 @@ func (r *lateCompletionLive) waitPhase(want phase.Phase) api.Issue {
 		return got.Phase == want
 	})
 	return got
+}
+
+func (r *lateCompletionLive) captureTaskWorkflowImport() {
+	r.t.Helper()
+	if _, err := r.st.Pool().Exec(context.Background(), `select capture_task_workflow_imports()`); err != nil {
+		r.t.Fatalf("capture the task workflow import of %s: %v", r.key, err)
+	}
 }
 
 func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *paneCall) api.OperatorClaim {

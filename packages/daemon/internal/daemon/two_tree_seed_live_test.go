@@ -49,6 +49,7 @@ func (r *lateCompletionLive) seedLateCompletionFixture() {
 			t.Fatal(err)
 		}
 	}
+	r.hasWorkflowImports = true
 	r.seed()
 	listed := r.dispatch.issue(r.unrelatedKey)
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

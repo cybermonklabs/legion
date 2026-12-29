@@ -1141,6 +1141,10 @@ func (r *stepModelsLive) seed() {
 		}); err != nil {
 			t.Fatalf("record the architect's unfinished launch on %s: %v", issue.key, err)
 		}
+		if _, err := r.st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at)
+			select $1, coalesce(max(index), -1) + 1, now() from slots`, issue.key); err != nil {
+			t.Fatalf("seed the admission slot of %s: %v", issue.key, err)
+		}
 	}
 }
 
