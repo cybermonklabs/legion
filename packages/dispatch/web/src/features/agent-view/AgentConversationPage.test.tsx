@@ -3666,7 +3666,9 @@ test("after a reload, a row that carries a Send's id in other words still ends t
   const { history, row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
   await within(row).findByText(ACCEPTED_SEND);
 
-  reloadWith(view, [history, userFrame(2, stored + 2_000, "The session's own words for it", id)]);
+  reloadWith(view, [history, userFrame(2, stored + 2_000, "The session's own words for it", id)], {
+    conversation: FIRST_CONVERSATION,
+  });
   await screen.findByText("The session's own words for it");
   await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
   expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
@@ -3794,7 +3796,10 @@ test.each([
     const { history, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
 
     await nextRegistryRead(view, []);
-    reloadWith(view, replayed ? [history] : [], { responding: false });
+    reloadWith(view, replayed ? [history] : [], {
+      conversation: FIRST_CONVERSATION,
+      responding: false,
+    });
     expect(await screen.findByText(UNKNOWN_READ_ONLY)).toBeInTheDocument();
     expect(screen.getByText(body)).toBeInTheDocument();
     expect(screen.queryAllByText("Last turn before sending")).toHaveLength(replayed ? 1 : 0);

@@ -242,3 +242,24 @@ test("a list with no delivery mode does not decide a plain message's or a broadc
   expect(broadcastDelivery([omp, unknown])).toBe(broadcastDelivery([omp]));
   expect(broadcastDelivery([unknown])).toBe(broadcastDelivery([]));
 });
+
+test("a withdrawn attempt reads out no accepted failure, whatever its stored state", () => {
+  expect(
+    acceptedAttemptFailure({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+      withdrawn_at: "2026-12-29T10:00:00Z",
+    })
+  ).toBeUndefined();
+  expect(
+    acceptedAttemptFailure({
+      accepted_as: "user_turn",
+      envelope_id: "envelope-1",
+      error: "the session refused the turn",
+      state: "failed",
+      withdrawn_at: "2026-12-29T10:00:00Z",
+    })
+  ).toBeUndefined();
+});
