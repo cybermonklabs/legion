@@ -1,24 +1,59 @@
 package session
 
 import (
-	"math"
+	"cmp"
 	"slices"
 	"strings"
+	"time"
 )
 
-// ExpiryRead is what the writer of a record has read of the stream and of the session's consumer. First, the stream's
-// first sequence, was read after the answers that Missing holds, so a message that is missing and before First has left
-// the stream. Answered holds the messages that the listener has seen the session answer.
+// ExpiryLossPatience is how long a possible loss waits for its session to catch up before the session is told of it.
+const ExpiryLossPatience = time.Hour
+
+// ExpiryRead is what the writer of a record knows of the stream and of the session. First, the stream's first
+// sequence, was read after the position that Proof rests on: the other way round, a message that expired between the
+// two reads would count as read. FirstAt is when that first message was stored. Unanswered are the old messages that
+// were handed to the session and wait for its answer. Answered holds what the listener has seen the session answer.
 type ExpiryRead struct {
-	StreamID string
-	First    uint64
-	Floor    uint64
-	Missing  func(sequence uint64) bool
-	Answered func(sequence uint64) bool
+	StreamID   string
+	First      uint64
+	FirstAt    int64
+	MaxAge     time.Duration
+	Now        time.Time
+	Proof      ExpiryProof
+	Unanswered []ExpiryCandidate
+	Answered   func(sequence uint64) bool
+}
+
+// WrittenAt is r as it may be written at now. That a session has caught up is the one part of r that ages: mail that was
+// young grows old, and the walk records it an hour after a listener counts it as old. So r says it only where now is
+// within ten minutes of the server's time on the position, for mail that lives 72 hours. Further apart, r has waited too
+// long or this clock is wrong. Milliseconds of the wall clock are compared, since the monotonic clock of a time.Time
+// stands still while the machine sleeps.
+func (r ExpiryRead) WrittenAt(now time.Time) ExpiryRead {
+	apart, most := now.UnixMilli()-r.Proof.At.UnixMilli(), (r.MaxAge / 72 / 6).Milliseconds()
+	r.Proof.CaughtUp = r.Proof.CaughtUp && -most <= apart && apart <= most
+	return r
 }
 
 func (r ExpiryRead) ended(message ExpiryCandidate) bool {
-	return message.StreamID != r.StreamID || r.Missing(message.Sequence) && r.First > message.Sequence
+	return message.StreamID != r.StreamID || r.First > message.Sequence
+}
+
+func (r ExpiryRead) gone() ExpiryKey {
+	return ExpiryKey{StreamID: r.StreamID, Sequence: max(r.First, 1) - 1}
+}
+
+// speaks reports whether the proof holds from next on, no message from next on being stored before storedAt: then no
+// server had removed any of them when the position was read, and none was passed unread.
+func (r ExpiryRead) speaks(next uint64, storedAt int64) bool {
+	return r.First <= next && r.Proof.From <= next && !r.Proof.At.IsZero() &&
+		time.UnixMilli(storedAt).Add(r.MaxAge).After(r.Proof.At.Add(ExpiryFrontMargin))
+}
+
+func (r ExpiryRead) hasRead(owed ExpiryCandidate) bool {
+	return owed.StreamID == r.StreamID && (r.Answered != nil && r.Answered(owed.Sequence) ||
+		owed.Sequence <= r.Proof.Through && r.speaks(owed.Sequence, owed.StoredAt))
 }
 
 // Pass records that the expiry walk passes next, which the session has not read.
@@ -30,25 +65,71 @@ func (e *KnownExpiry) Pass(next ExpiryCandidate) {
 	e.Owe(next)
 }
 
-// Reconcile takes the owed messages that the session has read off the record, and records those that left the stream
-// unread as lost.
+// Reconcile takes the owed messages that the session has read off the record and records those that left the stream
+// unread as lost. An open set's place moves as far as the proof speaks. Where the front has passed it first, what
+// left in between is a possible loss. A set closes once its session has caught up.
 func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 	e.takeSettled()
-	e.take(func(owed ExpiryCandidate) bool {
-		return owed.StreamID == read.StreamID &&
-			(read.Answered(owed.Sequence) || !read.ended(owed) && read.Floor >= owed.Sequence)
-	})
+	e.take(read.hasRead)
+	for _, message := range slices.SortedFunc(slices.Values(read.Unanswered), bySequence) {
+		if e.Judged.StreamID != message.StreamID || message.Sequence > e.Judged.Sequence {
+			e.Owe(message)
+		}
+	}
 	e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool {
 		if !read.ended(owed) {
 			return false
 		}
 		e.Lose(owed)
 		if owed.StreamID == read.StreamID {
-			open := e.open(owed.StreamID, owed.AccessFacts, read.First-1)
-			open.Sequence, open.Told = max(open.Sequence, read.First-1), true
+			e.open(owed).passLoss(read)
+			e.Judged = read.gone()
 		}
 		return true
 	})
+	e.Open = slices.DeleteFunc(e.Open, func(set ExpiryOpenSet) bool { return set.StreamID != read.StreamID })
+	for i := range e.Open {
+		e.judge(&e.Open[i], read)
+	}
+	e.Open = slices.DeleteFunc(e.Open, func(set ExpiryOpenSet) bool {
+		return read.Proof.CaughtUp && set.Sequence >= read.Proof.Through
+	})
+	for i, lost := range e.Lost {
+		if read.Proof.CaughtUp || e.Stopped || !read.Now.Before(time.UnixMilli(lost.DueAt)) {
+			e.Lost[i].DueAt = 0
+		}
+	}
+}
+
+func (e *KnownExpiry) judge(set *ExpiryOpenSet, read ExpiryRead) {
+	for _, settled := range e.Settled {
+		if settled.StreamID == set.StreamID && settled.FirstSequence <= set.Sequence+1 {
+			set.Sequence = max(set.Sequence, settled.Sequence)
+		}
+	}
+	if read.Proof.Through > set.Sequence && read.speaks(set.Sequence+1, set.StoredAt) {
+		set.moveTo(read.Proof.Through, read.Proof.StoredAt)
+	}
+	if read.First > set.Sequence+1 {
+		e.loseAfter(*set, read.Now.Add(ExpiryLossPatience).UnixMilli())
+		set.passLoss(read)
+		e.Judged = read.gone()
+	}
+}
+
+func (s *ExpiryOpenSet) moveTo(sequence uint64, storedAt int64) {
+	if sequence >= s.Sequence {
+		s.Sequence, s.StoredAt = sequence, max(s.StoredAt, storedAt)
+	}
+}
+
+// passLoss moves the set past what a loss that is recorded in the same write stands for: all that is gone, and all
+// through the end of the proof, where a message can have left before it was handed out.
+func (s *ExpiryOpenSet) passLoss(read ExpiryRead) {
+	s.moveTo(read.gone().Sequence, read.FirstAt)
+	if read.Proof.From <= read.First {
+		s.moveTo(read.Proof.Through, read.Proof.StoredAt)
+	}
 }
 
 // Withhold records that the listener will not show the session the message under key.
@@ -58,20 +139,21 @@ func (e *KnownExpiry) Withhold(key ExpiryKey) {
 	}
 }
 
-// Answer records that the session has answered the message under key, first being the first sequence of the stream at
-// streamID. What leaves the stream after a notice joins it only until the session's next answer, so the answer ends
-// that for each open set, and moves the set's place up to the last sequence before first, where no search has read
-// further. A loss that is recorded stays, whatever message it names: it can stand for others.
-func (e *KnownExpiry) Answer(key ExpiryKey, streamID string, first uint64) {
-	if e == nil {
-		return
+// Answer records that the session has answered the message under key. It ends the wait for a notice after the last
+// one. It moves no other place: what lies before that message can still have left unseen.
+func (e *KnownExpiry) Answer(key ExpiryKey) {
+	if e != nil {
+		e.Told, e.Stopped = false, false
+		e.Withhold(key)
 	}
-	for i, open := range e.Open {
-		if open.Told && open.StreamID == streamID {
-			e.Open[i].Sequence, e.Open[i].Told = max(open.Sequence, max(first, 1)-1), false
-		}
+}
+
+// Stop makes each loss that waits due at the session's return, and so is one that is found then.
+func (e *KnownExpiry) Stop() {
+	e.Told, e.Stopped = false, true
+	for i := range e.Lost {
+		e.Lost[i].DueAt = 0
 	}
-	e.Withhold(key)
 }
 
 // Owes reports whether the session is owed the message under key.
@@ -79,9 +161,14 @@ func (e *KnownExpiry) Owes(key ExpiryKey) bool {
 	return e != nil && slices.ContainsFunc(e.Owed, func(owed ExpiryCandidate) bool { return owed.Key() == key })
 }
 
-// AnswerCounts reports whether the session's answer to the message under key can change the record.
+// AnswerCounts reports whether the session's answer to the message under key changes the record.
 func (e *KnownExpiry) AnswerCounts(key ExpiryKey) bool {
-	return e.Owes(key) || e != nil && slices.ContainsFunc(e.Open, func(open ExpiryOpenSet) bool { return open.Told })
+	return e != nil && (e.Told || e.Owes(key))
+}
+
+// Unsettled reports whether a later look at the stream or at the session's consumer can change the record.
+func (e *KnownExpiry) Unsettled() bool {
+	return e != nil && (len(e.Owed)+len(e.Open) > 0 || slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return lost.DueAt > 0 }))
 }
 
 func (e *KnownExpiry) takeSettled() {
@@ -93,129 +180,21 @@ func (e *KnownExpiry) take(read func(ExpiryCandidate) bool) {
 		if !read(owed) {
 			return false
 		}
-		e.open(owed.StreamID, owed.AccessFacts, owed.Sequence)
+		e.open(owed)
 		return true
 	})
 }
 
-func (e *KnownExpiry) open(streamID string, facts ExpiryAccessFacts, after uint64) *ExpiryOpenSet {
+// open returns the open set of owed's access facts. A new one begins at owed: the walk recorded nothing of the set
+// behind it.
+func (e *KnownExpiry) open(owed ExpiryCandidate) *ExpiryOpenSet {
 	for i := range e.Open {
-		if e.Open[i].StreamID == streamID && e.Open[i].AccessFacts.Equal(facts) {
+		if e.Open[i].StreamID == owed.StreamID && e.Open[i].AccessFacts.Equal(owed.AccessFacts) {
 			return &e.Open[i]
 		}
 	}
-	e.Open = append(e.Open, ExpiryOpenSet{StreamID: streamID, Sequence: after, AccessFacts: facts})
+	e.Open = append(e.Open, ExpiryOpenSet{StreamID: owed.StreamID, Sequence: owed.Sequence, StoredAt: owed.StoredAt, AccessFacts: owed.AccessFacts})
 	return &e.Open[len(e.Open)-1]
-}
-
-func (e *KnownExpiry) leftUnseen(set ExpiryOpenSet, first uint64) bool {
-	return first > set.Sequence+1 && !e.Settles(set.StreamID, set.Sequence+1, first-1)
-}
-
-// ExpirySearch is one try to find the next stored message of each set that a record has open. Through is the last
-// sequence through which each of the session's filters has been read, math.MaxUint64 where each was read to its end.
-type ExpirySearch struct {
-	Through  uint64
-	streamID string
-	sets     []ExpiryOpenSet
-	next     []ExpiryCandidate
-}
-
-// Search begins a try for the sets that e has open on the stream at streamID.
-func (e *KnownExpiry) Search(streamID string) *ExpirySearch {
-	search := &ExpirySearch{Through: math.MaxUint64, streamID: streamID}
-	for _, set := range e.Open {
-		if set.StreamID == streamID {
-			search.sets = append(search.sets, set)
-		}
-	}
-	search.next = make([]ExpiryCandidate, len(search.sets))
-	return search
-}
-
-// From is the sequence after which the reads begin: the lowest place of a set.
-func (s *ExpirySearch) From() uint64 {
-	from := uint64(math.MaxUint64)
-	for _, set := range s.sets {
-		from = min(from, set.Sequence)
-	}
-	return from
-}
-
-// Find takes a stored message that the session has not read.
-func (s *ExpirySearch) Find(found ExpiryCandidate) {
-	for i, set := range s.sets {
-		if set.AccessFacts.Equal(found.AccessFacts) && found.Sequence > set.Sequence &&
-			(s.next[i].Sequence == 0 || found.Sequence < s.next[i].Sequence) {
-			s.next[i] = found
-		}
-	}
-}
-
-// Enough is the sequence behind which no filter can hold an earlier message than those found: math.MaxUint64 while a
-// set has none.
-func (s *ExpirySearch) Enough() uint64 {
-	enough := uint64(0)
-	for _, next := range s.next {
-		if next.Sequence == 0 {
-			return math.MaxUint64
-		}
-		enough = max(enough, next.Sequence)
-	}
-	return enough
-}
-
-// EndSearch records what search has found, read.First having been read after it. The front is judged against each
-// set's place before that place moves. A set closes once every filter has been read through its next message, or to the
-// end where it has none. A message that was answered meanwhile is not owed, and as the search kept none behind it, the
-// set's place moves no further than to that one. EndSearch reports whether an open set can be searched again at once.
-func (e *KnownExpiry) EndSearch(search *ExpirySearch, read ExpiryRead) (again bool) {
-	if e == nil || read.StreamID != search.streamID {
-		return false
-	}
-	var open []ExpiryOpenSet
-	for _, set := range e.Open {
-		at := slices.IndexFunc(search.sets, func(searched ExpiryOpenSet) bool {
-			return searched.StreamID == set.StreamID && searched.Sequence == set.Sequence && searched.AccessFacts.Equal(set.AccessFacts)
-		})
-		if set.StreamID != search.streamID {
-			continue
-		}
-		if at < 0 {
-			open = append(open, set)
-			continue
-		}
-		next := search.next[at]
-		found := next.Sequence != 0
-		whole := search.Through == math.MaxUint64 || found && next.Sequence <= search.Through
-		taken := found && (read.Answered(next.Sequence) || e.Settles(next.StreamID, next.Sequence, next.Sequence))
-		ended := found && !taken && read.First > next.Sequence
-		if ended {
-			e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool { return owed.Key() == next.Key() })
-			e.Lose(next)
-		} else if !set.Told && e.leftUnseen(set, read.First) {
-			e.LoseAfter(set)
-			set.Told = true
-		}
-		if found && !taken && !ended {
-			e.Owe(next)
-		}
-		if whole && !taken && !ended {
-			continue
-		}
-		if whole {
-			set.Sequence, again = next.Sequence, true
-		} else {
-			set.Sequence = max(set.Sequence, search.Through)
-		}
-		if ended {
-			set.Told = true
-		}
-		set.Sequence = max(set.Sequence, read.First-1)
-		open = append(open, set)
-	}
-	e.Open = open
-	return again
 }
 
 // Settles reports whether a saved position settles each message from first through through.
@@ -225,9 +204,8 @@ func (e *KnownExpiry) Settles(streamID string, first, through uint64) bool {
 	})
 }
 
-// Covers reports whether the expiry walk has nothing to record of next: next is settled, or an
-// unsettled message of the same access facts, stored no later, is owed. Whatever ends that message
-// opens its set, and the set's search then finds next.
+// Covers reports whether the expiry walk has nothing to record of next: next is settled, or an unsettled message of
+// the same access facts, stored no later, is owed. Whatever ends that message opens its set at it, before next.
 func (e *KnownExpiry) Covers(next ExpiryCandidate) bool {
 	return e.Settles(next.StreamID, next.Sequence, next.Sequence) ||
 		e != nil && slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
@@ -250,8 +228,17 @@ func (e *KnownExpiry) Followed(streamID, topic string, sequence uint64) bool {
 	return sequence > e.RegisteredAfter
 }
 
-// Owe keeps the oldest owed message of each set of access facts.
+func bySequence(a, b ExpiryCandidate) int { return cmp.Compare(a.Sequence, b.Sequence) }
+
+func holdsMessage(held []ExpiryCandidate, next ExpiryCandidate) bool {
+	return slices.ContainsFunc(held, func(message ExpiryCandidate) bool { return message.Key() == next.Key() })
+}
+
+// Owe keeps the oldest owed message of each set of access facts. A message stands once, under the facts it had first.
 func (e *KnownExpiry) Owe(next ExpiryCandidate) {
+	if holdsMessage(e.Owed, next) {
+		return
+	}
 	for i, held := range e.Owed {
 		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) {
 			if next.Sequence < held.Sequence {
@@ -266,6 +253,9 @@ func (e *KnownExpiry) Owe(next ExpiryCandidate) {
 // Lose keeps the oldest loss of each set that no outstanding report covers: a report's
 // confirmation clears only its own, so a later loss of the same set stands beside it.
 func (e *KnownExpiry) Lose(next ExpiryCandidate) {
+	if holdsMessage(e.Lost, next) {
+		return
+	}
 	for i, held := range e.Lost {
 		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) && !e.reported(held.Key()) {
 			if next.Sequence < held.Sequence {
@@ -277,16 +267,17 @@ func (e *KnownExpiry) Lose(next ExpiryCandidate) {
 	e.Lost = append(e.Lost, next)
 }
 
-// LoseAfter records that what followed set's place can have left the stream unread. No message names that loss, so
-// its number is the place's next one, or the next that no other such loss on the record has.
-func (e *KnownExpiry) LoseAfter(set ExpiryOpenSet) {
+// loseAfter records that what followed set's place can have left the stream unread. No message names that loss, so
+// its number is the place's next one, or the next that no other such loss on the record has. It joins one that the
+// session is not told of yet, and that one keeps its time.
+func (e *KnownExpiry) loseAfter(set ExpiryOpenSet, dueAt int64) {
 	stream, number := AfterKeyStream(set.StreamID), set.Sequence+1
 	for _, held := range e.Lost {
 		if held.StreamID == stream {
 			number = max(number, held.Sequence+1)
 		}
 	}
-	e.Lose(ExpiryCandidate{StreamID: stream, Sequence: number, AccessFacts: set.AccessFacts})
+	e.Lose(ExpiryCandidate{StreamID: stream, Sequence: number, DueAt: dueAt, AccessFacts: set.AccessFacts})
 }
 
 // KeepSettled saves a consumer's position, joined with those that it touches, and takes what it settles off the record.
@@ -329,7 +320,13 @@ func (e *KnownExpiry) confirmedUnder(keyStream string) uint64 {
 // report, and without it the answer would tell the session the very gap that it confirms.
 func (e *KnownExpiry) EffectivePosition(streamID string, position uint64, confirming *ExpiryKey) uint64 {
 	position = max(position, e.ConfirmedPosition(streamID))
-	if e == nil || confirming == nil {
+	if confirming == nil {
+		return position
+	}
+	if confirming.StreamID == FrontKeyStream(streamID) {
+		position = max(position, confirming.Sequence)
+	}
+	if e == nil {
 		return position
 	}
 	for _, report := range e.Reports {
@@ -378,10 +375,12 @@ func (e *KnownExpiry) Notice(key ExpiryKey) {
 	e.Notices = append(e.Notices, key)
 }
 
-// Confirm clears exactly what the report under key covers.
+// Confirm clears exactly what the report under key covers. A front gap goes out under its own key before the record
+// holds it, so its confirmation can come first, and then it keeps the later write from telling it again.
 func (e *KnownExpiry) Confirm(key ExpiryKey) {
 	at := slices.IndexFunc(e.Reports, func(report ExpiryReport) bool { return report.Key == key })
 	if at < 0 {
+		e.keepConfirmed(key)
 		return
 	}
 	report := e.Reports[at]
@@ -430,6 +429,9 @@ func (e *KnownExpiry) forbidden(report ExpiryReport, permits func(ExpiryAccessFa
 // confirmation clears what it holds, so the others go back and are told by a later one. While the session may read none
 // of them it is silent, and what may be told meanwhile has a report of its own. Of several that stand, the one that was
 // told last goes on.
+//
+// A new report covers each loss that no other does, once one of them is due. After it no loss is told until the
+// session answers a message or comes back after a stop.
 func (e *KnownExpiry) Report(permits func(ExpiryAccessFacts) bool, key ExpiryKey) (report *ExpiryReport, fresh bool) {
 	for i, held := range slices.Backward(e.Reports) {
 		if e.stands(held, permits) {
@@ -439,20 +441,41 @@ func (e *KnownExpiry) Report(permits func(ExpiryAccessFacts) bool, key ExpiryKey
 			return &held, false
 		}
 	}
-	report = &ExpiryReport{Key: key}
-	for _, lost := range e.Lost {
-		if !e.reported(lost.Key()) && permits(lost.AccessFacts) {
-			report.Losses = append(report.Losses, lost.Key())
-		}
+	return e.report(permits, key)
+}
+
+// ReportFront records the front gap that a frame carries under its own key gone. The notice says that messages are
+// missing, so it stands for each loss on the record as well. answered says that the session has answered a message since
+// that frame, so the wait for a further notice is over before it is written.
+func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone ExpiryKey, answered bool) {
+	e.Notice(gone)
+	if slices.Contains(e.Notices, gone) && !e.reported(gone) {
+		e.Told = false
+		e.report(permits, gone)
+		e.Told = e.Told && !answered
 	}
+}
+
+func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey) (report *ExpiryReport, fresh bool) {
+	report = &ExpiryReport{Key: key}
 	for _, notice := range e.Notices {
 		if !e.reported(notice) {
 			report.Notices = append(report.Notices, notice)
 		}
 	}
-	if len(report.Losses)+len(report.Notices) == 0 {
+	due := len(report.Notices) > 0
+	if !e.Told {
+		for _, lost := range e.Lost {
+			if !e.reported(lost.Key()) && permits(lost.AccessFacts) {
+				report.Losses = append(report.Losses, lost.Key())
+				due = due || lost.DueAt == 0
+			}
+		}
+	}
+	if !due {
 		return nil, false
 	}
+	e.Told, e.Stopped = true, false
 	e.Reports = append(e.Reports, *report)
 	return report, true
 }

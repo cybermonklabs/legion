@@ -651,7 +651,8 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	if err != nil {
 		return err
 	}
-	if throttled && holds && now.UnixMilli()-held.LastSeen < KnownSessionRefreshAge.Milliseconds() {
+	confirms := requested.Expiry != nil && requested.Expiry.Confirming != nil
+	if throttled && holds && !confirms && now.UnixMilli()-held.LastSeen < KnownSessionRefreshAge.Milliseconds() {
 		unchanged := held.session()
 		unchanged.LastSeen = record.LastSeen
 		stored, err := store.EncodeKeeping(unchanged, unknown)

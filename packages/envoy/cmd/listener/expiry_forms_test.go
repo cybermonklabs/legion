@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -89,7 +90,7 @@ func TestMailThatNamesOneSessionIsLostToThatSessionAlone(t *testing.T) {
 	}
 }
 
-func TestASearchEndsPastMailThatNamesAnotherSession(t *testing.T) {
+func TestMailThatNamesAnotherSessionIsNoLossToOneThatHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	const follow = "notifications.dispatch.>"
 	rig := expiryRigOn(t, expiryRelay(t))
@@ -99,12 +100,20 @@ func TestASearchEndsPastMailThatNamesAnotherSession(t *testing.T) {
 	other := rig.storeOnForm(t, formSubject(t, "INFRA", expiryNamed), "")
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "after the walk", first)
-	rig.answered(t, first)
-	rig.pass(t, walkedAge+time.Hour)
-	if record := rig.readExpiry(t, expiryFollower); len(record.Open)+len(record.Owed) != 0 {
-		t.Fatalf("with its one message answered, the session's record holds the open sets %+v and owes %+v, want neither", record.Open, record.Owed)
+	rig.setClock(time.Now())
+	if frame := rig.attach(t, answerDone).receive(t, 1)[0]; frame.seq != first {
+		t.Fatalf("UNKNOWN: the session was sent the message at %d, want the one at %d", frame.seq, first)
 	}
+	awaitAcked(t, rig.consumers, rig.sessionID, first)
+	if err := rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID); err != nil {
+		t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
+	}
+	if record := rig.readExpiry(t, expiryFollower); len(record.Open)+len(record.Owed) != 0 {
+		t.Fatalf("with its one message answered and no older mail waiting, the session's record holds the open sets %+v and owes %+v, want neither", record.Open, record.Owed)
+	}
+	rig.relays.setOwned(false)
 	rig.ageOut(t, other)
+	rig.leave(t)
 	rig.requireNoLoss(t, "once the other session's message has left", expiryReturn{topics: []string{follow}, resume: &rig.resume})
 }
 
