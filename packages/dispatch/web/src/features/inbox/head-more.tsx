@@ -242,10 +242,12 @@ export function AskMoreMenu({
         )}
       </span>
       <span
+        aria-label="Reference copy status"
         // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
         className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
         ref={setStatusHost}
+        role="status"
       />
       {reviews === undefined || !reviewsOpen ? null : (
         <ReviewsDialog
