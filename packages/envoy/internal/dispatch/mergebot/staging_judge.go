@@ -47,33 +47,48 @@ func (c StagingConfig) reports(name string) bool {
 	return c.ReportJob != "" && name == c.ReportJob
 }
 
-// failedOnlyInReport reports whether the report job is the only job of the run that did not pass.
-// The report job's failure says nothing about the group's own tests, so the staging lands on the
-// verdict job's result and the run's failure is recorded as the run's cause. Any other job that
-// did not pass, the exempt job too, keeps the staging red with the report job's failure beside it.
-func (c StagingConfig) failedOnlyInReport(jobs []RunJob) bool {
+// failedOnlyInReport reports whether the report job is the only job of the run that did not pass,
+// while the rest of the run is a green run of the staging's own head. The report job's failure
+// says nothing about the group's own tests, so the staging lands on the verdict job's result and
+// the run's failure is recorded as the run's cause. The rest of the run must give that verdict:
+// the jobs without the report job are judged exactly as any run is (JudgeRun), so a verdict job
+// that is missing, skipped, repeated, unfinished or run at another head lands nothing, and any
+// other job that did not pass, the exempt job too, keeps the staging red with the report job's
+// failure beside it.
+func (c StagingConfig) failedOnlyInReport(jobs []RunJob, head string) bool {
 	if c.ReportJob == "" {
 		return false
 	}
 	report := false
+	rest := make([]RunJob, 0, len(jobs))
 	for _, job := range jobs {
-		passed := job.Status == "completed"
-		if passed {
+		if !c.reports(job.Name) {
+			// Every other job must have passed, the exempt job too: the run's own conclusion is
+			// red for a failure of any of them, and only the report job's is read this way.
+			if job.Status != "completed" {
+				return false
+			}
 			switch cievidence.Conclusion(job.Conclusion).Class() {
 			case cievidence.ClassPass, cievidence.ClassNoResult:
 			default:
-				passed = false
+				return false
 			}
+			rest = append(rest, job)
+			continue
 		}
-		switch {
-		case passed:
-		case c.reports(job.Name):
-			report = true
-		default:
+		if job.Status != "completed" || job.Conclusion == "" {
+			// An unfinished report job, or one whose conclusion was not read, ends no run: the
+			// staging waits for it as for any job.
 			return false
 		}
+		switch cievidence.Conclusion(job.Conclusion).Class() {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
+			// A skipped report job gives no failure to read past.
+		default:
+			report = true
+		}
 	}
-	return report
+	return report && c.JudgeRun(rest, head) == RunGreen
 }
 
 // JudgeRun reads the staging's exact head and the configured verdict job, or the single job of a

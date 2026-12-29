@@ -597,7 +597,9 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		passed := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed
 		failure := class == cievidence.ClassFail || besideFailed != nil || runFailed
 		// ci passed, the report job did not, and no other job gives a verdict: the staging lands.
-		reportAlone := reportRed != nil && otherRed == nil && ended
+		// Where ci did not pass, the bot has no verdict to land on and leaves the run incomplete,
+		// so this reading does not apply.
+		reportAlone := reportRed != nil && otherRed == nil && ended && class == cievidence.ClassPass
 		switch {
 		case passed && class != cievidence.ClassPass:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)

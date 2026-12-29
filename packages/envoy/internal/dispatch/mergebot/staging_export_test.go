@@ -254,6 +254,12 @@ func TestFailedOnlyInReport(t *testing.T) {
 		want   bool
 	}{
 		{"the report job alone failed", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure")}, true},
+		{"no verdict job beside it", named, []RunJob{job("report", "failure")}, false},
+		{"a skipped verdict job beside it", named, []RunJob{job(contracts.CIOKJob, "skipped"), job("report", "failure")}, false},
+		{"a verdict job at another head", named, []RunJob{{Name: contracts.CIOKJob, HeadSHA: "other", Status: "completed", Conclusion: "success"}, job("report", "failure")}, false},
+		{"two verdict jobs beside it", named, []RunJob{job(contracts.CIOKJob, "success"), job(contracts.CIOKJob, "success"), job("report", "failure")}, false},
+		{"an unfinished report job", named, []RunJob{job(contracts.CIOKJob, "success"), {Name: "report", HeadSHA: "sha", Status: "in_progress"}}, false},
+		{"a report job with no conclusion", named, []RunJob{job(contracts.CIOKJob, "success"), {Name: "report", HeadSHA: "sha", Status: "completed"}}, false},
 		{"the report job timed out", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "timed_out")}, true},
 		{"the report job was cancelled", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "cancelled")}, true},
 		{"a third job failed beside it", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure"), job("lint", "failure")}, false},
@@ -266,7 +272,7 @@ func TestFailedOnlyInReport(t *testing.T) {
 		{"a matrix entry of the report job", named, []RunJob{job(contracts.CIOKJob, "success"), job("report (1)", "failure")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.config.failedOnlyInReport(tc.jobs); got != tc.want {
+			if got := tc.config.failedOnlyInReport(tc.jobs, "sha"); got != tc.want {
 				t.Fatalf("failedOnlyInReport = %t, want %t", got, tc.want)
 			}
 		})

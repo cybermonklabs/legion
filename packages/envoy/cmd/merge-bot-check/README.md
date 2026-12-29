@@ -27,7 +27,7 @@ Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live
 Use the Actions settings in effect for the runs being audited.
 `workflow` is the filename under `.github/workflows/`, such as `verify.yml`.
 The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `reportJob`, `failedTargetsStep` and `buildStep` as display names, and `setupSteps` and `singleSetupSteps` as arrays of display names.
-A run that lists the job named `singleJob` exactly once and no job named `verdictJob` is a one-job run, and that job is its work job. `reportJob` is the one job the pull-request workflow may hold beside it, which a staging run may list once and which gives no verdict; a failure of a job beside the work job fails the run, and its evidence is missing. When `singleJob` and `verdictJob` name the same job, a run that lists that job alone is a one-job run, and a run that lists other jobs too is a split run.
+A run that lists the job named `singleJob` exactly once and no job named `verdictJob` is a one-job run, and that job is its work job. `reportJob` is the one job the pull-request workflow may hold beside it, which a staging run may list once and which gives no verdict: it publishes the run's results and tests nothing of the group, so a run that failed in that job alone lands the staging on the work job's own result, while a failure of any other job beside the work job fails the run, and its evidence is missing. When `singleJob` and `verdictJob` name the same job, a run that lists that job alone is a one-job run, and a run that lists other jobs too is a split run.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.

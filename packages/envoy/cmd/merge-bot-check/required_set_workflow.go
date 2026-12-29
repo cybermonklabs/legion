@@ -284,6 +284,10 @@ var stagingRefExamples = []string{
 	"automation/merge-bot/00000000-0000-7000-8000-000000000000/2",
 	"automation/merge-bot/0191f0a0-1b2c-7d3e-8f40-5a6b7c8d9e0f/11",
 	"automation/merge-bot/ffffffff-ffff-7fff-bfff-ffffffffffff/3",
+	// A UUID version 7 takes 8, 9, a or b as the first character of its fourth group, and any hex
+	// digit elsewhere, so a pattern that reads one group apart must meet each of them.
+	"automation/merge-bot/5c3d2e1f-9a8b-7c6d-9e0f-1a2b3c4d5e6f/4",
+	"automation/merge-bot/abcdef01-2345-7678-abcd-ef0123456789/12",
 }
 
 // branchFilterStarts reports whether a push trigger with this branches filter starts a run of
@@ -336,6 +340,10 @@ func branchPatternCovers(pattern string) (all, some, read bool) {
 	return all, some, true
 }
 
+// plainCharacterClass matches a character class of letters, digits and ranges of them, which a
+// regular expression reads as GitHub's filter pattern does.
+var plainCharacterClass = regexp.MustCompile(`^\[[0-9A-Za-z](-?[0-9A-Za-z])*\]$`)
+
 // branchPatternExpression reads a GitHub branch pattern as a regular expression: * matches any
 // characters but /, ** matches any characters, and ? and + repeat the character before them, zero
 // or one and one or more. A character class, or a repetition of a wildcard, is a pattern this
@@ -360,7 +368,21 @@ func branchPatternExpression(pattern string) (string, bool) {
 			}
 			expression.WriteByte(c)
 			repeatable = false
-		case '[', ']':
+		case '[':
+			// A character class, which GitHub reads as a regular expression does. The check reads
+			// a plain one: letters, digits and ranges, with no negation and no path separator.
+			end := strings.IndexByte(pattern[i:], ']')
+			if end < 0 {
+				return "", false
+			}
+			class := pattern[i : i+end+1]
+			if !plainCharacterClass.MatchString(class) {
+				return "", false
+			}
+			expression.WriteString(class)
+			i += end
+			repeatable = false
+		case ']':
 			return "", false
 		default:
 			expression.WriteString(regexp.QuoteMeta(string(c)))
