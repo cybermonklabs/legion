@@ -74,8 +74,13 @@ phase's owner. Neither model's notice credits the other's.
 - Time moves in ticks of 30 seconds, the reader's retry wait: the minute between two confirming
   reads is two ticks and the 90-second lease three; the claim-clock projection alone uses ticks of
   ten seconds. Spacing within a tick is not modeled.
-- Batching of five pull requests to a query is a scheduler detail the claim-clock projection and
-  its replay check, not the delivery scenarios.
+- A query of up to 100 pull requests of one App installation is a scheduler detail the claim-clock
+  projection and its replay check, not the delivery scenarios.
+- Which Dispatch process reads, and its pace, are outside the model: they only delay `readStart`,
+  and `fairReads` states that a due record is read at last. The Go tests of
+  `internal/mergestate/paced_reader_test.go` and `load_test.go` check both.
+- An `UNKNOWN` answer is read again after 4, 8, 16 and then each 30 seconds. The model has one tick
+  for each of these waits. The earlier reads add no state: such an answer changes only the wait.
 - Repository moves keep the model's pull-request identity; the move regressions check that
   boundary.
 
@@ -141,7 +146,7 @@ stand for the 2026-11-29 base push that made #4206, #4230 and #6058 conflict at 
 | --- | --- |
 | GitHub webhook route, `internal/webhook/github.go` | Calls the observer installed by `WithMergeState` after publishing a webhook. Observer errors leave the delivery available for redelivery. |
 | Listener, `internal/mergestate/listener.go` | Records reads owed by head deliveries and base pushes. Every 30 seconds it scans live subscription rows, renews read interest, finds new sessions, and copies standing conflicts. |
-| Dispatch, `internal/mergestate/reader.go` | `Reader.Pass` claims due records, reads at most five pull requests of one repository per GraphQL call, and applies answers with their claim generation. |
+| Dispatch, `internal/mergestate/reader.go`, `run.go`, `topics.go` | `Reader.Run` calls `Reader.Pass`, and `Reader.ResolveTopics` beside it, in the one process that has the hold. `Reader.ResolveTopics` finds the pull requests of each topic that owes a discovery. `Reader.Pass` claims due records, reads up to 100 pull requests of one App installation in one GraphQL call, and applies answers with their claim generation. |
 | Listener publisher | Sends a separate `merge_state` envelope to each interested session's existing inbox and records that session's sent identity. |
 | Session consumer | Receives its inbox message. The replay checks this receipt, not just a publication counter. |
 
@@ -232,12 +237,19 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   whole pass. A query has a 25-second deadline inside its 30-second claim.
 - An answer from an older owed generation cannot close the record, replace its current head,
   or discharge a reopened pull request's read.
-- `UNKNOWN` and failed requests retry on a 30-second ladder while interest remains. There is
-  no finite give-up counter that abandons a subscribed pull request.
+- An `UNKNOWN` answer is read again after 4, 8, 16 and then each 30 seconds while interest
+  remains, and a pull request that GitHub leaves out of its answer after 30. One whose query fails
+  while it is alone waits 30 seconds to 8 minutes, longer after each failure. There is no finite
+  give-up counter that abandons a subscribed pull request.
 - Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session and a listener's first scan refresh an existing clean record. Confirmation
   of a returning conflict restores `Standing` even when that head's original session was told.
+  Discovery resolves a topic record only while it holds the incarnation discovery listed, so a
+  topic record made again during a discovery is looked up again
+  (`TestADiscoveryOfARemovedTopicRecordDoesNotResolveTheNewOne`); that costs one more lookup
+  and one more read of each clean record of the topic
+  (`TestAMainRewriteDuringDiscoveryCostsOneMoreDiscoveryAndRead`).
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
 - A head or base push also updates a known record while no session subscribes. Its read has
@@ -246,10 +258,10 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   cancels the old close's retirement clock when no session subscribes.
 - A subject is not a GitHub repository name: `site.io` and `site_io` can both sanitize to
   `site_io`. Topic discovery has its own record. Dispatch reads an authoritative installation
-  and repository catalog snapshot, shared across that pass's discoveries, rather than the App
-  client's ten-minute cache. It durably records every matching canonical target and owes
-  reads where validation is needed before marking discovery complete. Its next pass reads
-  those records. A cached nonempty subset must
+  and repository catalog snapshot, shared across the discoveries of one `Reader.ResolveTopics`,
+  rather than the App client's ten-minute cache. It durably records every matching canonical
+  target and owes reads where validation is needed before marking discovery complete. The next
+  `Reader.Pass` that lists the records reads them. A cached nonempty subset must
   not hide a second repository forever. An empty match or failed catalog read never guesses a
   repository or settles discovery. Other App clients retain their existing TTL cache.
   Signed webhook metadata supplies a canonical name directly. Canonical record keys retain
@@ -269,15 +281,16 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   or join a read batch. Invalid stored input cannot poison a valid pull request's shared query.
 
 
-The claim-clock projection uses ten-second ticks. Two earlier five-PR chunks each complete in
-20 seconds; the final chunk starts 40 seconds after the pass began. `readStart` acquires the
+The claim-clock projection uses ten-second ticks. Two earlier queries, each of another App
+installation, each complete in 20 seconds; the final query starts 40 seconds after the first. `readStart` acquires the
 persisted owner/deadline, and a competing reader uses that deadline for eligibility. With a fresh
 clock its claim expires at 70 seconds and the competitor cannot start a second in-flight read.
 The `claim-from-pass-clock` fault instead persists a deadline of 30 seconds: the competing
 transition really acquires the claim and appends a second read, breaking `freshChunkClaims`.
-The projection reuses A for the two completed earlier chunks and B for the final chunk; it does
+The projection reuses A for the two completed earlier queries and B for the final one; it does
 not combine claim-clock interleavings with delivery scenarios. `TestMergeStateClaimClockAgreesWithTheModel`
-replays its seven states against the production scheduler with eleven distinct pull requests.
+replays its seven states against the production scheduler with three pull requests of three
+installations.
 
 ## Model and replay
 
@@ -383,7 +396,7 @@ The deep budget counts fifteen transpiles. The one-minute transpile allowance le
 for the longer `toldCurrent` check within the 21,000-second TLC budget.
 A transpile past its bound fails every check of its entry with `NORESULT` naming the bound.
 
-`TestMergeStateAgreesWithTheModel` drives production `Reader.Pass`, `readChunk`, claim and answer
+`TestMergeStateAgreesWithTheModel` drives production `Reader.Pass`, claim and answer
 application, webhook observation, subscription scans, and publication. Its GitHub boundary
 waits between starting and completing the modeled query. Publishes go through a real embedded
 JetStream stream; each session has an actual durable pull consumer. Delivery steps fetch and
@@ -447,7 +460,7 @@ repository names. The exhaustive controls remove delivery and fairness assumptio
 | New subscriber after a clean read | `newSubscriberRefreshesCleanRecordTest` | `TestReviewLaterSubscriberRefreshesCleanRecord` |
 | Known trigger while unsubscribed | `knownTriggersBlockStaleCopies`, `inactiveHeadPushCannotHideANewHeadFromNextSessionTest`, `inactiveBasePushCannotCopyAClearedConflictTest`, `inactiveObservedReopenCancelsRetirementTest` | `TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession`, `TestReviewUnsubscribedObservedReopenCancelsRetirement`; no GitHub call is permitted before renewed interest |
 | Retry and interest lifetime | `twentyFiveUnknownAnswersKeepInterestTest`, `noSubscribersStopRetriesAfterLeaseTest`, `departureBeforeFirstScanStopsUnknownRetriesTest` | `TestReviewUnknownNeverAbandonsInterestedRead`, `TestReviewInterestExpiryStopsUnknownAndFailedReads`, `TestReviewDepartureBeforeFirstScanStopsRetries` |
-| Stale pass clock on a later chunk | `claim_clock_test.qnt`, operational `freshChunkClaims`: three claimed chunks, advancing time, and a competing reader; the planted fault changes the persisted deadline and permits a second read | `TestMergeStateClaimClockAgreesWithTheModel` replays all seven clock states through an eleven-PR, three-chunk `Reader.Pass`; the two earlier queries each take 20 seconds, within their 25-second deadline |
+| Stale pass clock on a later chunk | `claim_clock_test.qnt`, operational `freshChunkClaims`: three claimed chunks, advancing time, and a competing reader; the planted fault changes the persisted deadline and permits a second read | `TestMergeStateClaimClockAgreesWithTheModel` replays all seven clock states through three calls of `Reader.Pass`, one query of each of three installations; the two earlier queries each take 20 seconds, within their 25-second deadline |
 | Configured former repository names | `formerSubjectFindsCurrentCanonicalTargetTest` | `TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice` consumes one canonical notice with only former-name interest, then checks union/deduplication |
 | GraphQL number domain | `zeroRejectedBeforeDiscoveryTest`, `oversizedIntRejectedBeforeDiscoveryTest`, `maximumPositiveIntStartsDiscoveryTest` | `TestReviewPullRequestNumberUsesPositiveGraphQLInt`, `TestReviewInvalidNumberCannotPoisonValidReadOrStartDiscovery` |
 | Confirmation clock across closed compaction | `closedCompactionRestartsConfirmationClockTest`, `toldInTime` | `TestMergeStateAgreesWithTheModel` includes the 24-state compacted-confirmation trace |
@@ -484,42 +497,27 @@ stored publication and do not attribute a publication after record expiry to an 
 
 ## GraphQL budget
 
-For S subscribed pull requests in one repository and one due cohort, let Q = ceil(S / 5).
-An already standing conflict costs Q queries per base push. A new or recurrent conflict needs
-at most two known-answer rounds, or 2Q queries per push. Initial subscription, head pushes,
-errors, and `UNKNOWN` retries are additional traffic.
+One Dispatch process reads at a time, and two of its queries of one App installation start at least
+`mergestate.QuerySpacing` (4 seconds) apart. So one installation gets at most 3,600 / 4 + 1 = 901
+queries in any hour, however many pull requests have a subscriber, however often their bases move,
+and however often a listener starts and owes each of its records a fresh read. The reads that do
+not fit wait.
 
-Each listener start also refreshes N subscribed canonical records, including retained standing
-conflicts. With five records per query in one repository and due cohort, that costs ceil(N / 5)
-initial queries per start, and at most another ceil(N / 5) for known-answer conflict confirmation.
-For N=50 this is 10 initial queries, at most 20 over both rounds; for N=525 it is 105, at most 210.
-N is a projection here, as S is below, not a measured count.
-Across repositories, sum ceil(N_r / 5); without batching, the initial cost is N queries, at most
-2N over both rounds. This refresh does not rearm resolved topic-discovery records; ordinary scan
-discovery and failed or `UNKNOWN` answers add traffic, so these known-answer costs are not hard caps.
+After each query the installation also rests as long as that query took GitHub, which is at most
+10 seconds (`mergestate.QueryTimeout`). So its queries take at most 35 seconds of any 60: half of
+the minute, and half of the longest query.
+[GitHub allows](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
+60 seconds of CPU time for the GraphQL API in any 60 seconds.
 
-The query has no connections. GitHub's documented cost formula predicts the minimum **one
-point per call**; this is a calculated budget, not a live `rateLimit.cost` measurement.
-[GitHub's rate-limit documentation](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
-gives a baseline of 5,000 points per hour per App installation, with higher limits in some cases.
+The tests of `internal/mergestate/load_test.go` run the reader in simulated time.
+`TestMergeStateReadsKeepTheirHourlyLimit…` hold the hourly limit with every answer `UNKNOWN`, with
+twenty times the recorded pushes, with failures, at a listener's start and when the reading process
+stops. `TestMergeStateNoticesComeInTime…` hold the limit on query time in a recorded hour, and how
+soon a session hears of a conflict.
 
-S = 50 and S = 525 are projections of how many pull requests have a live subscriber, not measured
-counts. The base pushes per hour B are the measured rates of
-[Rates the bounds rest on](#rates-the-bounds-rest-on).
-
-| Subscribed PRs (projected) | Base pushes/hour (measured) | Standing conflict | Two-round budget | Two-round share of 5,000 |
-| --- | --- | --- | --- | --- |
-| 50 | 3, median | 30 | 60 | 1.2% |
-| 50 | 6, p90 | 60 | 120 | 2.4% |
-| 50 | 11, maximum | 110 | 220 | 4.4% |
-| 525 | 3, median | 315 | 630 | 12.6% |
-| 525 | 6, p90 | 630 | 1,260 | 25.2% |
-| 525 | 11, maximum | 1,155 | 2,310 | 46.2% |
-
-Batching is within a repository and pass, not across repositories. With no batching, two rounds
-cost 2SB: 300/600/1,100 points at S=50 and 3,150/6,300/11,550 at S=525. Continuous `UNKNOWN`
-answers at 30-second intervals cost up to 120Q calls/hour for aligned cohorts: 1,200 at S=50
-and 12,600 at S=525. Thus the base-push table is not a hard cap on GitHub traffic.
+A query has no connections, so it costs one point: GitHub answered a `rateLimit.cost` of 1 for a
+query of 400 pull requests and for one over 14 repositories. 901 points an hour are 18% of the
+baseline of 5,000 points per hour that an installation has at least.
 
 ## Commands
 
@@ -537,7 +535,7 @@ Run the non-model Go checks from `packages/envoy`:
 
 ```sh
 go vet -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
-go test -count=1 -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
+go test -tags testhooks -count=1 -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
 go test -count=1 -p 2 ./cmd/listener -run '^TestMergeState'
 ```
 

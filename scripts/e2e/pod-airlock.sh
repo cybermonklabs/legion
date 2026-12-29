@@ -97,9 +97,9 @@ gh --version | sed -n 1p
 
 port_start_saved=$(sysctl -n net.ipv4.ip_unprivileged_port_start)
 sudo sysctl -q -w net.ipv4.ip_unprivileged_port_start=443
-echo "pod-airlock: starting dev-airlock.sh (two brokers, GitHub's names on 127.0.0.7:443, tokens of 5m30s)..." >&2
+echo "pod-airlock: starting dev-airlock.sh (two brokers, GitHub's names on port 443 of a loopback address, tokens of 5m30s)..." >&2
 DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s \
-  setsid bash "$envoy_scripts/dev-airlock.sh" >"$stack_log" 2>&1 &
+  setsid bash "$envoy_scripts/dev-airlock.sh" >>"$stack_log" 2>&1 &
 stack_pid=$!
 for _ in $(seq 1 1500); do
   rig_banner_complete "$stack_log" "${DEV_AIRLOCK_BANNER[@]}" && break
@@ -108,7 +108,7 @@ for _ in $(seq 1 1500); do
 done
 rig_banner_complete "$stack_log" "${DEV_AIRLOCK_BANNER[@]}" || { tail -n 60 "$stack_log" >&2; unknown "dev-airlock.sh was not ready within 25 minutes"; }
 rig_banner_export "$stack_log" "${DEV_AIRLOCK_BANNER[@]}"
-[ "${AIRLOCK_GITHUB_PROXIED_ADDRESS:-}" = 127.0.0.7 ] || unknown "the stack serves no proxied GitHub (AIRLOCK_GITHUB_PROXIED_ADDRESS=${AIRLOCK_GITHUB_PROXIED_ADDRESS:-})"
+[[ "${AIRLOCK_GITHUB_PROXIED_ADDRESS:-}" =~ ^127\.0\.0\.[0-9]+$ ]] || unknown "the stack serves no proxied GitHub (AIRLOCK_GITHUB_PROXIED_ADDRESS=${AIRLOCK_GITHUB_PROXIED_ADDRESS:-})"
 [ "${AIRLOCK_POD_GITHUB_PROFILE:-}" = POD_GITHUB_WRITE ] || unknown "the stack's pod profile is ${AIRLOCK_POD_GITHUB_PROFILE:-unnamed}, and this proof asks for POD_GITHUB_WRITE"
 brokers=("$AIRLOCK_DIR"/broker1.log "$AIRLOCK_DIR"/broker2.log)
 for log in "${brokers[@]}"; do [ -f "$log" ] || unknown "the stack wrote no broker log at $log"; done
@@ -186,7 +186,7 @@ if [ "$c1_git_minted/$c1_git_unminted/$c1_git_none" != yes/no/no ]; then
   fail c1 "git served the repository to minted=$c1_git_minted unminted=$c1_git_unminted none=$c1_git_none; want yes/no/no"
 elif [ "$c1_read_minted/$c1_read_unminted/$c1_log_contents/$c1_log_actions/$c1_log_unminted" != 200/401/403/302/401 ]; then
   fail c1 "the read and the log answered $c1_read_minted/$c1_read_unminted/$c1_log_contents/$c1_log_actions/$c1_log_unminted; want 200/401/403/302/401"
-elif [ "$c1_location" != "https://127.0.0.2:443/logs/$OWNER/$REPOSITORY/1" ] || [ "$c1_target" != "the s stand-in answered" ]; then
+elif [ "$c1_location" != "https://$AIRLOCK_S_ADDRESS:443/logs/$OWNER/$REPOSITORY/1" ] || [ "$c1_target" != "the s stand-in answered" ]; then
   fail c1 "the log redirected to [$c1_location], which answered [$c1_target]; want S by its address, answering its own body"
 elif [ "$c1_refused" -lt 4 ]; then
   fail c1 "the stand recorded $c1_refused refusals of an unminted credential; want at least the four made"

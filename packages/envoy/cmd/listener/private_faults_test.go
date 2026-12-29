@@ -132,6 +132,36 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	}
 }
 
+// TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides holds the publish route's 413 for
+// a role message whose hand-off to a Legion daemon does not fit: it names the stopped session only to
+// a caller whose token names that session's private project.
+func TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const agent = "ses_handed_priv"
+	entry := legionAgentEntry(agent, "INFRA-204", "implementer")
+	withLegionAgent(t, rig.deps, entry)
+	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, agent)
+	rig.deps.handoff.client, rig.deps.delivery.logger = setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(2048)), rig.harness.config.logger
+	rig.rebuildRoutes()
+	rig.makePrivate(t, "PRIV")
+	for _, caller := range []struct {
+		session, project string
+		names            bool
+	}{{"ses_handed_infra_caller", "INFRA", false}, {"ses_handed_priv_caller", "PRIV", true}} {
+		token := rig.namedToken(caller.session, caller.project)
+		requireStatus(t, rig.subscribe(t, token, caller.session), http.StatusOK, "the registration of "+caller.session)
+		body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":%q}`, contracts.RoleTopicPrefix+entry.RoleToken, caller.session, strings.Repeat("m", 4096))
+		answer := rig.call(t, http.MethodPost, token, "/v1/messages/publish", body)
+		if answer.Code != http.StatusRequestEntityTooLarge || strings.Contains(answer.Body.String(), agent) != caller.names {
+			t.Errorf("%s's role message answered %d %s; want 413, and the session named: %t", caller.session, answer.Code, answer.Body.String(), caller.names)
+		}
+	}
+	if lines := linesIn(rig.harness.logs.String(), "listener's legion hand-off of a role message failed; its answer names no session", map[string]any{"level": "WARN", "holder_session_id": agent}); len(lines) != 1 {
+		t.Errorf("the listener logged %v, want one WARN line naming %s, for the answer that hides it", lines, agent)
+	}
+}
+
 func TestASuccessorReadNamesNoSuccessorItCouldNotCheck(t *testing.T) {
 	t.Parallel()
 	const start, privStart, successor = "ses_succ_start", "ses_succ_priv_start", "ses_succ_unreadable"

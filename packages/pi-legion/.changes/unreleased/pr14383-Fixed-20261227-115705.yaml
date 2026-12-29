@@ -1,5 +1,0 @@
-kind: Fixed
-body: The Pi Legion packer sets permissions on copies of bundled dependencies without changing the installed files. It removes the copies even when the installed directories are read-only.
-time: 2026-12-27T11:57:05.641648494Z
-custom:
-    Issue: pr14383

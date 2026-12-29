@@ -16,12 +16,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -271,6 +274,169 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 		if line["claim"] == string(current) {
 			t.Fatalf("relaunch log line named the current-contract claim: %+v", line)
 		}
+	}
+}
+
+func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
+	t.Parallel()
+	const issue, pod = "LEGION-451", "7d2b5e90-1c4a-4e36-b8f7-03a9c6d1e5b8"
+	for _, tc := range []struct {
+		name        string
+		role        claim.Role
+		standing    phase.Phase
+		recorded    runtime.Backend
+		launch      runtime.Backend
+		selected    bool
+		admitScoped bool
+	}{
+		{name: "unlisted Claude reviewer", role: claim.RoleReviewer, standing: phase.Reviewing,
+			recorded: runtime.BackendClaude, launch: runtime.BackendOmp},
+		{name: "unlisted former global Codex implementer", role: claim.RoleImplementer, standing: phase.Implementing,
+			recorded: runtime.BackendCodex, launch: runtime.BackendOmp},
+		{name: "listed former global Codex implementer", role: claim.RoleImplementer, standing: phase.Implementing,
+			recorded: runtime.BackendCodex, selected: true},
+		{name: "selected Codex implementer", role: claim.RoleImplementer, standing: phase.Implementing,
+			recorded: runtime.BackendCodex, launch: runtime.BackendCodex, selected: true, admitScoped: true},
+		{name: "removed scoped Codex implementer", role: claim.RoleImplementer, standing: phase.Implementing,
+			recorded: runtime.BackendCodex, admitScoped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := openClaimsStore(t, isolatedOutboxPool(t))
+			cfg := config.Config{
+				Project: "LEGION", StateDir: t.TempDir(), CodexIssues: []string{},
+				WorkerBackends:      map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendOmp, claim.RoleImplementer: runtime.BackendOmp},
+				DispatchTokenBroker: true,
+				Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+					AgentSecrets: &config.AgentSecretsConfig{ExchangeAudience: "agent-secrets"},
+					Sandbox: config.SandboxConfig{Type: config.SandboxMicroVM,
+						MicroVM: &config.MicroVMConfig{ComputeClass: "example-microvm"}},
+					Pod: config.PodConfig{
+						Env: map[string]string{runtime.CodexURLVariable: "https://models.example/v1",
+							runtime.CodexModelVariable: "openai/gpt-example:xhigh"},
+						Volumes: []corev1.Volume{{Name: "gateway", VolumeSource: corev1.VolumeSource{
+							Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
+								ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: "models.example", Path: filepath.Base(runtime.CodexPodTokenFile)},
+							}}},
+						}}},
+						VolumeMounts: []corev1.VolumeMount{{Name: "gateway", MountPath: filepath.Dir(runtime.CodexPodTokenFile)}},
+					},
+				}},
+			}
+			if tc.selected {
+				cfg.CodexIssues = []string{issue}
+			}
+			if err := cfg.CheckCodex(); err != nil {
+				t.Fatalf("the fixture's Codex configuration: %v", err)
+			}
+			readPolicy := func() *codexIssuePolicy {
+				policy, err := readCodexIssuePolicy(ctx, cfg, st.Pool())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return policy
+			}
+			var policy *codexIssuePolicy
+			if tc.selected && tc.admitScoped {
+				policy = readPolicy()
+			}
+			admissionConfig := cfg
+			admissionConfig.CodexIssues = nil
+			if tc.admitScoped {
+				admissionConfig.CodexIssues = []string{issue}
+			}
+			records := codexAdmissionRecords{Store: record.NewStore(), cfg: admissionConfig}
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, records, runningRoot(issue, phase.Admitted), phase.Admitted)
+				return err
+			}); err != nil {
+				t.Fatalf("admit %s through the production admission recorder: %v", issue, err)
+			}
+			c := previousClaim(t, cfg, issue, issue, tc.role, supervise.StateReady)
+			c.PluginContract = api.DaemonAPIVersion() - 1
+			c.SessionRun.Backend = tc.recorded
+			if tc.recorded == runtime.BackendCodex {
+				c.Session = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
+			}
+			locator := func(generation uint64) runtime.Locator {
+				return runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: c.Token, Incarnation: runtime.SandboxIncarnation(pod, generation),
+					Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-451", PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation}}
+			}
+			c.Locator = new(locator(c.Generation))
+			seedWorkflowTreeIn(t, st, c.Project, runningRoot(issue, tc.standing), c)
+			stored, err := st.LiveClaims(ctx, c.Project)
+			if err != nil || len(stored) != 1 || stored[0].Token != c.Token || stored[0].RecordedSessionBackend() != tc.recorded {
+				t.Fatalf("restore %s with recorded backend %s: claims %v, error %v", c.Token, tc.recorded, stored, err)
+			}
+			if policy == nil {
+				policy = readPolicy()
+			}
+			promptBundle, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			builder := specs{
+				stateDir: cfg.StateDir, project: c.Project, runtimeName: cfg.Runtime.Name, prompts: promptBundle, log: quietLogger(),
+				backendFor: cfg.BackendFor, codexIssues: policy, plugins: &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1"},
+			}
+			spec, err := builder.SpawnSpec(ctx, stored[0])
+			if tc.launch == "" {
+				var mismatch *codexAdmissionMismatch
+				if !errors.As(err, &mismatch) {
+					t.Fatalf("building the launch of %s: %v, want an admission mismatch", c.Token, err)
+				}
+			} else if err != nil || spec.Backend != tc.launch || spec.KeepIssueVolume != (tc.launch == runtime.BackendCodex) {
+				t.Fatalf("building the launch of %s: backend %q, keep volume %t, error %v; want %q, keep volume %t",
+					c.Token, spec.Backend, spec.KeepIssueVolume, err, tc.launch, tc.launch == runtime.BackendCodex)
+			}
+
+			sup, rt := newPluginSupervisor(t, api.DaemonAPIVersion(), true)
+			onTheClaimsStore(sup, st, false)
+			gated := gateLaunch(st, &projectRelease{}, nil)
+			gated.codexIssues = policy
+			sup.deps.Store = gated
+			sup.deps.Specs, sup.deps.NoPluginInstall = builder, noPluginInstallWithAdmission(cfg, policy)
+			sup.deps.Worker = func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) }
+			rt.ScriptSpawn(fake.SpawnResult{Locator: locator(c.Generation + 1)})
+			if _, err := sup.restore(ctx, stored); err != nil {
+				t.Fatalf("restore the claim from the store: %v", err)
+			}
+			queuedForRefresh := false
+			s := &supervision{cfg: cfg, log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true, codexIssues: policy},
+				refreshGate: sup.deps.RefreshGate,
+				afterRefreshAdmit: func(token claim.Token, _ *supervise.RefreshCredit) {
+					queuedForRefresh = token == c.Token
+				}}
+
+			s.refreshStalePlugins(ctx, stored, "boot")
+			if want := tc.launch == runtime.BackendOmp || tc.selected && !tc.admitScoped; queuedForRefresh != want {
+				t.Errorf("refresh queued %s = %t, want %t before the launch gate", c.Token, queuedForRefresh, want)
+			}
+			done := make(chan struct{})
+			sup.drained(c.Token, done)
+			testwait.ReceiveWithin(t, 10*time.Second, "the stale-plugin refresh", "the claim's inbox must drain", done)
+			after, found, err := st.ReadClaim(ctx, c.Token)
+			if err != nil || !found {
+				t.Fatalf("read %s after refresh: found %t, error %v", c.Token, found, err)
+			}
+			stops, launches, resumes := rt.CallsOf("Stop"), rt.CallsOf("Spawn"), rt.CallsOf("Resume")
+			if tc.launch != runtime.BackendOmp {
+				if len(stops)+len(launches)+len(resumes) != 0 || after.Generation != c.Generation || after.Session != c.Session {
+					t.Fatalf("refresh touched protected Codex claim %s: runtime methods %v, generation %d, session %q",
+						c.Token, rt.Methods(), after.Generation, after.Session)
+				}
+				return
+			}
+			if len(stops) != 1 || stops[0].Locator.Incarnation != c.Locator.Incarnation || len(launches) != 1 || len(resumes) != 0 {
+				t.Fatalf("refresh of stale %s using configured %s made runtime calls %v; want Stop of the old process and one fresh Spawn",
+					tc.recorded, tc.launch, rt.Methods())
+			}
+			if launch := launches[0].Spec; launch.Claim != c.Token || launch.Backend != runtime.BackendOmp || launch.Generation != c.Generation+1 ||
+				after.Generation != launch.Generation || after.Abandoned.Session != c.Session || after.PluginRelaunchFor != api.DaemonAPIVersion() {
+				t.Errorf("refresh launched %s on %s at generation %d; stored generation %d, abandoned %q, refresh contract %d",
+					launch.Claim, launch.Backend, launch.Generation, after.Generation, after.Abandoned.Session, after.PluginRelaunchFor)
+			}
+		})
 	}
 }
 

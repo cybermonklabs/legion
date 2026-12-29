@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, msgID string, ack bus.StoredAck) (answered bool, past *pastWithdrawn) {
+func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, msgID string, sent bus.Keep, ack bus.StoredAck) (answered bool, past *pastWithdrawn) {
 	if ack.Duplicate && !ack.Resent {
 		return false, nil
 	}
@@ -43,10 +43,10 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, stored.Keep)
 	switch {
 	case err != nil:
-		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
+		s.maybeStored(fmt.Errorf("%w: %v, and its withdrawal could not be confirmed: %v", errLateFrameUnsettled, late, err))
 		return true, nil
 	case withdrawn:
-		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: stored.Keep}
+		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: keepPastWithdrawn(*s.d.delivery, originCopyRoute, sent, stored)}
 	}
 	return false, nil
 }
@@ -58,14 +58,25 @@ type pastWithdrawn struct {
 	keep   bus.Keep
 }
 
-func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
+func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string, resolvedAt time.Time) (contracts.Envelope, string) {
 	if p.msgID == "" {
 		return forwarded, bus.KeyedMsgID(forwarded, subject)
 	}
+	p.frame.IssuedAt = resolvedAt.UnixMilli()
 	if holder == p.holder {
 		return p.frame, p.msgID
 	}
 	return p.frame, bus.KeyedMsgID(p.frame, subject)
+}
+
+func keepPastWithdrawn(cfg listenerDeliveryHandlerConfig, path string, sent bus.Keep, withdrawn bus.StoredMessage) bus.Keep {
+	keep := withdrawn.Keep
+	if _, onForm := contracts.PerSessionFormOf(withdrawn.Subject); onForm {
+		keep.OriginDropped = originDropReport(cfg, path, keep.Origin)
+		return keep
+	}
+	keep.Origin, keep.OriginDropped = sent.Origin, sent.OriginDropped
+	return keep
 }
 
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
@@ -75,9 +86,11 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)
 	if errors.Is(err, errLateFrameKeyConflict) {
-		s.record.holder = s.holder
-		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
-		s.settle(sendDeliveryFailed)
+		s.refuse(nil, func() {
+			s.record.holder = s.holder
+			s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
+			s.settle(sendDeliveryFailed)
+		})
 		return held, stored, false, true
 	}
 	if err != nil {
@@ -104,7 +117,7 @@ func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 	return storedAt.Sub(time.UnixMilli(frame.IssuedAt)) >= lateFrameAge-streamClockAllowance
 }
 
-func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
+func readStoredFrame(ctx context.Context, reader copyReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	frame, stored, err := storedCopy(ctx, reader, subject, item, seq)
 	if err != nil {
 		return frame, stored, err
@@ -144,7 +157,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, originCopyLate, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
@@ -153,12 +166,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if ack.Duplicate {
 		readCtx, cancelRead := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 		defer cancelRead()
-		if faults.lateMarkRead != nil {
-			err = faults.lateMarkRead(role, ack.Sequence)
-		}
-		if err == nil {
-			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
-		}
+		withdrawn, err = lateMarkAt(readCtx, cfg, role, ack.Sequence)
 		if err != nil {
 			return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 		}

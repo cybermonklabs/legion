@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -126,9 +127,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	input := v2Body[defineInput](r)
@@ -178,7 +178,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			writer = where.subject.Writer
 		}
 	}
-	keepKeyedFailure(ctx)
 	inputs := recordInputs(record)
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -247,7 +246,7 @@ func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline 
 	if left <= 0 {
 		return fmt.Errorf("bound a Define's statements: %w", context.DeadlineExceeded)
 	}
-	_, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", int64((left+time.Millisecond-1)/time.Millisecond)))
+	_, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(left)))
 	return err
 }
 
@@ -271,9 +270,8 @@ func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 		return
 	}
 	if read.State == definitionDefining {
-		if err := s.resumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if err := s.resumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil && r.Context().Err() == nil {
+			s.log().Warn("dispatch: resume a stopped Define for a repeat of its request", "definition", point.DefinitionID, "error", err)
 		}
 		read, err = s.loadDefinition(r.Context(), point.DefinitionID, person.ID, viewer)
 		if err != nil {
@@ -290,8 +288,6 @@ func sideQuestionFrame(id, writer, question string) systemFrame {
 	}
 }
 
-// The claim outlives its listener call. A stopped process leaves a claim that
-// the sweep can take again, using the same delivery key.
 const sideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
 
 const sideQuestionClaimable = `(question_owed or
@@ -365,7 +361,10 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
-	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
+	message := model.Message{
+		ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC(),
+		Deliveries: []model.MessageDelivery{},
+	}
 	encoded, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
@@ -390,7 +389,7 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 func defineWords(selected []string) ([]string, error) {
 	words := make([]string, 0, len(selected))
 	for _, word := range selected {
-		word = strings.TrimSpace(pmdoc.LineFeeds(word))
+		word = strings.TrimSpace(lineending.ToLF(word))
 		if word == "" {
 			continue
 		}
@@ -411,9 +410,9 @@ func defineWords(selected []string) ([]string, error) {
 func lineFeedDefinitions(definitions []reviewer.Definition) {
 	for i := range definitions {
 		definition := &definitions[i]
-		definition.Words, definition.Meaning = pmdoc.LineFeeds(definition.Words), pmdoc.LineFeeds(definition.Meaning)
+		definition.Words, definition.Meaning = lineending.ToLF(definition.Words), lineending.ToLF(definition.Meaning)
 		for j, link := range definition.Links {
-			definition.Links[j] = pmdoc.LineFeeds(link)
+			definition.Links[j] = lineending.ToLF(link)
 		}
 	}
 }
@@ -574,7 +573,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err != nil {
 			return defineSubject{}, err
 		}
-		if !viewerSeesEveryRow(viewer) {
+		if !access.SeesEveryRow(viewer) {
 			found, sees, err := readAskSeen(asof.WithoutCut(ctx), s.deps.Store.Pool, askID, viewer)
 			if err != nil {
 				return defineSubject{}, err
@@ -739,7 +738,7 @@ func defineDeployment(chosen reviewer.Model) string {
 
 func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, deployment string) error {
 	return s.deps.Store.RecordDefineUse(ctx, tx, store.DefineUse{
-		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: pmdoc.LineFeeds(deployment),
+		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: lineending.ToLF(deployment),
 		At: s.clock().Now(),
 	})
 }

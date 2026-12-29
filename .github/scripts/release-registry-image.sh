@@ -16,6 +16,7 @@ if digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$r
   image=${ref%:*}
   if gh attestation verify "oci://$image@$digest" --repo "$GITHUB_REPOSITORY" \
     --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/$signer@refs/heads/main" \
+    --cert-oidc-issuer https://token.actions.githubusercontent.com \
     --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners >&2; then
     printf 'digest=%s\nsigned=true\n' "$digest"
   elif [ "$allow_unsigned" = --allow-unsigned ] && [ "$digest" = "$expected" ]; then
@@ -26,6 +27,11 @@ if digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$r
     exit 1
   fi
 elif [ "$(tail -n 1 "$errors")" != "ERROR: $ref: not found" ]; then
-  cat "$errors" >&2
+  # Keep both markers and the diagnostic on one stream; the runner reads stdout and stderr independently.
+  stop_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || exit 1
+  [[ $stop_token =~ ^[0-9a-f]{32}$ ]] || exit 1
+  printf '::stop-commands::%s\n' "$stop_token" >&2 || exit 1
+  cat -- "$errors" >&2 || :
+  printf '\n::%s::\n' "$stop_token" >&2 || :
   exit 1
 fi

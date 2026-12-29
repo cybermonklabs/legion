@@ -3,11 +3,12 @@ import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { nkeys } from "nats"
+import { nkeys } from "@nats-io/nats-core"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {
   count,
+  prepareTranscript,
   type ReopenServer,
   type ReopenServerOptions,
   ROW_TIMEOUT_MS,
@@ -43,14 +44,18 @@ function startServer(
   })
 }
 
-async function sessionMod(run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">) {
-  const mod = await startSessionMod(run, SESSION)
-  releases.push(mod.stop)
+async function sessionMod(
+  run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">,
+  writeGate?: Promise<void>,
+) {
+  const transcript = await prepareTranscript(run.stateDirectory, SESSION)
+  const result = await startSessionMod(run, SESSION, transcript, writeGate)
+  releases.push(result.mod.stop)
   const notices = (heading: string) =>
-    mod
+    result.mod
       .madeOf("session.message")
       .filter((args) => args.eventId === undefined && args.message.text.includes(heading))
-  return { mod, notices }
+  return { mod: result.mod, notices, transcriptWritten: result.transcriptWritten.bind(result) }
 }
 
 // If this test fails because it is brittle, delete it.
@@ -60,7 +65,8 @@ test(
     useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, stderr, state } = run
-    const { mod, notices } = await sessionMod(run)
+    const writeGate = Promise.withResolvers<void>()
+    const { mod, notices, transcriptWritten } = await sessionMod(run, writeGate.promise)
     const shown = (eventId: string) =>
       mod.madeOf("session.message").filter((args) => args.eventId === eventId)
     const controlSubscriptions = () =>
@@ -93,6 +99,7 @@ test(
       "this session holds no relay subject, so the listener can give it no consumer and it can receive nothing, because its relay subject could not be opened: Authorization Violation"
     expect(notices("Envoy inbound unavailable")).toHaveLength(1)
     expect(notices("Envoy inbound unavailable")[0]?.message.text).toContain(why)
+    expect(notices("Envoy inbound unavailable")[0]?.message.kind).toBe("status")
     expect(count(stderr(), `envoy-channel: this session receives nothing (${why})`)).toBe(1)
     expect(count(stderr(), "this session receives nothing")).toBe(1)
 
@@ -130,11 +137,23 @@ test(
       broker.published
         .filter((frame) => frame.subject === "_INBOX.after-reopen")
         .map((frame) => frame.payload)
+    let gateResolved = false
+    let doneBeforeGate: boolean | undefined
+    const doneArrived = broker.until(() => {
+      if (!answers().includes("done")) return false
+      doneBeforeGate = !gateResolved
+      return true
+    })
     await waitFor(
-      async () => answers().includes("done"),
-      "the frame relayed on the new connection to be written and answered done",
+      async () => shown("evt-after-reopen").length === 1 && answers().includes("received"),
+      "the mod to have shown the event and received to be answered, before the transcript row",
       state,
     )
+    writeGate.resolve()
+    await transcriptWritten()
+    gateResolved = true
+    await doneArrived
+    expect(doneBeforeGate).toBe(false)
     expect(shown("evt-after-reopen")).toHaveLength(1)
     expect(answers()).toEqual(["received", "done"])
 
@@ -146,6 +165,7 @@ test(
       state,
     )
     expect(notices("Envoy inbound restored")).toHaveLength(1)
+    expect(notices("Envoy inbound restored")[0]?.message.kind).toBe("status")
     expect(
       count(stderr(), "envoy-channel: this session receives again: a registration was accepted"),
     ).toBe(1)

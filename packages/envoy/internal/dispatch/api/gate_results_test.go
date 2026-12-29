@@ -543,7 +543,7 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	// Not parallel: it compares the request log across consecutive reads.
 	r := newPartCIGateRig(t)
 	before := len(r.gitHubRequests())
-	body, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, newCIGate(r.repo, 70), nil)
+	body, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, false, newCIGate(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("read at head: %v", err)
 	}
@@ -709,6 +709,34 @@ func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 				t.Errorf("at an acme/gadgets pull request's head, the same commit, the gate answers %+v (%v); want failing %v", other, err, row.other)
 			}
 		})
+	}
+}
+
+// TestTheGatesAnswerRestsOnCIWhereAnotherRepositoryAtTheCommitPassed: c1 names a CI job and no
+// ci_repo. At acme/widgets#70's head an agent's record answers it, since the job did not run there,
+// and at the same commit the job passed for the issue's acme/gadgets#9. The answer at #70 rests on
+// CI, although the read holds no CI answer for that head and holds a result: the one Dispatch
+// derived from the run in acme/gadgets.
+func TestTheGatesAnswerRestsOnCIWhereAnotherRepositoryAtTheCommitPassed(t *testing.T) {
+	t.Parallel()
+	const block, job = "c1", "runme"
+	r := newGateRig(t, ciCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
+	holdRole(t, r.handler, r.issue, "tester", "ses-tester")
+	r.github.record.webhook("acme/widgets", headCommit, "lint", 21, "completed", "success", ciRunCompletedAt)
+	if response := recordResult(t, r.handler, r.issue, resultBody(block, "pass", headCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+		t.Fatalf("record the agent's result: %d %s", response.Code, response.Body.String())
+	}
+	r.headIn(t, "acme/gadgets", 9, "legion/GATE-1", headCommit, nil)
+	r.github.record.webhook("acme/gadgets", headCommit, job, 31, "completed", "success", ciRunCompletedAt)
+	check := r.gateCheckAt(t, headCommit, block)
+	if check.CI != nil || !slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return strings.HasPrefix(result.ID, ciResultIDPrefix)
+	}) {
+		t.Fatalf("precondition: the gate's read of %s holds ci %+v and results %+v; want no CI answer at #70's head and the derived result of acme/gadgets", block, check.CI, check.Results)
+	}
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70)
+	if err != nil || !got.Read || !got.DependsOnCI {
+		t.Fatalf("the gate at #70's head: %+v (%v); want read, resting on CI", got, err)
 	}
 }
 
@@ -1083,16 +1111,16 @@ func testGateServingSwitch(t *testing.T) {
 	require := func(when string, ready bool, failing ...string) {
 		t.Helper()
 		results, gateErr = mergebot.IssueResults{}, nil
-		if take, unread := view.WouldTake(ctx, snapshot, pr); take != ready || unread != "" || gateErr != nil ||
+		if got := view.WouldTake(ctx, snapshot, pr); got.Take != ready || got.Unread != "" || gateErr != nil ||
 			!results.Read || !slices.Equal(results.Failing, failing) || len(results.NoBranchNoResult) != 0 {
-			t.Fatalf("%s: would take=%t, unread=%q, results=%+v (%v); want ready=%t and failing %v without a waiver", when, take, unread, results, gateErr, ready, failing)
+			t.Fatalf("%s: would take=%+v, results=%+v (%v); want ready=%t and failing %v without a waiver", when, got, results, gateErr, ready, failing)
 		}
 	}
 	requireWrongMode := func(when string) {
 		t.Helper()
 		gateErr = nil
-		if take, unread := view.WouldTake(ctx, snapshot, pr); take || unread == "" || gateErr == nil {
-			t.Fatalf("%s: would take=%t, unread=%q, error=%v; want a refused read", when, take, unread, gateErr)
+		if got := view.WouldTake(ctx, snapshot, pr); got.Take || !got.ResultsUnread || gateErr == nil {
+			t.Fatalf("%s: would take=%+v, error=%v; want a refused read of the results", when, got, gateErr)
 		}
 	}
 	r.legacy.set(r.repo, headCommit, completedRun(80, "go-checks", "success"))

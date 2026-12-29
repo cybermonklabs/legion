@@ -1,0 +1,26 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "name": "scheduled-pod",
+    "namespace": "census",
+    "uid": "scheduled-pod-uid",
+    "labels": {
+      "app": "nats-census",
+      "controller-uid": "scheduled-job-uid",
+      "batch.kubernetes.io/controller-uid": "scheduled-job-uid"
+    },
+    "ownerReferences": [
+      {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "name": "nats-census-scheduled",
+        "uid": "scheduled-job-uid",
+        "controller": true
+      }
+    ]
+  },
+  "status": {
+    "phase": "Succeeded"
+  }
+}

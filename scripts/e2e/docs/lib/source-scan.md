@@ -9,6 +9,8 @@ It reads shell through `tools/shelltree`, which takes a JSON array of scripts an
 Of the library's positions, the tree keeps each node's `Pos` offset and line and its `End` offset.
 A source is therefore a command in any command position: after `;`, `&&` or `||`, in a branch, a loop, a block or a function, in a substitution or a test, behind `builtin` or `command`, and in the text of a trap.
 Text inside quotes or a heredoc is no command.
+A script whose text begins with `#!` runs in a shell of its own, and any other is a library, whatever its mode: Bazel's remote execution gives every input the executable bit.
+So a library begins with `# shellcheck shell=bash` and no `#!`.
 The scan walks the scripts in the order the shell runs them and carries what each variable, each argument of the running function, `$0`, `${BASH_SOURCE[0]}` and the working directory hold, so a source is read through what the shell holds at that line, and not through an assignment below it or in a subshell.
 The header of `lib/source-scan.ts` lists each rule.
 `lib/source-scan.test.ts` holds each one on scripts planted in a tree of its own, laid out as the checkout is, and its "known limits" rows show what the scan does not follow.
@@ -167,7 +169,7 @@ The password is not an argument substitution passed to a process; the environmen
 These limits are not refusals and are not evidence that arbitrary shell forms are safe.
 
 A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` ([`lib/rig.sh`](./rig.md#librigsh)), or `exec_with_env` for a program that is no service of the rig.
-A program that keeps the rest of the script's environment, as `go test` of `dispatch-served-addresses.sh` does, takes its settings as assignments in front of its command (`NAME=value go test …`), which bash puts in its environment and in no process's arguments.
+A program that keeps the rest of the script's environment takes its settings as assignments in front of its command (`NAME=value go test …`), which bash puts in its environment and in no process's arguments.
 A `docker run` gives a container a generated password through `--env-file`, a file of the run's own that only its user reads (`umask 077`).
 
 ### Secret-named settings whose value is no credential
@@ -180,7 +182,6 @@ So a new value of a listed whole word is found again, and a new value behind a l
 | File | Finding | Why the value is no credential |
 | --- | --- | --- |
 | `scripts/e2e/lib/tmux-deployment.sh` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` in `route_proof_human_gh` holds that text, which `single_quoted` quotes for the bare `printf` that writes the wrapper. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `"DATABASE_URL=$base"` | The value is `$base`, which the script sets to a fixed commit id, in `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
 | `scripts/e2e/pack-memory-probe.sh` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
 | `scripts/e2e/pack-memory-probe.sh` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
 | `scripts/e2e/pack-memory-probe.sh` | `"JJ_RANDOMNESS_SEED=$((300 + n))"` | `n` counts the provision steps of `r10_provision` from `0`. |
@@ -195,13 +196,7 @@ The row fails when a listed word no longer stands in its file.
 
 | File | Word | Why the word holds no credential |
 | --- | --- | --- |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `"DATABASE_URL=$base"` | The script sets `base` to a fixed commit id, the value of `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `'a build over the runner-owned DATABASE_URL'` | The label of that test. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `DATABASE_URL` | The name the refusal must print. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `'--env of the runner-owned DATABASE_URL'` | The label of that test. |
 | `scripts/e2e/lib/daemon-go-job-run.sh` | `"$build_name=$scratch/build-dispatch/bin/$build_name"` | The path of a program the Job built, under the name that `--build-dispatch` gave it; the client refuses the names the runner sets, `DATABASE_URL` among them. |
-| `scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh` | `"$name=x"` | The value is `x`; the test expects the client to refuse each name. |
-| `scripts/e2e/lib/daemon-go-job-script-step.test.sh` | `'^DATABASE_URL='` | A search pattern that `named` gives `grep` to read a step's log. |
 
 ## The line reader
 

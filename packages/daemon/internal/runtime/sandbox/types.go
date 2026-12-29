@@ -50,7 +50,18 @@ type MicroVM struct {
 	RuntimeClass               string
 	DefaultMemory              int
 	KeepVolume                 bool
+	BlockWork                  *BlockWork
 	Metadata                   *MetadataEndpoint
+}
+
+func (m MicroVM) retainingVolume() *MicroVM {
+	m.KeepVolume = true
+	return &m
+}
+
+type BlockWork struct {
+	Image, WorkerImage string
+	Issues             []string
 }
 
 type MetadataEndpoint struct {
@@ -178,6 +189,7 @@ type Options struct {
 	Tokens                                   ProvisionTokens
 	GitHubRefreshInterval                    time.Duration
 	GitHubBundles                            func() *appauth.Bundles
+	GitHubRepositoryCredential               appauth.RepositoryCredential
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	PrepushRepositories                      []string
