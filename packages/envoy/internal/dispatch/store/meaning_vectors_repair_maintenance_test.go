@@ -239,3 +239,37 @@ func commentWithAWindow(t *testing.T, db *Store, first string) (comment, window 
 	execFixture(t, ctx, db, "forget the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
 	return comment, window
 }
+
+func TestMeaningVectorRepairWaitsForWritersButNotMaintenanceIdentities(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	for _, application := range []string{MaintenanceIndexBuildApplication, MeaningVectorPassApplicationName, MaintenanceApplicationPrefix + "other", "dispatch-writer"} {
+		t.Run(application, func(t *testing.T) {
+			open, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = open.Rollback(context.Background()) }()
+			if _, err := open.Exec(ctx, `select set_config('application_name', $1, true)`, application); err != nil {
+				t.Fatal(err)
+			}
+			execFixture(t, ctx, db, "queue after the transaction began", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('issue', 'missing')`)
+			repaired, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch)
+			want := 1
+			if application == "dispatch-writer" {
+				want = 0
+			}
+			if err != nil || repaired != want {
+				t.Errorf("with %q open: repaired %d, error %v; want %d", application, repaired, err, want)
+			}
+			if left := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); left != 1-want {
+				t.Errorf("with %q open: %d repairs remain, want %d", application, left, 1-want)
+			}
+			if err := open.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			finishRepairs(t, ctx, db)
+		})
+	}
+}

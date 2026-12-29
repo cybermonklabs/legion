@@ -15,11 +15,6 @@ begin
   if 'text_repeat' = any (present) then
     grant select (text_repeat) on public.meaning_vectors to dispatch_reader;
   end if;
-  present := array(select attname::text from pg_catalog.pg_attribute
-    where attrelid = to_regclass('public.meaning_vectors_owner_repairs') and attnum > 0 and not attisdropped);
-  if 'order_at' = any (present) then
-    grant select (order_at) on public.meaning_vectors_owner_repairs to dispatch_reader;
-  end if;
   if to_regclass('public.meaning_vectors_repeat_queue') is not null then
     grant select (id, kind, owner_id, project_key, queued_at)
       on public.meaning_vectors_repeat_queue to dispatch_reader;
