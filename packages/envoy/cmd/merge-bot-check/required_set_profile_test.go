@@ -36,6 +36,7 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		buildLine     = "      - name: " + ciBuildStep + "\n"
 		inventoryLine = "      - name: " + ciInventoryStep + "\n"
 		selectionLine = "      - name: " + ciSelectionStep + "\n"
+		selectionIf   = "        if: >-\n          success() || (!cancelled() && github.event_name == 'push' &&\n          github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')\n"
 		ignoresError  = "        continue-on-error: true\n"
 		skipLine      = "        if: false\n"
 	)
@@ -47,11 +48,12 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		{"missing_free_disk_wait", waitLine, "", []string{`ci has no wait for "free-disk"`}},
 		{"oom_continues_on_error", oomLine, oomLine + ignoresError, []string{`step "Check for runner out-of-memory kills" continues on error`}},
 		{"build_continues_on_error", buildLine, buildLine + ignoresError, []string{`step "Build and test" continues on error`}},
-		{"build_skips_successful_runs", buildLine, buildLine + "        if: ${{ false }}\n", []string{`step "Build and test" must use the default success condition`}},
+		{"build_skips_successful_runs", buildLine, buildLine + "        if: ${{ false }}\n", []string{`step "Build and test" must run whenever success() is true`}},
 		{"inventory_continues_on_error", inventoryLine, inventoryLine + ignoresError, []string{`step "Check test inventory against the comparison base" continues on error`}},
-		{"inventory_skips_successful_runs", inventoryLine, inventoryLine + skipLine, []string{`step "Check test inventory against the comparison base" must use the default success condition`}},
+		{"inventory_skips_successful_runs", inventoryLine, inventoryLine + skipLine, []string{`step "Check test inventory against the comparison base" must run whenever success() is true`}},
 		{"selection_continues_on_error", selectionLine, selectionLine + ignoresError, []string{`step "Select affected targets with bazel-diff" continues on error`}},
-		{"selection_skips_successful_runs", selectionLine, selectionLine + skipLine, []string{`step "Select affected targets with bazel-diff" must use the default success condition`}},
+		{"selection_skips_successful_runs", selectionIf, skipLine, []string{`step "Select affected targets with bazel-diff" must run whenever success() is true`}},
+		{"selection_runs_only_after_inventory_failure", selectionIf, strings.Replace(selectionIf, "success() || ", "", 1), []string{`step "Select affected targets with bazel-diff" must run whenever success() is true`}},
 		{"renamed_build_step", buildLine, "      - name: Replacement build\n", []string{`ci has no step "Build and test"`}},
 		{"added_executable_step", freeDiskLine, "      - name: Check something new\n        run: 'true'\n" + freeDiskLine, nil},
 	} {
@@ -122,8 +124,8 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 					out.fail("step %q continues on error", name)
 					return
 				}
-				if name != ciOOMStep && !usesDefaultSuccessCondition(step.Field("if")) {
-					out.fail("step %q must use the default success condition", name)
+				if name != ciOOMStep && !runsWheneverSuccessDoes(step.Field("if")) {
+					out.fail("step %q must run whenever success() is true", name)
 					return
 				}
 			}
@@ -139,7 +141,7 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 	})
 }
 
-func usesDefaultSuccessCondition(condition evidence.Value) bool {
+func runsWheneverSuccessDoes(condition evidence.Value) bool {
 	if condition.Missing() {
 		return true
 	}
@@ -151,7 +153,8 @@ func usesDefaultSuccessCondition(condition evidence.Value) bool {
 	if strings.HasPrefix(text, open) && strings.HasSuffix(text, close) {
 		text = strings.TrimSpace(text[len(open) : len(text)-len(close)])
 	}
-	return strings.EqualFold(text, "true") || strings.EqualFold(text, "success()")
+	compact := strings.ToLower(strings.Join(strings.Fields(text), ""))
+	return compact == "true" || compact == "success()" || strings.HasPrefix(compact, "success()||")
 }
 
 func readRepositoryCIWorkflow(t *testing.T) string {
