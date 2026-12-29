@@ -1,0 +1,46 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run args=()
+2026-12-28T10:00:00.0002026Z args=()
+2026-12-28T10:00:00.0003039Z if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+2026-12-28T10:00:00.0004052Z if [ "$FORCE" = true ]; then args+=(--force); fi
+2026-12-28T10:00:00.0005065Z bash spend/github-billing/load.sh "${args[@]}"
+2026-12-28T10:00:00.0006078Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0007091Z env:
+2026-12-28T10:00:00.0008104Z   GCLOUD_VERSION: ***
+2026-12-28T10:00:00.0009117Z   SPEND_GHB_DAYS: ***
+2026-12-28T10:00:00.0010130Z   GH_TOKEN: ***
+2026-12-28T10:00:00.0011143Z   SPEND_GHB_TABLE: ***
+2026-12-28T10:00:00.0012156Z   SPEND_GHB_MERGES_TABLE: ***
+2026-12-28T10:00:00.0013169Z   SPEND_GHB_STAGING: ***
+2026-12-28T10:00:00.0014182Z   SPEND_JOB_PROJECT: ***
+2026-12-28T10:00:00.0015195Z   DRY_RUN: ***
+2026-12-28T10:00:00.0016208Z   FORCE: ***
+2026-12-28T10:00:00.0017221Z   SPEND_GH: ***
+2026-12-28T10:00:00.0018234Z   SPEND_GHB_ORG: ***
+2026-12-28T10:00:00.0019247Z   SPEND_GHB_TODAY: ***
+2026-12-28T10:00:00.0020260Z   SPEND_GHB_MERGE_REPOS: ***
+2026-12-28T10:00:00.0021273Z ##[endgroup]
+2026-12-28T10:00:00.0022286Z load.sh: refused: GitHub answered the billing usage report for 2026-11-02 with HTTP code 403: the App lost its permission to read it (organization permission Administration, read); nothing written: HTTP code 403: Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.
+2026-12-28T10:00:00.0023299Z ##[error]Process completed with exit code 1.
+2026-12-28T10:00:00.0024312Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0025325Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0026338Z if [ -e "$marks" ]; then
+2026-12-28T10:00:00.0027351Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:00.0028364Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:00.0029377Z fi
+2026-12-28T10:00:00.0030390Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:00.0031403Z   state=lost
+2026-12-28T10:00:00.0032416Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:00.0033429Z fi
+2026-12-28T10:00:00.0034442Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:00.0035455Z   state=lost
+2026-12-28T10:00:00.0036468Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:00.0037481Z fi
+2026-12-28T10:00:00.0038494Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:00.0039507Z rm -f -- "$marks.probe"
+2026-12-28T10:00:00.0040520Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:00.0041533Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0042546Z ##[endgroup]
+2026-12-28T10:00:00.0043559Z ##[group]Run true
+2026-12-28T10:00:00.0044572Z true
+2026-12-28T10:00:00.0045585Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0046598Z ##[endgroup]

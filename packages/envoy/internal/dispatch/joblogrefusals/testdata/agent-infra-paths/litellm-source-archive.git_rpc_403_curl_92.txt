@@ -1,0 +1,7 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run python3 legion/litellm_source_archive.py archive theorem-labs/litellm ca740d6b0de19f3eb4df4a2a95f478498b8da328 0000000000000000000000000000000000000000000000000000000000000000 "$RUNNER_TEMP/source.tar"
+2026-12-28T10:00:00.0002026Z python3 legion/litellm_source_archive.py archive theorem-labs/litellm ca740d6b0de19f3eb4df4a2a95f478498b8da328 0000000000000000000000000000000000000000000000000000000000000000 "$RUNNER_TEMP/source.tar"
+2026-12-28T10:00:00.0003039Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0004052Z ##[endgroup]
+2026-12-28T10:00:00.0005065Z GitHub refused the call: status 403, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none, none https://github.com/theorem-labs/litellm: error: RPC failed; HTTP 403 curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8) (answer 0053545c41e4b5ba)
+2026-12-28T10:00:00.0006078Z litellm-source-archive: fetch failed: git fetch of theorem-labs/litellm at ca740d6b0de19f3eb4df4a2a95f478498b8da328 from https://github.com/theorem-labs/litellm exited 128: git's output is withheld: 131 bytes, sha256 be794cef47955484021501ae5b4ae9dd35a76d805cf7847074aecc79493b6a02
+2026-12-28T10:00:00.0007091Z ##[error]Process completed with exit code 1.

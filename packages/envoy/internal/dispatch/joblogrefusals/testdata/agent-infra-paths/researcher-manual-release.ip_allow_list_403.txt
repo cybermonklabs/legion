@@ -1,0 +1,63 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run . "$RUNNER_TEMP/release/tools/github-rate-refusal.sh"
+2026-12-28T10:00:00.0002026Z . "$RUNNER_TEMP/release/tools/github-rate-refusal.sh"
+2026-12-28T10:00:00.0003039Z tag="researcher-manual-$GITHUB_SHA"
+2026-12-28T10:00:00.0004052Z file="$RUNNER_TEMP/release/researcher-manual.md"
+2026-12-28T10:00:00.0005065Z # release ARGS... runs gh release ARGS...; a failed call prints each of its answers once through ratemark.py
+2026-12-28T10:00:00.0006078Z # (github_rate_report), a refused one as its line and the job token's mark, and fails the job.
+2026-12-28T10:00:00.0007091Z release() {
+2026-12-28T10:00:00.0008104Z   gh release "$@" 2> "$RUNNER_TEMP/gh.err" || { github_rate_report "$RUNNER_TEMP/gh.err" actions-job-token || :; exit 1; }
+2026-12-28T10:00:00.0009117Z   cat -- "$RUNNER_TEMP/gh.err" >&2
+2026-12-28T10:00:00.0010130Z }
+2026-12-28T10:00:00.0011143Z # gh's "release not found" is no release; any other failed read fails the job, as release does.
+2026-12-28T10:00:00.0012156Z if ! draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2> "$RUNNER_TEMP/view.err"); then
+2026-12-28T10:00:00.0013169Z   if [ "$(< "$RUNNER_TEMP/view.err")" != 'release not found' ]; then
+2026-12-28T10:00:00.0014182Z     github_rate_report "$RUNNER_TEMP/view.err" actions-job-token || :
+2026-12-28T10:00:00.0015195Z     exit 1
+2026-12-28T10:00:00.0016208Z   fi
+2026-12-28T10:00:00.0017221Z   draft=missing
+2026-12-28T10:00:00.0018234Z fi
+2026-12-28T10:00:00.0019247Z case $draft in
+2026-12-28T10:00:00.0020260Z   missing)
+2026-12-28T10:00:00.0021273Z     release create "$tag" "$file" --target main --prerelease --latest=false \
+2026-12-28T10:00:00.0022286Z       --title "Researcher manual ${GITHUB_SHA:0:12}" \
+2026-12-28T10:00:00.0023299Z       --notes "$(printf 'Build source: %s\nPages: %s\n' "$GITHUB_SHA" "$PAGE_URL")" ;;
+2026-12-28T10:00:00.0024312Z   true)
+2026-12-28T10:00:00.0025325Z     release upload "$tag" "$file" --clobber
+2026-12-28T10:00:00.0026338Z     release edit "$tag" --draft=false --prerelease --latest=false ;;
+2026-12-28T10:00:00.0027351Z   false)
+2026-12-28T10:00:00.0028364Z     published=$(mktemp -d)
+2026-12-28T10:00:00.0029377Z     release download "$tag" --pattern researcher-manual.md --dir "$published"
+2026-12-28T10:00:00.0030390Z     cmp "$published/researcher-manual.md" "$file" ||
+2026-12-28T10:00:00.0031403Z       { echo "::error::Release $tag holds a different researcher-manual.md"; exit 1; } ;;
+2026-12-28T10:00:00.0032416Z esac
+2026-12-28T10:00:00.0033429Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0034442Z env:
+2026-12-28T10:00:00.0035455Z   GH_TOKEN: ***
+2026-12-28T10:00:00.0036468Z   GH_REPO: ***
+2026-12-28T10:00:00.0037481Z   PAGE_URL: ***
+2026-12-28T10:00:00.0038494Z ##[endgroup]
+2026-12-28T10:00:00.0039507Z HTTP code 403: Although you appear to have the correct authorization credentials, the `theorem-labs` organization has an IP allow list enabled, and your IP address is not permitted to access this resource.
+2026-12-28T10:00:00.0040520Z ##[error]Process completed with exit code 1.
+2026-12-28T10:00:00.0041533Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0042546Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0043559Z if [ -e "$marks" ]; then
+2026-12-28T10:00:00.0044572Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:00.0045585Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:00.0046598Z fi
+2026-12-28T10:00:00.0047611Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:00.0048624Z   state=lost
+2026-12-28T10:00:00.0049637Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:00.0050650Z fi
+2026-12-28T10:00:00.0051663Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:00.0052676Z   state=lost
+2026-12-28T10:00:00.0053689Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:00.0054702Z fi
+2026-12-28T10:00:00.0055715Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:00.0056728Z rm -f -- "$marks.probe"
+2026-12-28T10:00:00.0057741Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:00.0058754Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0059767Z ##[endgroup]
+2026-12-28T10:00:01.0000000Z ##[group]Run true
+2026-12-28T10:00:01.0001013Z true
+2026-12-28T10:00:01.0002026Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:01.0003039Z ##[endgroup]
