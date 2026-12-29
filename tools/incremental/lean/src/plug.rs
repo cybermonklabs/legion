@@ -379,8 +379,11 @@ impl Shared {
             return Ok(Uses::All(why));
         }
         let mut uses = rule::used(&keys)?;
-        if let Uses::Keys(used) = &mut uses {
-            self.unvouched(node, &rule::searched(&keys)?, used, missing)?;
+        // The record of a module has the digest of each file that an importer loads, so another thing there is another record.
+        if let Uses::Keys(used) = &mut uses
+            && self.uses_unvouched(node, &rule::searched(&keys)?, used)?
+        {
+            return Ok(Uses::All("it used something for which nothing vouches"));
         }
         Ok(uses)
     }
@@ -399,23 +402,21 @@ impl Shared {
         Ok(head.flags & contrib::flag::SEALED_READ == 0 || head.reads_past(self.graph.nodes[node].is_strict)?)
     }
 
-    /// Looks whether the compile used something for which nothing vouches. A later change of that shows in no digest.
-    fn unvouched(&self, node: usize, searched: &[u64], used: &mut Used, missing: &mut Vec<String>) -> Result<()> {
+    /// Whether the compile used something for which nothing vouches. A later change of that shows in no key.
+    fn uses_unvouched(&self, node: usize, searched: &[u64], used: &mut Used) -> Result<bool> {
         let nodes = locked(&self.heads).unvouched(&self.graph, node, searched);
         if nodes.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let keys = views::Keys::new(std::mem::take(&mut used.keys));
+        let mut is_used = false;
         for one in nodes {
             let file = record_of(&self.project, &self.graph, one);
             let bytes = std::fs::read(&file).map_err(|error| Error::new(format!("{}: {error}", file.display())))?;
-            if keys.first_of(&rule::unvouched(&bytes)?).is_some() {
-                let name = &self.graph.nodes[one].name;
-                missing.push(format!("it used something of {name} for which nothing vouches"));
-            }
+            is_used = is_used || keys.first_of(&rule::unvouched(&bytes)?).is_some();
         }
         used.keys = keys.into_groups();
-        Ok(())
+        Ok(is_used)
     }
 
     /// Under which keys two answers about one module give something else.
