@@ -103,6 +103,7 @@ export interface ViewportAnchorProps {
   leaving?: (id: string) => boolean;
   label?: string;
   ownsScrollAnchoring?: boolean | "document";
+  pointerMark?: string;
   rootRef?: RefObject<HTMLElement | null>;
   scroller?: RefObject<HTMLElement | null>;
 }
@@ -253,6 +254,7 @@ export class ViewportAnchor extends Component<
   private readonly nativeAnchoring = new AnchoringHold();
 
   private pressedOn: Node | null = null;
+  private markedPress: { pointerId: number; mark: Element } | null = null;
 
   private pressEnds: number | undefined;
 
@@ -649,6 +651,7 @@ export class ViewportAnchor extends Component<
     claimHearers.add(this.claimHeard);
     window.addEventListener("pointerup", this.pressEnded, true);
     window.addEventListener("pointercancel", this.pressEnded, true);
+    window.addEventListener("blur", this.clearMarkedPress);
     if (this.owns !== null) {
       window.addEventListener("pointermove", this.pointerMoved, { capture: true, passive: true });
       for (const type of READER_SCROLL_ACTS) {
@@ -661,6 +664,7 @@ export class ViewportAnchor extends Component<
     window.removeEventListener("scroll", this.viewScrolled, true);
     window.removeEventListener("pointerup", this.pressEnded, true);
     window.removeEventListener("pointercancel", this.pressEnded, true);
+    window.removeEventListener("blur", this.clearMarkedPress);
     claimHearers.delete(this.claimHeard);
     if (this.owns !== null) {
       window.removeEventListener("pointermove", this.pointerMoved, true);
@@ -736,9 +740,19 @@ export class ViewportAnchor extends Component<
     window.clearTimeout(this.pressEnds);
     this.pressEnds = undefined;
     this.pressedOn = event.target instanceof Node ? event.target : null;
+    const { pointerMark } = this.props;
+    if (pointerMark !== undefined && event.isPrimary && event.button === 0) {
+      const mark = event.target instanceof Element ? event.target.closest(pointerMark) : null;
+      this.markedPress = mark === null ? null : { pointerId: event.pointerId, mark };
+    }
   };
 
-  private readonly pressEnded = (): void => {
+  private readonly clearMarkedPress = (): void => {
+    this.markedPress = null;
+  };
+
+  private readonly pressEnded = (event: PointerEvent): void => {
+    if (this.markedPress?.pointerId === event.pointerId) this.clearMarkedPress();
     if (this.pressedOn === null) return;
     window.clearTimeout(this.pressEnds);
     this.pressEnds = window.setTimeout(() => {
@@ -1020,6 +1034,12 @@ export class ViewportAnchor extends Component<
       return null;
     }
     if (this.boxClaimed()) return null;
+    if (this.props.pointerMark !== undefined) {
+      const root = this.root;
+      const row =
+        root === null ? null : rowWithin(root, `[${this.props.item}]`, this.markedPress?.mark ?? null);
+      return row === null ? null : { row, top: row.getBoundingClientRect().top };
+    }
     const pressed = this.pressedRow();
     if (pressed !== null) return pressed;
     const current = this.current();

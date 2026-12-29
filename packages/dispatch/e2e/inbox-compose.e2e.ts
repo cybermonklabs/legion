@@ -201,6 +201,64 @@ function attemptWords(attempt: { state: string; error: string | null } | undefin
   }
 }
 
+// SLOW(>=2s): load the Agents page and wait for a real send while the pointer is down.
+test("a Safari-style press selects Checker when a direct send lands before mouse-up", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder, checker, scribe]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/agents");
+    const row = agentRow(page, builder.session_id);
+    await row.getByRole("button", { exact: true, name: builder.title }).click();
+    const composer = row.getByRole("textbox", { name: "Comment" });
+    const message = "Rebuild the cache, please.";
+    const heldSend = await holdRequests(
+      page,
+      "POST",
+      new RegExp(`/api/v1/agents/${builder.session_id}/messages$`)
+    );
+    const sent = row
+      .getByRole("list", { name: `Conversation with ${builder.title}` })
+      .getByText(message, { exact: true });
+    await composer.fill(message);
+    await composer.press("Control+Enter");
+    await expect.poll(heldSend.count).toBe(1);
+    await expect(sent).toHaveCount(0);
+
+    await page.getByRole("checkbox", { name: `Select ${builder.title} for broadcast` }).check();
+    const checkbox = page.getByRole("checkbox", { name: `Select ${checker.title} for broadcast` });
+    await checkbox.check({ trial: true });
+    await composer.evaluate((field) => field.focus({ preventScroll: true }));
+    const point = await checkbox.evaluate((node) => {
+      node.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+      const box = node.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    });
+    await page.mouse.move(point.x, point.y);
+    expect(
+      await checkbox.evaluate((node, { x, y }) => document.elementFromPoint(x, y) === node, point)
+    ).toBe(true);
+    await page.mouse.down();
+    try {
+      await expect(
+        composer,
+        "the Safari-style press leaves focus in Builder's composer"
+      ).toBeFocused();
+      await heldSend.release();
+      await expect(sent).toBeVisible();
+      await frameAndTask(page);
+    } finally {
+      await page.mouse.up();
+    }
+    await expect(checkbox, "Checker's Safari-style press survives the send").toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): the Agents page's two sends and the dialog's, three sessions' replies, and the
 test("the n key opens a message to one or more agents from the Inbox", async ({ browser }) => {
   test.setTimeout(150_000);

@@ -1326,10 +1326,7 @@ function WindowedList({
     kept
   );
   return (
-    <ViewportAnchor
-      enabled={() => document.activeElement?.matches("[data-agent-select]:active") === true}
-      item="data-agent-row"
-    >
+    <ViewportAnchor item="data-agent-row" pointerMark="[data-agent-select]">
       <ul
         className="relative"
         data-agents-list=""
