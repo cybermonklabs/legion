@@ -30,13 +30,15 @@ export function lifecycleState<T extends { type: string; kind: string }>(records
   return { active, start, stop };
 }
 
-export function stopAction(entry?: { type: string }): "stop" | "cancel" | "read_back" {
+export function stopAction(entry?: { type: string; state?: string }): "stop" | "cancel" | "read_back" {
   switch (entry?.type) {
     case "intent":
       return "cancel";
     case "sending":
     case "sent":
       return "read_back";
+    case "follow_claim":
+      return entry.state === "sending" ? "read_back" : "stop";
     default:
       return "stop";
   }
@@ -45,7 +47,7 @@ export function stopAction(entry?: { type: string }): "stop" | "cancel" | "read_
 const ITEM_PHASES = [
   "found", "judging", "verdict", "retry", "owner_wait", "intent", "sending", "sent",
   "confirmed", "unknown", "cancelled", "stale_caught", "next_due", "followed", "owner_answer",
-  "handled",
+  "handled", "follow_claim",
 ];
 
 function revisionKey(entry: ProxyEntry): string {
@@ -78,6 +80,7 @@ export function stopWork(records: readonly ProxyEntry[]) {
       ...(entry.revision === undefined ? {} : { revision: entry.revision }),
       phase: entry.type,
       ...(judge === undefined ? {} : { judge_session: judge }),
+      ...(entry.type === "follow_claim" && { worker_session: entry.session }),
       action: stopAction(entry),
       entry_id: entry.id,
     }));

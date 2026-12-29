@@ -76,3 +76,13 @@ test("a sending receipt committed during stop prevents intent cancellation", asy
     expect.objectContaining({ item, phase: "sending", action: "read_back", entry_id: "concurrent-send" }),
   ]);
 });
+
+test("keeps a follow-through send pending until its result is recorded", async () => {
+  const { records, store } = scenario("confirmed");
+  records.push({ ...identity, ...scope, type: "follow_claim", state: "sending", id: "follow-write", session: "follow-worker" });
+  expect(await stopLifecycle(store, "Owner requested stop")).toEqual([
+    expect.objectContaining({ item, phase: "follow_claim", action: "read_back", worker_session: "follow-worker" }),
+  ]);
+  records.push({ ...identity, ...scope, type: "followed", state: "final", id: "follow-receipt" });
+  expect(await stopLifecycle(store, "Owner requested stop")).toEqual([]);
+});

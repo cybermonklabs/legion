@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
-import { describeDispatchItem, dispatchAskTarget } from "./judge-packet.ts";
+import { dispatchAskTarget } from "./dispatch-ask-target.ts";
+import { describeDispatchItem } from "./judge-packet.ts";
 import { resumeJudge, startJudge } from "./judge-runtime.ts";
 import { matchesWork, readWork } from "./judge-work.ts";
 import { field } from "./json.ts";
@@ -41,8 +42,7 @@ export async function judgeCommand<WorkItem>(
     return { session, pid };
   }
   if (!values.item || !values.ledger) throw new Error("Use --work-json - or --item with --ledger");
-  const { issue } = dispatchAskTarget(values.item);
-  const project = issue.split("-")[0]!;
+  const { project } = dispatchAskTarget(values.item);
   if (effectiveMode(config, [], "approvals", project) === "off" &&
       effectiveMode(config, [], "questions", project) === "off") {
     throw new Error("This project has no live Dispatch kind");

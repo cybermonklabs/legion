@@ -48,7 +48,7 @@ function keyForRevision(entry: WakeEntry): string {
   return JSON.stringify([entry.kind, entry.item, stableRevision(entry.revision as JsonValue)]);
 }
 
-export async function listWork(state: WakeState, eligibleOverdue?: ReadonlySet<string>) {
+export async function listWork(state: WakeState, eligibleOverdue?: ReadonlySet<string>, remainsWithOwner?: (kind: string, item: string) => boolean) {
   const now = state.runtime.now.getTime();
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
   const judges = currentJudges(state);
@@ -73,6 +73,7 @@ export async function listWork(state: WakeState, eligibleOverdue?: ReadonlySet<s
   const queue = [];
   for (const [key, entry] of candidates) {
     if (typeof entry.item !== "string" || typeof entry.project !== "string" || entry.revision === undefined) continue;
+    if (remainsWithOwner?.(entry.kind, entry.item)) continue;
     const found = state.found.get(key) ?? entry;
     const scope = scopes.get(entry.kind);
     const mode = scope?.mode(entry.project);

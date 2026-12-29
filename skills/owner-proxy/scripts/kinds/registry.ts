@@ -35,6 +35,7 @@ export interface SourceEvent {
   item: SourceItem;
   state: "waiting" | "closed" | "agent";
   ownerAnswer?: unknown;
+  previousAnswer?: unknown;
   answer?: { at: string; receipt: string; outcome: "approved" | "changes_requested" | "answered" | "rejected" };
 }
 

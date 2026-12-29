@@ -18,6 +18,7 @@ import { stopForConfigError } from "./lifecycle.ts";
 import { runWake, type WakeRuntime, type WakeScope } from "./wake-engine.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { registeredOverdueWork, wakeHooks } from "./wake-hooks.ts";
+import { reportGrantExpiry } from "./wake-notices.ts";
 
 function scopeSource(source: Source, config: ProxyConfig, records: () => readonly ProxyEntry[]): WakeScope | undefined {
   const kind = KINDS.find((candidate) => candidate === source.kind);
@@ -104,6 +105,10 @@ export async function wakeCommand(args: string[], configPath?: string) {
     githubDelivery,
     judgeRunning,
     overdueWork: registeredOverdueWork(config),
+    reportActiveGrants: async (state) => {
+      const start = records.findLast(({ type }) => type === "start");
+      if (start) await reportGrantExpiry(state, start);
+    },
     beforeWork: active && wakeHooks.some(({ beforeWork }) => beforeWork) ? async (state) => {
       for (const hook of wakeHooks) await hook.beforeWork?.(active);
       records = await ledger.readDays();

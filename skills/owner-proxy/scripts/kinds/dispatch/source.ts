@@ -151,6 +151,7 @@ async function readEvent(
       : undefined;
     if (outcome) result.answer = { at, receipt: `/api/v2/events/${id}`, outcome };
     if (outcome && author === scope.config.owner.email.toLowerCase() && !actor.act && !answer.act) result.ownerAnswer = answer;
+    if (result.ownerAnswer && object(ask.previous_answer)) result.previousAnswer = ask.previous_answer;
   }
   return result;
 }

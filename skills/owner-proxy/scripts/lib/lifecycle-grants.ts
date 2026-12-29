@@ -50,7 +50,9 @@ export async function requestGrants(
     const reviewOrgs = new Set(config.github.orgs.map((org) => org.toLowerCase()));
     for (const org of reviewOrgs) {
       const scopes = repos.filter(([, repo]) => repo.startsWith(`${org}/`)).map(([project]) => project);
-      add("github", [undefined, ...scopes].map((project) => mode("code_owner_reviews", project)), org);
+      const modes = [undefined, ...scopes].map((project) => mode("code_owner_reviews", project));
+      add("github", modes, org);
+      if (modes.some((value) => value !== "off")) add("dispatch", ["shadow"]);
     }
     for (const value of config.github.deploy_repositories) {
       const repository = (typeof value === "string" ? value : value.repository).toLowerCase();

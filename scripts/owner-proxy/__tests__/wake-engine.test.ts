@@ -120,6 +120,32 @@ describe("one owner-proxy wake", () => {
     ]);
   });
 
+  test("reports a final cannot-judge verdict and ignores a notice already sent", async () => {
+    const run = fixture({ records: [
+      ...fakeRecords,
+      { type: "verdict", kind: "questions", id: "missing", at, ...first,
+        verdict: "cannot_judge", cannot_judge_reason: "The document is unreadable" },
+      { type: "verdict", kind: "questions", id: "reported", at, ...second,
+        verdict: "cannot_judge", cannot_judge_reason: "The preview is unreadable" },
+      { type: "report", kind: "proxy", id: "notice", at, failure_key: "cannot_judge:reported" },
+    ] });
+    const result = await run.execute();
+    expect(result.reports.map(({ type, item, message }) => ({ type, item, message }))).toEqual([
+      { type: "cannot_judge", item: first.item, message: "The document is unreadable" },
+    ]);
+  });
+
+  test("leaves durable administrative questions with the owner while judging other questions", async () => {
+    const run = fixture({
+      records: [...fakeRecords, { type: "daily_review", kind: "proxy", state: "sent", id: "review", at, ask_id: "first" }],
+      alwaysAsk: [first.item],
+      waiting: [{ ok: true, count: 2, items: [first, second] }],
+    });
+    const result = await run.execute();
+    expect(result.work.map((work) => work.item)).toEqual([second.item]);
+    expect(run.records.some((entry) => entry.type === "verdict" && entry.item === first.item)).toBe(false);
+  });
+
   test("stores an event's found state before advancing its cursor and deduplicates on replay", async () => {
     const run = fixture({
       events: [{ id: 11, type: "ask.opened", kind: "question", project: "SAMPLE" }],

@@ -3,7 +3,7 @@ import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
 import { itemPhases, lifecycleState, stopWork } from "./lifecycle-state.ts";
 
-const WAITING = ["found", "judging", "retry", "owner_wait", "verdict", "intent", "sending", "sent", "next_due"];
+const WAITING = ["found", "judging", "retry", "owner_wait", "verdict", "intent", "sending", "sent", "next_due", "follow_claim"];
 
 export async function liveGrants(start: ProxyEntry | undefined) {
   const requests = new Map<string, { secret: string; permissions: string[] }>();

@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { dispatchItemRoot } from "./dispatch-ask-target.ts";
 import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
 
 interface WithheldEntry {
@@ -41,7 +42,7 @@ function collectArgument(item: DispatchItem, ask: Record<string, unknown>, comme
     if (typeof comment.id !== "string" || typeof comment.body !== "string" ||
         typeof at !== "string" || !(Date.parse(at) > opened) || comment.ask_id !== item.id ||
         typeof author.id !== "string" || author.id !== by.id || author.kind !== by.kind) continue;
-    entries.push({ source: `dispatch://${item.issue}/comment/${comment.id}`, id: comment.id, field: "comment.body", text: comment.body });
+    entries.push({ source: `${dispatchItemRoot(item).link}/comment/${comment.id}`, id: comment.id, field: "comment.body", text: comment.body });
   }
   return entries;
 }

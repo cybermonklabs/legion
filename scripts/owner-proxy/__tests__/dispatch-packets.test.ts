@@ -3,6 +3,8 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/dispatch-packets.ts";
+import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { prepareDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/prepare-dispatch-packets.ts";
 
 test("keeps the asked-for recommendation and the asker's later comment out of the first packet", async () => {
   const root = await mkdtemp(join(tmpdir(), "owner-proxy-packets-"));
@@ -31,4 +33,40 @@ test("keeps the asked-for recommendation and the asker's later comment out of th
     expect(argumentText).toContain(marker);
   }
   expect(argumentText).not.toContain("other-item");
+});
+
+test("prepares a project-document question from the scoped row and its document comments", async () => {
+  const artifact = "843b4aec-2804-42a5-9459-c60603000003";
+  const ask = "843b4aec-2804-42a5-9459-c60603000001";
+  const item = `dispatch://EXAMPLE/artifact/${artifact}/ask/${ask}`;
+  const at = "2026-04-01T01:00:00Z";
+  const paths: string[] = [];
+  const config = { owner: { email: "ada@example.com" } } as ProxyConfig;
+  const work = { kind: "questions", item, project: "EXAMPLE", mode: "shadow", revision: null, arrived: at,
+    free_at: at, entry_id: "found", reason: "new" } as const;
+  const read = async (_config: ProxyConfig, path: string) => {
+    paths.push(path);
+    switch (path) {
+      case `/api/v1/asks/${ask}`:
+        return { ask: { id: ask, artifact_id: artifact, issue_key: null, kind: "question", created_at: at,
+          question: "Publish the project notes?\nRecommendation: withhold", author: { id: "writer" } } };
+      case `/api/v1/artifacts/${artifact}`:
+        return { id: artifact, project: "EXAMPLE", name: "notes.md", versions: [{ number: 2 }] };
+      case `/api/v1/artifacts/${artifact}/versions/2`:
+        return { number: 2, markdown: "A fixture markdown fact." };
+      case `/api/v1/artifacts/${artifact}/comments`:
+        return [];
+      default:
+        throw new Error(`unexpected ${path}`);
+    }
+  };
+  const dir = await prepareDispatchPackets(work, config, read);
+  const facts = await readFile(join(dir, "facts.json"), "utf8");
+  const argument = await readFile(join(dir, "argument.json"), "utf8");
+  expect(paths).toContain(`/api/v1/artifacts/${artifact}/comments`);
+  expect(facts).toContain("A fixture markdown fact.");
+  expect(facts).not.toContain("Recommendation: withhold");
+  expect(argument).toContain("Recommendation: withhold");
+  await expect(prepareDispatchPackets({ ...work, revision: "2026-04-01T01:01:00Z" }, config, read))
+    .rejects.toThrow("revision moved");
 });

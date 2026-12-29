@@ -3,9 +3,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
+import { dispatchAskTarget } from "./dispatch-ask-target.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { prepareJudgePacket } from "./judge-files.ts";
-import { dispatchAskTarget } from "./judge-packet.ts";
 import { judgeFields, type JudgeJob, matchesWork, readWork, stopIsCurrent } from "./judge-work.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
 
@@ -15,12 +15,16 @@ export interface RunningJudge {
   completion: Promise<{ exitCode: number; finished: string }>;
 }
 
+export function ownerProxyStateDirectory(): string {
+  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  return join(state, "legion", "owner-proxy");
+}
+
 export function judgeDirectory(session: string): string {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session)) {
     throw new Error("A judge session must be a UUID");
   }
-  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  return join(state, "legion", "owner-proxy", "judges", session);
+  return join(ownerProxyStateDirectory(), "judges", session);
 }
 
 async function storeJob(job: JudgeJob): Promise<void> {
@@ -47,8 +51,7 @@ function launch(session: string, resume: boolean, background = true): RunningJud
 
 export async function startJudge(input: unknown, config: ProxyConfig): Promise<RunningJudge> {
   const work = readWork(input);
-  const { issue } = dispatchAskTarget(work.item);
-  if (work.project !== issue.split("-")[0]) throw new Error("The work project does not match the ask reference");
+  if (work.project !== dispatchAskTarget(work.item).project) throw new Error("The work project does not match the ask reference");
   const ledger = openLedger(config.ledger);
   const records = await ledger.readDays();
   const history = records.filter((entry) => matchesWork(entry, work));

@@ -1,6 +1,8 @@
 import type { WorkItem } from "../kinds/registry.ts";
+import { administrativeAskFilter } from "./wake-administrative-asks.ts";
 import type { ProxyFailure } from "./failure-report.ts";
 import { replayEvents } from "./wake-events.ts";
+import { reportJudgmentFailures } from "./wake-notices.ts";
 import { readSources, type SourceStatus } from "./wake-sources.ts";
 import { lastOf, type WakeRuntime, WakeState } from "./wake-state.ts";
 import { listWork, reportDeadlines } from "./wake-work.ts";
@@ -54,10 +56,13 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     cursor = replay.cursor;
     ({ sources, fullSources } = await readSources(state, replay.gap));
     await runtime.beforeWork?.(state);
+    await reportJudgmentFailures(state);
+    await runtime.reportActiveGrants?.(state);
   }
-  await state.applyOwnerHolds();
+  const remainsWithOwner = administrativeAskFilter(state.records);
+  await state.applyOwnerHolds(remainsWithOwner);
   const eligibleOverdue = delivery ? new Set<string>() : await runtime.overdueWork?.(state);
-  const work = await listWork(state, eligibleOverdue);
+  const work = await listWork(state, eligibleOverdue, remainsWithOwner);
   await reportDeadlines(state, [...work.work, ...work.in_flight]);
   const wake = await state.append({
     kind: "proxy", type: "wake", cursor, sources, ...work, full: fullSources.length > 0, full_sources: fullSources,

@@ -90,7 +90,7 @@ export async function replayEvents(state: WakeState): Promise<{ cursor: number |
           const observedOwnerAnswer = event.state === "closed" && await observeDispatchDecision(state, event, scope);
           if (!observedOwnerAnswer && event.ownerAnswer !== undefined &&
               !state.records.some((entry) => entry.type === "owner_answer" && entry.event_id === id)) {
-            await state.append({ ...fields, type: "owner_answer", owner_answer: event.ownerAnswer });
+            await state.append({ ...fields, type: "owner_answer", owner_answer: event.ownerAnswer, previous_answer: event.previousAnswer });
           }
           await state.append({ ...fields, type: "handled" });
         }

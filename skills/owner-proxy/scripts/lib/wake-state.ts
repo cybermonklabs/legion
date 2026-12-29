@@ -40,6 +40,7 @@ export interface WakeRuntime {
   githubDelivery?: GitHubReviewDelivery;
   beforeWork?(state: WakeState): Promise<void>;
   overdueWork?(state: WakeState): Promise<ReadonlySet<string>>;
+  reportActiveGrants?(state: WakeState): Promise<void>;
   report(failure: ProxyFailure): Promise<void>;
   alwaysAsk: readonly string[];
   judgeRunning?(session: string): boolean;
@@ -170,9 +171,10 @@ export class WakeState {
     }
   }
 
-  async applyOwnerHolds(): Promise<void> {
+  async applyOwnerHolds(remainsWithOwner: (kind: string, item: string) => boolean): Promise<void> {
     for (const entry of this.latest.values()) {
       if (entry.type !== "found" || typeof entry.item !== "string" || typeof entry.project !== "string") continue;
+      if (remainsWithOwner(entry.kind, entry.item)) continue;
       const scope = this.runtime.sources.find(({ kind }) => kind === entry.kind);
       const mode = scope?.mode(entry.project);
       if (!mode || mode === "off") continue;
