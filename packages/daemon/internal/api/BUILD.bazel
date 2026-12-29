@@ -82,6 +82,7 @@ go_test(
         "//packages/daemon/cmd/legion:main_test.go",  # keep
         "//packages/daemon/internal/projection:project.go",  # keep
         "//packages/daemon/internal/projection:project_test.go",  # keep
+        "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
     ],
     deadline = 300,  # keep
     embed = [":api"],
