@@ -143,7 +143,7 @@ func (t *turn) passes(step *turn) bool {
 	if t.step || t.number > step.letsGo {
 		return false
 	}
-	for lock := range step.busy {
+	for lock := range map[turnLock]bool{} {
 		if mode := t.known[lock]; mode == turnExclusive || mode == turnShared && t.busy[lock] {
 			return false
 		}
