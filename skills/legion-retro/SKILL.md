@@ -1,6 +1,8 @@
 ---
 name: legion-retro
 description: "Use when the Legion daemon assigns a retro before or alongside the merge, or after the issue closes."
+metadata:
+  plugins: pi-legion
 ---
 
 # Legion retro
