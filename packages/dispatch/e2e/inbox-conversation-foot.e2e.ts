@@ -10,6 +10,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { displayChoice, openDisplayMenu, shutDisplayMenu } from "./filters";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
@@ -769,3 +770,61 @@ test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the
     .poll(focused, { message: "j keeps the focus in the pane" })
     .not.toMatch(/^(nothing|outside the pane)$/);
 });
+
+async function replyPlaces(card: Locator): Promise<string[]> {
+  return conversation(card).evaluate((part) =>
+    [
+      ...part.querySelectorAll(
+        "[data-foot-replies] [data-reply], [data-foot-replies] [data-inbox-reply]"
+      ),
+    ]
+      .map((reply) => ({
+        label: reply.textContent?.match(/Reply \d+/)?.[0] ?? "?",
+        top: reply.getBoundingClientRect().top,
+      }))
+      .sort((one, other) => one.top - other.top)
+      .map((reply) => reply.label)
+  );
+}
+
+async function openTheConversation(card: Locator): Promise<void> {
+  if ((await formByTheRule(card)) === "line") await line(card).click();
+  await expect(line(card), "the conversation is open").toHaveAttribute("aria-expanded", "true");
+}
+
+for (const kind of ["question", "thread"] as const) {
+  // SLOW(>=2s): one item with three replies seeded, then read with Thread order on "Newest first".
+  test(`Part 5 at 1440 px: with Thread order on Newest first a ${kind}'s conversation in the pane still holds its replies oldest first, with the newest last above the line and the box`, async ({
+    page,
+  }) => {
+    const seeded = await seedKind(kind, 3);
+    await page.addInitScript(() => {
+      window.localStorage.setItem("dispatch.inbox.thread-order:alice", "newest");
+    });
+    const card = await openItem(page, WINDOWS[0] as Config, seeded);
+    await page.waitForLoadState("networkidle");
+    const menu = await openDisplayMenu(page);
+    await expect(
+      displayChoice(menu, "Thread order", "newest"),
+      "the reader's Thread order is Newest first"
+    ).toBeChecked();
+    await shutDisplayMenu(page);
+
+    await openTheConversation(card);
+    const fold = foot(card).getByRole("button", { name: /^Show \d+ earlier (reply|replies)$/ });
+    if ((await fold.count()) > 0) await fold.click();
+    await expect
+      .poll(() => replyPlaces(card), { message: "the replies stand oldest first" })
+      .toEqual(["Reply 1", "Reply 2", "Reply 3"]);
+
+    const replies = await boxOf(foot(card).locator("[data-foot-replies]"), "the replies");
+    const lineBox = await boxOf(line(card), "the line");
+    const box = await boxOf(foot(card).getByRole("textbox").first(), "the box");
+    expect(replies.bottom, "the replies above the line").toBeLessThanOrEqual(lineBox.top + 1);
+    expect(lineBox.bottom, "the line above the box").toBeLessThanOrEqual(box.top);
+
+    await line(card).click();
+    await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "line");
+    await expect(line(card), "the closed line names the newest reply").toContainText("Reply 3");
+  });
+}
