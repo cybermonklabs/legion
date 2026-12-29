@@ -85,6 +85,18 @@ type applyOrderResult struct {
 
 type afterApply func(ctx context.Context, order string, store *Store) error
 
+func makeReadRoleBeforeAnyClone(t *testing.T, ctx context.Context, admin url.URL) {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		t.Fatalf("connect to the Postgres server at %s: %v", admin.Host, err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, "do $$ begin create role "+readRole+" nologin; exception when duplicate_object or unique_violation then null; end $$"); err != nil {
+		t.Fatalf("make the role %s: %v", readRole, err)
+	}
+}
+
 func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, seed func(context.Context, *pgx.Conn) error, hook afterApply) applyOrderResult {
 	t.Helper()
 	baseSet, err := pgmigrate.LoadBuilt(base, "migrations")
@@ -123,6 +135,7 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	}
 
 	admin := adminDatabaseURL(t)
+	makeReadRoleBeforeAnyClone(t, ctx, admin)
 	lowestAdded := added[0].Version
 	seeded := seededDatabase(t, ctx, migrationSubset(t, base, func(version int) bool { return version < lowestAdded }), seed)
 	deployed := [2]*Store{openTemplateCopy(t, admin, seeded), openTemplateCopy(t, admin, seeded)}

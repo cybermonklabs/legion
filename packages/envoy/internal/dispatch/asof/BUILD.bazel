@@ -8,7 +8,6 @@ go_library(
         "asof.go",
         "bind.go",
         "decorator.go",
-        "doc.go",
         "event_log.go",
         "one_trip.go",
         "shadows.go",

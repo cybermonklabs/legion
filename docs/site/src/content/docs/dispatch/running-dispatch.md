@@ -653,9 +653,8 @@ the pass ends, in place of the attempt before it. A pass records nothing when it
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
-a push of a source's branch imports that source at once. The architecture import leaves a source
-alone for an hour after its last sync, if that sync succeeded, and reads at each pass a source
-whose last sync failed for another reason than its notes,
+a push of a source's branch imports that source at once, and the architecture import reads a
+source only once an hour has passed since its last successful sync,
 so while pushes keep every source synced its newest attempt can be any age on a healthy server.
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;
 while the architecture folder keeps its tree, a later sync by a server of the same version records
@@ -744,7 +743,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It serves counters and gauges in the Prometheus text format.
+It serves counters, gauges and histograms in the Prometheus text format.
 No deployment configuration in this repository scrapes it.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
@@ -799,7 +798,7 @@ stored; the loss changes no search's answer. The first two log the artifact and 
 file, not the caller: match the upload's path and the line's time with the access
 log, which names the caller.
 
-The other three series count this server's calls to GitHub, from every part of Dispatch but the
+Three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.
 `envoy_dispatch_github_requests_total` counts each
 call, labelled `installation`, `resource`, `caller` and `status_class`. `installation` is the
@@ -818,6 +817,14 @@ none for an answer with none before it, such as the first of an hour. GitHub's u
 the whole installation, so a rise can include points another server or program spent. An answer
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
+
+The `github_api_rate_limit_*` series show the budgets of GitHub's installations as one process saw them:
+
+- A `window_slot` is local to its process, so never join two processes by a slot.
+- An absent refusal series is no zero, and a refusal before the first scrape opens `github_api_rate_limit_refusals_total` above 0.
+  A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
+- The first answer to a credential in each clock hour logs `github_quota_seen`.
+  Without that line the process did not use the credential in that hour, so the hour says nothing about refusals.
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
@@ -1681,6 +1688,7 @@ migration that declares one for a build is refused; a migration that itself drop
 that run.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
+To undo it, run its `.down.sql` by hand, as the same role in the same database: a rollback of the image alone leaves the setting.
 
 Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs

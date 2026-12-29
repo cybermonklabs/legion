@@ -9,7 +9,7 @@ For the API's refusal codes and their comments, read [`apicode`](https://github.
 For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
 
 Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.
-The Legion daemon ends an outbox row on `STEP_WRITER` at 403, and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409, by status and code together (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).
+The Legion daemon ends an outbox row by status and code together, for example on `STEP_WRITER` at 403 and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409 (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).
 It shares the names as constants but not the statuses, so a changed status breaks the daemon.
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
