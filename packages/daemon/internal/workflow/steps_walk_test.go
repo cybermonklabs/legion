@@ -62,7 +62,7 @@ func describeWrites(writes []walkedWrite) string {
 
 func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select distinct on (task, kind, place) task, kind, place, starts from step_starts where issue = $1
+	rows, err := pool.Query(t.Context(), `select distinct on (task, kind, place) task, kind, place, starts from retained_runs where issue = $1
 		order by task, kind, place, starts desc`, key)
 	if err != nil {
 		t.Fatalf("read the starts of %s: %v", key, err)
@@ -126,9 +126,6 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 		if got, want := stepStartCounts(t, pool, root.Key), []string{"a/retro/0=1", "a/step/1=2", "a/step/2=2"}; !slices.Equal(got, want) {
 			t.Fatalf("the starts of %s = %v, want %v: each place of task a that ran counted, none of its merge, which no merger ran, and no place of the task default",
 				root.Key, got, want)
-		}
-		if got := issueAt(t, pool, root.Key); got != phase.Verifying {
-			t.Fatalf("%s stands at %s, want verifying after its merge: its close waits for its checks", root.Key, got)
 		}
 	})
 

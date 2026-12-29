@@ -60,7 +60,6 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/metrics/metrics_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/daemon-api/state-projection.json",  # keep
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":metrics"],
     services = ["postgres_dispatch"],
