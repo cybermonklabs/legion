@@ -354,7 +354,7 @@ func TestNewMessagesDoNotKeepTheReadsFromARemovalBehindThem(t *testing.T) {
 	}
 }
 
-// Every cycle breaks off at a read that gets no answer, and a new message arrives before each: the
+// Three cycles break off at a read that gets no answer, and a new message arrives after each: the
 // sweep under way still ends where it was to end when it began, since its end moves with the reads
 // that were made and not with those that a cycle had only selected. So the removed low message (2)
 // has its turn once the sweep's own messages are read. Control: an end that moves with the
