@@ -40,6 +40,17 @@ fn work(name: &str, how: &str, what: &str) -> Value {
     let text = |found: std::io::Result<String>| found.unwrap_or_else(|error| error.kind().to_string());
     let found = match how {
         "read" => text(std::fs::read_to_string(what)),
+        // Reads the whole path that stands in the file `what`, as work that knows where the project is.
+        "follow" => {
+            let at = text(std::fs::read_to_string(what));
+            text(std::fs::read_to_string(at.trim()))
+        }
+        // The same with a whole path that it puts together: the file holds the root without its first slash, so no file
+        // holds the path that the call gets, and none holds the root as it stands.
+        "pieces" => {
+            let part = text(std::fs::read_to_string(what));
+            text(std::fs::read_to_string(format!("/{}/data/target.txt", part.trim())))
+        }
         "list" => text(names(what)),
         "told" | "asks" => what.to_owned(),
         "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),
@@ -145,6 +156,11 @@ fn started(unit: &str, what: &str) {
     }
     match what.split_once(':') {
         Some(("read", path)) => drop(std::fs::read(path).expect("the file")),
+        // As `follow` of a unit, but in the program that the unit started: the whole path stands in the file `path`.
+        Some(("follow", path)) => {
+            let at = std::fs::read_to_string(path).expect("the file");
+            drop(std::fs::read(at.trim()).expect("the file that it names"));
+        }
         _ if what == "late" => drop(std::fs::read(&itself)),
         _ if what == "looks-late" => drop(std::fs::symlink_metadata(&itself).expect("its own file")),
         _ if what == "child" => {

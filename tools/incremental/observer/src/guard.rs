@@ -337,7 +337,7 @@ impl Tracer {
         match OPENS.iter().find(|(open, ..)| *open == nr) {
             Some((_, dir, path)) => {
                 let dir = dir.map_or(AT_FDCWD, |at| args[at] as i32);
-                !mem::path(tid, dir, args[*path]).is_ok_and(|(path, _)| can_wait(&path))
+                !mem::path(tid, dir, args[*path]).is_ok_and(|(path, ..)| can_wait(&path))
             }
             None => false,
         }
