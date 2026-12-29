@@ -787,3 +787,145 @@ func TestTheHandoffConsumerTakesTheIntakesNaming(t *testing.T) {
 		}
 	})
 }
+
+func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js := testnats.JetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxConsumers: 1})
+	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "someone-elses-consumer", AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
+		t.Fatalf("fill the consumer cap: %v", err)
+	}
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	connect := spec.Connect
+	var mu sync.Mutex
+	var dialled []*nats.Conn
+	spec.Connect = func(ctx context.Context, name string) (*nats.Conn, error) {
+		conn, err := connect(ctx, name)
+		if conn != nil {
+			mu.Lock()
+			dialled = append(dialled, conn)
+			mu.Unlock()
+		}
+		return conn, err
+	}
+	names, err := newDurableNames(js, pool, spec, &remadeFailures{})
+	if err != nil {
+		t.Fatalf("make the fresh-name manager: %v", err)
+	}
+	defer names.close()
+	for attempt := 1; attempt <= 4; attempt++ {
+		if _, err := names.open(ctx, dispatchConsumerConfig(spec, nil)); !errors.Is(err, consumernames.ErrConsumerLimit) {
+			t.Fatalf("open the Dispatch durable at capacity, attempt %d: %v", attempt, err)
+		}
+		mu.Lock()
+		for _, conn := range dialled {
+			if !conn.IsClosed() {
+				t.Errorf("a generation connection remained open after refused attempt %d", attempt)
+			}
+		}
+		mu.Unlock()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(dialled) == 0 {
+		t.Fatal("none of the refused attempts opened a generation connection")
+	}
+}
+
+func TestAnEndedOpenLeavesAReaderFreeToClose(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, _, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	names, err := newDurableNames(js, pool, spec, &remadeFailures{})
+	if err != nil {
+		t.Fatalf("make the fresh-name manager: %v", err)
+	}
+	defer names.close()
+	config := dispatchConsumerConfig(spec, nil)
+	for attempt := 1; attempt <= 2; attempt++ {
+		if _, err := names.open(ctx, config); err != nil {
+			t.Fatalf("open the Dispatch durable, attempt %d: %v", attempt, err)
+		}
+	}
+	rec := selectionOf(t, pool, config.Durable)
+	abandoned := consumernames.FreshName(config.Durable)
+	conn, err := names.on(ctx, abandoned)
+	if err != nil || conn == nil || conn.Conn().IsClosed() {
+		t.Fatalf("hold an open connection to the next candidate %s: %v", abandoned, err)
+	}
+	rec.Op = &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another boot", Candidate: abandoned,
+		Native: consumernames.NativeNew, ReservedAt: time.Now().Add(-time.Hour)}
+	putRecord(t, pool, config.Durable, rec)
+	if info, err := names.info(ctx, config.Durable); err != nil || info == nil || info.Name != rec.Current {
+		t.Fatalf("read through the current durable %s after two opens: %+v, %v", rec.Current, info, err)
+	}
+	if kept := selectionOf(t, pool, config.Durable); !slices.Contains(kept.Retired, abandoned) || !conn.Conn().IsClosed() {
+		t.Fatalf("the read kept retired candidates %v and connection closed=%t, want %s retired and closed",
+			kept.Retired, conn.Conn().IsClosed(), abandoned)
+	}
+}
+
+func TestAFreshDaemonCreatesEachDurableAtAFreshNameAndKeepsItAcrossBoots(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	calls := watchConsumerCalls(t, js.Conn())
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	wake := WakeConsumerName(spec.Project)
+	publishWake := func(report string) *jetstream.PubAck {
+		t.Helper()
+		return publish(t, js, legionWakeSubject, envelopeJSON(t, report, "envoy",
+			`{"kind":"agent_message","session":"session-fresh-boot","at":1}`))
+	}
+	before := publishWake("before-boot")
+	first := openIntake(t, js, pool, spec)
+	logicals := fixedNames(spec.Project)
+	names := make([]string, len(logicals))
+	for i, logical := range logicals {
+		rec := selectionOf(t, pool, logical)
+		if !isFresh(logical, rec.Current) || rec.Op != nil || rec.Start != before.Sequence+1 {
+			t.Fatalf("first boot selected %+v for %s, want a fresh current at %d with no pending operation", rec, logical, before.Sequence+1)
+		}
+		info := consumerInfo(t, stream, rec.Current)
+		if info.Config.DeliverPolicy != jetstream.DeliverNewPolicy || info.Config.Metadata[consumernames.LogicalMetadataKey] != logical {
+			t.Fatalf("fresh durable %s has config %+v, want DeliverNew and logical name %s", rec.Current, info.Config, logical)
+		}
+		names[i] = rec.Current
+	}
+	stop := runConsumers(t, first, writeHandler("fresh-wake", nil))
+	applied := publishWake("first-boot-wake")
+	assertAcknowledgedThrough(t, stream, currentName(t, pool, wake), applied)
+	stop()
+	first.Close()
+	if seq := storedStreamSeq(t, pool, wake); seq != int64(applied.Sequence) {
+		t.Fatalf("the logical wake checkpoint is %d after the first boot, want %d", seq, applied.Sequence)
+	}
+
+	second := openIntake(t, js, pool, spec)
+	for i, logical := range logicals {
+		if rec := selectionOf(t, pool, logical); rec.Current != names[i] || rec.Op != nil {
+			t.Errorf("the second boot selected %+v for %s, want %s with no pending operation", rec, logical, names[i])
+		}
+	}
+	if floor := selectionOf(t, pool, wake).LastFloor; floor == nil || floor.Floor != applied.Sequence {
+		t.Errorf("the second boot saved the wake acknowledgement floor %+v, want %d", floor, applied.Sequence)
+	}
+	if created, want := slices.Sorted(slices.Values(calls.created(t))), slices.Sorted(slices.Values(names)); !slices.Equal(created, want) {
+		t.Errorf("the two boots created %v, want exactly %v", created, want)
+	}
+	stop = runConsumers(t, second, writeHandler("fresh-wake", nil))
+	last := publishWake("second-boot-wake")
+	assertAcknowledgedThrough(t, stream, currentName(t, pool, wake), last)
+	stop()
+	if seq, appliedCount := storedStreamSeq(t, pool, wake), writeCount(t, pool); seq != int64(last.Sequence) || appliedCount != 2 {
+		t.Errorf("after two boots the checkpoint is %d with %d applied wakes, want %d and two applied wakes", seq, appliedCount, last.Sequence)
+	}
+}
