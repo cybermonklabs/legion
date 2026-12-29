@@ -235,6 +235,7 @@ func brokerSessionActor(caller ciphertoken.Caller) model.Actor {
 		Credential: &model.Credential{
 			Scopes:        scopes,
 			Session:       caller.Session,
+			MarkOwner:     caller.MarkOwner,
 			ReadOnly:      caller.ReadOnly,
 			ApproveOnly:   caller.ApproveOnly,
 			Delegated:     caller.Delegated,
