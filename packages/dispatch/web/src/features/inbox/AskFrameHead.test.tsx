@@ -3,10 +3,10 @@ import { within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
-import { pickIn, signedInHolding } from "../../__tests__/issue-picks";
+import { details, pickIn, signedInHolding } from "../../__tests__/issue-picks";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { inboxQuery, issueQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
@@ -16,14 +16,14 @@ import { AskSnoozeWritesProvider } from "./useAskSnooze";
 installAskCardApiMocks();
 beforeAll(warmMarkdownRenderer);
 
-function headCard(ask: Ask): ReactNode {
+function headCard(ask: Ask, status = "todo"): ReactNode {
   return (
     <AskSnoozeWritesProvider>
       <AskCard
         ask={ask}
         head={{
           actions: { snoozes: true },
-          issue: { status: "todo", title: "Flag rollout" },
+          issue: { status, title: "Flag rollout" },
           priority: { priority: 1, priority_from: null, resolved_priority: null },
         }}
         initialThread={thread(ask)}
@@ -88,3 +88,36 @@ test("a priority pick Dispatch refuses says so with Retry and adds no row to the
     patchIssue.mockRestore();
   }
 });
+
+for (const { closed, held, name, status } of [
+  { closed: false, held: null, name: "an open issue", status: "todo" },
+  { closed: true, held: null, name: "a done issue", status: "done" },
+  { closed: true, held: "2026-09-12T10:00:00Z", name: "an issue its own read holds closed", status: "todo" },
+] as const) {
+  test(`the card head's priority of ${name} ${closed ? "is a value to read: a press opens no list" : "opens its list"}`, async () => {
+    const user = userEvent.setup();
+    const open = openAsk();
+    const client = signedInHolding(
+      [inboxQuery().queryKey, []],
+      ...(held === null
+        ? []
+        : [[issueQuery("CORE-1").queryKey, { ...details, closed_at: held }] as const])
+    );
+    const { view } = renderCard(headCard(open, status), client);
+    try {
+      const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (head === null) throw new Error("the card drew no head band");
+      const priority = within(head).getByRole("button", { name: /^Priority of CORE-1/u });
+      await user.click(priority);
+      if (closed) {
+        expect(priority).toHaveAttribute("aria-disabled", "true");
+        expect(within(view.baseElement).queryByRole("listbox")).toBeNull();
+      } else {
+        expect(priority).not.toHaveAttribute("aria-disabled", "true");
+        expect(await within(view.baseElement).findByRole("listbox")).toBeTruthy();
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+}

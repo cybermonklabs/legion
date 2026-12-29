@@ -607,6 +607,7 @@ export function AskFrameHead({
   const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: needsIssue }).data;
   const issueTitle = head.issue?.title ?? row.issue?.title ?? issue?.title;
   const issueStatus = rowStatus ?? issue?.status;
+  const issueClosed = issue === undefined ? issueStatus === "done" : issue.closed_at !== null;
   const facts = head.priority ?? (hasRowPriority ? row : issue);
   const priority = issueKey === null || facts === undefined ? undefined : issuePriority(facts);
   const kind = askKind(ask);
@@ -774,6 +775,7 @@ export function AskFrameHead({
             <PriorityControl
               chevron={state === "open"}
               compact
+              disabled={issueClosed}
               issueKey={issueKey}
               priority={priority}
               variant="design"
