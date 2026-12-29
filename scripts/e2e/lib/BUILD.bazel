@@ -588,6 +588,7 @@ filegroup(
     name = "reads_judge_policy",
     testonly = True,
     srcs = [
+        "anthropic-key.sh",
         "docker-call.py",
         "docker-call.sh",
         "docker-path/docker",
