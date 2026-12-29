@@ -153,7 +153,9 @@ func anchorText(tree *pmdoc.Node) int {
 			if key := mark.Type + "\x00" + id; !seen[key] {
 				seen[key] = true
 				for value := range mark.Strings() {
-					text += len(value)
+					if value != "unknown" {
+						text += len(value)
+					}
 				}
 			}
 		}
