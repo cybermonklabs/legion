@@ -28,7 +28,9 @@
 //   l                      a look at a path that found something, a link or a real path that was read, or the directory
 //                          of an unnamed file (O_TMPFILE), after the call. Also a name that a call failed to make, change
 //                          or take away, where something is there after the call, and a symbolic link that an open for
-//                          writing went through: its w or b is for the file that it led to
+//                          writing went through: its w, a or b is for the file that it led to
+//   a                      a file opened only to write at its end (O_WRONLY and O_APPEND, without O_TRUNC or O_EXCL),
+//                          after the call, where it worked: it was written and not read
 //   m                      a directory that was made, after the call, where it was
 //   g                      a file or directory that was removed, or the old name of a rename, after the call, where it
 //                          worked
@@ -416,7 +418,7 @@ static void forget(uint64_t hash) {
 
 // A path that is made after it was taken away, or taken away after it was made, is noted again: the order counts.
 static void forget_the_other_side(uint64_t seed, char kind, const char *whole, size_t size) {
-    const char *other = kind == 'g' ? "wbm" : kind == 'w' || kind == 'b' || kind == 'm' ? "g" : "";
+    const char *other = kind == 'g' ? "wabm" : kind == 'w' || kind == 'a' || kind == 'b' || kind == 'm' ? "g" : "";
     for (; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size));
 }
 
@@ -759,6 +761,7 @@ static long took(long answer, char kind, unsigned what, int dir, const char *pat
 #define KIND(flags) \
     (((flags) & O_ACCMODE) == O_RDONLY ? 'r' \
      : ((flags) & (O_TRUNC | O_EXCL)) || (((flags) & O_ACCMODE) == O_WRONLY && !((flags) & O_APPEND)) ? 'w' \
+     : ((flags) & O_ACCMODE) == O_WRONLY ? 'a' \
      : 'b')
 
 // The names in a directory, from before a call that gives one there or takes one away.
@@ -866,7 +869,8 @@ static long opened_as(long answer, long fd, int flags, int dir, const char *path
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
     int looks = (flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT);
     if (unnamed && answer >= 0) note_at('l', OPENS, dir, path, from);
-    else if (answer < 0 && (unnamed || looks || KIND(flags) == 'w')) failed_at(error, 0, OPENS, dir, path, from);
+    else if (answer < 0 && (unnamed || looks || KIND(flags) == 'w' || KIND(flags) == 'a'))
+        failed_at(error, 0, OPENS, dir, path, from);
     else if (!through_link(fd, flags, dir, path, from)) took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
 }

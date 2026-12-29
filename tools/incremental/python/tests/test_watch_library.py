@@ -291,12 +291,37 @@ def test_an_open_is_noted(function: str, stage: Stage, programs, tmp_path: pathl
 
 @pytest.mark.parametrize(
     ("how", "kind"),
-    [("open-write", "w"), ("open-both", "b"), ("open-append", "b"), ("fopen-append", "b")],
+    [
+        ("open-write", "w"),
+        ("open-both", "b"),
+        ("open-append", "a"),
+        ("fopen-a", "a"),
+        ("fopen-append", "b"),
+    ],
 )
 @uses("open", "fopen")
 def test_an_open_says_how(how: str, kind: str, stage: Stage, programs, tmp_path: pathlib.Path):
     stage.run(programs["calls"], how, "file.txt", cwd=tmp_path)
     assert stage.kinds(kind) == [str(tmp_path / "file.txt")]
+
+
+@uses("open", "fopen")
+@pytest.mark.parametrize("how", ["shell", "fopen-a"])
+@pytest.mark.parametrize("there", [True, False], ids=["there", "new"])
+def test_a_write_at_the_end_of_a_file_is_no_read(
+    how: str, there: bool, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    """What was in the file is not read; a new one still asks for the names of its directory, as one written anew."""
+    if there:
+        (tmp_path / "log.txt").write_text("old\n")
+    os.utime(tmp_path, (1, 1))
+    if how == "shell":
+        stage.run("sh", "-c", "echo x >> log.txt", cwd=tmp_path)
+    else:
+        assert stage.run(programs["calls"], how, "log.txt", cwd=tmp_path).stdout == "0 0\n"
+    notes = stage.read()[0]
+    assert [k for k, path in notes if path == str(tmp_path / "log.txt")] == ["a"]
+    assert any(k == "n" and path.startswith(f"{tmp_path}\0") for k, path in notes) == (not there)
 
 
 @uses("open")
@@ -410,7 +435,7 @@ def test_a_link_of_the_process_that_leads_to_no_path_is_noted_as_named(
     [
         ("open-write", "link", "file.txt", "w"),
         ("open-both", "link", "file.txt", "b"),
-        ("open-append", "link", "file.txt", "b"),
+        ("open-append", "link", "file.txt", "a"),
         ("fopen-append", "link", "file.txt", "b"),
         ("open-write", "dead", "made.txt", "w"),
         ("open-write", "file.txt", "file.txt", "w"),
@@ -433,7 +458,7 @@ def test_a_write_through_a_symbolic_link_notes_the_link_and_the_file_it_leads_to
     notes = stage.read()[0]
     links = [] if named == written else [str(tmp_path / named)]
     assert [path for k, path in notes if k == "l"] == links
-    assert [(k, path) for k, path in notes if k in "wb"] == [(kind, str(tmp_path / written))]
+    assert [(k, path) for k, path in notes if k in "wab"] == [(kind, str(tmp_path / written))]
 
 
 WALKS = ("ftw", "ftw64", "nftw", "nftw64", "old_nftw", "old_nftw64", "fts_read", "fts64_read")
@@ -2051,7 +2076,8 @@ cell("open-write creat creat64 syscall-creat fopen-w", "error", asks("dir"))
 cell("open-new fopen-x", "yes", Note("w", "new"))
 cell("open-new fopen-x", "no", asks("absent/new"))
 cell("open-new fopen-x", "error", asks("file"))
-cell("open-both open-append fopen-a open-change fopen-r+", "yes", Note("b", "file"))
+cell("open-append fopen-a", "yes", Note("a", "file"))
+cell("open-both open-change fopen-r+", "yes", Note("b", "file"))
 cell("open-both open-append fopen-a", "no", asks("absent/new"))
 cell("open-change fopen-r+", "no", asks("absent"))
 cell("open-both open-append fopen-a open-change fopen-r+", "error", asks("dir"))

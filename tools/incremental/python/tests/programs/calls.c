@@ -111,6 +111,7 @@ int main(int count, char **a) {
     else if (IS("open-new")) r = open(p, O_WRONLY | O_CREAT | O_EXCL, 0644);
     else if (IS("open-directory")) r = open(p, O_RDONLY | O_DIRECTORY);
     else if (IS("fopen-append")) r = fopen(p, "a+") ? 0 : -1;
+    else if (IS("fopen-a")) r = fopen(p, "a") ? 0 : -1;
     else if (IS("open64")) r = open64(p, flags, 0644);
     else if (IS("openat")) r = openat(here, p, flags, 0644);
     else if (IS("openat64")) r = openat64(here, p, flags, 0644);

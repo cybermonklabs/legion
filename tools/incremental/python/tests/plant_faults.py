@@ -205,8 +205,8 @@ FAULTS = {
         "says_how",
     ),
     "an open that failed to make a file is a write": (
-        "(unnamed || looks || KIND(flags) == 'w')) failed_at",
-        "(unnamed || looks)) failed_at",
+        "(unnamed || looks || KIND(flags) == 'w' || KIND(flags) == 'a'))",
+        "(unnamed || looks))",
         "failed_to_make",
     ),
     "an open that asks for a directory reads the file that is there": (
@@ -488,6 +488,11 @@ FAULTS = {
         "REAL_OF(__secure_getenv, \"GLIBC_2.2.5\", NULL);\n    note_at('v', 0, AT_FDCWD, n, FROM);",
         'REAL_OF(__secure_getenv, "GLIBC_2.2.5", NULL);',
         "cell_of_the_table and __secure_getenv",
+    ),
+    "an append is a read": (
+        "     : ((flags) & O_ACCMODE) == O_WRONLY ? 'a' \\",
+        "     : ((flags) & O_ACCMODE) == O_WRONLY ? 'b' \\",
+        "write_at_the_end or open_says_how or (cell_of_the_table and (open-append or fopen-a))",
     ),
 }
 
