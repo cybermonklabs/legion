@@ -5,9 +5,10 @@
 # named config in the checkout's .bazelrc.
 #
 # Only /etc/hosts is mounted. An action with a network namespace of its own reaches no nameserver
-# named in /etc/resolv.conf, though a resolver still reads that file for its search list, timeouts
-# and attempts; and an action that needs the network, a module download among them, needs the
-# runner's own resolver, which a fixed file would take away.
+# outside that namespace, though a resolver still reads /etc/resolv.conf for its search list,
+# timeouts and attempts, and can still reach one on its own loopback; and an action that needs the
+# network, a module download among them, needs the runner's own resolver, which a fixed file with
+# no nameserver would take away.
 #
 # Every sandboxed action runs under linux-sandbox, which gives an action tagged block-network,
 # every target with services among them, a network namespace of its own. With the strategy named,
