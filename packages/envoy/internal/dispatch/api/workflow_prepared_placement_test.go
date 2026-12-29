@@ -465,6 +465,39 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 	}
 }
 
+func TestPreparedPlacementAttachesAProducingTaskAtTheIdentityOfItsFirstConfirmation(t *testing.T) {
+	f := newPreparedPlacementFixture(t)
+	f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = "implementer"
+	repositoryID, pullID := testPullIDs(preparedFixtureRepo, preparedPlacementNumber)
+	f.serveTaskPullIdentity(preparedFixtureRepo, preparedPlacementNumber)
+	f.importWorkflow(t, 1)
+	want := f.want
+	want.RepositoryID, want.PullID = repositoryID, pullID
+	binding := f.binding(t)
+	confirm := func(step string, status int) {
+		t.Helper()
+		response := wantStatus(t, step, f.call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1", f.daemon, binding), status)
+		if status != http.StatusOK {
+			return
+		}
+		if got := decodeBody[report.Confirmation](t, response); got.Placement == nil || *got.Placement != want {
+			t.Fatalf("%s: launch placement = %+v, want %+v", step, got.Placement, want)
+		}
+		f.launchCount(t, 1)
+	}
+	confirm("confirm before the session starts", http.StatusOK)
+	confirm("repeat the confirmation", http.StatusOK)
+	binding.Session = f.worker(t, "session-prepared-producer").Token
+	confirm("attach the session", http.StatusOK)
+	f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &f.issue.Key, true)
+	confirm("repeat it once the pull is stored without GitHub's ids", http.StatusOK)
+	const identify = `update pull_request_heads set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`
+	seedExec(t, f.database, "store the pull's ids", identify, preparedFixtureRepo, preparedPlacementNumber, repositoryID, pullID)
+	confirm("repeat it once the pull is stored with its ids", http.StatusOK)
+	seedExec(t, f.database, "store another pull's id", identify, preparedFixtureRepo, preparedPlacementNumber, repositoryID, pullID+1)
+	confirm("refuse it once the number names another pull", http.StatusConflict)
+}
+
 func TestPreparedPlacementAttachesAtCurrentReadiness(t *testing.T) {
 	f := newPreparedPlacementFixture(t)
 	f.importWorkflow(t, 1)
