@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand/v2"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -65,36 +64,6 @@ func detectSilentCuts(interval time.Duration) nats.Option {
 	}
 }
 
-const (
-	promptRedialJitter = 50 * time.Millisecond
-	promptRedialBase   = 250 * time.Millisecond
-	promptRedialCap    = 2 * time.Second
-)
-
-func promptRedialWait(pass int, draw func(n int64) int64) time.Duration {
-	if pass <= 1 {
-		return time.Duration(draw(int64(promptRedialJitter)))
-	}
-	bound := promptRedialBase
-	for round := 2; round < pass && bound < promptRedialCap; round++ {
-		bound = min(bound*2, promptRedialCap)
-	}
-	return bound/2 + time.Duration(draw(int64(bound/2)))
-}
-
-func promptRedial(take func(pass int, wait time.Duration) time.Duration) nats.Option {
-	return func(o *nats.Options) error {
-		o.CustomReconnectDelayCB = func(pass int) time.Duration {
-			wait := promptRedialWait(pass, rand.Int64N)
-			if take != nil {
-				return take(pass, wait)
-			}
-			return wait
-		}
-		return nil
-	}
-}
-
 func allOf(options ...nats.Option) nats.Option {
 	return func(o *nats.Options) error {
 		for _, option := range options {
@@ -112,7 +81,6 @@ func allOf(options ...nats.Option) nats.Option {
 func connectInBackground(lines *callbackLines, name string, urls []string, refusals *reconnectErrThrottle, connected func(*nats.Conn)) nats.Option {
 	return func(o *nats.Options) error {
 		o.RetryOnFailedConnect = true
-		o.IgnoreAuthErrorAbort = true
 		connectedCB, reconnectedCB, report := o.ConnectedCB, o.ReconnectedCB, o.AsyncErrorCB
 		o.ConnectedCB = func(nc *nats.Conn) {
 			if connectedCB != nil {
