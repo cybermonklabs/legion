@@ -2483,12 +2483,11 @@ session and a publish's count still find the record if that write never comes, a
 session whose registration is refused after its admission. Two registrations write before that
 read, and neither judges nor changes the recorded principal. One answered `503` before its
 admission, because the list of private projects or, at an edge listener, the repositories of its
-projects could not be read, renews the session's stored entry where that names the registration's
-machine and projects, and then each role claim its process already renews (`renewThroughOutage`,
-`cmd/listener/project_scope.go`). One refused for a topic of a private project its token does not
-name takes from the session what the token may not hold (`dropRefusedStored`,
-`cmd/listener/private_projects.go`; "Private projects on a shared listener" in `README.md`). A
-record stored in chunks is joined and
+projects could not be read, renews what the row of `/v1/interests/unsubscribe` says of that outage
+(`renewThroughOutage`, `cmd/listener/project_scope.go`). One refused for a topic of a private
+project its token does not name takes from the session what the token may not hold
+(`dropRefusedStored`, `cmd/listener/private_projects.go`; "Private projects on a shared listener"
+in `README.md`). A record stored in chunks is joined and
 written again with every topic it held, and one whose chunks are gone is written whole from its
 manifest's view. A leader that does not answer, and a clear the bucket refuses, answer the
 registration `503` with `Retry-After: 1`
