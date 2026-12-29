@@ -379,6 +379,7 @@ var checkKinds = map[string]checkClass{
 	"owner_lock_legacy_mark.owner_lock_legacy_mark_singleton_check":                singleton,
 	"people.people_check":                                                          rowInvariant,
 	"people.people_email_check":                                                    canonicalText,
+	"person_answers.person_answers_one_source":                                     rowInvariant,
 	"post_body_history.post_body_history_one_owner":                                rowInvariant,
 	"priority_members.priority_members_check":                                      rowInvariant,
 	"project_access.project_access_principal_check":                                canonicalText,
