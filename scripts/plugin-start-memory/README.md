@@ -98,3 +98,19 @@ bun "$H" combine-sets "$W"/set{1..5}.json --out "$W/five-sets.json"
 ```
 
 The measurement passes when `combine-sets` prints `bound 45 MiB: pass`.
+
+## Worked example: a four-arm set
+
+Run each command on its own, one after the other, from the repository root, with no other job running while the set runs:
+
+```bash
+H=scripts/plugin-start-memory/plugin-start-memory.ts
+W="$TMPDIR/start-memory-<head sha>"
+bun "$H" pack --commit <head sha> --out "$W/plugins"
+bun "$H" prime --plugins "$W/plugins" --out "$W/cache"
+bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 1 --out "$W/round1.json"
+bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 2 --out "$W/round2.json"
+# … one command for each round up to round13.json, each with its own --round
+bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 13 --out "$W/round13.json"
+bun "$H" attribute "$W"/round{1..13}.json --out "$W/attribution.json"
+```
