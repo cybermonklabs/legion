@@ -82,15 +82,18 @@ export function text(value: unknown): string {
 }
 const QUOTED_NOTE =
   /while your last request was already running, so you have not read (?:it|them) yet\./;
+/** Whether a text is the plugin's prompt that quotes notes which the agent has not read. */
 export function quotesNotes(value: string): boolean {
   return QUOTED_NOTE.test(value);
 }
 const PLUGIN = "claude-envoy";
+/** Whether a conversation row is a note that the plugin appended: a marked row, or from Claude Code 2.1.326 on an attachment of its own kind. */
 export function isPluginNote(row: Json): boolean {
   return row.type === "attachment"
     ? row.attachment?.type === "plugin_note" && row.attachment.plugin === PLUGIN
     : row.isMeta === true && row.origin?.kind === "plugin" && row.origin.name === PLUGIN;
 }
+/** The id of the input that a conversation row holds: a prompt that entered a running turn keeps its own beside the row's. */
 export function inputUuid(row: Json): string {
   return row.type === "attachment" && row.attachment?.type === "queued_command"
     ? row.attachment.source_uuid
@@ -124,6 +127,7 @@ export function rowText(row: Json): string {
       ].join("\n")
     : text(row.message?.content);
 }
+/** The plugin's notes that Claude Code keeps back for the agent's next request, so that the conversation does not show them yet. */
 export function heldNotes(raw: string): string[] {
   const notes = jsonl(raw).filter((row) => row.type === "attachment" && isPluginNote(row));
   const isSent = ({ attachment }: Json): boolean => attachment.content.length > 0;
@@ -136,6 +140,7 @@ interface FinalHost {
   readonly active: boolean;
   readonly capture: (label: string) => Promise<void>;
 }
+/** Saves what each running host holds at the end. After a schedule that failed, a save that fails too is only printed, so that it hides nothing. */
 export async function saveFinal(hosts: readonly FinalHost[], hasFailed: boolean): Promise<void> {
   for (const host of hosts) {
     if (!host.active) continue;
@@ -147,6 +152,7 @@ export async function saveFinal(hosts: readonly FinalHost[], hasFailed: boolean)
     }
   }
 }
+/** Saves what a running host holds, as `saveFinal` does, and ends it. */
 export async function endHost(
   host: FinalHost & { readonly kill: () => Promise<void> },
   hasFailed: boolean
@@ -158,6 +164,7 @@ export async function endHost(
     await host.kill();
   }
 }
+/** Runs all of `works`, at most `atOnce` at a time, and fails with each failure among them. */
 export async function sideBySide(
   works: readonly (() => Promise<void>)[],
   atOnce = works.length
@@ -176,6 +183,7 @@ export async function sideBySide(
 export function matching(raw: string, session: string, marker: string): Json[] {
   return jsonl(raw).filter((row) => eligible(row, session) && rowText(row).includes(marker));
 }
+/** Zeroes the marks that name a card's message, at the same length, so that only the record can hide a copy. */
 export function withoutMarks(line: string): string {
   const hidden = line.replaceAll(
     /(?<=mark: )[0-9a-f]{24}(?: [0-9a-f]{24})*(?![0-9a-f ])/g,
@@ -187,6 +195,7 @@ export function withoutMarks(line: string): string {
   );
   return hidden;
 }
+/** The same line as if it had been written `ms` earlier, at the same length. */
 export function aged(line: string, ms: number): string {
   return line
     .replaceAll(
@@ -196,6 +205,7 @@ export function aged(line: string, ms: number): string {
     .replaceAll(/(?<="timestamp":")[^"]+/g, (at) => new Date(Date.parse(at) - ms).toISOString());
 }
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
+/** A conversation as if each line that holds `words` were `ms` older, with the old and the new digest of those lines. */
 export function agedRows(
   conversation: string,
   words: string,
@@ -210,6 +220,7 @@ export function agedRows(
   });
   return { conversation: lines.join("\n"), digests };
 }
+/** Records as if each one that names the message `id`, or one of its rows, were `ms` older. */
 export function agedRecords(
   records: string,
   id: string,
