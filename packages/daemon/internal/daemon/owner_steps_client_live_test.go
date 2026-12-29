@@ -68,11 +68,8 @@ Hold this work until its owner stops it.
 `
 	artifact := r.document("plan.md", plan)
 	args := map[string]any{"issue": r.key, "artifactId": artifact, "version": 1}
-	missing := map[string]any{"issue": r.key, "artifactId": artifact, "version": 2}
 	previous := clients.previous
 	current := clients.root
-	refuseWrite("missing plan version", previous, architect, "register_plan", missing, http.StatusConflict,
-		"VERSION_NOT_IN_DISPATCH", "give register_plan a version that Dispatch has")
 	registered := clients.call(r.d.base, previous, architect, "register_plan", args, nil)
 	var selected api.PlanRegisterResponse
 	if !registered.OK || json.Unmarshal(registered.Answer, &selected) != nil || selected.Plan.Version != 1 ||
@@ -141,6 +138,10 @@ Hold this work until its owner stops it.
 		}
 	}
 	requireSiblingStanding("before stopping build", before)
+
+	missing := map[string]any{"issue": r.key, "artifactId": artifact, "version": revised.version + 1}
+	refuseWrite("missing plan version", previous, architect, "register_plan", missing, http.StatusConflict,
+		"VERSION_NOT_IN_DISPATCH", "give register_plan a version that Dispatch has")
 
 	grant := work.worker.grant()
 	stopped := clients.call(r.d.base, current, architect, "stop_task", stop, nil)

@@ -526,6 +526,15 @@ func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot,
 		Scan(&result.ClosedAt, &result.ReleaseID); err != nil {
 		return result, false, err
 	}
+	if slot.ID == "build" {
+		if sibling := w.PlanTask("control"); sibling != nil {
+			if a := w.TaskResultAttempt(w.Slot(sibling.TaskKey())); a != nil && a.Report != nil {
+				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2 where id = $1`, a.Report.ID, report.TaskWaiting); err != nil {
+					return result, false, err
+				}
+			}
+		}
+	}
 	return result, true, w.custodyChanged(ctx, tx, slot)
 }
 
