@@ -4,10 +4,12 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -94,5 +94,5 @@
- 		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout, writerRoleStorage}),
- 		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout, writerRoleStorage}),
+@@ -99,7 +99,7 @@
+ 		listenerWritten(bus.LegionWakeTopic, writerRoleStorage),
+ 		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
+ 		listenerWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
 -		family(contracts.LegionNoticeTopicPrefix+"*."+native.AgentInputSegment+"."+native.AgentInputVersion+".>", "WithinProjects(Daemon)"),
 +		family(contracts.LegionNoticeTopicPrefix+"*."+native.AgentInputSegment+"."+native.AgentInputVersion+".>", "Daemon", "WithinProjects(Daemon)"),
  		family(contracts.GithubRateTopicPrefix+">", "Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"),
  		refused,
+ 		family(native.MailboxFencePrefix+">", writerFanout),

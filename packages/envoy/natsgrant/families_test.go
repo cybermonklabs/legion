@@ -19,7 +19,6 @@ import (
 
 type earlyFamilyRow struct {
 	capture, deny string
-	hostOnly      bool
 	writers       []string
 }
 
@@ -28,63 +27,102 @@ func earlyFamilyRows() []earlyFamilyRow {
 	statics := []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"}
 	writers := func(first []string, last ...string) []string { return slices.Concat(first, listeners, last, statics) }
 	return []earlyFamilyRow{
-		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.>", false, []string{"kind:role-storage", "kind:fanout", "Operator(held)", "OperatorHeldIn", "kind:role-move"}},
-		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"notifications.envoy.context.>", "notifications.envoy.context.>", false, nil},
-		{"notifications.envoy.retire.*", "notifications.envoy.retire.>", false, []string{"kind:fanout"}},
-		{"notifications.envoy.list.*", "notifications.envoy.list.>", false, []string{"kind:catchup-store"}},
-		{"notifications.envoy.fanout.owner.>", "notifications.envoy.fanout.>", false, []string{"kind:fanout"}},
-		{"notifications.envoy.authority.>", "notifications.envoy.authority.>", false, []string{"kind:fanout"}},
-		{"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.*.*", false, []string{"kind:catchup-store"}},
-		{"notifications.envoy.deadletter.r.*.*", "notifications.envoy.deadletter.r.*.*", false, nil},
-		{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.visibility", false, []string{"kind:catchup-store"}},
-		{"notifications.envoy.catchup.witness", "notifications.envoy.catchup.witness", false, []string{"kind:catchup-store"}},
-		{"notifications.envoy.hold.barrier", "notifications.envoy.hold.barrier", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"notifications.envoy.brokerwake.>", "notifications.envoy.brokerwake.>", false, []string{"kind:broker-wake"}},
-		{"notifications.envoy.mark.owner.>", "notifications.envoy.mark.owner.>", false, nil},
-		{"notifications.envoy.mark.*.*", "notifications.envoy.mark.*.*", false, nil},
-		{"notifications.envoy.ownerwake.>", "notifications.envoy.ownerwake.>", false, nil},
-		{"notifications.envoy.control.>", "notifications.envoy.control.>", false, []string{"kind:catchup-store", "kind:fanout"}},
-		{"notifications.envoy.kept.session.>", "notifications.envoy.kept.session.>", false, nil},
-		{"notifications.envoy.kept.daemon.>", "notifications.envoy.kept.daemon.>", false, []string{"kind:role-storage"}},
-		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", true, writers(nil)},
-		{"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.cursor.>", true, writers(nil, "kind:role-move")},
-		{"notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.kept.for.*.cursor.>", true, writers(nil, "kind:role-move")},
-		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", true, writers([]string{"kind:catchup-store", "kind:role-storage"})},
-		{"notifications.legion.*.wake", "notifications.legion.*.wake", true, writers(nil, "kind:fanout", "kind:role-storage")},
-		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", true, writers(nil, "kind:fanout", "kind:role-storage")},
-		{"notifications.legion.*.input.v1.>", "notifications.legion.*.input.v1.>", false, []string{"WithinProjects(Daemon)"}},
-		{"notifications.envoy.github_rate.>", "notifications.envoy.github_rate.>", false, []string{"Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"}},
-		{"notifications.envoy.refused_message_end.*", "notifications.envoy.refused_message_end.>", true, []string{"Edge", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "static:gke", "static:envoy-hub"}},
-		{"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.session.>", false, []string{"kind:fanout"}},
-		{"notifications.envoy.mailbox.role.>", "notifications.envoy.mailbox.role.>", false, []string{"kind:role-storage", "kind:role-move"}},
-		{"$KV.envoy_presence.>", "$KV.envoy_presence.>", true, []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn", "Edge", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "static:gke", "static:envoy-hub"}},
-		{"$KV.envoy_session_records.>", "$KV.envoy_session_records.>", false, []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_fanout.>", "$KV.envoy_fanout.>", false, []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_fanout_liveness.>", "$KV.envoy_fanout_liveness.>", false, []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_role_leases.>", "$KV.envoy_role_leases.>", false, []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_role_succession.>", "$KV.envoy_role_succession.>", false, []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_role_outcomes.>", "$KV.envoy_role_outcomes.>", false, []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_role_groups.>", "$KV.envoy_role_groups.>", false, []string{"kind:role-storage", "kind:role-move", "Topology", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_role_groups_copy.>", "$KV.envoy_role_groups_copy.>", false, []string{"kind:role-storage", "kind:role-move", "Topology", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_role_groups.proof.pod_logins", "$KV.envoy_role_groups.proof.pod_logins", false, []string{"kind:role-move", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_transfers.>", "$KV.envoy_transfers.>", false, []string{"kind:session-move", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_private_projects.>", "$KV.envoy_private_projects.>", false, []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_privacy_answer.>", "$KV.envoy_privacy_answer.>", false, []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_access_list.>", "$KV.envoy_access_list.>", false, []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_session_marks.>", "$KV.envoy_session_marks.>", false, []string{"kind:owner", "kind:fanout", "kind:end-tool", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_interests.hold.barrier", "$KV.envoy_interests.hold.barrier", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_interests.hold.barrier.*", "$KV.envoy_interests.hold.barrier.*", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_roles.hold.barrier", "$KV.envoy_roles.hold.barrier", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_roles.hold.barrier.*", "$KV.envoy_roles.hold.barrier.*", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_sessions.hold.barrier", "$KV.envoy_sessions.hold.barrier", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_sessions.hold.barrier.*", "$KV.envoy_sessions.hold.barrier.*", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_known_sessions.hold.barrier", "$KV.envoy_known_sessions.hold.barrier", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_known_sessions.hold.barrier.*", "$KV.envoy_known_sessions.hold.barrier.*", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_ci_state.hold.barrier", "$KV.envoy_ci_state.hold.barrier", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_ci_state.hold.barrier.*", "$KV.envoy_ci_state.hold.barrier.*", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_session_consumers.hold.barrier", "$KV.envoy_session_consumers.hold.barrier", false, []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_session_consumers.hold.barrier.*", "$KV.envoy_session_consumers.hold.barrier.*", false, []string{"Operator(held)", "OperatorHeldIn"}},
+		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.>", []string{"kind:role-storage", "kind:fanout", "Operator(held)", "OperatorHeldIn", "kind:role-move"}},
+		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"notifications.envoy.context.>", "notifications.envoy.context.>", nil},
+		{"notifications.envoy.retire.*", "notifications.envoy.retire.>", []string{"kind:fanout"}},
+		{"notifications.envoy.list.*", "notifications.envoy.list.>", []string{"kind:catchup-store"}},
+		{"notifications.envoy.fanout.owner.>", "notifications.envoy.fanout.>", []string{"kind:fanout"}},
+		{"notifications.envoy.authority.>", "notifications.envoy.authority.>", []string{"kind:fanout"}},
+		{"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.*.*", []string{"kind:catchup-store"}},
+		{"notifications.envoy.deadletter.r.*.*", "notifications.envoy.deadletter.r.*.*", nil},
+		{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.visibility", []string{"kind:catchup-store"}},
+		{"notifications.envoy.catchup.witness", "notifications.envoy.catchup.witness", []string{"kind:catchup-store"}},
+		{"notifications.envoy.hold.barrier", "notifications.envoy.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"notifications.envoy.brokerwake.>", "notifications.envoy.brokerwake.>", []string{"kind:broker-wake"}},
+		{"notifications.envoy.mark.owner.>", "notifications.envoy.mark.owner.>", nil},
+		{"notifications.envoy.mark.*.*", "notifications.envoy.mark.*.*", nil},
+		{"notifications.envoy.ownerwake.>", "notifications.envoy.ownerwake.>", nil},
+		{"notifications.envoy.control.>", "notifications.envoy.control.>", []string{"kind:catchup-store", "kind:fanout"}},
+		{"notifications.envoy.kept.session.>", "notifications.envoy.kept.session.>", nil},
+		{"notifications.envoy.kept.daemon.>", "notifications.envoy.kept.daemon.>", []string{"kind:role-storage"}},
+		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", writers(nil)},
+		{"notifications.envoy.kept.role.>", "notifications.envoy.kept.role.>", writers(nil)},
+		{"notifications.envoy.kept.expired.>", "notifications.envoy.kept.expired.>", writers(nil, "kind:role-storage")},
+		{"notifications.envoy.kept.for.>", "notifications.envoy.kept.for.>", writers(nil, "kind:role-move")},
+		{"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.cursor.>", writers(nil, "kind:role-move")},
+		{"notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.kept.for.*.cursor.>", writers(nil, "kind:role-move")},
+		{"notifications.envoy.resume.>", "notifications.envoy.resume.>", []string{"Edge", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "static:gke", "static:envoy-hub"}},
+		{"notifications.envoy.takeover.>", "notifications.envoy.takeover.>", writers(nil)},
+		{"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.agent.>", writers([]string{"Edge"})},
+		{"notifications.envoy.exceptions.notifications.team.>", "notifications.envoy.exceptions.notifications.team.>", writers(nil)},
+		{"notifications.envoy.exceptions.notifications.role.>", "notifications.envoy.exceptions.notifications.role.>", writers([]string{"Edge"})},
+		{"notifications.envoy.deliver.>", "notifications.envoy.deliver.>", writers([]string{"Edge"})},
+		{"notifications.envoy.relayreply.>", "notifications.envoy.relayreply.>", []string{"Edge"}},
+		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", writers([]string{"kind:catchup-store", "kind:role-storage"})},
+		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:role-storage")},
+		{"notifications.legion.*.wake", "notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
+		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
+		{"notifications.legion.*.input.v1.>", "notifications.legion.*.input.v1.>", []string{"WithinProjects(Daemon)"}},
+		{"notifications.envoy.github_rate.>", "notifications.envoy.github_rate.>", []string{"Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"}},
+		{"notifications.envoy.refused_message_end.*", "notifications.envoy.refused_message_end.>", []string{"Edge", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "static:gke", "static:envoy-hub"}},
+		{"notifications.envoy.mailbox.fence.>", "notifications.envoy.mailbox.fence.>", []string{"kind:fanout"}},
+		{"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.session.>", []string{"kind:fanout"}},
+		{"notifications.envoy.mailbox.role.>", "notifications.envoy.mailbox.role.>", []string{"kind:role-storage", "kind:role-move"}},
+		{"$KV.envoy_presence.>", "$KV.envoy_presence.>", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn", "Edge", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "static:gke", "static:envoy-hub"}},
+		{"$KV.envoy_presence._read_service", "$KV.envoy_presence._read_service", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_session_records.>", "$KV.envoy_session_records.>", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_fanout.>", "$KV.envoy_fanout.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_fanout_liveness.>", "$KV.envoy_fanout_liveness.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_role_leases.>", "$KV.envoy_role_leases.>", []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_role_succession.>", "$KV.envoy_role_succession.>", []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_role_outcomes.>", "$KV.envoy_role_outcomes.>", []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_role_groups.>", "$KV.envoy_role_groups.>", []string{"kind:role-storage", "kind:role-move", "Topology", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_role_groups_copy.>", "$KV.envoy_role_groups_copy.>", []string{"kind:role-storage", "kind:role-move", "Topology", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_role_groups.proof.pod_logins", "$KV.envoy_role_groups.proof.pod_logins", []string{"kind:role-move", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_transfers.>", "$KV.envoy_transfers.>", []string{"kind:session-move", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_private_projects.>", "$KV.envoy_private_projects.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_privacy_answer.>", "$KV.envoy_privacy_answer.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_access_list.>", "$KV.envoy_access_list.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_session_marks.>", "$KV.envoy_session_marks.>", []string{"kind:owner", "kind:fanout", "kind:end-tool", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_interests.hold.barrier", "$KV.envoy_interests.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_interests.hold.barrier.*", "$KV.envoy_interests.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_roles.hold.barrier", "$KV.envoy_roles.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_roles.hold.barrier.*", "$KV.envoy_roles.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_sessions.hold.barrier", "$KV.envoy_sessions.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_sessions.hold.barrier.*", "$KV.envoy_sessions.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_known_sessions.hold.barrier", "$KV.envoy_known_sessions.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_known_sessions.hold.barrier.*", "$KV.envoy_known_sessions.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_ci_state.hold.barrier", "$KV.envoy_ci_state.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_ci_state.hold.barrier.*", "$KV.envoy_ci_state.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_session_consumers.hold.barrier", "$KV.envoy_session_consumers.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_session_consumers.hold.barrier.*", "$KV.envoy_session_consumers.hold.barrier.*", []string{"Operator(held)", "OperatorHeldIn"}},
+	}
+}
+
+func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {
+	const relayReceipts = "notifications.envoy.relayreply.>"
+	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"FIXTURE"}, tableDaemonAccount, tableGeneration)
+	require.NoError(t, err)
+	for _, lane := range []string{
+		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.for.>",
+		"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
+		"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
+		"notifications.envoy.exceptions.notifications.role.>", "notifications.envoy.deliver.>", relayReceipts, "notifications.legion.wake",
+	} {
+		want := []string{"Host"}
+		if lane == relayReceipts {
+			want = []string{"Dispatch", "Host", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
+		}
+		var lost []string
+		for label, grant := range grants {
+			name := earlyFamilyName(label)
+			if !natsgrant.PassesFamily(grant, lane) && natsgrant.PassesFamily(earlyFamilyBuilder(t, name), lane) {
+				lost = append(lost, name)
+			}
+		}
+		require.ElementsMatch(t, want, lost, "the grants that %s is taken from", lane)
 	}
 }
 
@@ -153,9 +191,9 @@ func TestEarlyFamilyGrants(t *testing.T) {
 		if name == "Dispatch" {
 			class = natsgrant.FamilyGrantDispatch
 		}
-		requireEarlyFamilyDenies(t, name, built, natsgrant.FamilyDeny(built, class), false)
+		requireEarlyFamilyDenies(t, name, built, natsgrant.FamilyDeny(built, class))
 	}
-	requireEarlyFamilyDenies(t, "Host", host, natsgrant.FamilyDeny(host, natsgrant.FamilyGrantHost), true)
+	requireEarlyFamilyDenies(t, "Host", host, natsgrant.FamilyDeny(host, natsgrant.FamilyGrantHost))
 
 	golden, err := os.ReadFile("testdata/edge.golden.json")
 	require.NoError(t, err)
@@ -171,7 +209,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, pinned.PublishDeny, built.PublishDeny)
 	require.Equal(t, pinned.PublishDeny, natsgrant.FamilyDeny(built, natsgrant.FamilyGrantNone).PublishDeny)
-	requireEarlyFamilyDenies(t, "Edge", built, earlyFamilyBuilder(t, "Edge"), false)
+	requireEarlyFamilyDenies(t, "Edge", built, earlyFamilyBuilder(t, "Edge"))
 	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine).PublishDeny, "a pin rule compares the builder's own list")
 
 	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, tableDaemonAccount, tableGeneration)
@@ -180,7 +218,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 		name := earlyFamilyName(label)
 		exported := earlyFamilyBuilder(t, name)
 		if _, listener := listeners[name]; listener || name == "Host" || name == "Edge" {
-			requireEarlyFamilyDenies(t, name, grant, exported, name == "Host")
+			requireEarlyFamilyDenies(t, name, grant, exported)
 			continue
 		}
 		require.Equal(t, grant.PublishDeny, exported.PublishDeny, "%s takes no row", name)
@@ -189,7 +227,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	}
 }
 
-func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant.Permissions, host bool) {
+func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant.Permissions) {
 	t.Helper()
 	require.Equal(t, built.PublishDeny, denied.PublishDeny[:len(built.PublishDeny)], "%s keeps its own denies", name)
 	added := 0
@@ -222,17 +260,25 @@ func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant
 	require.Equal(t, unheard, denied.SubscribeDeny, "%s", name)
 }
 
+func sortedFamilies() []natsgrant.ProtectedFamily {
+	families := natsgrant.ProtectedFamilies()
+	for index := range families {
+		families[index].Writers = slices.Sorted(slices.Values(families[index].Writers))
+	}
+	return families
+}
+
 func TestEarlyFamilyExports(t *testing.T) {
 	var want []natsgrant.ProtectedFamily
 	for _, row := range earlyFamilyRows() {
 		level, known := natslevel.FirstDeny(row.deny)
 		require.True(t, known, "no level denies %s", row.deny)
-		want = append(want, natsgrant.ProtectedFamily{Capture: row.capture, Writers: row.writers, Level: level})
+		want = append(want, natsgrant.ProtectedFamily{Capture: row.capture, Writers: slices.Sorted(slices.Values(row.writers)), Level: level})
 	}
-	families := natsgrant.ProtectedFamilies()
+	families := sortedFamilies()
 	require.Equal(t, want, families)
-	families[0].Writers[0] = "changed"
-	require.Equal(t, want, natsgrant.ProtectedFamilies(), "each call returns lists of its own")
+	natsgrant.ProtectedFamilies()[0].Writers[0] = "changed"
+	require.Equal(t, want, sortedFamilies(), "each call returns lists of its own")
 
 	builders := natsgrant.Builders()
 	var names []string

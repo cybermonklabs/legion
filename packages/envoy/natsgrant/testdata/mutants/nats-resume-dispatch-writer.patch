@@ -1,0 +1,14 @@
+# nats-resume-dispatch-writer: the listener beside Dispatch, which serves no session, may write where a session resumes.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -88,7 +88,7 @@
+ 		listenerWritten(bus.KeptTopicPrefix+"for.>", "kind:role-move"),
+ 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", "kind:role-move"),
+ 		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", "kind:role-move"),
+-		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", "Edge"),
++		listenerWritten(bus.SessionResumeSubjectPrefix+">", "Edge"),
+ 		listenerWritten(bus.TakeoverSubjectPrefix + ">"),
+ 		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", "Edge"),
+ 		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),

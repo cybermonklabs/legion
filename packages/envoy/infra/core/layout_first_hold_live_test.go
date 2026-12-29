@@ -319,6 +319,10 @@ func TestEachFamilysNamedWriterPublishesAndOthersAreRefused(t *testing.T) {
 	}
 }
 
+var writersWithoutALogin = []string{
+	reviewed.IdentityBrokerWake, reviewed.IdentityRoleMove, reviewed.IdentitySessionMove, reviewed.IdentityMarkOwner, reviewed.IdentityEndTool,
+}
+
 func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	t.Helper()
 	in := catchupInputs(t, nil)
@@ -459,6 +463,7 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 			for _, identity := range f.Writers {
 				w, ok := writers[identity]
 				if !ok {
+					require.Contains(t, writersWithoutALogin, identity, "the test acts as no writer %s", identity)
 					require.False(t, slices.ContainsFunc(l.Placements, func(p natslayout.Placement) bool { return p.Kind == identity }), "the test acts as no placed writer %s", identity)
 					continue
 				}

@@ -52,21 +52,16 @@ func protectedFamilies() []protectedFamily {
 	captured := func(capture, deny string, writers ...string) protectedFamily {
 		return protectedFamily{ProtectedFamily: ProtectedFamily{Capture: capture, Writers: writers}, deny: deny}
 	}
-	listenerWritten := func(pattern string, before, after []string) protectedFamily {
-		return protectedFamily{deny: pattern, ProtectedFamily: ProtectedFamily{Capture: pattern, Writers: slices.Concat(before,
-			listenerFamilyBuilders(), after, []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"})}}
+	sessionListenerWritten := func(pattern string, others ...string) protectedFamily {
+		return family(pattern, slices.Concat(others, sessionListenerBuilders(), []string{"static:gke", "static:envoy-hub"})...)
+	}
+	listenerWritten := func(pattern string, others ...string) protectedFamily {
+		return sessionListenerWritten(pattern, append(others, "Dispatch", "static:dispatch", "static:dispatch-stg")...)
 	}
 	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
 	list.unheard = true
-	refused := listenerWritten(bus.RefusedMessageEndSubjectPrefix+">", []string{"Edge"}, nil)
+	refused := sessionListenerWritten(bus.RefusedMessageEndSubjectPrefix+">", "Edge")
 	refused.Capture = bus.RefusedMessageEndSubjectPrefix + "*"
-	refused.Writers = slices.DeleteFunc(refused.Writers, func(writer string) bool {
-		return writer == "Dispatch" || writer == "static:dispatch" || writer == "static:dispatch-stg"
-	})
-	presence := listenerWritten(kvSubjects+native.PresenceBucket+".>", []string{writerCatchupStore, writerHeldOperator, writerStoreOperator, "Edge"}, nil)
-	presence.Writers = slices.DeleteFunc(presence.Writers, func(writer string) bool {
-		return writer == "Dispatch" || writer == "static:dispatch" || writer == "static:dispatch-stg"
-	})
 	rows := []protectedFamily{
 		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator, "kind:role-move"),
 		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
@@ -87,18 +82,32 @@ func protectedFamilies() []protectedFamily {
 		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
 		family(bus.KeptSessionPrefix + ">"),
 		family(bus.KeptDaemonPrefix+">", writerRoleStorage),
-		listenerWritten(bus.KeptTopicPrefix+"fence.>", nil, nil),
-		listenerWritten(bus.KeptTopicPrefix+"cursor.>", nil, []string{"kind:role-move"}),
-		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", nil, []string{"kind:role-move"}),
-		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore, writerRoleStorage}, nil),
-		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout, writerRoleStorage}),
-		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout, writerRoleStorage}),
+		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
+		listenerWritten(bus.KeptTopicPrefix + "role.>"),
+		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage),
+		listenerWritten(bus.KeptTopicPrefix+"for.>", "kind:role-move"),
+		listenerWritten(bus.KeptTopicPrefix+"cursor.>", "kind:role-move"),
+		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", "kind:role-move"),
+		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", "Edge"),
+		listenerWritten(bus.TakeoverSubjectPrefix + ">"),
+		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", "Edge"),
+		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),
+		listenerWritten(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", "Edge"),
+		listenerWritten(bus.DeliverSubjectPrefix+">", "Edge"),
+		family(bus.RelayReplyPrefix+">", "Edge"),
+		listenerWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage),
+		listenerWritten(bus.LegionWakeTopic, writerRoleStorage),
+		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
+		listenerWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
 		family(contracts.LegionNoticeTopicPrefix+"*."+native.AgentInputSegment+"."+native.AgentInputVersion+".>", "WithinProjects(Daemon)"),
 		family(contracts.GithubRateTopicPrefix+">", "Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"),
 		refused,
+		family(native.MailboxFencePrefix+">", writerFanout),
+		family(bus.MailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
 		family(native.SessionMailboxPrefix+">", writerFanout),
 		family(native.RoleMailboxPrefix+">", writerRoleStorage, "kind:role-move"),
-		presence,
+		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", writerCatchupStore, writerHeldOperator, writerStoreOperator, "Edge"),
+		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+topology.FanoutLivenessBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
@@ -142,8 +151,9 @@ const (
 	FamilyGrantEdge
 )
 
-func listenerFamilyBuilders() []string {
-	return []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
+// The listener beside Dispatch, which signs in with Dispatch's grant, serves no session.
+func sessionListenerBuilders() []string {
+	return []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
 }
 
 // FamilyDeny is apart from ProtectedConsumers.Deny because it needs no inventory: a hub given none
@@ -219,7 +229,7 @@ func Builders() []Builder {
 			family = FamilyGrantDispatch
 		case name == "Edge":
 			family = FamilyGrantEdge
-		case slices.Contains(listenerFamilyBuilders(), name):
+		case slices.Contains(sessionListenerBuilders(), name):
 			family = FamilyGrantListener
 		}
 		builders = append(builders, Builder{Name: name, Grant: FamilyDeny(grant, family)})

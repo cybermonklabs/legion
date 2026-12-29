@@ -213,13 +213,15 @@ func closedCrossing(j *judge) {
 	if j.l.Step != natslayout.StepFirstHold {
 		return
 	}
+	notifications := j.holder(bus.Stream)
 	allowed := slices.Concat(j.rows.closed, j.rows.lanes)
 	for _, x := range j.arrivals {
 		if x.From != natslayout.ClientsAccount {
 			continue
 		}
 		for _, f := range j.rows.families {
-			if x.Account == f.CaptureAccount[string(j.l.Step)] && reaches(x.Subject, f) && !slices.Contains(allowed, f.Pattern) {
+			judged := x.Account == notifications || x.Account == f.CaptureAccount[string(j.l.Step)]
+			if judged && reaches(x.Subject, f) && !slices.Contains(allowed, f.Pattern) {
 				j.refuse(RuleClosedCrossing, x.Account, x.Subject, "the crossing from %s reaches %s, which the closed list does not hold", x.From, f.Pattern)
 			}
 		}

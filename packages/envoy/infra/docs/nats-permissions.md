@@ -41,15 +41,28 @@ A hub at that level or above takes a sign-in from no auth service that lacks the
 
 `Host` also takes `kept.fence.>` and `notice.>`, which the other five publish.
 The edge listener takes these denies too where the auth service issues its grant; session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
-Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
+Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed to those five.
 
 Level 2 adds the deny of `notifications.legion.*.input.v1.>`, whose only exempt daemon builder is `WithinProjects(Daemon)`; the unscoped `Daemon` is not exempt.
 The scoped daemon's grant still has no instruction-publish right: the change that opens the crossing adds its exact project's right.
-The four listener grants and `Edge` write `notifications.envoy.refused_message_end.*` and the presence keys; `Dispatch` and the shared `Host` take those denies.
+The four listener grants and `Edge` are exempt from the denies of `notifications.envoy.refused_message_end.*` and of the presence keys; `Dispatch` and the shared `Host` take them.
+No grant gives a listener the right to write presence yet.
+The read service's own key, `$KV.envoy_presence._read_service`, is denied to the listeners too.
 Only the daemons and Dispatch write `notifications.envoy.github_rate.>`.
-The separate mailbox rows reserve `notifications.envoy.mailbox.session.>` to fan-out, and `notifications.envoy.mailbox.role.>` to role storage and `role-move`.
+The separate mailbox rows reserve `notifications.envoy.mailbox.session.>` and `notifications.envoy.mailbox.fence.>` to fan-out, `notifications.envoy.mailbox.role.>` to role storage and `role-move`, and `notifications.envoy.mailbox.hold.barrier` to the held operator.
 The wider mailbox deny remains, with `role-move` exempt from level 2 onward.
-The kept cursor families, `notifications.envoy.kept.cursor.>` and `notifications.envoy.kept.for.*.cursor.>`, remain writable by the listeners, Dispatch's too, and by `role-move`; shared-host and edge grants take their level-2 denies.
+From level 2 onward, no login but these publishes what a listener writes for the roles and sessions that it serves:
+
+| Subjects | Writers |
+| --- | --- |
+| `notifications.envoy.kept.role.>`, `notifications.envoy.takeover.>`, `notifications.envoy.exceptions.notifications.team.>` | The listeners, Dispatch's too |
+| `notifications.envoy.kept.expired.>`, `notifications.legion.wake` | The listeners, Dispatch's too, and role storage |
+| `notifications.envoy.kept.for.>`, `notifications.envoy.kept.cursor.>` | The listeners, Dispatch's too, and `role-move` |
+| `notifications.envoy.resume.>` | The listeners that serve sessions, the edge listener's too, not the one beside Dispatch |
+| `notifications.envoy.deliver.>`, `notifications.envoy.exceptions.notifications.agent.>`, `notifications.envoy.exceptions.notifications.role.>` | The listeners, Dispatch's and the edge listener's too |
+| `notifications.envoy.relayreply.>` | The edge listener, which alone serves relay sockets |
+
+So the shared `Host` user publishes none of them ([Shared host user](#shared-host-user)).
 
 The store-key families also have level-2 denies, with the held operator exempt beside each named writer:
 
@@ -71,9 +84,9 @@ The barrier key's layout row belongs with the change that narrows the existing w
 The transfers row permits no crossing from a service account until the declaration places `session-move` and that row names its account.
 The project-wake rows name role storage as a writer but give it no writer account until the declaration has that crossing.
 The layout's closed list includes Dispatch's private-project keys and checks each family's own store account.
-Dispatch's document-room replies are limited by `validRoomReply` to one valid token below the request's own room subject.
+It is a condition of that list that the writer of a family on it publishes only on subjects that it has made itself.
 
-A deny alone does not stop a store's answer: while a hub names no layout step, an answer can still land on `input.v1` in the shared account; the account layout prevents that route.
+A deny judges what a login publishes itself; the account layout keeps the answers of a store off these subjects.
 
 Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
@@ -497,7 +510,10 @@ that already reads the host's seed. See the [host and listener grant tests](../c
 and [integration test instructions](development.md).
 
 Its publish deny also covers public and private project wake lanes,
-`notifications.legion.*.wake` and `private.*.notifications.legion.*.wake`, but keeps the shared lane `notifications.legion.wake`.
+`notifications.legion.*.wake` and `private.*.notifications.legion.*.wake`.
+Where the auth service issues this grant or a hub renders it, the family denies above take every other lane that only listeners write, the shared lane `notifications.legion.wake` and the relay subjects among them.
+A listener that connects as this user then keeps no role message, takes over no role and reports no wake.
+Give a host's listener a user of its own (`listenerMachineId`, `ListenerHostPermissions`) and leave `hostUser` unset.
 
 ### Dedicated listener user
 
@@ -707,7 +723,8 @@ consumer calls are as wide until something other than the edge creates its consu
 service answers an `edge-listener` entry of `BROKER_NATS_SERVICES` with the same set for the
 projects the entry lists, and the deployment repository's hub user for an edge listener copies it
 entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rendered for machine `m`
-and project `PRIV`. The auth service adds the protected-consumer denies to that set. The file holds
+and project `PRIV`. The auth service adds the protected-consumer denies and the
+denies of the protected families (`natsgrant.FamilyGrantEdge`) to that set. The file holds
 none of them and a hub adds none, so a hub user copied from it needs the deployment's own.
 
 See the [edge grant tests](../../natsgrant/natsgrant_live_test.go),

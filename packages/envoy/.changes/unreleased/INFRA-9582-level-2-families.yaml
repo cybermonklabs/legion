@@ -1,14 +1,22 @@
 kind: Changed
 body: |-
-  Login level 2 protects daemon instructions, kept cursors, GitHub rate reports,
-  refused-message ends, mailbox families and store keys. Listener, Dispatch,
-  shared-host and edge logins lose writes outside their named families; only a
-  project's scoped daemon is exempt for its instructions, whose publish right
-  and crossing remain closed. Dispatch cannot write presence or refused-message
-  ends. Level 1 is unchanged, and the image's login-level label includes level 2.
+  Before you upgrade a hub, give each host's listener a NATS user of its own
+  (`listenerMachineId`) and leave `hostUser` unset. A listener that still signs in as the user its
+  host's sessions share can no longer keep role messages, take over a role or report a wake.
 
-  Upgrading a hub with rendered static users rolls its clustered pods once, or
-  replaces its VM once with NATS unavailable until the replacement starts.
+  Login level 2 denies more subjects to each login that is not one of their named writers: a
+  daemon's instructions, GitHub's rate reports, refused-message ends, session and role
+  mailboxes, the keys of the stores that only named services write, and the lanes that only
+  listeners write (kept role messages and their cursors, resumes, takeovers, delivery
+  exceptions, relay frames and receipts, and the shared wake). Listeners, Dispatch and edge
+  listeners lose no subject that they publish today. No login gets a new right. Level 1 is
+  unchanged, and the image's login-level label includes level 2.
+
+  A hub that renders static users rolls its clustered pods once, or replaces its VM once with
+  NATS unavailable until the replacement starts.
+
+  A Go caller of `natsgrant.FamilyDeny` passes `FamilyGrantDispatch` for Dispatch's grant, which
+  took `FamilyGrantListener` before, and `FamilyGrantEdge` for an edge listener's.
 time: 2026-12-29T09:30:00Z
 custom:
   Issue: INFRA-9582

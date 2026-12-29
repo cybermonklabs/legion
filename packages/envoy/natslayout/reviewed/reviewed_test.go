@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -329,6 +331,86 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 	}
 }
 
+// The denies (natsgrant.ProtectedFamilies) and this table each hold a list of writers, written apart.
+// Each row that differs, or that one of the two lacks, is named here.
+func TestBothTablesNameTheSameWriters(t *testing.T) {
+	const unused = "role storage has a crossing that no program uses, and each login is denied the family"
+	wanted := map[string]string{
+		"notifications.envoy.kept.session.>":   unused,
+		"notifications.envoy.deadletter.r.*.*": unused,
+		"notifications.envoy.kept.for.>":       "the deny covers the cursors too, which role-move writes",
+		"notifications.envoy.mailbox.>":        "the deny covers the barrier too, which the held operator writes",
+	}
+	wantReviewedAlone := []string{
+		"$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
+		"notifications.envoy.control.catchup.>", "notifications.envoy.control.catchup.visibility", "notifications.envoy.control.catchup.witness",
+		"notifications.envoy.fanout.>",
+	}
+	wantReleasedAlone := []string{
+		"$KV.envoy_ci_state.hold.barrier", "$KV.envoy_interests.hold.barrier", "$KV.envoy_known_sessions.hold.barrier",
+		"$KV.envoy_roles.hold.barrier", "$KV.envoy_session_consumers.hold.barrier", "$KV.envoy_sessions.hold.barrier",
+		"notifications.envoy.control", "notifications.envoy.fanout.owner", "notifications.envoy.kept.fence",
+		"notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
+	}
+	identities := map[string]string{
+		"Listener": IdentityListener, "ListenerHost": IdentityListener,
+		"WebhookListener": IdentityWebhookListener, "WebhookListenerHost": IdentityWebhookListener,
+		"Edge": IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
+		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Topology": IdentityTopology,
+	}
+	// Dispatch's one login serves both of its identities.
+	dispatch := []string{IdentityDispatchListener, IdentityDispatchOutbox}
+	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }
+	released := map[string][]string{}
+	for _, family := range natsgrant.ProtectedFamilies() {
+		var writers []string
+		for _, writer := range family.Writers {
+			kind, service := strings.CutPrefix(writer, "kind:")
+			switch {
+			case strings.HasPrefix(writer, "static:"):
+				continue
+			case service || writer == "Dispatch":
+				writers = append(writers, kind)
+			default:
+				identity, known := identities[writer]
+				if !known {
+					t.Fatalf("%s names the writer %s, which this test maps to no identity", family.Capture, writer)
+				}
+				writers = append(writers, identity)
+			}
+		}
+		slices.Sort(writers)
+		released[stem(family.Capture)] = slices.Compact(writers)
+	}
+	var alone []string
+	for _, family := range Families() {
+		writers := slices.Clone(family.Writers)
+		for index, writer := range writers {
+			if slices.Contains(dispatch, writer) {
+				writers[index] = "Dispatch"
+			}
+		}
+		slices.Sort(writers)
+		writers = slices.Compact(writers)
+		denied, both := released[stem(family.Pattern)]
+		if !both {
+			alone = append(alone, family.Pattern)
+			continue
+		}
+		if _, named := wanted[family.Pattern]; named == slices.Equal(writers, denied) {
+			t.Errorf("%s has the writers %q here and %q in natsgrant, and this test names it as a difference: %t", family.Pattern, writers, denied, named)
+		}
+		delete(released, stem(family.Pattern))
+	}
+	slices.Sort(alone)
+	if !slices.Equal(alone, wantReviewedAlone) {
+		t.Errorf("this table alone holds %q, not %q", alone, wantReviewedAlone)
+	}
+	if left := slices.Sorted(maps.Keys(released)); !slices.Equal(left, wantReleasedAlone) {
+		t.Errorf("natsgrant alone holds %q, not %q", left, wantReleasedAlone)
+	}
+}
+
 func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 	for pattern, writers := range map[string][]string{
 		"notifications.envoy.kept.role.>":                      {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
@@ -340,6 +422,10 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.agent.>": {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.exceptions.notifications.team.>":  {"listener", "webhook-listener", "dispatch-listener"},
 		"notifications.envoy.kept.expired.>":                   {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
+		"notifications.envoy.exceptions.notifications.role.>":  {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
+		"notifications.envoy.deliver.>":                        {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
+		"notifications.envoy.relayreply.>":                     {"edge-listener"},
+		"notifications.legion.wake":                            {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
 		"notifications.envoy.kept.session.>":                   {"role-storage"},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
@@ -350,6 +436,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.mailbox.session.>":                {"fanout"},
 		"notifications.envoy.mailbox.role.>":                   {"role-storage", "role-move"},
 		"$KV.envoy_presence.>":                                 {"listener", "webhook-listener", "edge-listener", "catchup-store", "held-operator"},
+		"$KV.envoy_presence._read_service":                     {"catchup-store", "held-operator"},
 		"$KV.envoy_session_records.>":                          {"catchup-store", "held-operator"},
 		"$KV.envoy_fanout.>":                                   {"fanout", "held-operator"},
 		"$KV.envoy_fanout_liveness.>":                          {"fanout", "held-operator"},

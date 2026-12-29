@@ -160,6 +160,14 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
+    "pattern": "notifications.envoy.exceptions.notifications.role.>",
+    "writers": ["listener", "webhook-listener", "dispatch-listener", "edge-listener"],
+    "except": [],
+    "class": "no-crossing",
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "", "containment": "" }
+  },
+  {
     "pattern": "notifications.envoy.deliver.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "edge-listener"],
     "except": [],
@@ -264,6 +272,17 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
+    "pattern": "notifications.legion.wake",
+    "writers": ["listener", "webhook-listener", "dispatch-listener", "role-storage"],
+    "except": [],
+    "class": "may-join",
+    "writer_accounts": {
+      "first-hold": ["CLIENTS"],
+      "containment": ["CLIENTS"]
+    },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.legion.*.wake",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"],
     "except": [],
@@ -336,9 +355,17 @@
   {
     "pattern": "$KV.envoy_presence.>",
     "writers": ["listener", "webhook-listener", "edge-listener", "catchup-store", "held-operator"],
-    "except": [],
+    "except": ["$KV.envoy_presence._read_service"],
     "class": "may-join",
     "writer_accounts": { "first-hold": ["CLIENTS", "CATCHUP_STORE", "JETSTREAM"], "containment": ["CLIENTS", "CATCHUP_STORE", "PRESENCE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "PRESENCE" }
+  },
+  {
+    "pattern": "$KV.envoy_presence._read_service",
+    "writers": ["catchup-store", "held-operator"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": { "first-hold": ["CATCHUP_STORE", "JETSTREAM"], "containment": ["CATCHUP_STORE", "PRESENCE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "PRESENCE" }
   },
   {

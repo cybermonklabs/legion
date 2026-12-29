@@ -402,6 +402,7 @@ func verifierRows() []verifierRow {
 				}
 			}
 			in.rows.closed = slices.DeleteFunc(in.rows.closed, func(subject string) bool { return subject == "$KV.envoy_private_projects.>" })
+			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, "$KV.envoy_private_projects.>")
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.CIStateAccount, "$KV.envoy_private_projects.>", "")
 		}, RuleClosedCrossing, "$KV.envoy_private_projects.>", false},
 		{"private-project-store-not-captured-first-hold", firstHold, func(_ *testing.T, in *Input) {
@@ -463,6 +464,18 @@ func verifierRows() []verifierRow {
 		{"fc-export-under-second-form-to-clients", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC._.>", "")
 		}, RuleFlowControlExport, "$JS.FC._.>", false},
+		{"refused-message-end-crossed", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.refused_message_end.>", "")
+		}, RuleClosedCrossing, "notifications.envoy.refused_message_end.>", false},
+		{"relay-frames-crossed", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.deliver.>", "")
+		}, RuleClosedCrossing, "notifications.envoy.deliver.>", false},
+		{"relay-receipts-crossed", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.relayreply.>", "")
+		}, RuleClosedCrossing, "notifications.envoy.relayreply.>", false},
+		{"role-exceptions-crossed", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.exceptions.notifications.role.>", "")
+		}, RuleClosedCrossing, "notifications.envoy.exceptions.notifications.role.>", false},
 		{"clients-imports-envoy-root", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.>", "")
 		}, RuleClosedCrossing, "notifications.envoy.>", false},

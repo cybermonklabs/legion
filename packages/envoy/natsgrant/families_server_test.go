@@ -20,58 +20,77 @@ const earlyFamilyStream = "EARLY_FAMILIES"
 
 func earlyFamilySubjects() map[string][]string {
 	return map[string][]string{
-		"notifications.envoy.mailbox.>":              {"notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b"},
-		"notifications.envoy.agentinput.cut":         {"notifications.envoy.agentinput.cut"},
-		"notifications.envoy.context.>":              {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
-		"notifications.envoy.retire.>":               {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
-		"notifications.envoy.list.>":                 {"notifications.envoy.list.s", "notifications.envoy.list.a.b"},
-		"notifications.envoy.fanout.>":               {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
-		"notifications.envoy.authority.>":            {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
-		"notifications.envoy.deadletter.*.*":         {"notifications.envoy.deadletter.s.c"},
-		"notifications.envoy.deadletter.r.*.*":       {"notifications.envoy.deadletter.r.INFRA.r"},
-		"notifications.envoy.catchup.witness":        {"notifications.envoy.catchup.witness"},
-		"notifications.envoy.catchup.visibility":     {"notifications.envoy.catchup.visibility"},
-		"notifications.envoy.control.>":              {"notifications.envoy.control.catchup.witness", "notifications.envoy.control.fanout.fence.0"},
-		"notifications.envoy.hold.barrier":           {"notifications.envoy.hold.barrier"},
-		"notifications.envoy.brokerwake.>":           {"notifications.envoy.brokerwake.s", "notifications.envoy.brokerwake.a.b"},
-		"notifications.envoy.mark.*.*":               {"notifications.envoy.mark.INFRA.s"},
-		"notifications.envoy.mark.owner.>":           {"notifications.envoy.mark.owner.o.s.x"},
-		"notifications.envoy.ownerwake.>":            {"notifications.envoy.ownerwake.o", "notifications.envoy.ownerwake.a.b"},
-		"notifications.envoy.kept.session.>":         {"notifications.envoy.kept.session.s", "notifications.envoy.kept.session.a.b"},
-		"notifications.envoy.kept.daemon.>":          {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
-		"notifications.envoy.kept.cursor.>":          {"notifications.envoy.kept.cursor.example"},
-		"notifications.envoy.kept.for.*.cursor.>":    {"notifications.envoy.kept.for.5.cursor.example"},
-		"notifications.legion.*.input.v1.>":          {"notifications.legion.example.input.v1.ses_a.instruction", "notifications.legion.example.input.v1.a.b.control"},
-		"notifications.envoy.github_rate.>":          {"notifications.envoy.github_rate.example.scope"},
-		"notifications.envoy.refused_message_end.>":  {"notifications.envoy.refused_message_end.ses_example"},
-		"notifications.envoy.mailbox.session.>":      {"notifications.envoy.mailbox.session.example.ses_a"},
-		"notifications.envoy.mailbox.role.>":         {"notifications.envoy.mailbox.role.0.example"},
-		"$KV.envoy_session_records.>":                {"$KV.envoy_session_records.ses_a"},
-		"$KV.envoy_fanout.>":                         {"$KV.envoy_fanout.readiness"},
-		"$KV.envoy_fanout_liveness.>":                {"$KV.envoy_fanout_liveness.example"},
-		"$KV.envoy_role_leases.>":                    {"$KV.envoy_role_leases.example", "$KV.envoy_role_leases.accounts.moved"},
-		"$KV.envoy_role_succession.>":                {"$KV.envoy_role_succession.example"},
-		"$KV.envoy_role_outcomes.>":                  {"$KV.envoy_role_outcomes.example"},
-		"$KV.envoy_role_groups.>":                    {"$KV.envoy_role_groups.group.small"},
-		"$KV.envoy_role_groups_copy.>":               {"$KV.envoy_role_groups_copy.group.small"},
-		"$KV.envoy_role_groups.proof.pod_logins":     {"$KV.envoy_role_groups.proof.pod_logins"},
-		"$KV.envoy_transfers.>":                      {"$KV.envoy_transfers.ses_a"},
-		"$KV.envoy_private_projects.>":               {"$KV.envoy_private_projects.EXAMPLE"},
-		"$KV.envoy_privacy_answer.>":                 {"$KV.envoy_privacy_answer.answer"},
-		"$KV.envoy_access_list.>":                    {"$KV.envoy_access_list.example"},
-		"$KV.envoy_session_marks.>":                  {"$KV.envoy_session_marks.mark.example.ses_a"},
-		"$KV.envoy_interests.hold.barrier":           {"$KV.envoy_interests.hold.barrier"},
-		"$KV.envoy_interests.hold.barrier.*":         {"$KV.envoy_interests.hold.barrier.example"},
-		"$KV.envoy_roles.hold.barrier":               {"$KV.envoy_roles.hold.barrier"},
-		"$KV.envoy_roles.hold.barrier.*":             {"$KV.envoy_roles.hold.barrier.example"},
-		"$KV.envoy_sessions.hold.barrier":            {"$KV.envoy_sessions.hold.barrier"},
-		"$KV.envoy_sessions.hold.barrier.*":          {"$KV.envoy_sessions.hold.barrier.example"},
-		"$KV.envoy_known_sessions.hold.barrier":      {"$KV.envoy_known_sessions.hold.barrier"},
-		"$KV.envoy_known_sessions.hold.barrier.*":    {"$KV.envoy_known_sessions.hold.barrier.example"},
-		"$KV.envoy_ci_state.hold.barrier":            {"$KV.envoy_ci_state.hold.barrier"},
-		"$KV.envoy_ci_state.hold.barrier.*":          {"$KV.envoy_ci_state.hold.barrier.example"},
-		"$KV.envoy_session_consumers.hold.barrier":   {"$KV.envoy_session_consumers.hold.barrier"},
-		"$KV.envoy_session_consumers.hold.barrier.*": {"$KV.envoy_session_consumers.hold.barrier.example"},
+		"notifications.envoy.mailbox.>":                        {"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b"},
+		"notifications.envoy.agentinput.cut":                   {"notifications.envoy.agentinput.cut"},
+		"notifications.envoy.context.>":                        {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
+		"notifications.envoy.retire.>":                         {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
+		"notifications.envoy.list.>":                           {"notifications.envoy.list.s", "notifications.envoy.list.a.b"},
+		"notifications.envoy.fanout.>":                         {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
+		"notifications.envoy.authority.>":                      {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
+		"notifications.envoy.deadletter.*.*":                   {"notifications.envoy.deadletter.s.c"},
+		"notifications.envoy.deadletter.r.*.*":                 {"notifications.envoy.deadletter.r.INFRA.r"},
+		"notifications.envoy.catchup.witness":                  {"notifications.envoy.catchup.witness"},
+		"notifications.envoy.catchup.visibility":               {"notifications.envoy.catchup.visibility"},
+		"notifications.envoy.control.>":                        {"notifications.envoy.control.catchup.witness", "notifications.envoy.control.fanout.fence.0"},
+		"notifications.envoy.hold.barrier":                     {"notifications.envoy.hold.barrier"},
+		"notifications.envoy.brokerwake.>":                     {"notifications.envoy.brokerwake.s", "notifications.envoy.brokerwake.a.b"},
+		"notifications.envoy.mark.*.*":                         {"notifications.envoy.mark.INFRA.s"},
+		"notifications.envoy.mark.owner.>":                     {"notifications.envoy.mark.owner.o.s.x"},
+		"notifications.envoy.ownerwake.>":                      {"notifications.envoy.ownerwake.o", "notifications.envoy.ownerwake.a.b"},
+		"notifications.envoy.kept.session.>":                   {"notifications.envoy.kept.session.s", "notifications.envoy.kept.session.a.b"},
+		"notifications.envoy.kept.daemon.>":                    {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
+		"notifications.envoy.kept.role.>":                      {"notifications.envoy.kept.role.example"},
+		"notifications.envoy.kept.expired.>":                   {"notifications.envoy.kept.expired.example"},
+		"notifications.envoy.kept.for.>":                       {"notifications.envoy.kept.for.5.role.example"},
+		"notifications.envoy.resume.>":                         {"notifications.envoy.resume.ses_a"},
+		"notifications.envoy.takeover.>":                       {"notifications.envoy.takeover.example"},
+		"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.ses_a"},
+		"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.example"},
+		"notifications.envoy.exceptions.notifications.role.>":  {"notifications.envoy.exceptions.notifications.role.fixture.architect", "notifications.envoy.exceptions.notifications.role.FIXTURE.architect"},
+		"notifications.envoy.deliver.>":                        {"notifications.envoy.deliver.ses_a"},
+		"notifications.envoy.relayreply.>":                     {"notifications.envoy.relayreply.edge-a.n1.ses_a.t1"},
+		"notifications.legion.wake":                            {"notifications.legion.wake"},
+		"notifications.legion.*.wake":                          {"notifications.legion.INFRA.wake"},
+		"private.*.notifications.legion.*.wake":                {"private.INFRA.notifications.legion.INFRA.wake"},
+		"notifications.envoy.kept.fence.>":                     {"notifications.envoy.kept.fence.r"},
+		"notifications.envoy.notice.>":                         {"notifications.envoy.notice._.s"},
+		"$KV.envoy_presence.>":                                 {"$KV.envoy_presence.example.ses_a"},
+		"$KV.envoy_presence._read_service":                     {"$KV.envoy_presence._read_service"},
+		"notifications.envoy.mailbox.fence.>":                  {"notifications.envoy.mailbox.fence.0"},
+		"notifications.envoy.mailbox.hold.barrier":             {"notifications.envoy.mailbox.hold.barrier"},
+		"notifications.envoy.kept.cursor.>":                    {"notifications.envoy.kept.cursor.example"},
+		"notifications.envoy.kept.for.*.cursor.>":              {"notifications.envoy.kept.for.5.cursor.example"},
+		"notifications.legion.*.input.v1.>":                    {"notifications.legion.example.input.v1.ses_a.instruction", "notifications.legion.example.input.v1.a.b.control"},
+		"notifications.envoy.github_rate.>":                    {"notifications.envoy.github_rate.example.scope"},
+		"notifications.envoy.refused_message_end.>":            {"notifications.envoy.refused_message_end.ses_example"},
+		"notifications.envoy.mailbox.session.>":                {"notifications.envoy.mailbox.session.example.ses_a"},
+		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.0.example"},
+		"$KV.envoy_session_records.>":                          {"$KV.envoy_session_records.ses_a"},
+		"$KV.envoy_fanout.>":                                   {"$KV.envoy_fanout.readiness"},
+		"$KV.envoy_fanout_liveness.>":                          {"$KV.envoy_fanout_liveness.example"},
+		"$KV.envoy_role_leases.>":                              {"$KV.envoy_role_leases.example", "$KV.envoy_role_leases.accounts.moved"},
+		"$KV.envoy_role_succession.>":                          {"$KV.envoy_role_succession.example"},
+		"$KV.envoy_role_outcomes.>":                            {"$KV.envoy_role_outcomes.example"},
+		"$KV.envoy_role_groups.>":                              {"$KV.envoy_role_groups.group.small"},
+		"$KV.envoy_role_groups_copy.>":                         {"$KV.envoy_role_groups_copy.group.small"},
+		"$KV.envoy_role_groups.proof.pod_logins":               {"$KV.envoy_role_groups.proof.pod_logins"},
+		"$KV.envoy_transfers.>":                                {"$KV.envoy_transfers.ses_a"},
+		"$KV.envoy_private_projects.>":                         {"$KV.envoy_private_projects.EXAMPLE"},
+		"$KV.envoy_privacy_answer.>":                           {"$KV.envoy_privacy_answer.answer"},
+		"$KV.envoy_access_list.>":                              {"$KV.envoy_access_list.example"},
+		"$KV.envoy_session_marks.>":                            {"$KV.envoy_session_marks.mark.example.ses_a"},
+		"$KV.envoy_interests.hold.barrier":                     {"$KV.envoy_interests.hold.barrier"},
+		"$KV.envoy_interests.hold.barrier.*":                   {"$KV.envoy_interests.hold.barrier.example"},
+		"$KV.envoy_roles.hold.barrier":                         {"$KV.envoy_roles.hold.barrier"},
+		"$KV.envoy_roles.hold.barrier.*":                       {"$KV.envoy_roles.hold.barrier.example"},
+		"$KV.envoy_sessions.hold.barrier":                      {"$KV.envoy_sessions.hold.barrier"},
+		"$KV.envoy_sessions.hold.barrier.*":                    {"$KV.envoy_sessions.hold.barrier.example"},
+		"$KV.envoy_known_sessions.hold.barrier":                {"$KV.envoy_known_sessions.hold.barrier"},
+		"$KV.envoy_known_sessions.hold.barrier.*":              {"$KV.envoy_known_sessions.hold.barrier.example"},
+		"$KV.envoy_ci_state.hold.barrier":                      {"$KV.envoy_ci_state.hold.barrier"},
+		"$KV.envoy_ci_state.hold.barrier.*":                    {"$KV.envoy_ci_state.hold.barrier.example"},
+		"$KV.envoy_session_consumers.hold.barrier":             {"$KV.envoy_session_consumers.hold.barrier"},
+		"$KV.envoy_session_consumers.hold.barrier.*":           {"$KV.envoy_session_consumers.hold.barrier.example"},
 	}
 }
 
@@ -79,9 +98,6 @@ func TestEarlyFamilyServer(t *testing.T) {
 	const machine = "m"
 	subjects := earlyFamilySubjects()
 	for _, row := range earlyFamilyRows() {
-		if row.hostOnly {
-			continue
-		}
 		require.NotEmpty(t, subjects[row.deny], "no subject of %s", row.deny)
 		require.True(t, natsserver.SubjectMatchesFilter(subjects[row.deny][0], row.deny), "%s is outside %s", subjects[row.deny][0], row.deny)
 	}
@@ -143,20 +159,6 @@ func TestEarlyFamilyServer(t *testing.T) {
 				require.False(t, stored(subject), "%s's %s is stored", name, subject)
 			}
 		}
-		if name == "Host" {
-			for _, subject := range []string{notice, fence} {
-				require.Nil(t, publishAnswer(t, conn, errs, subject, name), "%s publishes %s", name, subject)
-				require.False(t, stored(subject), "Host's %s is stored", subject)
-			}
-		}
-	}
-	for _, name := range six {
-		if name == "Host" {
-			continue
-		}
-		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
-		publish(conn, errs, name, notice)
-		publish(conn, errs, name, fence)
 	}
 	writer, writerErrs := intakeSeedConnection(t, server.URL(), seeds["writer"])
 	for _, row := range earlyFamilyRows() {
@@ -180,16 +182,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 	}
 
-	samples := map[string][]string{
-		"notifications.envoy.mailbox.>":         {"notifications.envoy.mailbox.hold.barrier"},
-		"notifications.envoy.kept.fence.>":      {fence},
-		"notifications.envoy.notice.>":          {notice},
-		"notifications.legion.*.wake":           {"notifications.legion.INFRA.wake"},
-		"private.*.notifications.legion.*.wake": {"private.INFRA.notifications.legion.INFRA.wake"},
-	}
 	published := make(map[string]bool)
 	for _, row := range earlyFamilyRows() {
-		candidates := slices.Concat(samples[row.deny], subjects[row.deny])
+		candidates := subjects[row.deny]
 		for _, name := range row.writers {
 			if strings.HasPrefix(name, "kind:") || strings.HasPrefix(name, "static:") {
 				continue
@@ -222,7 +217,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 	}
 	for _, name := range six[:5] {
-		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake"} {
+		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake", "notifications.legion.wake",
+			"notifications.envoy.kept.role.example", "notifications.envoy.kept.cursor.example", "notifications.envoy.takeover.example"} {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}

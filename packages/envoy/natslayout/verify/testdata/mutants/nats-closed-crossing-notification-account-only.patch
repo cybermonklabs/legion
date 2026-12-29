@@ -1,13 +1,14 @@
-# nats-closed-crossing-notification-account-only: a protected bucket moved outside the notification account can cross without a reviewed entry.
+# nats-closed-crossing-notification-account-only: the closed list judges the notifications' account alone, so a family crosses once its bucket has moved.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/private-project-keys-off-list-in-another-store-account
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -216,6 +216,6 @@
- 	allowed := slices.Concat(j.rows.closed, j.rows.lanes)
- 	for _, x := range j.arrivals {
--		if x.From != natslayout.ClientsAccount {
-+		if x.From != natslayout.ClientsAccount || x.Account != j.holder(bus.Stream) {
+@@ -220,7 +220,7 @@
  			continue
  		}
  		for _, f := range j.rows.families {
+-			judged := x.Account == notifications || x.Account == f.CaptureAccount[string(j.l.Step)]
++			judged := x.Account == notifications
+ 			if judged && reaches(x.Subject, f) && !slices.Contains(allowed, f.Pattern) {
+ 				j.refuse(RuleClosedCrossing, x.Account, x.Subject, "the crossing from %s reaches %s, which the closed list does not hold", x.From, f.Pattern)
+ 			}
