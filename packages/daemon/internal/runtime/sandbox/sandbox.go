@@ -54,8 +54,8 @@ const recheckInterval = 500 * time.Millisecond
 
 type Runtime struct {
 	imageDispatchPlugin, blockWorkDispatchPlugin atomic.Bool
-	namespace, project, image, storageClass string
-	dispatchProject                         string
+	namespace, project, image, storageClass      string
+	dispatchProject                              string
 
 	retireProjectRulesConfigMap string
 	retireProjectRulesApply     bool

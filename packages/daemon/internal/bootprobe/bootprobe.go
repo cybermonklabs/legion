@@ -174,11 +174,11 @@ func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities,
 }
 
 type ImageReport struct {
-	ModelFallback            string
-	CapacityWaits            int
-	CapacityReason           string
-	DispatchPlugin           bool
-	BlockWorkDispatchPlugin  bool `json:",omitempty"`
+	ModelFallback           string
+	CapacityWaits           int
+	CapacityReason          string
+	DispatchPlugin          bool
+	BlockWorkDispatchPlugin bool `json:",omitempty"`
 }
 
 const dispatchPluginPrefix = "probe-image: pi-dispatch-plugin="
