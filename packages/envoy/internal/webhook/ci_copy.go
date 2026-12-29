@@ -168,7 +168,6 @@ func (o githubOptions) refreshAfterFailedCopy(ctx context.Context) {
 	if o.ciCopyRefreshing == nil || !o.ciCopyRefreshing.CompareAndSwap(false, true) {
 		return
 	}
-	defer o.ciCopyRefreshing.Store(false)
 	_, _ = o.readCICopyEpoch(ctx)
 }
 
