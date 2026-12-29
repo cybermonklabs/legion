@@ -60,6 +60,7 @@ var (
 	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
 	RunReportConflict                = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
 	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
+	TaskTextMissing                  = v2Only("TASK_TEXT_NOT_FOUND", http.StatusNotFound)
 	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
 
 	// TaskTakeFleetBehind refuses a cross-issue take until the deployment confirms that every

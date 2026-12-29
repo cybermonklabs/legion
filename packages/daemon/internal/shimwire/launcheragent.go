@@ -35,8 +35,10 @@ const LauncherExitConversationUnknown = -4
 // Conversation is what the launcher last told the daemon in LauncherAgent. Only the program knows what
 // it means. Empty orders a new conversation, whatever the launcher has on its disk.
 //
-// Executable is the program behind an adapter. NewTries is how many times in a row the launcher tries
-// again after a model error.
+// Executable is the program behind an adapter. ProviderEnvDir is the directory of the pod's provider
+// keys, one file for each variable, which the launcher puts into the program's environment; it is
+// empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
+// after a model error.
 type LauncherAgentOrder struct {
 	Program        string               `json:"program"`
 	Issue          string               `json:"issue,omitempty"`
@@ -50,6 +52,7 @@ type LauncherAgentOrder struct {
 	PluginDirs     []string             `json:"pluginDirs,omitempty"`
 	ToolServers    []LauncherToolServer `json:"toolServers,omitempty"`
 	SkillInstaller string               `json:"skillInstaller,omitempty"`
+	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
 	NewTries       int                  `json:"newTries,omitempty"`
 }
 
@@ -228,6 +231,8 @@ func (f LauncherStart) validateAgent() error {
 		return malformed("carries no roleType")
 	case !filepath.IsAbs(order.Directory):
 		return malformed(fmt.Sprintf("directory %q is not an absolute path", order.Directory))
+	case order.ProviderEnvDir != "" && !filepath.IsAbs(order.ProviderEnvDir):
+		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
 	}

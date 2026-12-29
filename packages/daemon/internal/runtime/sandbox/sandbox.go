@@ -417,7 +417,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		r.log = slog.Default()
 	}
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
-		opts.ControllerMemoryGuardKilled, opts.VolumeReported, r.log)
+		opts.ControllerMemoryGuardKilled, opts.VolumeReported, opts.AgentRuns, r.log)
 	r.launchers.reported = r.launcherReported
 	r.podShapes = podShapes(r)
 	return r, nil

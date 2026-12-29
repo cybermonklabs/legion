@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+    A deployment can name the issue roles whose agent the launcher runs as a program of its own
+    (`acp_roles`, for now `implementer` alone, with `worker_backends` naming `claude` and a
+    Kubernetes runtime). Without the setting nothing changes. The daemon keeps the claim's newest
+    run with such a program and the ends of its turns (store migration
+    `20261229080613_taskway_runs_and_turn_ends`), and its connection to a launcher now takes the
+    two lines of such a run, `launcher_start_task` and `launcher_turn_ended`. Until the daemon
+    decides them, every ask to start a task is answered `wait`. The daemon reads the agent's
+    login and the start and the end of each turn from the launcher's own state, and a release of
+    such a pod reads its workspace through the launcher instead of keeping it whole.
+time: 2026-12-29T11:04:27Z
+custom:
+    Issue: INFRA-8609

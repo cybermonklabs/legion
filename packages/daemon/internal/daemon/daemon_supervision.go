@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -45,6 +46,7 @@ type supervision struct {
 	alerts                  *fleetalert.Writer
 	refreshGate             supervise.RefreshAdmitter
 	planRole                planRoleReader
+	agentRuns               *taskway.Registry
 	recorder                agenthistory.Recorder
 	restoreRegistry         func(context.Context)
 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
@@ -110,6 +112,31 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
 }
 
+// agentRunsOf holds the runs the launcher speaks to, and nothing while the deployment names no such
+// role. It is made before the runtime, so that no launcher can connect before the daemon can answer it.
+func agentRunsOf(cfg config.Config, log *slog.Logger) *taskway.Registry {
+	if len(cfg.ACPRoles) == 0 {
+		return nil
+	}
+	log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
+	return taskway.NewRegistry()
+}
+
+// checkAgentLauncher refuses the start of a deployment whose runtime runs no agent program of its
+// own while its setting names roles that need one. Such a deployment gets no silent old way: it is
+// told what to change.
+func checkAgentLauncher(cfg config.Config, rt runtime.Runtime) error {
+	if len(cfg.ACPRoles) == 0 {
+		return nil
+	}
+	if _, ok := rt.(taskway.Launcher); !ok {
+		return fmt.Errorf("acp_roles names %s, and the %s runtime runs no agent program of its own: "+
+			"run this project under runtime.kubernetes, or take those roles out of acp_roles",
+			runtime.JoinRoles(cfg.ACPRoles), cfg.Runtime.Name)
+	}
+	return nil
+}
+
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
 	claims, err := st.LiveClaims(boot, p.project)
@@ -165,6 +192,17 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if cached == nil {
 		cached = func() []ghrepo.Repository { return nil }
 	}
+	agentRuns := agentRunsOf(cfg, log)
+	if agentRuns != nil {
+		if err := restoreAgentRuns(boot, st, claims, cfg, agentRuns); err != nil {
+			cancel()
+			endDrain()
+			return nil, err
+		}
+		if p.agentRuns != nil {
+			p.agentRuns.serve(taskway.NewAgents(), agentRuns, sup.post, st, p.clock.Now, log)
+		}
+	}
 	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached, p.release.held)
 	if err != nil {
 		cancel()
@@ -175,6 +213,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
+	if err := checkAgentLauncher(cfg, rt); err != nil {
+		cancel()
+		endDrain()
+		return nil, err
+	}
+	if agentRuns != nil {
+		conns = taskway.Conns(conns, agentRuns, rt.(taskway.Launcher))
+	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.codexIssues = p.codexIssues
 	sup.deps = supervise.Deps{
@@ -278,6 +324,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	stopping, beginStop := context.WithCancel(background)
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
+	supervisionOf.agentRuns = agentRuns
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped
@@ -462,6 +509,9 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		}
 	}()
 	s.supervisor.pumping.Store(true)
+	if s.plan.agentRuns != nil {
+		s.plan.agentRuns.pumping()
+	}
 	go func() {
 		defer s.wg.Done()
 		s.pump()

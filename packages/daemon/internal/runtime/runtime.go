@@ -620,6 +620,12 @@ type SpawnSpec struct {
 	PlanRole     bool
 	PhaseCommits PhaseCommits
 
+	// AgentProgram is the program the pod's launcher runs itself for this run, and is empty for a
+	// run with a shim of its own. AgentConversation is the conversation such a run goes on with,
+	// as the daemon recorded it; empty opens a new one.
+	AgentProgram      string
+	AgentConversation string
+
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64
 }
