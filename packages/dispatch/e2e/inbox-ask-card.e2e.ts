@@ -13,7 +13,7 @@ import {
 } from "./api";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Route, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
 const agent = { actor: { id: "e2e-ask-card", kind: "session" as const }, as: "agent" as const };
@@ -728,13 +728,39 @@ async function footRow(foot: Locator): Promise<{ box: number; buttons: number[] 
   }));
 }
 
-async function sendFromFoot(page: Page, foot: Locator): Promise<void> {
+const INBOX_READS = /\/api\/v1\/(inbox|me\/replies)(\?|$)/;
+
+async function sendFromFoot(
+  page: Page,
+  foot: Locator,
+  whileReadHeld: () => Promise<void>
+): Promise<void> {
   const box = foot.getByRole("textbox").first();
   const send = await boxOf(
     foot.getByRole("button", { name: /^(Ask back|Reply|Send)$/ }).first(),
     "the send button"
   );
-  await page.mouse.click((send.left + send.right) / 2, (send.top + send.bottom) / 2);
+  const gate = Promise.withResolvers<void>();
+  let held = 0;
+  const hold = async (route: Route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    held += 1;
+    await gate.promise;
+    return route.fallback();
+  };
+  await page.route(INBOX_READS, hold);
+  try {
+    await page.mouse.click((send.left + send.right) / 2, (send.top + send.bottom) / 2);
+    await expect(box, "the reply landed").toHaveValue("");
+    await expect
+      .poll(() => held, { message: "the Inbox's read after the send is held" })
+      .toBeGreaterThan(0);
+    await twoFrames(page);
+    await whileReadHeld();
+  } finally {
+    gate.resolve();
+    await page.unroute(INBOX_READS, hold);
+  }
   await expect(foot.getByRole("status").filter({ hasText: "Reply sent" })).toBeVisible();
   await page.waitForLoadState("networkidle");
   await expect(foot.getByRole("status").filter({ hasText: "Reply sent" })).toBeVisible();
@@ -806,7 +832,12 @@ for (const type of CARD_TYPES) {
         await typeInFoot(page, foot);
         await twoFrames(page);
         expect((await boxOf(newest, "the newest reply")).top, "while they type").toBe(before.top);
-        await sendFromFoot(page, foot);
+        await sendFromFoot(page, foot, async () => {
+          expect(
+            await footRow(foot),
+            "the box and its buttons while the Inbox's read is held"
+          ).toEqual(row);
+        });
         const sent = card.locator(replies).filter({ hasText: SENT });
         await expect(sent, "the reply sent").toHaveCount(1);
         await twoFrames(page);
@@ -851,7 +882,13 @@ for (const type of CARD_TYPES) {
         await box.evaluate((node) => (node as HTMLElement).blur());
         await box.evaluate((node) => (node as HTMLElement).focus());
         expect(await read(), "the reader's line once the box takes the focus again").toEqual(place);
-        await sendFromFoot(page, foot);
+        await sendFromFoot(page, foot, async () => {
+          expect(
+            await footRow(foot),
+            "the box and its buttons while the Inbox's read is held"
+          ).toEqual(row);
+          expect(await read(), "the reader's line while the Inbox's read is held").toEqual(place);
+        });
         expect(await read(), "the reader's line once the reply is sent and the reads land").toEqual(
           place
         );
