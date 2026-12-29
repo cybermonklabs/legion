@@ -69,6 +69,7 @@ ORDER BY (repo, sha)`
 
 const coverageGrants = `GRANT SELECT, INSERT ON events.git_merge_fact_versions TO events_git;
 GRANT SELECT, INSERT ON events.git_merge_publications TO events_git;
+GRANT SELECT, INSERT ON events.git_merge_repository_projects TO events_git;
 GRANT SELECT ON events.git_merge_newest TO events_git;
 GRANT SELECT ON events.git_merge_coverage TO events_git;
 GRANT SELECT ON events.git_merge_registrations TO events_git`
@@ -148,8 +149,9 @@ func (l *liveCoverage) sync(table string) {
 }
 
 func (l *liveCoverage) store() *replicatedCoverageStore {
-	s := &replicatedCoverageStore{quorumTimeout: 20 * time.Second, settleFor: 20 * time.Second, pause: 20 * time.Millisecond, quorum: 2}
+	s := &replicatedCoverageStore{quorumTimeout: 20 * time.Second, settleFor: 20 * time.Second, pause: 20 * time.Millisecond, members: map[string]string{}}
 	for _, server := range l.live.Servers() {
+		s.members[l.live.QueryOn(l.t, server, telemetrytest.Admin, "SELECT replica_name FROM system.replicas WHERE database = 'events' AND table = 'git_merge_publications'")] = server
 		s.replicas = append(s.replicas, replicaClient{address: server, client: l.live.ServerClient(l.t, server, l.login)})
 	}
 	return s
@@ -358,12 +360,18 @@ func TestMergeCoverageStatesLive(t *testing.T) {
 		ofTable := " WHERE database = 'events' AND table = 'git_merge_publications'"
 		path := l.live.QueryOn(t, server, telemetrytest.Admin, "SELECT zookeeper_path FROM system.replicas"+ofTable)
 		key := l.live.QueryOn(t, server, telemetrytest.Admin, "SELECT sorting_key FROM system.tables"+ofTable)
-		l.exec(1, "CREATE TABLE default.third_publications AS events.git_merge_publications ENGINE = ReplicatedMergeTree("+quote(path)+", 'replica-3') ORDER BY ("+key+") SETTINGS enable_block_number_column = 1")
+		l.exec(1, "CREATE TABLE default.third_publications AS events.git_merge_publications ENGINE = ReplicatedMergeTree("+quote(path)+", 'replica-3') PARTITION BY project ORDER BY ("+key+") SETTINGS enable_block_number_column = 1")
 		l.exec(1, "SYSTEM STOP FETCHES default.third_publications")
 		wantRefusal(t, l.store().publish(t.Context(), next, nil, nil, w.store.stored), "no address reaches [replica-3]")
 		if newest := w.newest(); newest.Seq != 1 {
 			t.Fatalf("publication %d is committed while a replica that nothing reads is registered", newest.Seq)
 		}
+		if err := l.store().send(t.Context(), next); err != nil {
+			t.Fatal(err)
+		}
+		_, err := l.store().base(t.Context(), coverageStream{coverageProject, w.repo})
+		wantRefusal(t, err, "no address reaches [replica-3]")
+		l.wantServed(t, w.repo, "2 0 publication_unconfirmed")
 		l.exec(1, "DROP TABLE default.third_publications SYNC")
 		w.mustRun(120)
 		w.want("0..105 complete", "#1 ref_update no_lean_or_rocq_file")
@@ -399,6 +407,12 @@ func TestMergeCoverageStatesLive(t *testing.T) {
 		l.wantServed(t, w.repo, "5 1 ")
 		if got := w.newest(); got.Ref != "refs/heads/dev" || len(got.Segments) < 4 {
 			t.Fatalf("publication %d has ref %s and %d intervals", got.Seq, got.Ref, len(got.Segments))
+		}
+		for n, server := range l.live.Servers() {
+			if got := l.live.QueryOn(t, server, telemetrytest.Admin, "SELECT groupArray(project) FROM events.git_merge_repository_projects WHERE repository_id = "+
+				strconv.FormatInt(w.id, 10)); got != "['"+coverageProject+"']" {
+				t.Errorf("replica %d has the names %s of the repository after five publications, want its project once", n+1, got)
+			}
 		}
 	})
 }
@@ -721,7 +735,7 @@ func TestMergeCoverageSourcesLive(t *testing.T) {
 	})
 	t.Run("AConflictThatOneReplicaLacks", func(t *testing.T) {
 		at, store := stampOf(minute(1)), l.impatientStore()
-		store.quorum = 1
+		store.members = map[string]string{"one": store.replicas[0].address}
 		l.exec(1, "SYSTEM STOP FETCHES events.git_merge_fact_versions")
 		wantRefusal(t, store.remember(t.Context(), []coverageFactRow{{Project: coverageProject, RepositoryID: 1, SHA: "lacking", FactID: uuid.NewString(), Version: uuid.NewString(),
 			Kind: kindConflict, Boundary: boundarySource, FirstParent: "parent", ProofRule: proofRule, SourceRunAt: &at, Evidence: resultIncomplete, Files: []coverageFile{}}}),

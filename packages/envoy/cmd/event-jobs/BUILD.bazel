@@ -72,6 +72,7 @@ REPLICA_PARTS = {
 COVERAGE_TESTS = [
     "TestCarryReview",
     "TestCoverageAsksEveryReplicaForTheOtherProjects",
+    "TestCoverageAsksOfAnIntervalWhatTheReaderAsks",
     "TestCoverageAttributesDirectPushes",
     "TestCoverageCarriesOnlyWhatStillHolds",
     "TestCoverageChecksEveryCarriedFact",
@@ -91,6 +92,7 @@ COVERAGE_TESTS = [
     "TestCoverageJoinsTheRefLogAcrossPages",
     "TestCoverageKeepsOtherRefsApart",
     "TestCoverageListsEveryPullRequest",
+    "TestCoverageNamesARepositoryBeforeItsRows",
     "TestCoverageNeverReadsARefusalAsZero",
     "TestCoverageOpensOnlyWithEveryReplica",
     "TestCoverageProvesTheChangeOfAPullRequest",
@@ -100,6 +102,7 @@ COVERAGE_TESTS = [
     "TestCoverageStartsAtTheFirstLogEntry",
     "TestCoverageStopsAtTheSettledBound",
     "TestCoverageStopsBeforeAMergeWithoutAResult",
+    "TestCoverageStopsOnlyTheRepositoryOfALateCommit",
     "TestCoverageTakesNoConfirmationForAClaim",
     "TestCoverageTakesOnlyConfirmedRows",
     "TestCoverageTakesTheNewestResultOfEveryName",

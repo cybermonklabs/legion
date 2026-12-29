@@ -337,7 +337,10 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 		}
 		others = append(others, interval)
 	}
-	if r.base != nil && !continuous(registry, stream, r.base.publicationRow, r.active, r.start) {
+	broken := func(i heldInterval) bool {
+		return i.State == complete && !registeredSince(registry, listed[0], i.RegistrationVersion)
+	}
+	if r.base != nil && (!continuous(registry, stream, r.base.publicationRow, r.active, r.start) || slices.ContainsFunc(mine, broken)) {
 		markComplete(mine, registrationChanged)
 		mine = r.rescope(mine)
 	}
@@ -450,6 +453,38 @@ func continuous(registry []registration, stream coverageStream, base publication
 	}
 	for _, rows := range listed {
 		if rows != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func registeredSince(registry []registration, now registration, since uint32) bool {
+	versions := map[uint32][]registration{}
+	for _, row := range registry {
+		if row.Version < since || row.Version > now.Version {
+			continue
+		}
+		entries := versions[row.Version]
+		if row.Project == now.Project && (row.Repository == now.Repository || slices.Contains(now.FormerNames, row.Repository)) {
+			entries = append(entries, row)
+		}
+		versions[row.Version] = entries
+	}
+	if _, listed := versions[since]; !listed {
+		return false
+	}
+	for _, entries := range versions {
+		var left []string
+		for _, row := range entries {
+			if row.Repository == now.Repository {
+				left = append(left, row.FormerNames...)
+			}
+		}
+		entries = slices.DeleteFunc(entries, func(row registration) bool {
+			return row.Repository != now.Repository && slices.Contains(left, row.Repository)
+		})
+		if len(entries) != 1 || entries[0].Start != now.Start {
 			return false
 		}
 	}

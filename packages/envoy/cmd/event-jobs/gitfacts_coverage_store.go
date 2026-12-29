@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -160,6 +161,11 @@ type registration struct {
 	Start       millis   `json:"start_at"`
 }
 
+type repositoryName struct {
+	RepositoryID uint64 `json:"repository_id"`
+	Project      string `json:"project"`
+}
+
 type storedClose struct {
 	Number   uint64 `json:"number"`
 	SHA      string `json:"merge_commit_sha"`
@@ -188,7 +194,7 @@ type coverageStore interface {
 
 type replicatedCoverageStore struct {
 	replicas      []replicaClient
-	quorum        int
+	members       map[string]string
 	quorumTimeout time.Duration
 	settleFor     time.Duration
 	pause         time.Duration
@@ -203,10 +209,12 @@ const (
 	plainRead         = " SETTINGS select_sequential_consistency = 0" + jsonRows
 	publicationRows   = "events.git_merge_publications"
 	factRows          = "events.git_merge_fact_versions"
+	nameRows          = "events.git_merge_repository_projects"
 )
 
 var (
-	coverageWrittenRows  = map[string]any{"git_merge_fact_versions": coverageFactRow{}, "git_merge_publications": publicationRow{}}
+	coverageWrittenRows = map[string]any{"git_merge_fact_versions": coverageFactRow{}, "git_merge_publications": publicationRow{},
+		"git_merge_repository_projects": repositoryName{}}
 	coverageReadOnlyRows = map[string][]string{
 		"git_merge_proofs":        {"repo", "sha", "repository_id", "first_parent", "evidence", "files", "run_at"},
 		"git_merge_newest":        {"project", "repo", "seq", "fault"},
@@ -214,32 +222,32 @@ var (
 		"github_pull_items":       {"repository_id", "number", "kind", "action", "merged", "merge_commit_sha", "base_ref", "merged_at", "received_at"},
 	}
 	coverageTables = []string{"git_merge_fact_versions", "git_merge_newest", "git_merge_proofs", "git_merge_publications",
-		"git_merge_registrations", "github_pull_items"}
+		"git_merge_registrations", "git_merge_repository_projects", "github_pull_items"}
 )
 
 func columnNames(row any) string { return strings.Join(jsonColumns(row), ", ") }
 
-func (s *replicatedCoverageStore) replicaSet(ctx context.Context) (int, error) {
+func (s *replicatedCoverageStore) replicaSet(ctx context.Context) (map[string]string, error) {
 	return (&clickhouseCodeStore{replicas: s.replicas}).coverReplicas(ctx, "git_merge_publications")
 }
 
 func (s *replicatedCoverageStore) sameReplicaSet(ctx context.Context) error {
-	registered, err := s.replicaSet(ctx)
-	if err == nil && registered != s.quorum {
-		err = fmt.Errorf("Keeper registers %d replicas, and the inserts waited for %d", registered, s.quorum)
+	members, err := s.replicaSet(ctx)
+	if err == nil && !maps.Equal(members, s.members) {
+		err = fmt.Errorf("the replicas are %v, and the run began with %v", members, s.members)
 	}
 	return err
 }
 
 func (s *replicatedCoverageStore) open(ctx context.Context) error {
-	quorum, err := s.replicaSet(ctx)
+	members, err := s.replicaSet(ctx)
 	if err != nil {
 		return err
 	}
-	if quorum < 1 {
+	if len(members) == 0 {
 		return errors.New("Keeper registers no replica of events.git_merge_publications")
 	}
-	s.quorum = quorum
+	s.members = members
 	for _, replica := range s.replicas {
 		found, err := (&clickhouseCodeStore{client: replica.client}).columns(ctx, coverageTables)
 		if err != nil {
@@ -386,6 +394,7 @@ func (s *replicatedCoverageStore) namedElsewhere(ctx context.Context, project st
 	among := " IN (" + strings.Join(listed, ", ") + ")"
 	named := "SELECT (SELECT count() FROM " + publicationRows + " WHERE project != " + quote(project) + " AND (repository_id" + among +
 		" OR arrayExists(id -> id" + among + ", segments.repository_id))) + (SELECT count() FROM " + factRows + " WHERE project != " + quote(project) +
+		" AND repository_id" + among + ") + (SELECT count() FROM " + nameRows + " WHERE project != " + quote(project) +
 		" AND repository_id" + among + ") AS rows" + plainRead
 	for _, replica := range s.replicas {
 		found, err := rowsOf[struct {
@@ -402,6 +411,14 @@ func (s *replicatedCoverageStore) namedElsewhere(ctx context.Context, project st
 		}
 	}
 	return false, nil
+}
+
+func repositoryIDsOf(segments []coverageInterval) []*uint64 {
+	ids := make([]*uint64, 0, len(segments)+1)
+	for _, segment := range segments {
+		ids = append(ids, segment.RepositoryID)
+	}
+	return ids
 }
 
 func (b *basePublication) named() string {
@@ -512,7 +529,50 @@ func (s *replicatedCoverageStore) latest(ctx context.Context, project string, re
 		" AND (sha, source_run_at) IN (SELECT sha, max(source_run_at)"+published+" GROUP BY sha)"+committedRows)
 }
 
+func (s *replicatedCoverageStore) nameHeld(ctx context.Context, name repositoryName) (bool, error) {
+	for _, replica := range s.replicas {
+		rows, err := rowsOf[repositoryName](ctx, replica.client, fmt.Sprintf("SELECT DISTINCT %s FROM %s WHERE repository_id = %d%s",
+			columnNames(name), nameRows, name.RepositoryID, committedRows))
+		if err != nil {
+			return false, fmt.Errorf("read which projects name repository %d at %s: %w", name.RepositoryID, replica.address, err)
+		}
+		if len(rows) < 2 && !slices.Contains(rows, name) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (s *replicatedCoverageStore) name(ctx context.Context, project string, repositoryIDs []uint64) error {
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(repositoryIDs))) {
+		name := repositoryName{id, project}
+		held, err := s.nameHeld(ctx, name)
+		if err != nil {
+			return err
+		}
+		if held {
+			continue
+		}
+		sent := s.insert(ctx, nameRows, "deduplicate_insert = 'disable'", "", rowsBody([]repositoryName{name}))
+		err = s.until(ctx, func() (bool, error) {
+			var err error
+			held, err = s.nameHeld(ctx, name)
+			return err == nil && held, err
+		})
+		if err != nil || !held {
+			return &unconfirmedInsert{table: "git_merge_repository_projects",
+				err: errors.Join(fmt.Errorf("the name of repository %d in %s is not on every replica", id, project), sent, err)}
+		}
+	}
+	return nil
+}
+
 func (s *replicatedCoverageStore) remember(ctx context.Context, conflicts []coverageFactRow) error {
+	for _, row := range conflicts {
+		if err := s.name(ctx, row.Project, []uint64{row.RepositoryID}); err != nil {
+			return err
+		}
+	}
 	if err := s.insert(ctx, factRows, "deduplicate_insert = 'disable'", "", rowsBody(conflicts)); err != nil {
 		return &unconfirmedInsert{table: "git_merge_fact_versions", err: err}
 	}
@@ -548,7 +608,7 @@ func confirmRows(ctx context.Context, replica replicaClient, sent []coverageFact
 func (s *replicatedCoverageStore) insert(ctx context.Context, table, settings, source string, row []byte) error {
 	statement := fmt.Sprintf("INSERT INTO %s SETTINGS %s, async_insert = 0, insert_quorum = %d, insert_quorum_parallel = 0, insert_quorum_timeout = %d, "+
 		"input_format_skip_unknown_fields = 0, input_format_json_ignore_unknown_keys_in_named_tuple = 0, input_format_null_as_default = 0%s FORMAT JSONEachRow\n%s",
-		table, settings, s.quorum, s.quorumTimeout.Milliseconds(), source, row)
+		table, settings, len(s.members), s.quorumTimeout.Milliseconds(), source, row)
 	return s.until(ctx, func() (bool, error) {
 		err := s.replicas[0].client.Exec(ctx, statement)
 		return !telemetry.IsCode(err, unsatisfiedQuorum), err
@@ -569,6 +629,18 @@ func (s *replicatedCoverageStore) until(ctx context.Context, attempt func() (don
 }
 
 func (s *replicatedCoverageStore) publish(ctx context.Context, row publicationRow, former *basePublication, fresh []coverageFactRow, kept []storedFact) error {
+	var repositoryIDs []uint64
+	for _, fact := range fresh {
+		repositoryIDs = append(repositoryIDs, fact.RepositoryID)
+	}
+	for _, id := range append(repositoryIDsOf(row.Segments), row.RepositoryID) {
+		if id != nil {
+			repositoryIDs = append(repositoryIDs, *id)
+		}
+	}
+	if err := s.name(ctx, row.Project, repositoryIDs); err != nil {
+		return err
+	}
 	if len(fresh) > 0 {
 		if err := s.insert(ctx, factRows, "deduplicate_insert = 'disable'", "", rowsBody(fresh)); err != nil {
 			return &unconfirmedInsert{table: "git_merge_fact_versions", err: err}
@@ -599,9 +671,6 @@ func (s *replicatedCoverageStore) publish(ctx context.Context, row publicationRo
 	owned, err := s.settled(ctx, row)
 	switch {
 	case err == nil && owned == receiptOwned:
-		if err := s.sameReplicaSet(ctx); err != nil {
-			return &unconfirmedInsert{table: "git_merge_publications", err: fmt.Errorf("the replicas changed while number %d was committed: %w", row.Seq, err)}
-		}
 		return s.confirm(ctx, row)
 	case err == nil && owned == receiptLost:
 		return fmt.Errorf("another attempt committed number %d first", row.Seq)
@@ -610,6 +679,9 @@ func (s *replicatedCoverageStore) publish(ctx context.Context, row publicationRo
 }
 
 func (s *replicatedCoverageStore) confirm(ctx context.Context, row publicationRow) error {
+	if err := s.sameReplicaSet(ctx); err != nil {
+		return &unconfirmedInsert{table: "git_merge_publications", err: fmt.Errorf("the replicas changed before number %d was confirmed: %w", row.Seq, err)}
+	}
 	row.Phase, row.Facts, row.Segments = "confirm", []namedFact{}, []coverageInterval{}
 	sent := s.send(ctx, row)
 	if owned, err := s.settled(ctx, row); err != nil || owned != receiptOwned {
