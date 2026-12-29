@@ -28,7 +28,7 @@ import (
 
 func privateExpiryRig(t *testing.T) (*privateRig, *expiryRig) {
 	t.Helper()
-	access := newPrivateRigWith(t, privateRigOptions{})
+	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
 	access.relays.setOwned(false)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
@@ -54,6 +54,19 @@ func (r *expiryRig) awaitReport(t *testing.T) {
 		record, held := r.deps.known.Get(r.sessionID)
 		return held && record.Expiry != nil && len(record.Expiry.Reports) > 0
 	})
+}
+
+// awaitNoticeFrame stores mail until a frame carries a notice: no frame waits for the judgement at the relay's start.
+func (r *expiryRig) awaitNoticeFrame(t *testing.T, standIn *sessionStandIn) relayedFrame {
+	t.Helper()
+	for range 100 {
+		r.store(t, r.inbox())
+		if frame := standIn.receive(t, 1)[0]; frame.msg.Header.Get(bus.RelayHeaderGap) == "true" {
+			return frame
+		}
+	}
+	t.Fatal("none of 100 frames carries the notice")
+	return relayedFrame{}
 }
 
 func TestTheFrontsGapIsKeptForAHostThatConfirmsUntilItDoes(t *testing.T) {
@@ -118,6 +131,7 @@ func TestAConfirmedFrontGapLeavesAForbiddenLossToBeTold(t *testing.T) {
 			front := rig.requireFront(t, "with the loss forbidden", back, row.gone(t, rig, forbidden))
 			rig.requireNoLoss(t, "at the confirmation", back.confirming(front))
 			access.makePublic(t, "PRIV")
+			rig.takes(t)
 			told := rig.requireLoss(t, "once the loss is permitted again", back, forbidden)
 			if *told == *front {
 				t.Fatalf("the loss is told under %+v, which the host has confirmed, so it shows nothing", *told)
@@ -289,10 +303,10 @@ func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 			rig.requireLoss(t, "while PRIV is permitted", back, silent)
 			access.makePrivate(t, "PRIV")
 			permitted := lose("INFRA")
+			rig.takes(t)
 			if framed {
 				standIn := rig.attach(t, answerDone)
-				rig.storeProjectMail(t, "INFRA")
-				frame := standIn.receive(t, 1)[0]
+				frame := rig.awaitNoticeFrame(t, standIn)
 				rig.requireFrameNames(t, frame, rig.lossKeys(t, permitted)...)
 				awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
 				standIn.close()
@@ -304,6 +318,7 @@ func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 			rig.requireNoLoss(t, "at the permitted loss's confirmation, with PRIV forbidden", back.confirming(told))
 			access.makePublic(t, "PRIV")
 			told = rig.requireLoss(t, "with PRIV permitted again", back, silent)
+			rig.takes(t)
 			told = rig.requireLoss(t, "at the first loss's confirmation", back.confirming(told), later)
 			rig.requireNoLoss(t, "at the last confirmation", back.confirming(told))
 		})
@@ -347,7 +362,9 @@ func TestAReportStaysWhileItsSessionMayNotReadItsLoss(t *testing.T) {
 	second := lose()
 	rig.requireNoLoss(t, "after a second loss, with PRIV forbidden", back)
 	access.makePublic(t, "PRIV")
-	told = rig.requireLoss(t, "at the first notice's confirmation, with PRIV permitted again", back.confirming(told), second)
+	rig.requireNoLoss(t, "at the first notice's confirmation, with PRIV permitted again", back.confirming(told))
+	rig.takes(t)
+	told = rig.requireLoss(t, "once the session has taken a message", back, second)
 	rig.requireNoLoss(t, "at the second notice's confirmation", back.confirming(told))
 }
 
@@ -399,6 +416,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			fake := clocktest.New(time.Now())
 			rig.relays.clock = fake
 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
+			rig.awaitReport(t)
 			rig.storeProjectMail(t, "INFRA")
 			frame := standIn.receive(t, 1)[0]
 			rig.requireFrameNames(t, frame, lost...)
@@ -434,6 +452,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			}
 			rig.requireNoLoss(t, "at its confirmation, with PRIV forbidden", back.confirming(told))
 			access.makePublic(t, "PRIV")
+			rig.takes(t)
 			again := rig.requireLoss(t, "with PRIV permitted again", back, forbidden)
 			if *again == *told {
 				t.Errorf("the loss is told under %+v, which the host has confirmed, so it shows nothing", *again)
@@ -488,6 +507,7 @@ func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
 			rig.requireNoLoss(t, "before the loss", expiryReturn{})
 			lost := row.lose(t, rig)
 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
+			rig.awaitReport(t)
 			rig.store(t, rig.inbox())
 			frame := standIn.receive(t, 1)[0]
 			told := rig.requireFrameNames(t, frame, lost)
@@ -695,6 +715,9 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 				if frame.seq != next {
 					t.Fatalf("UNKNOWN: the frame before the answer is of %d, want %d", frame.seq, next)
 				}
+				if frame.msg.Header.Get(bus.RelayHeaderGap) == "" {
+					frame = rig.awaitNoticeFrame(t, standIn)
+				}
 				var told lossKey
 				if confirms {
 					told = rig.requireFrameNames(t, frame, rig.lossKeys(t, lost)...)
@@ -755,6 +778,7 @@ func TestARoleClaimKeepsTheWordOfTheSessionsHost(t *testing.T) {
 		t.Errorf("the claim's rewrite of the entry says that the host does not confirm")
 	}
 	standIn := rig.attach(t, answerDone)
+	rig.awaitReport(t)
 	rig.store(t, rig.inbox())
 	rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...)
 }
@@ -796,6 +820,7 @@ func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *tes
 	}
 
 	standIn := rig.attach(t, func(relayedFrame) []string { return nil })
+	rig.awaitReport(t)
 	rig.store(t, rig.inbox())
 	rig.store(t, rig.inbox())
 	frames := standIn.receive(t, 2)
@@ -885,8 +910,8 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 				}
 				return data, nil
 			}).URL()
-			client := relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld))
-			rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, relayed, relayPauseFirst, relayPauseMax))
+			client := relayRigClient(t, relayed, bus.WithKeepInterval(backgroundReadsHeld))
+			rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
 			rig.join(t, expirySession)
 			standIn := rig.attach(t, answerDone)
 			for range 3 {
@@ -894,7 +919,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 				rig.finish(t, standIn)
 			}
 			rig.relays.setOwned(false)
-			awaitSessionConsumerStored(t, rig.harness.client.Conn, rig.sessionID)
+			awaitSessionConsumerStored(t, testnats.Connect(t, url), rig.sessionID)
 			old := rig.streamID(t)
 			armed.Store(true)
 			rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.sessionID)

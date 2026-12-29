@@ -43,17 +43,6 @@ func (c *Client) streamInfo(ctx context.Context, request []byte) (*nats.StreamIn
 	return &info.StreamInfo, nil
 }
 
-// NextStoredInStream reads the first message at or after stream sequence seq, whatever its subject.
-// nats.ErrMsgNotFound and a later message show only that the server did not answer seq. NextStoredMessage's
-// rule cannot tell more here: for every subject at once the server finds the end by the stream's last sequence
-// alone, so a deleted last message would read as an unreadable one.
-func (c *Client) NextStoredInStream(ctx context.Context, seq uint64) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{Seq: seq, NextFor: ">"}, leaderReadTry)
-}
-
 // DeletedSequences lists, in order, the sequences that the stream records as deleted behind its first one, with
 // the stream's identity. A message that the server holds and cannot load is not among them. The server builds the
 // list under the stream's lock and sends all of it, so ask only where ExpiryStreamState.Deleted is small.
@@ -129,33 +118,4 @@ func (m StoredMessage) EndsBefore(maxAge time.Duration) bool {
 		life = time.Duration(seconds) * time.Second
 	}
 	return life < maxAge
-}
-
-// SettledPosition reads the floor of sessionID's consumer and then the stream's first sequence. The
-// floor also moves past messages that expired unread, so it settles only those from first on. A floor of
-// one stream settles nothing on another, so the stream is the same before the floor's read and after it.
-func (s *SessionConsumers) SettledPosition(ctx context.Context, sessionID string) (streamID string, first, floor uint64, found bool, err error) {
-	before, err := s.streamState(ctx)
-	if err != nil {
-		return "", 0, 0, false, err
-	}
-	streamID, err = before.streamID()
-	if err != nil {
-		return "", 0, 0, false, err
-	}
-	info, err := s.Info(ctx, sessionID)
-	if errors.Is(err, ErrSessionConsumerNotFound) {
-		return "", 0, 0, false, nil
-	}
-	if err != nil {
-		return "", 0, 0, false, err
-	}
-	after, err := s.streamState(ctx)
-	if err != nil {
-		return "", 0, 0, false, err
-	}
-	if after.id != streamID {
-		return "", 0, 0, false, fmt.Errorf("bus: %s was replaced while the position of session %s was read: its identity was %q and is %q", Stream, sessionID, streamID, after.id)
-	}
-	return streamID, max(after.firstSeq, 1), ackFloor(info), true, nil
 }

@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -54,6 +55,7 @@ type privateRigOptions struct {
 	nakDelay time.Duration
 	url      string
 	relay    *relayRig
+	clock    clock.Clock
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -76,6 +78,9 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		outcomes.follow(relays)
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
+		}
+		if options.clock != nil {
+			relays.clock = options.clock
 		}
 	}
 	var rig *edgeRig

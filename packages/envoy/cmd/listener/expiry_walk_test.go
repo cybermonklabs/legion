@@ -19,6 +19,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -38,8 +39,34 @@ type lossKey struct {
 	Sequence uint64 `json:"sequence"`
 }
 
+// aheadClock is the real clock, ahead by as much as a rig's last walk was.
+type aheadClock struct {
+	clock.Clock
+	ahead atomic.Int64
+}
+
+// newAheadClock is for a rig whose relays run before expiryRigOn gets it: they read their clock from then on.
+func newAheadClock() *aheadClock { return &aheadClock{Clock: clock.Real()} }
+
+func (c *aheadClock) set(now time.Time) { c.ahead.Store(int64(time.Until(now))) }
+
+func (c *aheadClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+
+func (c *aheadClock) real(at time.Time) time.Time { return at.Add(-time.Duration(c.ahead.Load())) }
+
+func (c *aheadClock) NewTimerAt(at time.Time) clock.Timer { return c.Clock.NewTimerAt(c.real(at)) }
+
+func (c *aheadClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	return c.Clock.WithDeadline(ctx, c.real(at))
+}
+
+func (c *aheadClock) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return c.Clock.WithDeadlineCause(ctx, c.real(at), cause)
+}
+
 type expiryRig struct {
 	*relayRig
+	ahead     *aheadClock
 	sessionID string
 	resume    uint64
 	send      func(t *testing.T, body string) *httptest.ResponseRecorder
@@ -81,6 +108,13 @@ func unwalkedExpiryRigOn(t *testing.T, relay *relayRig, options ...session.Known
 		relay.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		return recorder
 	}}
+	switch held := relay.relays.clock.(type) {
+	case nil:
+		rig.ahead = newAheadClock()
+		relay.relays.clock = rig.ahead
+	case *aheadClock:
+		rig.ahead = held
+	}
 	known := relay.deps.known
 	if known == nil {
 		known = openKnownSessionsOn(t, relay.harness.client.Conn, time.Now, options...)
@@ -100,9 +134,21 @@ func (r *expiryRig) serve(known *session.KnownSessions) {
 	r.deps.known, r.deps.delivery.known, r.relays.cfg.known = known, known, known
 }
 
+func (r *expiryRig) setClock(now time.Time) {
+	if r.ahead != nil {
+		r.ahead.set(now)
+	}
+}
+
+func (r *expiryRig) walkAt(ctx context.Context, now time.Time) error {
+	r.setClock(now)
+	return r.relays.walkExpiry(ctx, now)
+}
+
 func (r *expiryRig) pass(t *testing.T, ahead time.Duration) {
 	t.Helper()
 	fake := clocktest.New(time.Now().Add(ahead))
+	r.setClock(fake.Now())
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	done := startPresenceObserver(ctx, r.relays, streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client},
@@ -113,19 +159,17 @@ func (r *expiryRig) pass(t *testing.T, ahead time.Duration) {
 	fake.AwaitArmedAt(t, "the end of the listener's stream pass", due.Add(presenceInterval))
 	stop()
 	testwait.Receive(t, "the listener's stream passes to stop", done)
-	r.awaitSearches(t)
 }
 
-func (r *expiryRig) awaitSearches(t testing.TB) {
+func (r *expiryRig) answered(t *testing.T, sequence uint64) {
 	t.Helper()
-	testwait.Eventually(t, "the listener's searches to end", func() bool { return !r.searching() })
+	_ = r.relays.settleAnswered(r.sessionID, session.ExpiryKey{StreamID: r.streamID(t), Sequence: sequence})
 }
 
-func (r *expiryRig) searching() bool {
-	searches := &r.relays.expiry.searches
-	searches.mu.Lock()
-	defer searches.mu.Unlock()
-	return len(searches.running) > 0 || searches.round
+// takes lets the session take a message. Until it does, or comes back after a stop, it hears of no further loss.
+func (r *expiryRig) takes(t *testing.T) {
+	t.Helper()
+	r.answered(t, r.resume)
 }
 
 func (r *expiryRig) inbox() string { return contracts.LegacyAgentSubject(r.sessionID) }
@@ -151,7 +195,6 @@ func (r *expiryRig) storeProjectMail(t *testing.T, project string) uint64 {
 
 func (r *expiryRig) ageOut(t *testing.T, through uint64) {
 	t.Helper()
-	r.awaitSearches(t)
 	if err := r.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
 		t.Fatalf("remove the messages through %d from the stream: %v", through, err)
 	}
@@ -224,8 +267,6 @@ func expiryAnswerOf(t *testing.T, recorder *httptest.ResponseRecorder) expiryAns
 
 func (r *expiryRig) comeBack(t *testing.T, back expiryReturn) expiryAnswer {
 	t.Helper()
-	r.awaitSearches(t)
-	defer r.awaitSearches(t)
 	return expiryAnswerOf(t, r.send(t, r.registration(t, back)))
 }
 
@@ -237,6 +278,17 @@ func (r *expiryRig) join(t *testing.T, sessionID string, topics ...string) {
 		t.Fatalf("the first registration's answer names no consumer start: %s", answer.raw)
 	}
 	r.resume = answer.start - 1
+}
+
+// awaitStartJudged waits until the judgement beside the start of the session's relay has ended, so that the next write of
+// the record is not its write. The caller has a frame of that relay, which comes after the judgement began.
+func (r *expiryRig) awaitStartJudged(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the judgement beside the relay's start to end", func() bool {
+		r.relays.runs.mu.Lock()
+		defer r.relays.runs.mu.Unlock()
+		return r.relays.runs.n == 1
+	})
 }
 
 func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, want ...bool) {
@@ -290,7 +342,6 @@ func (r *expiryRig) requireReported(t *testing.T, when string, key lossKey, want
 
 func (r *expiryRig) reported(t *testing.T, sessionID string, key lossKey) []session.ExpiryKey {
 	t.Helper()
-	r.awaitSearches(t)
 	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
 	if err != nil || !found || record.Expiry == nil {
 		return nil
@@ -342,7 +393,6 @@ func (r *expiryRig) readPlace(t *testing.T) session.ExpiryWalk {
 
 func (r *expiryRig) readExpiry(t *testing.T, sessionID string) session.KnownExpiry {
 	t.Helper()
-	r.awaitSearches(t)
 	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
 	if err != nil || !found || record.Expiry == nil {
 		t.Fatalf("read what %s is owed: found %t, recorded %t, %v", sessionID, found, record.Expiry != nil, err)
@@ -378,6 +428,7 @@ func TestASecondLossAfterAToldOneIsTold(t *testing.T) {
 		rig.pass(t, walkedAge)
 		rig.ageOut(t, lost)
 		rig.requireGaps(t, loss, expiryReturn{resume: &rig.resume}, true, false, false)
+		rig.takes(t)
 	}
 }
 
@@ -446,10 +497,9 @@ func TestASessionIsToldOnceOfTheMailItLostAndOfNoOther(t *testing.T) {
 		{name: "mail it finished just before it expired", want: []bool{false, false},
 			lose: func(t *testing.T, rig *expiryRig) expiryReturn {
 				rig.store(t, rig.inbox())
-				beside := rig.storeBeside(t)
 				rig.pass(t, walkedAge)
 				done := rig.finish(t, rig.attach(t, answerDone))
-				rig.ageOut(t, beside)
+				rig.ageOut(t, done)
 				rig.pass(t, walkedAge+time.Hour)
 				return expiryReturn{resume: &done}
 			}},
@@ -531,6 +581,7 @@ func TestALossIsNamedByItsOwnMessage(t *testing.T) {
 		told := rig.requireLoss(t, "with the later message still stored", back, first)
 		rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 		rig.ageOut(t, second)
+		rig.leave(t)
 		rig.requireLoss(t, "once the later message is lost too", back, second)
 	})
 	t.Run("an older message of a topic followed later", func(t *testing.T) {
@@ -557,6 +608,7 @@ func TestALossIsNamedByItsOwnMessage(t *testing.T) {
 		rig.pass(t, walkedAge)
 		rig.ageOut(t, second)
 		told := rig.requireLoss(t, "with the first notice unconfirmed", back, first)
+		rig.takes(t)
 		told = rig.requireLoss(t, "at the first notice's confirmation", back.confirming(told), second)
 		rig.requireNoLoss(t, "at the second notice's confirmation", back.confirming(told))
 	})
@@ -578,11 +630,11 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		lost := lose(t, rig)
 		told := rig.requireLoss(t, "after the loss", back, lost)
 		standIn := rig.attach(t, answerDone)
-		next := rig.store(t, rig.inbox())
-		if again := rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...); again != *told {
+		frame := rig.awaitNoticeFrame(t, standIn)
+		if again := rig.requireFrameNames(t, frame, rig.lossKeys(t, lost)...); again != *told {
 			t.Fatalf("the frame tells the loss under %+v, want the answer's %+v", again, *told)
 		}
-		awaitAcked(t, rig.consumers, rig.sessionID, next)
+		awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
 		back.epoch = "epoch-2"
 		if again := rig.requireLoss(t, "after the client restarted", back, lost); *again != *told {
 			t.Fatalf("the answer after the restart tells the loss under %+v, want the first one's %+v", *again, *told)
@@ -590,6 +642,7 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 		rig.requireNoLoss(t, "at the next registration", back)
 		standIn.close()
+		rig.takes(t)
 		rig.requireLoss(t, "after a second loss with the same resume point", back, lose(t, rig))
 	})
 	t.Run("by a frame before any answer", func(t *testing.T) {
@@ -599,8 +652,7 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		rig.requireNoLoss(t, "at the client's first registration", back)
 		lost := lose(t, rig)
 		standIn := rig.attach(t, answerDone)
-		rig.store(t, rig.inbox())
-		rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...)
+		rig.requireFrameNames(t, rig.awaitNoticeFrame(t, standIn), rig.lossKeys(t, lost)...)
 		rig.requireLoss(t, "after the frame told it", back, lost)
 	})
 	t.Run("but once where an older client replaces it", func(t *testing.T) {
@@ -818,7 +870,11 @@ func TestTheWalksPlaceMovesEachCycleWhereABatchOutlastsTheBudget(t *testing.T) {
 		t.Fatalf("UNKNOWN: the listener's copy of the known-session records did not catch up: %+v, %v", observed, err)
 	}
 	held := 0
-	rig.deps.known.EachKnown(func(string, time.Time) { held++ })
+	for i := range knownSessions {
+		if _, known := rig.deps.known.Get(sessionID(i)); known {
+			held++
+		}
+	}
 	if held != knownSessions {
 		t.Fatalf("UNKNOWN: the listener's copy holds %d known-session records, want %d", held, knownSessions)
 	}
@@ -832,7 +888,7 @@ func TestTheWalksPlaceMovesEachCycleWhereABatchOutlastsTheBudget(t *testing.T) {
 	for cycle := 1; cycle <= cycles; cycle++ {
 		written, began := probe.writes.Load(), time.Now()
 		budget, cancel := fake.WithTimeout(ctx, expiryWalkBudget)
-		walkErr := rig.relays.walkExpiry(budget, time.Now().Add(walkedAge+time.Duration(cycle)*presenceInterval))
+		walkErr := rig.walkAt(budget, time.Now().Add(walkedAge+time.Duration(cycle)*presenceInterval))
 		cancel()
 		took, next := time.Since(began), rig.readPlace(t).Through
 		written = probe.writes.Load() - written
@@ -881,13 +937,22 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 	}
 	fillBuckets(t, testnats.Connect(t, rig.url), stopped)
 	broad := rig.store(t, topic)
-	rig.storeRaw(t, bus.SessionResumeSubject(reader), mustJSON(t, bus.SessionResumeRecord{Floor: broad, StreamID: rig.streamID(t)}))
+	startAt := func(sessionID string, start uint64) {
+		t.Helper()
+		if _, err := rig.consumers.Ensure(ctx, sessionID, sessionConsumerFilter(sessionID, []string{topic}), start); err != nil {
+			t.Fatalf("make the consumer of %s: %v", sessionID, err)
+		}
+	}
+	for _, sessionID := range owing {
+		startAt(sessionID, broad)
+	}
+	startAt(reader, broad+1)
 	wire := watchCauseWire(t, rig.url, "$JS.API.CONSUMER.INFO.>", "$JS.API.STREAM.MSG.GET.>")
-	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(expiryWalkBudget / 4) } })
+	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(expiryWalkTime / 2) } })
 	start := time.Now().Add(walkedAge)
 	walk := func(cycle int) session.ExpiryWalk {
 		t.Helper()
-		if err := rig.relays.walkExpiry(ctx, start.Add(time.Duration(cycle)*presenceInterval)); err != nil {
+		if err := rig.walkAt(ctx, start.Add(time.Duration(cycle)*presenceInterval)); err != nil {
 			t.Fatalf("cycle %d: %v", cycle, err)
 		}
 		return rig.readPlace(t)
@@ -915,17 +980,16 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 		written[attempt.write.key]++
 	}
 	probe.mu.Unlock()
-	var floorReads []int
+	floorReads := 0
 	for _, sessionID := range owing {
-		floorReads = append(floorReads, requests[causeInfoSubject(fixedConsumerName(t, sessionID))])
+		floorReads += requests[causeInfoSubject(fixedConsumerName(t, sessionID))]
 		reads := requests["leader read "+testnats.KVSubject(bus.KnownSessionBucket, sessionID)]
 		if reads != 1 || written[sessionID] != 1 {
 			t.Errorf("four cycles over two messages owed to %s read its record %d times and wrote it %d times, want once each", sessionID, reads, written[sessionID])
 		}
 	}
-	slices.Sort(floorReads)
-	if want := []int{1, 1, 2, 2, 3}; !slices.Equal(floorReads, want) {
-		t.Errorf("the cycles that recorded two, two and one of the five recipients read their floors %v times, want %v: once in each cycle up to the one that recorded it", floorReads, want)
+	if floorReads != 7 && floorReads != 8 {
+		t.Errorf("the cycles that recorded two, two and one of the five recipients read their floors %d times, want 7 or 8: each cycle reads four floors at once, one of them the reader's in the first or the second", floorReads)
 	}
 	if floors := requests[causeInfoSubject(fixedConsumerName(t, reader))]; floors != 2 {
 		t.Errorf("four cycles read the floor of %s %d times, want once for the message it had read, whichever cycle met it, and once for the next", reader, floors)
@@ -934,7 +998,7 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 
 func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T) {
 	t.Parallel()
-	const topic, followers = "notifications.team.expiry-popular", 3 * expiryWalkReadAhead
+	const topic, followers = "notifications.team.expiry-popular", 3 * expiryPositionReadsAtOnce
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Now())
 	var mu sync.Mutex
@@ -951,7 +1015,7 @@ func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T)
 		defer mu.Unlock()
 		if strings.HasPrefix(asked.Last, bus.SessionResumeSubjectPrefix) && !read[asked.Last] {
 			read[asked.Last] = true
-			fake.Advance(expiryWalkBudget / 2 * 2 / 3 / expiryWalkReadAhead)
+			fake.Advance((expiryWalkTime/2 + time.Second) / expiryPositionReadsAtOnce)
 		}
 		return request, nil
 	})
@@ -969,7 +1033,7 @@ func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T)
 	recorded := 0
 	for cycle := 1; recorded < followers; cycle++ {
 		clear(read)
-		if err := rig.relays.walkExpiry(ctx, start.Add(time.Duration(cycle)*presenceInterval)); err != nil {
+		if err := rig.walkAt(ctx, start.Add(time.Duration(cycle)*presenceInterval)); err != nil {
 			t.Fatalf("cycle %d: %v", cycle, err)
 		}
 		before := recorded
@@ -979,9 +1043,9 @@ func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T)
 				recorded++
 			}
 		}
-		if place := rig.readPlace(t).Through; recorded < min(before+expiryWalkReadAhead, followers) || (place >= message) != (recorded == followers) {
+		if place := rig.readPlace(t).Through; recorded < min(before+expiryPositionReadsAtOnce, followers) || (place >= message) != (recorded == followers) {
 			t.Fatalf("cycle %d recorded the message at %d for %d of its %d followers, after %d in the cycle before, and stands at %d; want at least the %d whose floors it reads at once, and the place past the message once it is recorded for all",
-				cycle, message, recorded, followers, before, place, expiryWalkReadAhead)
+				cycle, message, recorded, followers, before, place, expiryPositionReadsAtOnce)
 		}
 	}
 }
@@ -1000,7 +1064,7 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 		probe.set(func() {
 			probe.beforeSend = func(_, key string) error {
 				if isWalkPlace(key) && reached.CompareAndSwap(false, true) {
-					rig.relays.settleAnswered(rig.sessionID, settled)
+					_ = rig.relays.settleAnswered(rig.sessionID, settled)
 				}
 				return nil
 			}
@@ -1010,69 +1074,40 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 			t.Fatal("UNKNOWN: the walk saved no place past the second message")
 		}
 		rig.ageOut(t, lost)
+		rig.leave(t)
 		rig.requireLoss(t, "after the second message is lost", expiryReturn{resume: &rig.resume}, lost)
 	})
-	for _, row := range []struct {
-		name    string
-		refuses bool
-	}{
-		{"settled only by the position saved at a stop", false},
-		{"settled by the position saved at a stop that could not record the next one", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			probe := &bucketWriteProbe{}
-			rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
-			rig.join(t, expirySession)
-			streamID := rig.streamID(t)
-			settled, lost := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
-			rig.pass(t, walkedAge)
-			positioned := func() bool {
-				record, found, err := rig.deps.known.Read(context.Background(), rig.sessionID)
-				return err == nil && found && record.Expiry.Settles(streamID, settled, settled)
-			}
-			var unsettled, unrecorded atomic.Bool
-			probe.set(func() {
-				probe.beforeSend = func(_, key string) error {
-					if key != rig.sessionID {
-						return nil
-					}
-					if unsettled.CompareAndSwap(false, true) {
-						return errWalkEnded
-					}
-					if row.refuses && positioned() && unrecorded.CompareAndSwap(false, true) {
-						return errWalkEnded
-					}
-					return nil
+	t.Run("settled only by the position saved at a stop", func(t *testing.T) {
+		t.Parallel()
+		probe := &bucketWriteProbe{}
+		rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+		rig.join(t, expirySession)
+		settled, lost := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+		rig.pass(t, walkedAge)
+		var refused atomic.Bool
+		probe.set(func() {
+			probe.beforeSend = func(_, key string) error {
+				if key == rig.sessionID && refused.CompareAndSwap(false, true) {
+					return errWalkEnded
 				}
-			})
-			standIn := rig.attach(t, func(frame relayedFrame) []string {
-				if frame.seq == settled {
-					return answerDone(frame)
-				}
-				return []string{bus.RelayReplyReceived}
-			})
-			standIn.receive(t, 2)
-			testwait.Eventually(t, "the listener to acknowledge the first message", func() bool {
-				floor, found, err := rig.harness.client.SessionReadFloor(testwait.Context(t), rig.sessionID)
-				return err == nil && found && floor == settled
-			})
-			if !unsettled.Load() {
-				t.Fatal("UNKNOWN: the first message's settling write was not refused")
+				return nil
 			}
-			rig.leave(t)
-			rig.awaitSearches(t)
-			if row.refuses {
-				if !unrecorded.Load() {
-					t.Fatal("the stop saved the position and the next message in one write, so reads that outlast the delete's budget would lose both")
-				}
-				rig.store(t, rig.inbox())
-				rig.pass(t, walkedAge+time.Hour)
-			}
-			rig.ageOut(t, lost)
-			rig.requireLoss(t, "after the second message is lost", expiryReturn{}, lost)
 		})
-	}
+		standIn := rig.attach(t, func(frame relayedFrame) []string {
+			if frame.seq == settled {
+				return answerDone(frame)
+			}
+			return []string{bus.RelayReplyReceived}
+		})
+		standIn.receive(t, 2)
+		awaitAckState(t, rig.consumers, rig.sessionID, 1, settled)
+		if !refused.Load() {
+			t.Fatal("UNKNOWN: no write of the session's record was refused before the first message was acknowledged")
+		}
+		rig.leave(t)
+		rig.ageOut(t, lost)
+		rig.requireLoss(t, "after the second message is lost", expiryReturn{}, lost)
+	})
 	t.Run("settled on a record that still names it owed", func(t *testing.T) {
 		t.Parallel()
 		rig := newExpiryRig(t)
@@ -1103,7 +1138,7 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	owner.join(t, expirySession)
 	follower := expiryRigOn(t, expiryRelay(t))
 	start := time.Now().Add(walkedAge)
-	walk := func(rig *expiryRig, after time.Duration) error { return rig.relays.walkExpiry(ctx, start.Add(after)) }
+	walk := func(rig *expiryRig, after time.Duration) error { return rig.walkAt(ctx, start.Add(after)) }
 	requireWalk := func(when string, rig *expiryRig, after time.Duration) {
 		t.Helper()
 		if err := walk(rig, after); err != nil {
@@ -1125,7 +1160,7 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	owner.ageOut(t, first)
 	testwait.Eventually(t, "the follower's copies to hold the running session and what it is owed", func() bool {
 		_, state := follower.relays.sessions.Lookup(expirySession)
-		return state == session.Live && slices.Contains(follower.deps.known.OwedSessions(), expirySession)
+		return state == session.Live && slices.Contains(follower.deps.known.UnsettledSessions(), expirySession)
 	})
 	requireWalk("the follower's walk under the owner's lease", follower, expiryWalkLease-time.Millisecond)
 	requirePlace("under the owner's lease", first, 0)
@@ -1175,11 +1210,7 @@ func TestAListenerThatLosesItsClaimFollowsTheWinner(t *testing.T) {
 			probe := &bucketWriteProbe{}
 			loser := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
 			if row.noPlace {
-				bucket, open := winner.deps.known.Bucket()
-				if !open {
-					t.Fatal("UNKNOWN: the known-session bucket is not open")
-				}
-				if err := bucket.Legacy().Delete(session.ExpiryWalkKey); err != nil {
+				if err := openKnownBucket(t, winner.url).Delete(session.ExpiryWalkKey); err != nil {
 					t.Fatalf("remove the walk's place: %v", err)
 				}
 			}
@@ -1188,14 +1219,14 @@ func TestAListenerThatLosesItsClaimFollowsTheWinner(t *testing.T) {
 			probe.set(func() {
 				probe.beforeSend = func(_, key string) error {
 					if isWalkPlace(key) && raced.CompareAndSwap(false, true) {
-						if err := winner.relays.walkExpiry(ctx, now); err != nil {
+						if err := winner.walkAt(ctx, now); err != nil {
 							t.Errorf("the walk of the listener that claims first: %v", err)
 						}
 					}
 					return nil
 				}
 			})
-			if err := loser.relays.walkExpiry(ctx, now); err != nil {
+			if err := loser.walkAt(ctx, now); err != nil {
 				t.Fatalf("the walk of the listener that claims second: %v", err)
 			}
 			if writes, conflicts := probe.writes.Load(), probe.conflicts.Load(); writes != 1 || conflicts != 1 {
@@ -1236,7 +1267,7 @@ func TestAWalkThatStopsEarlyStillReconcilesTheSessionsItRuns(t *testing.T) {
 					return nil
 				}
 			})
-			if rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge+time.Minute)) == nil {
+			if rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge+time.Minute)) == nil {
 				t.Fatal("UNKNOWN: the walk met no refused write")
 			}
 			if recorded := expirySequences(rig.readExpiry(t, expirySession).Lost); !slices.Equal(recorded, []uint64{lost}) {
@@ -1268,7 +1299,7 @@ func TestASessionThatCannotBeReconciledHoldsBackNoOther(t *testing.T) {
 			return nil
 		}
 	})
-	if err := rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge+time.Minute)); !errors.Is(err, errWalkEnded) {
+	if err := rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge+time.Minute)); !errors.Is(err, errWalkEnded) {
 		t.Fatalf("the cycle whose first session could not be written ended %v, want that refusal named", err)
 	}
 	probe.set(func() { probe.beforeSend = nil })
@@ -1314,7 +1345,7 @@ func TestTheWalksAgeIsThatOfTheOldestMessageItHasNotPassed(t *testing.T) {
 		warned int
 	}{{49 * time.Hour, 0}, {60*time.Hour - time.Second, 0}, {60 * time.Hour, 1}, {61 * time.Hour, 1}} {
 		fake.Set(stored.Add(row.age))
-		if rig.relays.walkExpiry(ctx, fake.Now()) == nil {
+		if rig.walkAt(ctx, fake.Now()) == nil {
 			t.Fatalf("UNKNOWN: the walk at %s passed a message whose record it cannot write", row.age)
 		}
 		requireCounts(t, met, outcomeCounts{expiryPlaceAgeMetric: row.age.Seconds()})
@@ -1326,12 +1357,12 @@ func TestTheWalksAgeIsThatOfTheOldestMessageItHasNotPassed(t *testing.T) {
 	requireCounts(t, met, outcomeCounts{expiryPlaceAgeMetric: (62 * time.Hour).Seconds()})
 
 	probe.set(func() { probe.beforeSend = nil })
-	if err := rig.relays.walkExpiry(ctx, fake.Now()); err != nil {
+	if err := rig.walkAt(ctx, fake.Now()); err != nil {
 		t.Fatalf("the walk once the record can be written: %v", err)
 	}
 	requireCounts(t, met, outcomeCounts{expiryPlaceAgeMetric: 0})
 	fake.Set(storeAt().Add(time.Hour))
-	if err := rig.relays.walkExpiry(ctx, fake.Now()); err != nil {
+	if err := rig.walkAt(ctx, fake.Now()); err != nil {
 		t.Fatalf("the walk with a message too young to pass: %v", err)
 	}
 	requireCounts(t, met, outcomeCounts{expiryPlaceAgeMetric: time.Hour.Seconds()})
@@ -1528,6 +1559,7 @@ func TestALossIsToldOnlyWhereTheSessionMayReadTheMessage(t *testing.T) {
 			told := rig.requireLoss(t, "with PRIV forbidden", back, second)
 			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 			access.makePublic(t, "PRIV")
+			rig.takes(t)
 			rig.requireLoss(t, "once PRIV is permitted again", back, first)
 		}},
 		{"both permitted, then a third lost", func(t *testing.T, _ *privateRig, _ *edgeClock, rig *expiryRig) {
@@ -1540,6 +1572,8 @@ func TestALossIsToldOnlyWhereTheSessionMayReadTheMessage(t *testing.T) {
 			third := rig.storeProjectMail(t, "INFRA")
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, third)
+			rig.requireNoLoss(t, "after the third loss, before the session takes a message", back)
+			rig.takes(t)
 			rig.requireLoss(t, "after the third loss", back, third)
 		}},
 		{"a message permitted between a notice and its confirmation", func(t *testing.T, access *privateRig, _ *edgeClock, rig *expiryRig) {
@@ -1550,7 +1584,9 @@ func TestALossIsToldOnlyWhereTheSessionMayReadTheMessage(t *testing.T) {
 			access.makePrivate(t, "PRIV")
 			told := rig.requireLoss(t, "with PRIV forbidden", back, second)
 			access.makePublic(t, "PRIV")
-			told = rig.requireLoss(t, "at the confirmation of the other message", back.confirming(told), first)
+			rig.requireNoLoss(t, "at the confirmation of the other message", back.confirming(told))
+			rig.takes(t)
+			told = rig.requireLoss(t, "once the session has taken a message", back, first)
 			rig.requireNoLoss(t, "at its own confirmation", back.confirming(told))
 		}},
 		{"a wildcard follower that may not read it beside one that may", func(t *testing.T, access *privateRig, _ *edgeClock, rig *expiryRig) {
@@ -1592,7 +1628,7 @@ func TestALossIsToldOnlyWhereTheSessionMayReadTheMessage(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			clock := &edgeClock{}
-			access := newPrivateRigWith(t, privateRigOptions{now: clock.now})
+			access := newPrivateRigWith(t, privateRigOptions{now: clock.now, clock: newAheadClock()})
 			access.relays.setOwned(false)
 			rig := expiryRigOn(t, access.relayRig)
 			token := access.namedToken(privIntruder, "INFRA")
@@ -1637,7 +1673,7 @@ func TestALostGitHubMessageIsToldOnlyWhereTheProjectHoldsItsRepository(t *testin
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			edge := newEdgeRig(t)
+			edge := newEdgeRigServing(t, edgeTestProjects(t), func(relays *sessionRelays) { relays.clock = newAheadClock() })
 			edge.relays.setOwned(false)
 			rig := expiryRigOn(t, edge.relayRig)
 			token := edge.personToken(expirySession, "PRIV")
