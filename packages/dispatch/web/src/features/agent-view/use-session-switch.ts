@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
-import { acceptedAttemptFailure } from "../conversation/delivery";
+import { acceptedAttemptFailure, rowAnsweredWithError } from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
 const SWITCH_ANSWER_DEADLINE_MS = 30_000;
@@ -53,11 +53,16 @@ const NO_ANSWER = `No answer came from the session within ${SWITCH_ANSWER_DEADLI
 const ANSWER_LOST =
   "The switch was sent, but Dispatch lost its answer; the session's reply shows in the thread. The header shows the model and thinking level the session last reported.";
 
+interface StoredAnswer {
+  readonly phase: "ended" | "unanswered";
+  readonly status: SwitchStatus;
+}
+
 function storedAnswer(
   stored: readonly MessageRead[],
   sessionId: string,
   messageId: string
-): SwitchStatus | undefined {
+): StoredAnswer | undefined {
   const messages = storedMessages(stored);
   const reply = messages.find(
     (message) =>
@@ -67,13 +72,16 @@ function storedAnswer(
   );
   if (reply !== undefined) {
     return {
-      reply: {
-        body: reply.body,
-        id: reply.id,
-        questionDocument: reply.question_document,
-        tree: reply.body_tree,
+      phase: "ended",
+      status: {
+        reply: {
+          body: reply.body,
+          id: reply.id,
+          questionDocument: reply.question_document,
+          tree: reply.body_tree,
+        },
+        words: "The session answered: ",
       },
-      words: "The session answered: ",
     };
   }
   const switched = messages.find((message) => message.id === messageId);
@@ -82,11 +90,18 @@ function storedAnswer(
   const attempt = deliveries.at(-1);
   if (attempt !== undefined) {
     const failure = acceptedAttemptFailure(attempt);
-    if (failure !== undefined) return { words: failure };
+    if (failure !== undefined)
+      return {
+        phase: rowAnsweredWithError(attempt) ? "ended" : "unanswered",
+        status: { words: failure },
+      };
   }
   if (deliveries.some((tried) => tried.accepted_as === "user_turn")) return undefined;
   if (attempt?.state !== "failed") return undefined;
-  return { words: `No answer came from the session: ${attempt.error ?? "the attempt failed"}` };
+  return {
+    phase: "ended",
+    status: { words: `No answer came from the session: ${attempt.error ?? "the attempt failed"}` },
+  };
 }
 
 export function useSessionSwitch(
@@ -105,9 +120,17 @@ export function useSessionSwitch(
     if (active.phase !== "waiting" && active.phase !== "unanswered") return;
     const answer = storedAnswer(stored ?? [], sessionId, active.messageId);
     if (answer === undefined) return;
+    if (
+      answer.phase === active.phase &&
+      answer.status.words === active.status.words &&
+      answer.status.reply?.id === active.status.reply?.id
+    )
+      return;
     window.clearTimeout(deadline.current);
     setCurrent((previous) =>
-      previous?.id === active.id ? { ...previous, phase: "ended", status: answer } : previous
+      previous?.id === active.id
+        ? { ...previous, phase: answer.phase, status: answer.status }
+        : previous
     );
   }, [active, sessionId, stored]);
 
@@ -151,9 +174,11 @@ export function useSessionSwitch(
       if (attempt?.state === "failed") {
         const words =
           failure ?? `No answer came from the session: ${attempt.error ?? "the attempt failed"}`;
+        const phase =
+          failure !== undefined && !rowAnsweredWithError(attempt) ? "unanswered" : "ended";
         setCurrent((previous) =>
           previous?.id === id
-            ? { ...previous, messageId: answer.id, phase: "ended", status: { words } }
+            ? { ...previous, messageId: answer.id, phase, status: { words } }
             : previous
         );
         return answer;

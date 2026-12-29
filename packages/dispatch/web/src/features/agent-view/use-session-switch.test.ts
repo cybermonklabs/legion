@@ -203,6 +203,60 @@ test("a send Dispatch answers with an accepted attempt that failed reads out the
   expect(hook.result.current.pending).toBe(false);
 });
 
+test("the session's later reply replaces a stored failure on an accepted delivery", async () => {
+  const hook = renderSwitch();
+  const sent = switchMessage("s1", "/model anthropic/model-b");
+  await pick(hook, MODEL_B, sent);
+
+  const accepted = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: accepted, replies: [] }] });
+  expect(hook.result.current.status).toEqual(
+    words("Accepted as a turn of the live conversation. The attempt failed: listener closed")
+  );
+
+  const answeredLater = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ accepted_as: "user_turn", envelope_id: null, reply_id: "r1", state: "sent" }),
+  ]);
+  hook.rerender({
+    thread: [
+      { message: answeredLater, replies: [reply("r1", "s1", "Model set to anthropic/model-b.")] },
+    ],
+  });
+  expect(hook.result.current.status).toEqual(answered("r1", "Model set to anthropic/model-b."));
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a send Dispatch answers with an accepted failure still takes the session's later reply", async () => {
+  const hook = renderSwitch();
+  const failed = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "the host refused the turn",
+      state: "failed",
+    }),
+  ]);
+  await pick(hook, MODEL_B, failed);
+
+  const answeredLater = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ accepted_as: "user_turn", envelope_id: null, reply_id: "r1", state: "sent" }),
+  ]);
+  hook.rerender({
+    thread: [
+      { message: answeredLater, replies: [reply("r1", "s1", "Model set to anthropic/model-b.")] },
+    ],
+  });
+  expect(hook.result.current.status).toEqual(answered("r1", "Model set to anthropic/model-b."));
+  expect(hook.result.current.pending).toBe(false);
+});
+
 test("a delivery Dispatch later fails itself ends the switch, saying no answer came", async () => {
   const hook = renderSwitch();
   const sent = switchMessage("s1", "/model anthropic/model-b");
