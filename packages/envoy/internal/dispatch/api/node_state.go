@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -194,6 +195,10 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.stored()}
+	conversation := graphstore.IsConversationKind(target.end.kind)
+	if conversation {
+		writer.Credential = proving.Credential
+	}
 	if err := resultRefusal(target, found.State, asked); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -204,10 +209,20 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 	}
 	node, previous, err := writeNodeState(ctx, tx, nodeStateWrite{
 		issue: key, target: target, state: asked, who: writer, at: at,
-		allowed: func(stored graphstore.Node) error { return rule.refused(target, stored, proving) },
+		allowed: func(stored graphstore.Node) error {
+			if conversation {
+				if err := conversationStateAllowed(ctx, tx, stored, asked, proving); err != nil {
+					return err
+				}
+			}
+			return rule.refused(target, stored, proving)
+		},
 	})
 	if errors.Is(err, errNodeNotHeld) {
 		err = rule.unheld(target)
+	}
+	if conversation {
+		err = conversationnodes.StoreRefusal(err)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -253,12 +268,12 @@ func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if input.State == graphstore.StateGone {
-				if !proving.Credential.Holds(model.ScopePerson) {
+				if !graphstore.IsConversationKind(stored.Kind) && !proving.Credential.Holds(model.ScopePerson) {
 					return goneNotPermitted(target)
 				}
 				return nil
 			}
-			if takesTheSettleRule(stored.State, input.State) && !maySettle(proving, stored.MadeBy) {
+			if takesTheSettleRule(stored.State, input.State) && !graphstore.IsConversationKind(stored.Kind) && !maySettle(proving, stored.MadeBy) {
 				return errorf(apicode.StateNotPermitted,
 					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
 					target.kind, target.address, stored.State, input.State)
@@ -288,6 +303,24 @@ func maySettle(proving, author model.Actor) bool {
 	return proving.Credential.Holds(model.ScopePerson) || graphstore.SameAuthor(author, proving)
 }
 
+func conversationStateAllowed(ctx context.Context, tx pgx.Tx, stored graphstore.Node, asked string, proving model.Actor) error {
+	held, found, err := graphstore.ReadConversationNode(ctx, tx, stored.Kind, stored.ID)
+	if err != nil || !found {
+		return err
+	}
+	err = graphstore.ConversationStateRefusal(stored.Kind, stored.ID, &held, asked, proving, false)
+	var permission *graphstore.ConversationPermissionError
+	switch {
+	case errors.As(err, &permission) && asked == graphstore.StateSettled:
+		return errorf(apicode.SettleNotPermitted, "%s", permission.Error())
+	case errors.As(err, &permission):
+		return errorf(apicode.StateNotPermitted, "%s", permission.Error())
+	case err != nil:
+		return errorf(apicode.NodeStateNotWritable, "%s", err.Error())
+	}
+	return nil
+}
+
 // is 410 ARTIFACT_DELETED, proposed or not (refuseDeletedStandingDocument); the block node of an
 func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
@@ -303,7 +336,7 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 			if stored.State != graphstore.StateProposed {
 				return notProposed(target, stored.State)
 			}
-			if !maySettle(proving, stored.MadeBy) {
+			if !graphstore.IsConversationKind(stored.Kind) && !maySettle(proving, stored.MadeBy) {
 				return errorf(apicode.SettleNotPermitted,
 					"this credential may not settle the %s %s: a person settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
 					target.kind, target.address)
