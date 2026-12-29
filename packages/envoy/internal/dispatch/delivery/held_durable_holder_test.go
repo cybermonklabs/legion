@@ -13,12 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecorded(t *testing.T) {
@@ -365,7 +366,7 @@ func TestAnEventAFenceRefusesIsLeftWithItsDurable(t *testing.T) {
 			var info *natsgo.ConsumerInfo
 			waitFor(t, func() bool {
 				var err error
-				info, err = natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+				info, err = natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 				return err == nil && (logged(left) != 0 || logged(stopped) > 1 || info.NumAckPending == 0)
 			}, func() string { return "the event's handling never ended: " + consumerState(natsClient) })
 			if logged(left) != 1 || logged(stopped) != 1 || info.NumAckPending != 1 || info.NumRedelivered != 0 {

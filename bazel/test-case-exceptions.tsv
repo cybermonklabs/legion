@@ -2903,7 +2903,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestLoadRunsTheShippedHookWithoutTheKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadingAnswersReadsNoProviderKey"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoopbackBrokerMayBePlainHTTP"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeInstructionsRefusesAnUnusableFile"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeInstructionsWritesTheHeadedCopy"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeProviderKeysHandsThePaneTheAirlockProxyAsAFile"]	300	-
@@ -15800,7 +15799,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAnswersBeforeItsRecordIsStored"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestASearchAnswersBeforeItsRecordIsStored"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAnswersWhenItsRecordCannotBeStored"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestASearchAnswersWhenItsRecordCannotBeStored"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutNamesItsKeyAndShape"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_26","go",["TestASearchAtACutNamesItsKeyAndShape"]]
@@ -22195,7 +22193,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnAdmittedRootHoldingASlotIsDesignAndTheRestIsQueue"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnAskCountsOnlyForTheIssueItWasOpenedOn"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnAskTurnEndsAtTheWaitTheDaemonRecordedAsAnswered"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnEmptyLogOwesNoFill"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnIssueThatClosedWithNoLegionWorkIsNotCounted"]	300	-
@@ -25790,7 +25787,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestScannedTimestampsCarryUTCWhateverTheHostZone"]	1800	-
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchIndexesAPathologicalBodyInBoundedTime"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_10","go",["TestSearchIndexesAPathologicalBodyInBoundedTime"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchMigrationsLockOneTableAtATime"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_9","go",["TestSearchMigrationsLockOneTableAtATime"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableFillCompleteFromTheMigration"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_29","go",["TestSearchTableFillCompleteFromTheMigration"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableHoldsFixedValuesOnly"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_5","go",["TestSearchTableHoldsFixedValuesOnly"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_28","go",["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableNormalizesNames"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_8","go",["TestSearchTableNormalizesNames"]]
