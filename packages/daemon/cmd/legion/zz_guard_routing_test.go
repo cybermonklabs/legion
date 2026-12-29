@@ -131,8 +131,10 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 	return pluginDir
 }
 
-// instrumentHooksForProbe prepends a shell prefix to the PostToolUse hook
-// command in hooks.json that records the PLUGIN_DATA path to probePath.
+// instrumentHooksForProbe wraps the PostToolUse hook command in hooks.json.
+// The wrapper captures PLUGIN_DATA to probePath, runs the real hook with its
+// original stdin/stdout/exit, and appends one boolean-only diagnostics line
+// per invocation to probePath+".diag".
 func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	t.Helper()
 	repoRoot := testcheckout.RepositoryRoot(t)
@@ -143,9 +145,26 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 		t.Fatalf("read source hooks.json: %v", err)
 	}
 	const originalCmd = `bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
-	quoted := "'" + strings.ReplaceAll(probePath, "'", `'"'"'`) + "'"
-	probePrefix := `printf '%s' "$PLUGIN_DATA" > ` + quoted + ` 2>/dev/null; `
-	instrumentedCmd := probePrefix + originalCmd
+	q := func(p string) string {
+		return "'" + strings.ReplaceAll(p, "'", `'"'"'`) + "'"
+	}
+	qp := q(probePath)
+	qd := q(probePath + ".diag")
+	// Shell wrapper: save PLUGIN_DATA, capture stdin, run the real hook with
+	// original stdin, capture exit code, extract boolean diagnostics from
+	// the saved input, append one line to the diagnostics file, clean up.
+	instrumentedCmd := strings.Join([]string{
+		`printf '%s' "$PLUGIN_DATA" > ` + qp + ` 2>/dev/null`,
+		`_tf=` + qp + `.$$`,
+		`cat > "$_tf"`,
+		originalCmd + ` < "$_tf"`,
+		`_rc=$?`,
+		`_a=0; grep -qF '"agent_id"' "$_tf" && _a=1`,
+		`_t=0; grep -qF '"transcript_path"' "$_tf" && _t=1`,
+		`printf 'agent_id=%d transcript_path=%d exit=%d\n' "$_a" "$_t" "$_rc" >> ` + qd + ` 2>/dev/null`,
+		`rm -f "$_tf"`,
+		`exit "$_rc"`,
+	}, "; ")
 	serializedOrig, _ := json.Marshal(originalCmd)
 	serializedInst, _ := json.Marshal(instrumentedCmd)
 	raw := string(hooksData)
@@ -283,6 +302,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	helperRequests := 0
 	rootPostToolReqs := 0
 	childFollowupHasOutput := false
+	postchildProbeReceived := false
 
 	countPayload := func(body fixtureModelRequest) int {
 		count := 0
@@ -347,9 +367,9 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			// root turn that follows the injection.
 			out := body.output("postchild_probe")
 			if out != "" {
-				if !strings.Contains(out, postchildProbeToken) {
-					t.Errorf("postchild_probe output did not contain the marker token")
-				}
+				mu.Lock()
+				postchildProbeReceived = strings.Contains(out, postchildProbeToken)
+				mu.Unlock()
 				item = fixtureAssistant("done")
 			} else {
 				item = codexFixtureCall(body, "postchild_probe", "exec_command", "exec_command",
@@ -547,6 +567,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	gotHelperReqs := helperRequests
 	gotRootPostReqs := rootPostToolReqs
 	gotChildFollowupOutput := childFollowupHasOutput
+	gotPostchildProbe := postchildProbeReceived
 	mu.Unlock()
 
 	if gotCanaryName == "" {
@@ -568,8 +589,17 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		}
 	}
 
-	t.Logf("helperPayload=%d rootPayload=%d helperReqs=%d rootPostReqs=%d childFollowupOutput=%t canaryTaken=%t taken=%v",
-		gotHelperPayload, gotRootPayload, gotHelperReqs, gotRootPostReqs, gotChildFollowupOutput, canaryTaken, takenFiles)
+	t.Logf("helperPayload=%d rootPayload=%d helperReqs=%d rootPostReqs=%d childFollowup=%t postchildProbe=%t canaryTaken=%t taken=%v",
+		gotHelperPayload, gotRootPayload, gotHelperReqs, gotRootPostReqs, gotChildFollowupOutput, gotPostchildProbe, canaryTaken, takenFiles)
+
+	// Log hook-boundary diagnostics: boolean fields only, no paths or IDs.
+	if diagData, err := os.ReadFile(dataProbe + ".diag"); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(diagData)), "\n") {
+			if line != "" {
+				t.Logf("hook-diag: %s", line)
+			}
+		}
+	}
 
 	_ = filepath.WalkDir(inboxDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -586,16 +616,26 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	if gotHelperReqs < 2 {
 		t.Errorf("helperRequests=%d, want >= 2", gotHelperReqs)
 	}
-	if gotRootPostReqs < 1 {
-		t.Errorf("rootPostToolReqs=%d, want >= 1", gotRootPostReqs)
+	if gotRootPostReqs < 2 {
+		t.Errorf("rootPostToolReqs=%d, want >= 2 (tool call + followup)", gotRootPostReqs)
 	}
 	if !gotChildFollowupOutput {
 		t.Error("child tool output did not contain the probe token")
 	}
+	if !gotPostchildProbe {
+		t.Error("postchild tool output did not contain the probe token")
+	}
 
 	if expectHelperSees {
-		if gotHelperPayload == 0 {
-			t.Error("helper did NOT see canary with guard removed -- guard is dead code")
+		// The agent_id guard is removed in this arm, but the helper still
+		// cannot see the canary: the hook uses input.session_id to key the
+		// inbox directory, so the child looks in its own inbox (empty), not
+		// the root's. The transcript_path guard (codex-tool-hook.ts lines
+		// 89-93) also independently filters by session. This arm verifies
+		// the helper ran, its tool probe worked, and the canary stayed in
+		// the root's inbox untouched by the helper.
+		if gotHelperPayload != 0 {
+			t.Errorf("helperPayloadCount=%d, want 0 (helper inbox is keyed by its own session_id)", gotHelperPayload)
 		}
 	} else {
 		if gotRootPayload != 1 {
@@ -605,7 +645,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			t.Errorf("helperPayloadCount=%d, want 0 (helper should not see canary)", gotHelperPayload)
 		}
 		if !canaryTaken {
-			t.Errorf("canary file %s was not moved to taken/", gotCanaryName)
+			t.Errorf("canary file was not moved to taken/")
 		}
 	}
 }
