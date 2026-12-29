@@ -36,12 +36,12 @@ func (p *Provider) introspectAs(ctx context.Context, token string, reader identi
 		read(err)
 		return oauthwire.Introspection{}, err
 	}
-	answer, err := p.introspect(ctx, token, reader, read)
+	answer, readers, err := p.introspect(ctx, token, reader, read)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
 	if asks != noPath {
-		answer = p.withStoredPath(ctx, answer, asks)
+		answer = p.withStoredPath(ctx, answer, readers, asks)
 	}
 	return withValidity(answer, p.validityNow()), nil
 }
@@ -83,15 +83,15 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, []string, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
-		return oauthwire.Introspection{}, nil
+		return oauthwire.Introspection{}, nil, nil
 	}
 	kind, request, err := p.oauth.IntrospectToken(ctx, token, oauth2.AccessToken, oauthstore.NewExchangeSession())
 	if err != nil {
 		if notLive(err) {
 			read(nil)
-			return oauthwire.Introspection{}, nil
+			return oauthwire.Introspection{}, nil, nil
 		}
 		err = brokerFailure(err)
 		if errors.Is(err, oauthstore.ErrStoredRequestMalformed) {
@@ -99,13 +99,13 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		} else {
 			read(err)
 		}
-		return oauthwire.Introspection{}, err
+		return oauthwire.Introspection{}, nil, err
 	}
 	if kind != oauth2.AccessToken {
 		read(nil)
-		return oauthwire.Introspection{}, nil
+		return oauthwire.Introspection{}, nil, nil
 	}
-	answer, person, elsewhere, err := introspectionAnswer(request, reader)
+	answer, behind, elsewhere, err := introspectionAnswer(request, reader)
 	unread := err
 	if elsewhere != nil {
 		elsewhere.log(1)
@@ -115,9 +115,10 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	}
 	read(unread)
 	if err != nil || !answer.Active {
-		return answer, err
+		return answer, nil, err
 	}
-	return p.withHold(ctx, answer, person)
+	answer, err = p.withHold(ctx, answer, behind.person)
+	return answer, behind.readers, err
 }
 
 // boundElsewhere is a token introspectionAnswer answered not live to reader, because its entry
@@ -154,9 +155,16 @@ func unreadBindingCause(bad *oauthwire.ClaimsError) string {
 	return ""
 }
 
+// behindToken is what a token's claims say and its answer does not: the person the hold gate is asked
+// about, and the readers its entry binds it to, nil where it binds it to none.
+type behindToken struct {
+	person  string
+	readers []string
+}
+
 // introspectionAnswer constructs the scalar answer from a validated access request, before
-// applying the person's hold or counting validity, and answers the person the hold gate is asked
-// about beside it: the answer's person or, for a machine login's own token, which names none, the
+// applying the person's hold or counting validity, and answers behindToken beside it. The person there is
+// the answer's person or, for a machine login's own token, which names none, the
 // login's operator (oauthwire.Claims.Operator), or, for a machine's token traded under a person's
 // session name by the enrolled-key rule, which names none either, that person
 // (oauthwire.Claims.HeldFor). Batch introspection uses the same mapping. The
@@ -166,14 +174,14 @@ func unreadBindingCause(bad *oauthwire.ClaimsError) string {
 // (oauthwire.Claims.Introspectors), or whose binding claim does not read as one, is answered not
 // live before any of that, and the refusal is answered beside it for the caller to log
 // (boundElsewhere).
-func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oauthwire.Introspection, string, *boundElsewhere, error) {
+func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oauthwire.Introspection, behindToken, *boundElsewhere, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {
 		answer.ClientID = client.GetID()
 	}
 	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
 	if !ok || session.DefaultSession == nil {
-		return answer, "", nil, nil
+		return answer, behindToken{}, nil, nil
 	}
 	claims, err := session.Claims()
 	var malformed *oauthwire.ClaimsError
@@ -183,7 +191,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 		if unreadBinding {
 			refused.malformed = unreadBindingCause(malformed)
 		}
-		return oauthwire.Introspection{}, "", refused, nil
+		return oauthwire.Introspection{}, behindToken{}, refused, nil
 	}
 	answer.Thumbprint = session.GetDPoPJWKThumbprint()
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
@@ -191,9 +199,9 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	}
 	if err != nil {
 		if malformed != nil {
-			return oauthwire.Introspection{}, "", nil, fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
+			return oauthwire.Introspection{}, behindToken{}, nil, fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
 		}
-		return oauthwire.Introspection{}, "", nil, fmt.Errorf("oauth: the token's claims: %w", err)
+		return oauthwire.Introspection{}, behindToken{}, nil, fmt.Errorf("oauth: the token's claims: %w", err)
 	}
 	if claims.ProjectScope == oauthwire.ProjectScopeDelegated {
 		answer.Subject = session.GetSubject()
@@ -229,18 +237,18 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	}
 	if claims.Projects == nil {
 		if oauthwire.BaseProjectScope(answer.ProjectScope) == oauthwire.ProjectScopeNamed {
-			return oauthwire.Introspection{}, "", nil, nil
+			return oauthwire.Introspection{}, behindToken{}, nil, nil
 		}
-		return answer, person, nil, nil
+		return answer, behindToken{person: person, readers: claims.Introspectors}, nil, nil
 	}
 	if len(claims.Projects) > 0 {
 		answer.Projects = claims.Projects
 	}
-	return answer, person, nil, nil
+	return answer, behindToken{person: person, readers: claims.Introspectors}, nil, nil
 }
 
-// withHold is answer with the hold gate's Verdict on person, the person introspectionAnswer
-// answered beside it, mapped onto it (HoldAnswer).
+// withHold is answer with the hold gate's Verdict on person, the person of its behindToken, mapped onto
+// it (HoldAnswer).
 func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, person string) (oauthwire.Introspection, error) {
 	if person == "" {
 		return answer, nil

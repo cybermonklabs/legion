@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -59,7 +60,7 @@ type introspectionResponse = oauthwire.Introspection
 // spends none of the account bucket that protects approval and sign-in traffic. The listed caller
 // its own token named is logged only beside a bound token it may not read: reading a token back
 // acts on nobody's behalf.
-func (s *server) introspect(w http.ResponseWriter, r *http.Request, who caller) {
+func (s *server) introspect(w http.ResponseWriter, r *http.Request, listed Account, reader identity.Account) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)
 	if err := r.ParseForm(); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("the form must parse and be at most %d bytes", maxOAuthFormBytes))
@@ -73,7 +74,7 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, who caller) 
 	asksForThePath := r.PostForm.Get(oauthwire.FormPath) == oauthwire.FormPathStored
 	switch {
 	case r.PostForm.Has(oauthwire.FormServes):
-		if refuseWithoutPower(w, who.account, servesSessions, "POST "+introspectionPath+" with "+oauthwire.FormServes) {
+		if refuseWithoutPower(w, listed, servesSessions, "POST "+introspectionPath+" with "+oauthwire.FormServes) {
 			return
 		}
 		if !asksForThePath || r.PostForm.Get(oauthwire.FormServes) != oauthwire.FormServesLegacy {
@@ -86,7 +87,7 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, who caller) 
 		read = s.deps.OAuth.IntrospectStoredPathAs
 	}
 	var answer introspectionResponse
-	answer, err := read(r.Context(), r.PostForm.Get("token"), who.proved)
+	answer, err := read(r.Context(), r.PostForm.Get("token"), reader)
 	var uncheckable *oauth.HoldUncheckableError
 	switch {
 	case errors.Is(err, oauth.ErrStoredClaimMalformed):

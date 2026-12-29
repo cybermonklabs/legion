@@ -3,11 +3,11 @@
 # must fail: TestAnUnsignedTokenIsAnsweredWithNoStoreRead
 --- a/packages/envoy/internal/cipher/oauth/introspect.go
 +++ b/packages/envoy/internal/cipher/oauth/introspect.go
-@@ -84,6 +84,7 @@
+@@ -85,6 +85,7 @@
  
- func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
+ func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, []string, error) {
  	if p.strategy.Enigma.Validate(ctx, token) != nil {
 +		read(nil)
- 		return oauthwire.Introspection{}, nil
+ 		return oauthwire.Introspection{}, nil, nil
  	}
  	kind, request, err := p.oauth.IntrospectToken(ctx, token, oauth2.AccessToken, oauthstore.NewExchangeSession())

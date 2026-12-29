@@ -2,7 +2,8 @@ kind: Added
 body: |-
   A listener that is about to serve a session on the old mail path can say so to the broker, with
   `envoy_serves=legacy` beside `envoy_path=stored` at `POST /v1/oauth/introspect`. A session without a
-  path then gets `legacy` where a sign-in at the hub would store that for its token, and a stored
+  path then gets `legacy` where a sign-in at the hub would store that for its token, and nothing where the
+  hub would refuse it, as it refuses a held person. A stored
   `legacy` does not lapse while a listener says it each day. So an update of the session's program does
   not take it to `native` without a move. Only the caller name `listener` may say it. A new name,
   `token-reader`, is for every other service that reads tokens back: give it to them once every auth pod

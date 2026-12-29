@@ -1,0 +1,17 @@
+# nats-session-path-first-side-by-an-answer-without-time: a listener's word counts for a token whose answer holds for no time.
+# package: ./internal/cipher/oauth/
+# must fail: TestAListenersWordSaysWhetherTheHubTurnsTheTokenAway/a_passed_deadline
+# must fail: TestAListenersWordSaysWhetherTheHubTurnsTheTokenAway/within_a_second_of_its_end
+--- a/packages/envoy/internal/ciphertoken/hub.go
++++ b/packages/envoy/internal/ciphertoken/hub.go
+@@ -28,9 +28,6 @@
+ 	case answer.Held:
+ 		return ErrPersonHeld
+ 	}
+-	valid, err := ValidFor(answer)
+-	if err == nil && valid <= 0 {
+-		return Exhausted(answer)
+-	}
++	_, err := ValidFor(answer)
+ 	return err
+ }

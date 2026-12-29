@@ -87,7 +87,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 		}
 		request := oauth2.NewAccessRequest(row.Request.GetSession())
 		request.Merge(row.Request)
-		answer, person, refused, err := introspectionAnswer(request, reader)
+		answer, behind, refused, err := introspectionAnswer(request, reader)
 		if refused != nil {
 			if elsewhere == nil {
 				elsewhere = refused
@@ -98,6 +98,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 		if err != nil || !answer.Active {
 			continue
 		}
+		person := behind.person
 		people[at] = person
 		if person != "" {
 			canonical := record.CanonicalLogin(person)

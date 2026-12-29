@@ -3,12 +3,15 @@
 package main
 
 import (
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -56,6 +59,16 @@ func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing
 			live := newLiveBroker(broker.Addr, key)
 			live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, accountToken(t, cluster, clusterKey, registrarAccount))
 			token := live.exchanged(t, exchangeForm(mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, firstPodUID), heldSession))
+
+			path, problem := "none", "try_again"
+			if row.admitted {
+				path, problem = "legacy", ""
+			}
+			word := url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}, oauthwire.FormServes: {oauthwire.FormServesLegacy}}
+			status, answer := live.post(t, live.plain, "/v1/oauth/introspect", word, accountToken(t, cluster, clusterKey, listenerAccount))
+			if told, _ := answer["envoy_path_problem"].(string); status != http.StatusOK || answer["envoy_stored_path"] != path || told != problem {
+				t.Fatalf("a listener that would serve the session is told %d %v, want the path %s and the problem %q, as the hub admits the token (%t)", status, answer, path, problem, row.admitted)
+			}
 
 			sign := func(nonce []byte) ([]byte, error) {
 				proof, err := cipherclient.ConnectionProof(key, token, string(nonce))
