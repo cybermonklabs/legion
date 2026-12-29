@@ -170,8 +170,6 @@ func (l Locking) LockTableGivingWay(ctx context.Context, tx pgx.Tx, migration, t
 	return errors.Join(err, l.GiveWayOn(ctx, tx, migration, table, mode))
 }
 
-const deadlockDetected = "40P01"
-
 // GiveWayDeadlockError is a migration attempt's deadlock under Locking.GiveWayTo where a session of
 // GiveWayTo stands in the current database when the runner reads, holding a relation lock or not,
 // or else where Postgres's detail names a process, other than the runner's, that has ended
