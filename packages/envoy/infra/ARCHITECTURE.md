@@ -49,6 +49,11 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   `core`'s generic authorization validation leaves that check to the hub, and the ECS NATS service renders the rules in its deployment.
   A custom static grant passes the hub check when its denies cover what its allow admits.
 
+- The `hubLink` input of `gcp:ClusteredNatsHub` is one side of the link over which the stores move from an old hub to a new one.
+  The new hub's `auth.conf` is then `natslayout.CloseHub` of the render without the input, so one place writes the link's text and `OpenHub` gives that render back.
+  This side changes `auth.conf`, the client Service and the network policy and never the pod template, so a program that drops the input once the hub is open restarts no server.
+  The old hub's side is one variable of its servers, from a Secret that may be gone, and rolls them once.
+
 - The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.
   The held marker and layout step have their own pod-template annotations and do not change that digest by themselves.
   The writer hold checks effective flow-control protection after apply.

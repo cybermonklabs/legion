@@ -1,0 +1,16 @@
+# nats-hub-link-create-of-every-stream: the mirrors' accounts reach the whole API of the old hub over the link.
+# package: ./natslayout/
+# must fail: TestAClosedHubHoldsTheLinkAndNothingElse
+# package: ./infra/core/
+# must fail: TestTheMirrorsFillThroughTheHubLink
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -470,7 +470,7 @@
+ // the flow control of its consumer on the old hub, and what that consumer delivers.
+ func hubCrossings(stream string) []hubCrossing {
+ 	return []hubCrossing{
+-		{"service", OldHubAPI + ".CONSUMER.CREATE." + stream},
++		{"service", OldHubAPI + ".>"},
+ 		{"service", OldHubAPI + ".CONSUMER.DELETE." + stream + ".*"},
+ 		{"service", jsFlow + stream + ".*.*"},
+ 		{"stream", MirrorDelivery(stream) + ".>"},
