@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { isDescendantOf } from "./peer-check";
 import type { PeerCredentials } from "./peercred";
@@ -570,6 +570,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
   }
 
   if (options.pointerFile !== undefined) {
+    await mkdir(dirname(options.pointerFile), { recursive: true });
     await writeFile(options.pointerFile, socketPath, "utf8");
   }
 
