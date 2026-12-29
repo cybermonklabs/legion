@@ -47,16 +47,6 @@ FAULTS = {
         "int project = 0;",
         "of_the_project",
     ),
-    "no look is in a scanned directory": (
-        "if (dir != AT_FDCWD || !path || !in_stage",
-        "if (1 || dir != AT_FDCWD || !path || !in_stage",
-        "os_scandir",
-    ),
-    "a look at a directory in a scanned one is a read": (
-        "if (answer || !S_ISREG(mode) || !in_scanned",
-        "if (answer || !in_scanned",
-        "os_scandir",
-    ),
     "the stage process leaves out nothing that Python announced": (
         "    if (had & what) announced = had & ~what;\n    return dir == AT_FDCWD && (had & what);",
         "    return 0;",
@@ -304,26 +294,35 @@ FAULTS = {
         "",
         "notes_a_path_again",
     ),
-    "the watch's own listing is remembered as the program's": (
-        "    if (own_listing || !in_stage || hooked != 1",
-        "    if (!in_stage || hooked != 1",
-        "watch_lists_itself",
+    "each look of Python in the process of a stage is one by an entry": (
+        "        if (entries[i] == (uintptr_t)from) return 1;",
+        "        if (from_interpreter(from)) return 1;",
+        "another_look_in_a_directory",
+    ),
+    "a look by an entry is left out": (
+        "        if (entries[i] == (uintptr_t)from) return 1;",
+        "        if (0) return 1;",
+        "by_an_entry_of_os_scandir",
+    ),
+    "a look by an entry that found nothing is not told": (
+        "if (listening() && (!answer || error == ENOENT || error == ENOTDIR)) {",
+        "if (listening() && !answer) {",
+        "by_an_entry_of_os_scandir",
+    ),
+    "what Python announced from an open directory is noted": (
+        "    announced = had & ~what;\n    return !!(had & what);",
+        "    announced = had & ~what;\n    return dir == AT_FDCWD && (had & what);",
+        "announced_from_an_open_directory",
+    ),
+    "a look from an open directory is noted": (
+        "    if (what == LOOKS || hooked != 1) return 1;",
+        "    if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;",
+        "another_look_in_a_directory",
     ),
     "what Python announced before the watch's own listing is lost": (
         "    if (!on && own_listing) announced = announced_before;",
         "    if (!on && own_listing) (void)announced_before;",
         "watch_lists_in_an_audit_hook",
-    ),
-    "past what the set of listed directories holds, a look is no read": (
-        "    if (atomic_load_explicit(&scanned_too_many, memory_order_relaxed)) return 1;",
-        "    if (0) return 1;",
-        "scandir_is_a_read_in_each",
-    ),
-    "the listed directories are forgotten at each stage's begin": (
-        "    hook_python(1);\n    in_stage = 1;",
-        "    hook_python(1);\n    for (unsigned i = 0; i < SCANNED; i++) atomic_store(&scanned[i], 0);\n"
-        "    atomic_store(&scans, 0);\n    in_stage = 1;",
-        "later_stage_looks_at",
     ),
     "a look that found something notes nothing": (
         "    if (answer >= 0) note_at('l', LOOKS, dir, path, from);\n    else if",
@@ -339,6 +338,66 @@ FAULTS = {
         "if (unnamed && answer >= 0) note_at",
         "if (unnamed && answer >= 0 && 0) note_at",
         "cell_of_the_table and tmpfile and yes",
+    ),
+    "a place along PATH where no program was notes nothing": (
+        "if (got == -ENOENT || got == -ENOTDIR) failed_at((int)-got, 0, 0, AT_FDCWD, into, NULL);\n"
+        "            else note_at('l', 0, AT_FDCWD, into, NULL);",
+        "(void)got;",
+        "cell_of_the_table and path and yes",
+    ),
+    "a failed exec notes nothing": (
+        "    if (me) failed_at(before, 0, 0, AT_FDCWD, path, NULL);\n    errno = before;",
+        "    errno = before;",
+        "cell_of_the_table and (execve or execv or execl) and no",
+    ),
+    "a failed spawn notes nothing": (
+        "if (answer && path && listening()) failed_at(answer, 0, 0, AT_FDCWD, path, NULL);",
+        "(void)0;",
+        "cell_of_the_table and posix_spawn and no",
+    ),
+    "a walk from a path that is not there notes nothing": (
+        "if (answer == -1) failed_at(errno, 0, 0, AT_FDCWD, path_, NULL);",
+        "(void)path_;",
+        "cell_of_the_table and ftw and no",
+    ),
+    "fts notes no entry that it could not look at": (
+        "    FTSENT *e = real_(f);\n"
+        "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (e && ",
+        "    FTSENT *e = real_(f);\n"
+        "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (0 && ",
+        "cell_of_the_table and fts_read and no",
+    ),
+    "chdir notes nothing where it worked": (
+        "        note_at('l', 0, AT_FDCWD, left, from);",
+        "        (void)from;",
+        "cell_of_the_table and chdir and yes",
+    ),
+    "chdir names the directory from the one that it went into": (
+        "        note_at('l', 0, AT_FDCWD, left, from);",
+        "        note_at('l', 0, AT_FDCWD, path, from);",
+        "cell_of_the_table and chdir and yes",
+    ),
+    "a failed chdir notes nothing": (
+        "} else if (answer < 0) failed_at(error, 0, 0, AT_FDCWD, path, from);",
+        "}",
+        "cell_of_the_table and chdir and (no or error)",
+    ),
+    "dlopen looks at nothing first": (
+        "if (!listening() || !file || !strchr(file, '/') || strchr(file, '$')) return;",
+        "if (1) return;",
+        "cell_of_the_table and dlopen and (no or error)",
+    ),
+    "dlopen goes on to the real one from its own return address": (
+        '"    jmp *%rax\\n"\n        ".size dlopen, .-dlopen\\n"',
+        '"    sub $8, %rsp\\n    call *%rax\\n    add $8, %rsp\\n    ret\\n"\n        ".size dlopen, .-dlopen\\n"',
+        "runpath_and_origin",
+    ),
+    "dlmopen into another namespace is not named": (
+        "else if (listening() && file && strchr(file, '/')) say_whole('U'",
+        "else if (0 && file && strchr(file, '/')) say_whole('U'",
+        "cell_of_the_table and dlmopen",
     ),
 }
 

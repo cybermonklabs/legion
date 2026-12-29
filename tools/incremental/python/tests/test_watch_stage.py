@@ -543,22 +543,33 @@ def test_a_look_from_an_open_directory_counts(
         ("open('words.txt', 'w').close()", []),
         ("open('new.txt', 'w').close(); os.remove('new.txt')", []),
         ("os.mkdir('new'); os.rmdir('new')", []),
+        ("os.mkdir('deep', dir_fd=at)", ["notes/deep"]),
+        ("os.remove('no', dir_fd=at)", ["notes/no"]),
+        ("os.rmdir('no', dir_fd=at)", ["notes/no"]),
+        ("os.rename('no', 'words.txt', src_dir_fd=at)", ["notes/no"]),
+        ("os.mkdir('new', dir_fd=at); os.path.isdir('notes/new')", []),
+        ("os.symlink('deep', 'new', dir_fd=at); os.readlink('notes/new')", []),
+        ("os.link('words.txt', 'new', dst_dir_fd=at); os.path.exists('notes/new')", []),
     ],
 )
 def test_what_a_change_fails_for_counts(
     line: str, links: list[str], root: pathlib.Path, stage: Finish
 ) -> None:
     (root / "words.txt").write_text("old")
-    (root / "notes").mkdir()
+    (root / "notes/deep").mkdir(parents=True)
+    names = {"os": os, "at": os.open("notes", os.O_RDONLY)}
 
     def work() -> None:
         if links:
             with pytest.raises(OSError):
-                exec(line)
+                exec(line, names)
         else:
-            exec(line)
+            exec(line, names)
 
-    record = stage(work)
+    try:
+        record = stage(work)
+    finally:
+        os.close(names["at"])
     assert (record["files"], record["links"], record["missed"]) == ([], links, [])
 
 
