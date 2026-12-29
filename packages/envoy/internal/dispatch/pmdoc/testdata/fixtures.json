@@ -18983,6 +18983,10 @@
             "issue": null,
             "pull_request": null,
             "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
             "blockId": "t-frames"
           },
           "content": [
@@ -95294,6 +95298,10 @@
             "issue": null,
             "pull_request": null,
             "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
             "blockId": "t1"
           },
           "content": [
@@ -95331,6 +95339,10 @@
             "issue": null,
             "pull_request": null,
             "workspace": null,
+            "role": null,
+            "agent": null,
+            "model": null,
+            "fixes_defect": null,
             "blockId": "t2"
           },
           "content": [
@@ -112088,6 +112100,10 @@
                     "issue": null,
                     "pull_request": null,
                     "workspace": null,
+                    "role": null,
+                    "agent": null,
+                    "model": null,
+                    "fixes_defect": null,
                     "blockId": "t1"
                   },
                   "content": [

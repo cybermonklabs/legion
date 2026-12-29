@@ -76,16 +76,21 @@ const rendererBeforeImageLinks = 12
 
 // MayHold reports whether stored, a text a build of renderer stamp wrote, can read as the
 // document that this build writes as rendering, so that a caller reads stored again only where it
-// can. Renderer 12 writes a document as this build does but for the links of its images, and
-// reading its text again brings no link back. The texts of an older renderer differ in other ways,
-// and of those it always answers true.
+// can. Renderer 12 writes a document as this build does but for two things: the links of its
+// images, which reading its text again does not bring back, and the line feeds of titles, which
+// some of its builds write as they are. The texts of an older renderer differ in other ways, and
+// of those it always answers true.
 func MayHold(stamp *int, stored, rendering string) bool {
-	return stamp == nil || *stamp != rendererBeforeImageLinks || SameRendering(stored, rendering)
+	return stamp == nil || *stamp != rendererBeforeImageLinks || strings.Contains(rendering, titleLineFeed) || SameRendering(stored, rendering)
 }
 
-func readBack(doc *Node, spanCells int) (*Node, error) {
-	written, err := readBackWritten(doc, spanCells)
-	return written.Tree, err
+func readBack(doc *Node, spanCells int, rawTitles bool) (back *Node, raw bool, err error) {
+	r, err := renderBeside(doc, spanCells, rawTitles)
+	if err != nil {
+		return nil, false, err
+	}
+	written, err := readStored(doc, r.b.String())
+	return written.Tree, r.rawTitles, err
 }
 
 func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
@@ -107,7 +112,7 @@ func NewMisread(before, after *Node) (string, error) {
 }
 
 func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := readBack(after, spanCells)
+	backAfter, raw, err := readBack(after, spanCells, false)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
@@ -115,7 +120,7 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := readBack(before, spanCells)
+	backBefore, _, beforeErr := readBack(before, spanCells, raw)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}

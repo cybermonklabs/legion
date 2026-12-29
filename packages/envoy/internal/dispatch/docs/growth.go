@@ -17,7 +17,7 @@ type growth struct {
 	serverState   func() bool
 }
 
-func refuseGrowth(g growth) error {
+func refuseGrowth(g growth, after *pmdoc.Node) error {
 	if g.margin != nil {
 		if err := g.margin.refusal(); err != nil {
 			return err
@@ -29,11 +29,31 @@ func refuseGrowth(g growth) error {
 		}
 	}
 	if !g.unchanged && !g.serverState() {
-		if err := weighRendering(g.before, g.after); err != nil {
-			return err
-		}
+		return weighWrite(g.before, g.after, g.anchors.before, after)
 	}
 	return nil
+}
+
+// weighWrite weighs a write, and one that is refused once more with the line feeds of its titles as they are: a
+// block that such a line feed breaks makes more elements than the whole one, so a write that takes it out can be
+// heavier with references alone.
+func weighWrite(before, after string, beforeTree, afterTree *pmdoc.Node) error {
+	refused := weighRendering(before, after)
+	if refused == nil {
+		return nil
+	}
+	rawBefore, err := pmdoc.WithRawTitles(beforeTree, before)
+	if err != nil {
+		return err
+	}
+	rawAfter, err := pmdoc.WithRawTitles(afterTree, after)
+	if err != nil {
+		return err
+	}
+	if rawBefore == before && rawAfter == after {
+		return refused
+	}
+	return weighRendering(rawBefore, rawAfter)
 }
 
 func weighRendering(before, after string) error {

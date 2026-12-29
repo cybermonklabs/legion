@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -127,7 +128,10 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	owner, name, token, importErr := i.resolve(ctx, &source)
+	owner, name, token, importErr, err := i.resolve(ctx, &source)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, nil)
@@ -249,11 +253,20 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, &contentFailure{kind: failedParse, tree: archTreeSHA, err: importErr}, flight, mapWrite)
 	}
 	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite)
-	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
-		!errors.Is(importErr, errSuperseded) {
+	if refusesNotes(importErr) {
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 	}
 	return updated, importErr
+}
+
+// refusesNotes reports whether a projection failed for what the notes say: a component id that
+// another source holds, or a value that the database refuses. Any other error of a projection, a
+// failed commit or a source that changed meanwhile, says nothing about the notes, so the source's
+// row does not record it.
+func refusesNotes(err error) bool {
+	_, held := errors.AsType[heldComponentsError](err)
+	state := store.ReadSQLState(err)
+	return held || state.DataException() || state.IntegrityConstraintViolation()
 }
 
 func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {

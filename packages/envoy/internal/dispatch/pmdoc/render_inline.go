@@ -440,10 +440,10 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
 			picture := "![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes)
 			if link, linkTitle, linked := imageLink(n); linked {
-				r.writeSyntax("[" + picture + oneLineTitleSuffix(title, escapePipes) + ")](" +
-					escapeLinkDestination(link, escapePipes) + oneLineTitleSuffix(linkTitle, escapePipes) + ")")
+				r.writeSyntax("[" + picture + titleSuffix(title, escapePipes, false) + ")](" +
+					escapeLinkDestination(link, escapePipes) + titleSuffix(linkTitle, escapePipes, false) + ")")
 			} else {
-				r.writeSyntax(picture + titleSuffix(title, escapePipes) + ")")
+				r.writeSyntax(picture + titleSuffix(title, escapePipes, r.rawTitles) + ")")
 			}
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
@@ -571,7 +571,7 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 
 func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 	if mark.Type != "inlineCode" {
-		r.writeSyntax(closeMark(mark, escapePipes))
+		r.writeSyntax(closeMark(mark, escapePipes, r.rawTitles))
 		return
 	}
 	if r.inlineCodePadded {

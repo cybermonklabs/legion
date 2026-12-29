@@ -355,8 +355,9 @@ const GoingRequestTTL = 3600000 * time.Millisecond
 // server's check and every caller that sends the header name it once.
 const GoingRunHeader = "Dispatch-Going-Run"
 
-// MaxIssueBlockers bounds blocked_by input before deduplication. Generated from
-// MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas share the limit.
+// MaxIssueBlockers is the limit on the blockers of one issue. The server's write rule says which it
+// counts. Generated from MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas
+// share the limit.
 const MaxIssueBlockers = 20
 
 // MaxIssueAdvances bounds the `advances` input of an issue write before deduplication: the most
@@ -508,10 +509,12 @@ var DispatchEventTypes = []string{
 	"issue.closed",
 	"issue.created",
 	"issue.deployed",
+	"issue.eligibility_changed",
 	"issue.pull_request_attribution_changed",
 	"issue.pull_request_closed",
 	"issue.released",
 	"issue.role_holders_changed",
+	"issue.stopped",
 	"issue.updated",
 	"merge_bot.group_recorded",
 	"merge_window.stack_lending_changed",
@@ -528,9 +531,11 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"pull_request.finalized",
 	"references.published",
 	"result.recorded",
 	"result.retracted",
+	"result.superseded",
 	"role.undelivered",
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
@@ -547,6 +552,10 @@ var DispatchEventTypes = []string{
 	"user_state.updated",
 	"user_thread_state.updated",
 	"workflow.report.accepted",
+	"workflow.task.changed",
+	"workflow.task.github_readiness.changed",
+	"workflow.wait.acknowledged",
+	"workflow.wait.declared",
 }
 
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
