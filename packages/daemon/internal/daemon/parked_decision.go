@@ -193,8 +193,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 		}
 		tree, named, earlierRun := root, *payload.CatchUp.Kept, false
 		if stored != nil {
-			tree, earlierRun = stored.Tree, payload.CatchUp.Generation < stored.TreeRun()
-			withheld = withheld || !claim.IsTreeRoot(stored.Key, stored.Tree)
+			tree, earlierRun = stored.Tree, false
 		}
 		approval := named.KeptApproval
 		if withheld || earlierRun {
