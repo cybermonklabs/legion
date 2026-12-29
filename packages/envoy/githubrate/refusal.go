@@ -48,26 +48,24 @@ var (
 )
 
 // ruleBody is what the rule read of a body: whether it read GitHub's envelope whole (read), the
-// highest rate limit its messages name (said), the kind of the first non-rate message among them
-// (nonRate), and the kind of the first top-level message that is a non-rate one (topNonRate): a
-// REST envelope's message or a line of git's text, never an error of an errors array. Each kind is
-// empty for none.
+// highest rate limit its messages name (said), and the kind of the first top-level message that is
+// a non-rate one (topNonRate): a REST envelope's message or a line of git's text, never an error of
+// an errors array, since GitHub's documented exclusion is of the top-level message (rule (A)). The
+// kind is empty for none.
 type ruleBody struct {
 	read       bool
 	said       LimitKind
-	nonRate    string
 	topNonRate string
 }
 
 func (b *ruleBody) note(errorType, message string) {
-	said, nonRate := ruleMessage(message)
+	said, _ := ruleMessage(message)
 	if said == NoLimit && errorType == GraphQLRateLimitedType {
 		said = UnclassifiedLimit
 	}
 	if saidRank(said) > saidRank(b.said) {
 		b.said = said
 	}
-	b.nonRate = cmp.Or(b.nonRate, nonRate)
 }
 
 func saidRank(kind LimitKind) int {
@@ -113,8 +111,8 @@ func ruleHeaders(header http.Header) LimitKind {
 // ruleKind is the rate limit the rule reads in an answer of status, from its headers and the body
 // read, NoLimit for an answer that is no rate refusal. GitHub's documented non-rate exclusion comes
 // first: a 403 or a 422 whose top-level message is one of its non-rate messages (topNonRate) is no
-// rate refusal, whatever limit its errors array or its headers name. Else a 429 is a refusal; a 403
-// is one unless an error carries a non-rate message and no message names a limit; a 422 is one only
+// rate refusal, whatever limit its errors array or its headers name. A non-rate message that an
+// error alone carries changes nothing (rule (A)). Else a 429 or a 403 is a refusal; a 422 is one only
 // on rate evidence; a query's 200 is one when its errors name a limit, whatever other error is
 // beside it; and any other answer is none. A refusal's kind is primary for X-RateLimit-Remaining 0,
 // else secondary for any Retry-After, else the limit its messages name, else unclassified.
@@ -123,11 +121,7 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 		return NoLimit
 	}
 	switch status {
-	case http.StatusTooManyRequests:
-	case http.StatusForbidden:
-		if body.read && body.nonRate != "" && body.said == NoLimit {
-			return NoLimit
-		}
+	case http.StatusTooManyRequests, http.StatusForbidden:
 	case http.StatusUnprocessableEntity:
 		if ruleHeaders(header) == NoLimit && (!body.read || body.said != PrimaryLimit && body.said != SecondaryLimit) {
 			return NoLimit
@@ -334,7 +328,7 @@ func readRuleAnswer(response *http.Response, query bool, decode func(io.Reader, 
 		read, inspected := decode(reader, compressed)
 		kind := ruleKind(status, header, read)
 		if kind == NoLimit && status == http.StatusForbidden {
-			nonRate = cmp.Or(read.topNonRate, read.nonRate)
+			nonRate = read.topNonRate
 		}
 		return quotaBodyResult{kind, inspected}
 	}
