@@ -1,10 +1,11 @@
 # lib/host-records-unread-losses.ts
 
-`unreadLosses` lets mail expire while no listener runs, for any host that supplies how it stops, starts, handles a message and counts its recorded losses.
+`unreadLosses` lets mail expire while no listener runs, for any host that supplies how it stops, starts, handles a message and reads the rows of its conversation.
 The `unread-losses` schedule of the [relay proof](../host-records-relay.md) runs it on each host.
 
 The listener cannot say whose such mail was, so one notice stands until the session takes its next message or starts again after a stop.
-The schedule therefore requires three things:
+The schedule counts the rows that tell a loss, so a host that only records one fails.
+It requires three things:
 
 - The first loss is told, and its notice says that more messages can be lost until then.
 
