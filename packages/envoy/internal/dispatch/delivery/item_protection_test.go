@@ -1,0 +1,1065 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestReadGitHubItemUseClassifiesUnobservedLinkedNumbers(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, owner, visibility, default_repo)
+			values ('PUB', 'Public', 'alice', 'alice', 'public', 'acme/shared'),
+				('HIDE', 'Hidden', 'alice', 'alice', 'private', 'acme/elsewhere'),
+				('SEALED', 'Sealed', 'alice', 'alice', 'private', null)`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
+				('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
+		`insert into issue_external_links (issue_key, url, kind)
+			values ('PUB-1', 'https://github.com/acme/shared/issues/88', 'url'),
+				('PUB-1', 'https://github.com/acme/shared/issues/90', 'url'),
+				('PUB-1', 'https://github.com/acme/shared/issues/91', 'url'),
+				('HIDE-1', 'https://github.com/acme/shared/pull/91/files', 'url')`,
+		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, event_at, checked_at)
+			values ('acme/shared', 90, '0123456789abcdef0123456789abcdef01234567', 'work', 'main', 'open', 'PUB-1', 'external_link', 'Work', 'https://github.com/acme/shared/pull/90', now(), now())`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed unobserved-kind fixture: %v\n%s", err, statement)
+		}
+	}
+
+	partial := []string{"PUB"}
+	every := []string{"HIDE", "PUB", "SEALED"}
+
+	for _, tc := range []struct {
+		name         string
+		id           string
+		projects     []string
+		everyProject bool
+		want         GitHubItemUse
+	}{
+		{"linked unobserved number for partial reader", "88", partial, false, GitHubItemUse{UnobservedKind: true}},
+		{"linked unobserved number for every-project reader", "88", every, true, GitHubItemUse{}},
+		{"unlinked unobserved number for partial reader", "89", partial, false, GitHubItemUse{UnobservedKind: true}},
+		{"stored unread pull request linked by visible issue for partial reader", "90", partial, false, GitHubItemUse{Hidden: true}},
+		{"unobserved number linked by hidden and visible issues for partial reader", "91", partial, false, GitHubItemUse{Hidden: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ReadGitHubItemUse(ctx, database.Pool, "acme/shared", "number", tc.id, tc.projects, tc.everyProject, true)
+			if err != nil {
+				t.Fatalf("ReadGitHubItemUse(%s): %v", tc.id, err)
+			}
+			if got != tc.want {
+				t.Errorf("ReadGitHubItemUse(%s) = %+v, want %+v", tc.id, got, tc.want)
+			}
+		})
+	}
+
+	if err := QueueObservedPullRequest(ctx, database.Pool, "Acme/Shared", 88); err != nil {
+		t.Fatalf("QueueObservedPullRequest: %v", err)
+	}
+	if err := QueueObservedPullRequest(ctx, database.Pool, "acme/shared", 88); err != nil {
+		t.Fatalf("QueueObservedPullRequest repeat: %v", err)
+	}
+	queued, err := ListObservedUnreadPullRequests(ctx, database.Pool, 10, time.Now(), false)
+	if err != nil {
+		t.Fatalf("ListObservedUnreadPullRequests: %v", err)
+	}
+	if !slices.Contains(queued, PullRequestKey{Repo: "acme/shared", Number: 88}) {
+		t.Errorf("ListObservedUnreadPullRequests = %+v, want acme/shared#88", queued)
+	}
+	got, err := ReadGitHubItemUse(ctx, database.Pool, "acme/shared", "number", "88", partial, false, true)
+	if err != nil {
+		t.Fatalf("ReadGitHubItemUse after queue: %v", err)
+	}
+	if want := (GitHubItemUse{Hidden: true}); got != want {
+		t.Errorf("after QueueObservedPullRequest, ReadGitHubItemUse(88) = %+v, want %+v", got, want)
+	}
+	if err := QueueObservedPullRequest(ctx, database.Pool, "acme/shared", 0); err == nil {
+		t.Error("QueueObservedPullRequest accepted number 0")
+	}
+	if err := QueueObservedPullRequest(ctx, database.Pool, "not a repository", 1); err == nil {
+		t.Error("QueueObservedPullRequest accepted an invalid repository")
+	}
+}
+
+func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, owner, visibility, default_repo)
+			values ('PUB', 'Public', 'alice', 'alice', 'public', 'acme/shared'),
+				('HIDE', 'Hidden', 'alice', 'alice', 'private', 'acme/shared'),
+				('SEALED', 'Sealed', 'alice', 'alice', 'private', null)`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
+				('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
+		`insert into issue_external_links (issue_key, url, kind)
+			values ('PUB-1', 'https://github.com/acme/shared/issues/88', 'url'),
+				('PUB-1', 'https://github.com/acme/shared/issues/90', 'url'),
+				('PUB-1', 'https://github.com/acme/shared/issues/91', 'url'),
+				('HIDE-1', 'https://github.com/acme/shared/pull/91/files', 'url'),
+				('HIDE-1', 'https://github.com/acme/shared/pull/94/files', 'url')`,
+		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, event_at, checked_at)
+			values ('acme/shared', 90, repeat('a', 40), 'work', 'main', 'open', 'PUB-1', 'external_link', 'Work', 'https://github.com/acme/shared/pull/90', now(), now()),
+				('acme/shared', 94, repeat('b', 40), 'PUB-1', 'main', 'open', 'PUB-1', 'branch', 'Work', 'https://github.com/acme/shared/pull/94', now(), now())`,
+		`insert into pull_request_items (repo, number, own_issue_keys)
+			values ('acme/shared', 93, array['PUB-1', 'HIDE-1'])`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed batch item fixture: %v\n%s", err, statement)
+		}
+	}
+	pulls := []PullRequestKey{
+		{Repo: "acme/shared", Number: 94},
+		{Repo: "acme/shared", Number: 93},
+		{Repo: "acme/shared", Number: 90},
+		{Repo: "acme/shared", Number: 88},
+		{Repo: "acme/shared", Number: 91},
+		{Repo: "acme/shared", Number: 89},
+		{Repo: "Acme/Shared.git", Number: 94},
+	}
+	for _, tc := range []struct {
+		name         string
+		projects     []string
+		everyProject bool
+		want         []PullRequestItemUse
+	}{
+		{
+			name:     "partial reader gets no protected projects",
+			projects: []string{"PUB"},
+			want: []PullRequestItemUse{
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
+				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
+				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
+			},
+		},
+		{
+			name:     "known claims do not imply every project",
+			projects: []string{"HIDE", "PUB"},
+			want: []PullRequestItemUse{
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
+				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
+				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
+				{},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+			},
+		},
+		{
+			name:         "every-project reader retains unread marker and known projects",
+			projects:     []string{"HIDE", "PUB", "SEALED"},
+			everyProject: true,
+			want: []PullRequestItemUse{
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{store.EveryProjectTarget, "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{"PUB"}},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}},
+				{},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &itemUseQueryCounter{Queryer: database.Pool}
+			got, err := ReadPullRequestItemUses(ctx, q, pulls, tc.projects, tc.everyProject, true)
+			if err != nil {
+				t.Fatalf("ReadPullRequestItemUses: %v", err)
+			}
+			if q.queries != 1 {
+				t.Errorf("batch issued %d SQL reads, want 1", q.queries)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("batch returned %d answers, want %d in input order", len(got), len(tc.want))
+			}
+			for index, want := range tc.want {
+				if got[index].GitHubItemUse != want.GitHubItemUse || !slices.Equal(got[index].TargetProjectKeys, want.TargetProjectKeys) || got[index].Observed != want.Observed {
+					t.Errorf("answer %d for %+v = %+v, want %+v", index, pulls[index], got[index], want)
+				}
+			}
+		})
+	}
+	q := &itemUseQueryCounter{Queryer: database.Pool}
+	if got, err := ReadPullRequestItemUses(ctx, q, nil, []string{"PUB"}, false, true); err != nil || len(got) != 0 || q.queries != 0 {
+		t.Errorf("empty batch = %+v, err=%v, queries=%d; want no answers and no SQL", got, err, q.queries)
+	}
+}
+
+func TestANullAttributionDeliveryKeepsRetainedOwnClaimsInReaderDecisions(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	for _, statement := range []string{
+		`insert into pull_request_items (repo, number, own_issue_keys) values
+			('acme/gadgets', 892, array['HIDE-1']),
+			('acme/gadgets', 893, array['HIDE-1']),
+			('acme/gadgets', 894, array['HIDE-1']),
+			('acme/gadgets', 895, '{}'::text[])`,
+		`insert into delivery_pull_requests (repo, number, title, url, author,
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+			select 'acme/gadgets', n, 'Unattributed work', 'https://github.com/acme/gadgets/pull/' || n, 'octocat',
+				'{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], 'acme/gadgets'
+			from unnest(array[893, 895]) n`,
+		`insert into delivery_pull_requests (repo, number, title, url, author)
+			values ('acme/gadgets', 894, 'Unread unattributed work', 'https://github.com/acme/gadgets/pull/894', 'octocat')`,
+		`insert into issue_external_links (issue_key, url, kind)
+			values ('HIDE-1', 'https://github.com/acme/gadgets/pull/895', 'url')`,
+	} {
+		if _, err := rig.pool.Exec(rig.ctx, statement); err != nil {
+			t.Fatalf("seed retained-own reader fixture: %v\n%s", err, statement)
+		}
+	}
+	storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, 895)
+	var overlay HeadAnswers
+	overlay.Add(CommitPulls{Heads: []PullRequestHead{{
+		Repo: gadgetsRepo, Number: 896, HeadSHA: "other-response-head", HeadRef: "work", BaseRef: "main", State: "open",
+	}}})
+	for _, source := range []struct {
+		name    string
+		answers HeadAnswers
+	}{{"stored", HeadAnswers{}}, {"response overlay with another item", overlay}} {
+		t.Run(source.name, func(t *testing.T) {
+			for _, item := range []struct {
+				name   string
+				number int
+			}{
+				{"retained own without a delivery", 892},
+				{"retained own with complete null attribution", 893},
+				{"retained own with unread null attribution", 894},
+				{"empty retained set does not suppress a hidden link", 895},
+			} {
+				t.Run(item.name, func(t *testing.T) {
+					requireAnswerItemUse(t, readAnswerItemUse(t, rig, item.number, source.answers,
+						[]string{deliveryProject, "GDGT"}, false), PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: true}})
+					requireAnswerItemUse(t, readAnswerItemUse(t, rig, item.number, source.answers,
+						[]string{deliveryProject, "GDGT", "HIDE"}, false), PullRequestItemUse{TargetProjectKeys: []string{"HIDE"}})
+				})
+			}
+		})
+	}
+}
+
+func TestDeletingADeliveryKeepsTheClaimsOfItsWords(t *testing.T) {
+	t.Parallel()
+	const citedGitHubIssue = "https://github.com/acme/gadgets/issues/77"
+	for _, tc := range []struct {
+		name, issue, branch, body string
+		read, linkCited, legacy   bool
+		readByDispatch            bool
+		hidden                    bool
+		presentPull               *firstSourcePull
+		hiddenAfterRead           bool
+	}{
+		{name: "its branch names a hidden issue", issue: hiddenIssue, branch: "legion/HIDE-1", read: true, hidden: true},
+		{name: "its words are unread", issue: "GDGT-501", branch: "work", hidden: true},
+		{name: "its read words name nobody", branch: "work", read: true, readByDispatch: true},
+		{
+			name:   "its read words cite a hidden-linked GitHub issue without an own-word pick",
+			branch: "work", body: "Fixes " + citedGitHubIssue, read: true, linkCited: true, hidden: true,
+			presentPull: &firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}, merged: true},
+		},
+		{
+			name:  "its read words cite a hidden-linked GitHub issue beside a visible own-word pick",
+			issue: "GDGT-501", branch: "legion/GDGT-501", body: "Fixes " + citedGitHubIssue, read: true, linkCited: true, hidden: true,
+			presentPull:     &firstSourcePull{title: "Work", branch: "legion/GDGT-501", body: "Fixes " + citedGitHubIssue, commits: []string{"feat: work"}, merged: true},
+			hiddenAfterRead: true,
+		},
+		{
+			name:  "a legacy pre-fill delivery row with no prior pull_request_items row",
+			issue: hiddenIssue, branch: "legion/HIDE-1", read: true, legacy: true, hidden: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newUnreadRemovalRig(t)
+			if tc.linkCited {
+				rig.link(t, hiddenIssue, citedGitHubIssue)
+			}
+			var issue *string
+			if tc.issue != "" {
+				issue = &tc.issue
+			}
+			pull := firstSourcePull{title: "Work", branch: tc.branch, body: tc.body, commits: []string{"feat: work"}, merged: true}
+			if tc.read {
+				storeFirstSourceDelivery(t, rig.ctx, rig.pool, unreadRemovalNumber, pull, issue)
+			} else if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
+				Repo: gadgetsRepo, Number: unreadRemovalNumber, Title: pull.title, URL: firstSourceURL(unreadRemovalNumber), Author: "octocat",
+				CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, IssueKey: issue,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.legacy {
+				claimMarkExec(t, rig.pool, `delete from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber)
+				claimMarkExec(t, rig.pool, `delete from pull_request_item_claim_marks where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber)
+			}
+			if tc.readByDispatch {
+				storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, unreadRemovalNumber)
+			}
+			rig.recordRun(t, unreadRemovalNumber)
+			rig.requireHidden(t, "while only the delivery row holds the item", tc.hidden)
+			if err := DeletePullRequest(rig.ctx, rig.pool, gadgetsRepo, unreadRemovalNumber); err != nil {
+				t.Fatal(err)
+			}
+			rig.requireHidden(t, "with the delivery row deleted before drain", tc.hidden)
+			rig.drain(t)
+			rig.requireHidden(t, "with the delivery row deleted after drain", tc.hidden)
+			if tc.legacy {
+				var items int
+				if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_items where repo = $1 and number = $2`,
+					gadgetsRepo, unreadRemovalNumber).Scan(&items); err != nil || items != 1 {
+					t.Fatalf("legacy pre-fill delivery delete created %d pull_request_items rows (%v), want 1", items, err)
+				}
+			}
+			if tc.presentPull != nil {
+				rig.requireUnread(t, "after cited-issue delivery deletion", true)
+				reconcile := rig.serve(t, tc.presentPull, nil)
+				if err := rig.read(reconcile); err != nil {
+					t.Fatalf("complete present-word read after cited-issue deletion: %v", err)
+				}
+				rig.requireUnread(t, "after complete present-word read", false)
+				rig.requireHidden(t, "after complete present-word read", tc.hiddenAfterRead)
+			}
+		})
+	}
+}
+
+type itemUseQueryCounter struct {
+	store.Queryer
+	queries int
+}
+
+func (q *itemUseQueryCounter) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	q.queries++
+	return q.Queryer.Query(ctx, sql, args...)
+}
+
+func (q *itemUseQueryCounter) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	q.queries++
+	return q.Queryer.QueryRow(ctx, sql, args...)
+}
+
+func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		branch      string
+		body        string
+		commits     []string
+		visibleLink bool
+		hiddenLink  string
+		source      attributionSource
+		issue       string
+		hidden      bool
+		targets     []string
+	}{
+		{
+			name: "a hidden files link counts beside the own branch", branch: "own", hiddenLink: "files",
+			source: sourceBranch, issue: "own", hidden: true, targets: []string{"GDGT", "HIDE"},
+		},
+		{
+			name: "a hidden exact link precedes the viewers own branch", branch: "own", hiddenLink: "exact",
+			source: sourceExternalLink, issue: hiddenIssue, hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
+		},
+		{
+			name: "a hidden cited issue precedes the viewers own branch", branch: "own",
+			body: "Closes https://github.com/acme/gadgets/issues/60.", hiddenLink: "cited",
+			source: sourceGitHubIssueLink, issue: hiddenIssue, hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
+		},
+		{
+			name: "a hidden commit remains a claim", branch: "work", commits: []string{"feat: work\n\nDispatch: HIDE-1"},
+			source: sourceCommitMessage, issue: hiddenIssue, hidden: true, targets: []string{"HIDE"},
+		},
+		{
+			name: "a hidden body remains a claim", branch: "work", body: "Work.\n\nDispatch: HIDE-1",
+			source: sourceTitleBody, issue: hiddenIssue, hidden: true, targets: []string{"HIDE"},
+		},
+		{
+			name: "a visible link does not read the skipped commits", branch: "work", visibleLink: true,
+			source: sourceExternalLink, issue: "own", hidden: true, targets: []string{store.EveryProjectTarget, "GDGT"},
+		},
+		{
+			name: "a visible link does not erase a hidden files link", branch: "work", visibleLink: true, hiddenLink: "files",
+			source: sourceExternalLink, issue: "own", hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
+		},
+		{
+			name: "a complete unclaimed read stays unclaimed", branch: "work", commits: []string{"feat: work"},
+			source: sourceNone,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			const number = 891
+			branch := tc.branch
+			if branch == "own" {
+				branch = "legion/" + rig.own
+			}
+			pull := firstSourcePull{title: "Work", branch: branch, body: tc.body, commits: tc.commits}
+			if pull.commits == nil {
+				pull.commits = []string{"feat: work"}
+			}
+			if tc.visibleLink {
+				rig.link(t, rig.own, firstSourceURL(number))
+			}
+			switch tc.hiddenLink {
+			case "exact":
+				rig.link(t, hiddenIssue, firstSourceURL(number))
+			case "files":
+				rig.link(t, hiddenIssue, firstSourceURL(number)+"/files")
+			case "cited":
+				rig.link(t, hiddenIssue, "https://github.com/acme/gadgets/issues/60")
+			}
+			fake := newFakeGitHub(t)
+			serveFirstSourcePull(t, fake, number, &pull)
+			fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{listedPullJSON(number, pull)})
+			})
+			client := fake.newTestClient()
+			requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, client, &CommitMessageReads{},
+				gadgetsRepo, firstSourceHead(number), firstSourceMerged.Add(time.Hour))
+			if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 {
+				t.Fatalf("read response-only pull request: %+v, %v; want one head", pulls, err)
+			}
+			head := pulls.Heads[0]
+			wantIssue, wantHeads := tc.issue, 0
+			if tc.issue == "own" {
+				wantIssue, wantHeads = rig.own, 1
+			}
+			if head.AttributionSource != string(tc.source) || creditedTo(head.IssueKey) != wantIssue {
+				t.Fatalf("the request's attribution = %s/%s, want %s/%s", creditedTo(head.IssueKey), head.AttributionSource, wantIssue, tc.source)
+			}
+			var answers HeadAnswers
+			answers.Add(pulls)
+			if heads, err := NewAttributor().HeadsAttributedTo(requestCtx, rig.requests, rig.own, answers, nil, nil); err != nil || len(heads) != wantHeads {
+				t.Errorf("the reader's issue is compared with the heads %+v, %v; want %d", heads, err, wantHeads)
+			}
+			partial := PullRequestItemUse{TargetProjectKeys: tc.targets}
+			if tc.hidden {
+				partial = PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: true}}
+			}
+			for _, reader := range []struct {
+				name         string
+				projects     []string
+				everyProject bool
+				want         PullRequestItemUse
+			}{
+				{"partial", []string{deliveryProject, "GDGT"}, false, partial},
+				{"every project", []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true,
+					PullRequestItemUse{TargetProjectKeys: tc.targets}},
+			} {
+				t.Run(reader.name, func(t *testing.T) {
+					got := readAnswerItemUse(t, rig, number, answers, reader.projects, reader.everyProject)
+					requireAnswerItemUse(t, got, reader.want)
+				})
+			}
+			var stored int
+			if err := rig.pool.QueryRow(rig.ctx, `select
+				(select count(*) from pull_request_heads where repo = $1 and number = $2)
+				+ (select count(*) from pull_request_items where repo = $1 and number = $2)
+				+ (select count(*) from delivery_pull_requests where repo = $1 and number = $2)`,
+				gadgetsRepo, number).Scan(&stored); err != nil || stored != 0 {
+				t.Fatalf("response-only item left %d stored roots/items, err=%v; want zero", stored, err)
+			}
+			if written, err := StoreCommitPulls(requestCtx, rig.requests, nil, pulls); err != nil || written != 1 {
+				t.Fatalf("store the same read through its canonical owner: written=%d err=%v", written, err)
+			}
+			for _, reader := range []struct {
+				projects []string
+				every    bool
+			}{
+				{[]string{deliveryProject, "GDGT"}, false},
+				{[]string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true},
+			} {
+				want := PullRequestItemUse{TargetProjectKeys: tc.targets}
+				if tc.hidden && !reader.every {
+					want = PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: true}}
+				}
+				requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, HeadAnswers{}, reader.projects, reader.every), want)
+			}
+		})
+	}
+}
+
+func TestItemClaimsFollowChangedAnswerWordsWithoutChangingTheHeadFold(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number = 892
+	rig.link(t, rig.own, firstSourceURL(number))
+	rig.link(t, hiddenIssue, "https://github.com/acme/gadgets/issues/60")
+	pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
+	fake := newFakeGitHub(t)
+	serveFirstSourcePull(t, fake, number, &pull)
+	fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{listedPullJSON(number, pull)})
+	})
+	client := fake.newTestClient()
+	attributor := NewAttributor()
+	requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+	var answers HeadAnswers
+	for index, body := range []string{"", "", "Closes https://github.com/acme/gadgets/issues/60.", "", "Closes https://github.com/acme/gadgets/issues/60."} {
+		pull.body = body
+		pulls, err := attributor.ReadCommitPulls(requestCtx, rig.requests, client, &CommitMessageReads{},
+			gadgetsRepo, firstSourceHead(number), firstSourceMerged.Add(time.Hour))
+		if err != nil || len(pulls.Heads) != 1 {
+			t.Fatalf("read answer %d: %+v %v", index, pulls, err)
+		}
+		answers.Add(pulls)
+		want := []string{store.EveryProjectTarget, "GDGT"}
+		if body != "" {
+			want = []string{store.EveryProjectTarget, "GDGT", "HIDE"}
+		}
+		requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, answers,
+			[]string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true), PullRequestItemUse{TargetProjectKeys: want})
+		heads, err := attributor.HeadsAttributedTo(rig.ctx, rig.pool, rig.own, answers, nil, nil)
+		if err != nil || len(heads) != 1 || heads[0].Repo != gadgetsRepo || heads[0].Number != number ||
+			heads[0].HeadSHA != firstSourceHead(number) || !heads[0].Open {
+			t.Fatalf("answer %d changed ordinary head evidence: %+v, %v", index, heads, err)
+		}
+	}
+	var stored int
+	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_heads where repo = $1 and number = $2`,
+		gadgetsRepo, number).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("folded response wrote %d shared heads, err=%v; want zero", stored, err)
+	}
+}
+
+func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
+	t.Parallel()
+	for _, own := range []bool{true, false} {
+		t.Run(fmt.Sprintf("own_source_%t", own), func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			const number = 893
+			branch := "work"
+			want := PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: true}}
+			everyTargets := []string{store.EveryProjectTarget, "GDGT"}
+			if own {
+				branch = "legion/" + rig.own
+				rig.link(t, hiddenIssue, firstSourceURL(number)+"/files")
+				everyTargets = []string{"GDGT", "HIDE"}
+			} else {
+				rig.link(t, rig.own, firstSourceURL(number))
+			}
+			pull := firstSourcePull{title: "Work", branch: branch, commits: []string{"feat: work"}}
+			fake := newFakeGitHub(t)
+			missing := false
+			fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+				if missing {
+					w.WriteHeader(http.StatusNotFound)
+					mustEncode(t, w, map[string]any{"message": "Not Found"})
+					return
+				}
+				mustEncode(t, w, firstSourcePullJSON(number, pull))
+			})
+			fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, firstSourceCommitsJSON(number, pull))
+			})
+			client := fake.newTestClient()
+			attributor := NewAttributor()
+			if err := attributor.RefreshPullRequestHead(rig.ctx, rig.pool, client, nil, nil, gadgetsRepo, number, firstSourceMerged.Add(time.Hour)); err != nil {
+				t.Fatalf("store the pre-existing head: %v", err)
+			}
+			before := readHead(t, rig.ctx, rig.pool, gadgetsRepo, number)
+			missing = true
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			pulls, err := attributor.ReadPullRequestHead(requestCtx, rig.requests, client, &CommitMessageReads{},
+				gadgetsRepo, number, firstSourceMerged.Add(2*time.Hour), HeadAnswers{})
+			if err != nil || len(pulls.Heads) != 1 {
+				t.Fatalf("read timestamp-only refusal: %+v %v", pulls, err)
+			}
+			var answers HeadAnswers
+			answers.Add(pulls)
+			requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT"}, false), want)
+			requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, answers,
+				[]string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true), PullRequestItemUse{TargetProjectKeys: everyTargets})
+			after := readHead(t, rig.ctx, rig.pool, gadgetsRepo, number)
+			if !sameMoment(before.CheckedAt, after.CheckedAt) {
+				t.Errorf("response-only stamp changed shared checked_at from %v to %v", before.CheckedAt, after.CheckedAt)
+			}
+		})
+	}
+}
+
+func readAnswerItemUse(t *testing.T, rig *itemProtectionRig, number int, answers HeadAnswers, projects []string, everyProject bool) PullRequestItemUse {
+	t.Helper()
+	ctx := store.WithOwnerRules(store.WithViewer(rig.ctx, store.Viewer{
+		Person: "reader@example.com", Sees: projects, Open: true,
+	}), t.Name(), []store.OwnerRule{store.OwnerReadsRepositoryReferences})
+	tx, err := rig.requests.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var uses []PullRequestItemUse
+	if err := store.AsOwner(ctx, tx, store.OwnerReadsRepositoryReferences, func(tx pgx.Tx) error {
+		var err error
+		uses, err = ReadPullRequestItemUsesWithAnswers(ctx, tx, []PullRequestKey{{Repo: gadgetsRepo, Number: number}},
+			projects, everyProject, true, answers)
+		return err
+	}); err != nil {
+		t.Fatalf("read canonical response-only item metadata: %v", err)
+	}
+	if len(uses) != 1 {
+		t.Fatalf("response-only classification returned %d entries, want one", len(uses))
+	}
+	return uses[0]
+}
+
+func requireAnswerItemUse(t *testing.T, got, want PullRequestItemUse) {
+	t.Helper()
+	if got.GitHubItemUse != want.GitHubItemUse || !slices.Equal(got.TargetProjectKeys, want.TargetProjectKeys) {
+		t.Errorf("item metadata = %+v, want %+v", got, want)
+	}
+}
+
+func TestObservedUnreadPullRequestInHiddenNamedRepositoryIsHidden(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, default_repo, visibility) values
+			('PUB', 'Public', 'owner@example.com', 'acme/public-only', 'public'),
+			('SHARED', 'Shared Public', 'owner@example.com', 'acme/both-named', 'public'),
+			('HIDE', 'Hidden', 'owner@example.com', 'acme/both-named', 'private')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('PUB-1', 'PUB', 1, 'Public issue', 'todo', '{"kind":"user","id":"owner@example.com"}', '00000001')`,
+		`insert into pull_request_heads (repo, number, head_sha, head_ref, state, title, url, event_at) values
+			('acme/both-named', 951, '9510000000000000000000000000000000000000', 'work', 'open', 'Unlinked unread shared', 'https://github.com/acme/both-named/pull/951', now()),
+			('acme/public-only', 952, '9520000000000000000000000000000000000000', 'work', 'open', 'Unlinked unread public', 'https://github.com/acme/public-only/pull/952', now())`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+		 values ('acme/public-only', 953, 'Own claimed read', 'https://github.com/acme/public-only/pull/953', 'octocat', 'PUB-1',
+			'{}', '{}', array['PUB-1'], '{}', '{}', '{}', '{}', 'acme/public-only')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed %s: %v", statement, err)
+		}
+	}
+	storetest.StoreWholeRead(t, database.Pool, "acme/public-only", 953)
+	partial := []string{"PUB", "SHARED"}
+	all := []string{"PUB", "SHARED", "HIDE"}
+	for _, tc := range []struct {
+		name         string
+		repo, id     string
+		projects     []string
+		everyProject bool
+		open         bool
+		want         GitHubItemUse
+	}{
+		{"unlinked unread in shared repo hidden from partial full member", "acme/both-named", "951", partial, false, true, GitHubItemUse{Hidden: true}},
+		{"unlinked unread in shared repo hidden from limited member", "acme/both-named", "951", partial, false, false, GitHubItemUse{Hidden: true}},
+		{"unlinked unread in shared repo visible when reader sees every naming project", "acme/both-named", "951", all, false, true, GitHubItemUse{}},
+		{"unlinked unread in shared repo visible to every-project reader", "acme/both-named", "951", all, true, true, GitHubItemUse{}},
+		{"unlinked unread in public-only repo visible to partial full member", "acme/public-only", "952", partial, false, true, GitHubItemUse{}},
+		{"unlinked unread in public-only repo hidden from limited member", "acme/public-only", "952", partial, false, false, GitHubItemUse{Hidden: true}},
+		{"own-claimed read PR visible to limited member", "acme/public-only", "953", partial, false, false, GitHubItemUse{}},
+		{"unobserved unlinked number in shared repo is of an unknown kind", "acme/both-named", "999", partial, false, true, GitHubItemUse{UnobservedKind: true}},
+		{"the same number for a reader who sees each naming project", "acme/both-named", "999", all, false, true, GitHubItemUse{}},
+		{"unobserved unlinked number in a repo no hidden project names", "acme/public-only", "999", partial, false, true, GitHubItemUse{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ReadGitHubItemUse(ctx, database.Pool, tc.repo, "number", tc.id, tc.projects, tc.everyProject, tc.open)
+			if err != nil {
+				t.Fatalf("ReadGitHubItemUse(%s#%s): %v", tc.repo, tc.id, err)
+			}
+			if got != tc.want {
+				t.Errorf("ReadGitHubItemUse(%s#%s) = %+v, want %+v", tc.repo, tc.id, got, tc.want)
+			}
+		})
+	}
+}
+
+// Words that nobody read may name a hidden issue. So they withhold a pull request from a reader from whom a project is
+// hidden, and from nobody while every project is public, whatever the release that stored its rows wrote of its claims.
+func TestUnreadWordsWithholdAPullRequestOnlyWhereAProjectIsHiddenFromTheReader(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const repo = "acme/shared"
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
+			('PUB', 'Public', 'alice', 'alice', 'public', 'acme/shared'),
+			('HIDE', 'Hidden', 'alice', 'alice', 'public', 'acme/shared')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
+			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
+		`insert into issue_external_links (issue_key, url, kind) values ('PUB-1', 'https://github.com/acme/shared/pull/964', 'url')`,
+		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url) values
+			('acme/shared', 961, repeat('1', 40), 'pub-1-work', 'main', 'merged', 'PUB-1', 'branch', 'Work', 'https://github.com/acme/shared/pull/961'),
+			('acme/shared', 962, repeat('2', 40), 'hide-1-work', 'main', 'merged', 'HIDE-1', 'branch', 'Work', 'https://github.com/acme/shared/pull/962'),
+			('acme/shared', 963, repeat('3', 40), 'work', 'main', 'open', null, 'none', 'Work', 'https://github.com/acme/shared/pull/963'),
+			('acme/shared', 964, repeat('4', 40), 'work', 'main', 'open', 'PUB-1', 'external_link', 'Work', 'https://github.com/acme/shared/pull/964')`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key,
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+		values
+			('acme/shared', 961, 'Work', 'https://github.com/acme/shared/pull/961', 'octocat', now(), 'PUB-1', '{}', '{}', '{PUB-1}', '{}', '{}', '{}', '{}', 'acme/shared'),
+			('acme/shared', 962, 'Work', 'https://github.com/acme/shared/pull/962', 'octocat', now(), 'HIDE-1', '{}', '{}', '{HIDE-1}', '{}', '{}', '{}', '{}', 'acme/shared')`,
+	} {
+		exec(statement)
+	}
+	items := []struct {
+		name                string
+		number              int
+		withAProjectPrivate GitHubItemUse
+	}{
+		{"with a delivery row, of an issue the outsider sees", 961, GitHubItemUse{}},
+		{"with a delivery row, of a hidden issue", 962, GitHubItemUse{Hidden: true}},
+		{"stored without its words", 963, GitHubItemUse{Hidden: true}},
+		{"stored without its words, its claims unread", 964, GitHubItemUse{Hidden: true}},
+		{"not stored", 965, GitHubItemUse{UnobservedKind: true}},
+	}
+	pulls := make([]PullRequestKey, len(items))
+	for index, item := range items {
+		pulls[index] = PullRequestKey{Repo: repo, Number: item.number}
+	}
+	for _, rows := range []struct {
+		name  string
+		read  bool
+		store func()
+	}{
+		{"with their marks unsettled", false, func() {}},
+		{"with their claims stored", false, func() {
+			if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+				t.Fatalf("settle the item claim marks: %v", err)
+			}
+		}},
+		{"read by Dispatch", true, func() { storetest.StoreWholeRead(t, database.Pool, repo, 961, 962) }},
+		{"as the release before stored them", false, func() { emptyStoredKeys(t, ctx, database.Pool) }},
+	} {
+		rows.store()
+		for _, visibility := range []string{"public", "private"} {
+			exec(`update projects set visibility = '` + visibility + `' where key = 'HIDE'`)
+			for _, member := range []bool{false, true} {
+				var sees []string
+				var everyProject bool
+				if err := database.Pool.QueryRow(ctx, `select seen.keys, public.dispatch_projects_cover_all(seen.keys)
+					from (select array_agg(key order by key) as keys from projects where visibility = 'public' or $1) seen`, member).Scan(&sees, &everyProject); err != nil {
+					t.Fatalf("read what the reader sees: %v", err)
+				}
+				uses, err := ReadPullRequestItemUses(ctx, database.Pool, pulls, sees, everyProject, true)
+				if err != nil {
+					t.Fatalf("read the items: %v", err)
+				}
+				for index, item := range items {
+					want := GitHubItemUse{}
+					if visibility == "private" && !member {
+						want = item.withAProjectPrivate
+						want.Hidden = want.Hidden || item.number == 961 && !rows.read
+					}
+					if got := uses[index].GitHubItemUse; got != want {
+						t.Errorf("rows %s, HIDE %s, reader sees %v: a pull request %s answers %+v, want %+v", rows.name, visibility, sees, item.name, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Its title is all that Dispatch holds of a merged pull request whose head it never stored and whose commits GitHub refuses.
+// So the title hides the pull request from who may not see the issue that it names, and shows it to nobody.
+func TestTheTitleOfAMergedPullRequestWithoutAHeadHidesItAndNeverShowsIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, requests := t.Context(), storetest.Request(t, database).Pool
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
+			('PUB', 'Public', 'alice', 'alice', 'public', 'acme/first'), ('HIDE', 'Hidden', 'alice', 'alice', 'private', 'acme/both')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank, repo) values
+			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '1', 'acme/second'),
+			('PUB-2', 'PUB', 2, 'Public work', 'todo', '{"kind":"system","id":"test"}', '2', 'acme/both'),
+			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '1', null)`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
+		select 'acme/' || repo, number, title, 'https://github.com/acme/' || repo || '/pull/' || number, 'octocat', now()
+		from (values ('first', 1, 'HIDE-1: work'), ('second', 2, 'Work'), ('second', 3, 'PUB-1: work'), ('both', 4, 'PUB-1: work')) stored(repo, number, title)`,
+	} {
+		exec(statement)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/{name}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		number, err := strconv.Atoi(r.PathValue("number"))
+		if err != nil {
+			t.Error(err)
+		}
+		mustEncode(t, w, firstSourcePullJSON(number, firstSourcePull{title: "Work", branch: "work", merged: true}))
+	})
+	fake.handle("GET /repos/acme/{name}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+	})
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	reconcile := NewReconcile(database.Pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile.readsEveryWord = true
+	if err := reconcile.reconcileObservedItemClaims(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var refused int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from pull_request_items where item_claims_gone_since is not null and item_words_unread`).Scan(&refused); err != nil || refused != 4 {
+		t.Fatalf("GitHub refused the words of %d pull requests, %v, want 4", refused, err)
+	}
+
+	requireRead := func(when string, open bool, want ...int) {
+		t.Helper()
+		reader := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Person: "reader@example.com", Sees: []string{"PUB"}, Open: open}), "a stored delivery read", nil)
+		rows, err := requests.Query(reader, `select stored.number
+			from (values ('acme/first', 1), ('acme/second', 2), ('acme/second', 3), ('acme/both', 4)) stored(repo, number)
+			cross join lateral public.pull_request_item_admission(stored.repo, stored.number) item
+			where item.admitted order by stored.number`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read, err := pgx.CollectRows(rows, pgx.RowTo[int]); err != nil || !slices.Equal(read, want) {
+			t.Errorf("%s, a member of PUB who reads open work: %t reads %v, %v, want %v", when, open, read, err, want)
+		}
+	}
+	requireRead("GitHub refused", true, 2, 3)
+	requireRead("GitHub refused", false)
+
+	var claims string
+	if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.pull_request_item_claims(text, integer)'::regprocedure)`).Scan(&claims); err != nil {
+		t.Fatal(err)
+	}
+	for _, control := range []struct {
+		name              string
+		changes           [][2]string
+		outsider, limited []int
+	}{
+		{"without the title", [][2]string{{"coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys", "coalesce(d.attribution_title_keys"}}, []int{1, 2, 3}, nil},
+		{"with the title taken for all the words", [][2]string{
+			{"select false as present, d.url, d.attribution_title_keys as", "select true as present, d.url, d.attribution_title_keys as"},
+			{"from deliveries d where not d.unread\n    union all", "from deliveries d\n    union all"},
+		}, []int{2, 3, 4}, []int{3, 4}},
+	} {
+		changed := claims
+		for _, change := range control.changes {
+			if strings.Count(changed, change[0]) != 1 {
+				t.Fatalf("the claims hold %q %d times, want once", change[0], strings.Count(changed, change[0]))
+			}
+			changed = strings.Replace(changed, change[0], change[1], 1)
+		}
+		exec(changed)
+		exec(`select refresh_pull_request_item_claims(repo, number) from delivery_pull_requests`)
+		requireRead(control.name, true, control.outsider...)
+		requireRead(control.name, false, control.limited...)
+	}
+	exec(claims)
+	exec(`select refresh_pull_request_item_claims(repo, number) from delivery_pull_requests`)
+
+	exec(`update delivery_pull_requests set title = 'HIDE-1: work' where number = 2`)
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	requireRead("the second one renamed for HIDE", true, 3)
+}
+
+// A pull request keeps its number when its repository is renamed, so what Dispatch knows of it can be stored under several
+// names. A name that another repository uses since then says nothing of it.
+func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
+			('PUB', 'Public', 'alice', 'alice', 'public', 'acme/old'),
+			('HIDE', 'Hidden', 'alice', 'alice', 'private', 'acme/new'),
+			('HUSH', 'Hidden too', 'alice', 'alice', 'private', 'acme/closed')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
+			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
+		`insert into issue_external_links (issue_key, url, kind) values
+			('HIDE-1', 'https://github.com/acme/new/pull/7', 'url'),
+			('HIDE-1', 'https://github.com/acme/moved/pull/7', 'url'),
+			('HIDE-1', 'https://github.com/acme/is/pull/7', 'url'),
+			('HIDE-1', 'https://github.com/acme/closed/pull/12', 'url'),
+			('PUB-1', 'https://github.com/acme/closed/pull/13', 'url'),
+			('PUB-1', 'https://github.com/acme/closed/pull/14', 'url')`,
+		`insert into github_repository_observations
+			(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at) values
+			('github_delivery', 'renamed', 9, 'Acme/New', 'Acme/Old', 'renamed', '2026-12-01', '2026-12-01'),
+			('github_delivery', 'left', 10, 'acme/moved', 'acme/reused', 'renamed', '2026-12-01', '2026-12-01'),
+			('github_delivery', 'opened', 14, 'acme/opened', 'acme/closed', 'renamed', '2026-12-01', '2026-12-01')`,
+		`insert into github_repository_observations
+			(source, source_key, repository_id, queried_repository, visibility, observed_at, last_observed_at) values
+			('repository_authority_rest', 'reused', 12, 'acme/reused', 'PUBLIC', '2026-12-02', '2026-12-02'),
+			('repository_authority_rest', 'was', 13, 'acme/was', 'PUBLIC', '2026-12-02', '2026-12-02'),
+			('repository_authority_rest', 'is', 13, 'acme/is', 'PUBLIC', '2026-12-02', '2026-12-02')`,
+	} {
+		exec(statement)
+	}
+	for _, pull := range []struct {
+		repo   string
+		number int
+		issue  string
+		read   bool
+	}{
+		{"acme/old", 7, "PUB-1", true},
+		{"acme/old", 8, "PUB-1", true},
+		{"acme/old", 9, "", false},
+		{"acme/new", 11, "HIDE-1", true},
+		{"acme/reused", 7, "PUB-1", true},
+		{"acme/was", 7, "PUB-1", true},
+		{"acme/opened", 7, "PUB-1", true},
+		{"acme/opened", 9, "", false},
+		{"acme/opened", 12, "PUB-1", true},
+		{"acme/opened", 14, "", false},
+	} {
+		sha, url := fmt.Sprintf("%040x", pull.number), fmt.Sprintf("https://github.com/%s/pull/%d", pull.repo, pull.number)
+		exec(fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url)
+			values ('%s', %d, '%s', 'work-%[2]d', 'main', 'merged', nullif('%[4]s', ''), '%[5]s', 'Work', '%[6]s')`,
+			pull.repo, pull.number, sha, pull.issue, map[bool]string{true: "branch", false: "none"}[pull.read], url))
+		if pull.read {
+			exec(fmt.Sprintf(`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key,
+				attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+				attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+				values ('%s', %d, 'Work', '%s', 'octocat', now(), '%s', '{}', '{}', '{%[4]s}', '{}', '{}', '{}', '{}', '%[1]s')`,
+				pull.repo, pull.number, url, pull.issue))
+		}
+	}
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatalf("settle the claims of the fixture: %v", err)
+	}
+	for repo, numbers := range map[string][]int{"acme/old": {7, 8}, "acme/new": {11}, "acme/reused": {7}, "acme/was": {7}, "acme/opened": {7, 12}} {
+		storetest.StoreWholeRead(t, database.Pool, repo, numbers...)
+	}
+	hidden := GitHubItemUse{Hidden: true}
+	const linked, unlinked = true, false
+	itemProvesRead := map[string]bool{
+		"linked by a hidden issue under the new name":                                        linked,
+		"of an issue the outsider sees":                                                      unlinked,
+		"stored and read under the old name alone, where a hidden project uses the new name": unlinked,
+		"of a repository that GitHub answered for under both names":                          linked,
+		"linked by a hidden issue under the old name":                                        linked,
+		"a branch of an issue the outsider sees, by the new name":                            unlinked,
+	}
+	items := []struct {
+		name     string
+		pull     PullRequestKey
+		outsider GitHubItemUse
+		targets  []string
+	}{
+		{"linked by a hidden issue under the new name", PullRequestKey{Repo: "acme/old", Number: 7}, hidden, []string{"HIDE", "PUB"}},
+		{"of an issue the outsider sees", PullRequestKey{Repo: "acme/old", Number: 8}, GitHubItemUse{}, []string{"PUB"}},
+		{"whose words nobody read, where a hidden project uses the new name", PullRequestKey{Repo: "acme/old", Number: 9}, hidden, nil},
+		{"not stored, where a hidden project uses the new name", PullRequestKey{Repo: "acme/old", Number: 10}, GitHubItemUse{UnobservedKind: true}, nil},
+		{"stored and read under the old name alone, where a hidden project uses the new name", PullRequestKey{Repo: "acme/new", Number: 8}, GitHubItemUse{}, []string{"PUB"}},
+		{"of a hidden issue, asked for by the old name", PullRequestKey{Repo: "acme/old", Number: 11}, hidden, []string{"HIDE"}},
+		{"of the repository that uses the old name since", PullRequestKey{Repo: "acme/reused", Number: 7}, GitHubItemUse{}, []string{"PUB"}},
+		{"of a repository that GitHub answered for under both names", PullRequestKey{Repo: "acme/was", Number: 7}, hidden, []string{"HIDE", "PUB"}},
+		{"of an issue the outsider sees, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 7}, GitHubItemUse{}, []string{"PUB"}},
+		{"whose words nobody read, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 9}, GitHubItemUse{}, nil},
+		{"not stored, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 10}, GitHubItemUse{}, nil},
+		{"linked by a hidden issue under the old name", PullRequestKey{Repo: "acme/opened", Number: 12}, hidden, []string{"HIDE", "PUB"}},
+		{"not stored and linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 13}, GitHubItemUse{UnobservedKind: true}, []string{"PUB"}},
+		{"whose words nobody read, linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 14}, hidden, []string{store.EveryProjectTarget, "PUB"}},
+	}
+	pulls := make([]PullRequestKey, len(items))
+	for index, item := range items {
+		pulls[index] = item.pull
+	}
+	for _, reader := range []struct{ everyProject, unfilled bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		everyProject, sees := reader.everyProject, []string{"PUB"}
+		if everyProject {
+			sees = []string{"HIDE", "HUSH", "PUB"}
+		}
+		if reader.unfilled && !everyProject {
+			exec(`delete from pull_request_item_claim_marks`)
+			exec(`delete from pull_request_item_heads`)
+			if tag, err := database.Pool.Exec(ctx, `delete from pull_request_items`); err != nil || tag.RowsAffected() == 0 {
+				t.Fatalf("remove the items: %d rows, %v; want at least one", tag.RowsAffected(), err)
+			}
+		}
+		who := fmt.Sprintf("a reader who sees %v, without item rows %t", sees, reader.unfilled)
+		q := &itemUseQueryCounter{Queryer: database.Pool}
+		uses, err := ReadPullRequestItemUses(ctx, q, pulls, sees, everyProject, true)
+		if err != nil {
+			t.Fatalf("read the items: %v", err)
+		}
+		if q.queries != 1 {
+			t.Errorf("%s: sent %d statements, want 1", who, q.queries)
+		}
+		for index, item := range items {
+			want, targets := item.outsider, item.targets
+			if link, proven := itemProvesRead[item.name]; reader.unfilled && proven {
+				want = hidden
+				if link {
+					targets = slices.Concat([]string{store.EveryProjectTarget}, targets)
+				}
+			}
+			if everyProject {
+				want = GitHubItemUse{}
+			} else if want != (GitHubItemUse{}) {
+				targets = nil
+			}
+			if got := uses[index]; got.GitHubItemUse != want || !slices.Equal(got.TargetProjectKeys, targets) {
+				t.Errorf("%s: a pull request %s answers %+v, want %+v for %v", who, item.name, got, want, targets)
+			}
+		}
+		for _, head := range []struct {
+			name, repo, kind, id string
+			outsider             GitHubItemUse
+		}{
+			{"a commit of a hidden issue's pull request, by the old name", "acme/old", "commit", fmt.Sprintf("%040x", 11), hidden},
+			{"a branch of a hidden issue's pull request, by the old name", "acme/old", "branch", "work-11", hidden},
+			{"a commit that a hidden issue links by the new name", "acme/old", "commit", fmt.Sprintf("%040x", 7), hidden},
+			{"a commit of the repository that uses the old name since", "acme/reused", "commit", fmt.Sprintf("%040x", 7), GitHubItemUse{}},
+			{"a branch of an issue the outsider sees, by the new name", "acme/new", "branch", "work-8", GitHubItemUse{}},
+			{"a branch without a pull request whose name holds a hidden issue's key", "acme/old", "branch", "legion/hide-1-next", hidden},
+			{"a branch without a pull request whose name holds the outsider's key", "acme/old", "branch", "legion/PUB-1", GitHubItemUse{}},
+			{"a branch without a pull request whose name holds the key of no issue", "acme/old", "branch", "legion/HIDE-99", GitHubItemUse{}},
+		} {
+			want := head.outsider
+			if _, proven := itemProvesRead[head.name]; reader.unfilled && proven {
+				want = hidden
+			}
+			if everyProject {
+				want = GitHubItemUse{}
+			}
+			got, err := ReadGitHubItemUse(ctx, database.Pool, head.repo, head.kind, head.id, sees, everyProject, true)
+			if err != nil || got != want {
+				t.Errorf("%s: %s answers %+v, %v; want %+v", who, head.name, got, err, want)
+			}
+		}
+	}
+}
