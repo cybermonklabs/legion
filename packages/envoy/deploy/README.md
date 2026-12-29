@@ -299,12 +299,7 @@ passes. Dispatch serves while NATS is down or refuses its credential, so a
 `200` alone would keep an image whose NATS connection fails; such an image is
 rolled back instead, as it was when Dispatch exited at boot without NATS. A
 NATS outage fails the check for the previous image too, so its rollback then
-reports that it did not become healthy. `/healthz` answers `503` while the
-NATS server refuses a new Dispatch the outbox's inbox, which Dispatch's grant for
-`DISPATCH_MACHINE_ID` must hold, so a deployment whose outbox would send nothing
-fails the check. The deployer then stops it and restores the previous image,
-unless the failed image changed the applied migrations (below). So grant the row
-on the NATS hub before you set `DISPATCH_MACHINE_ID`. After health succeeds, the deployer checks that `/auth/start`
+reports that it did not become healthy. After health succeeds, the deployer checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
 `ENVOY_IMAGE_TAG` only after both checks. A pull that fails changes no container.
 A deploy that fails after the new image starts restores the previous reference and restarts
@@ -568,6 +563,42 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 3. Before allowing new copies, check that no old Dispatch pod is pulling `ENVOY_NOTIFICATIONS.dispatch-ci` and that its pending records are no longer needed. The hub operator can then retire that old consumer under the normal hold procedure. Do not delete `ENVOY_CI_COPIES.dispatch-ci`.
 4. Run the activation gate. Enable copying only after it passes, then check that a real GitHub delivery advances the copy consumer's acknowledgement floor and Dispatch's applied counter. Keep polling on if either observation is missing.
 
+### Recreating `ENVOY_CI_COPIES`
+
+A CI receipt names its copy by sequence and by the epoch of `ENVOY_CI_COPIES`, the stream's creation time. After the stream is deleted and created again, a server that still holds the deleted stream and counts itself its leader can answer the webhook listener's epoch read with the old epoch, and a receipt can then name the old epoch with the new stream's sequence ([envoy.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/envoy.md) describes the check and its limit). Dispatch still applies the copy when it reads it from the new stream. If the copy is lost first, the receipt's debt stays open, since Dispatch repairs a receipt only of the epoch its copy reader holds. While a head has an open debt, its window evidence is not current, so the merge window reads that head's checks as unread and does not merge it; it does not fall back to GitHub reads. The head stays unmerged until a new push or until you clear the debt.
+
+To recreate the stream without this race:
+
+1. Unset `ENVOY_GITHUB_CI_COPIES` on every webhook listener and restart them, so that no delivery stores a receipt.
+2. Delete the stream and make it again with `envoy-infra topology apply`.
+3. From the system account, send the request `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}` and collect every server's reply. Each reply lists the streams its server holds under `data.account_details[].stream_detail[]`, each with its `name` and `created`.
+4. Wait until every server of the cluster has replied and each one that lists `ENVOY_CI_COPIES` shows the new stream's `created`. Then set `ENVOY_GITHUB_CI_COPIES=on` again and restart the webhook listeners.
+
+A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read answered the epoch of a stream that a newer one had replaced before the read was sent. It sees such an answer only when a read also answers the newer epoch. After a recreation that skipped the steps above, or after that line, wait until the `ENVOY_CI_COPIES.dispatch-ci` consumer has no pending messages, then list the open debts that name an earlier epoch than the one Dispatch's copy reader holds:
+
+```sql
+select u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.delivery_guid,
+       u.stream_epoch, u.raw_seq, u.received_at
+from ci_receipt_uncovered u
+where u.raw_stream = 'ENVOY_CI_COPIES'
+  and u.stream_epoch <> (select stream_epoch from ci_event_positions
+                         where durable = 'dispatch-ci-copies' and worker = 0);
+```
+
+No stream holds the copy of a listed delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not restore the copy, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first, then clear the debts:
+
+```sql
+update ci_receipt_debts d set answered_through = d.raw_seq
+from ci_receipt_uncovered u
+where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
+    = (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
+  and u.raw_stream = 'ENVOY_CI_COPIES'
+  and u.stream_epoch <> (select stream_epoch from ci_event_positions
+                         where durable = 'dispatch-ci-copies' and worker = 0);
+```
+
+When Dispatch holds no position for `dispatch-ci-copies`, or its `stream_epoch` is null, both statements match no row: check that row first. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
+
 ### Per-message expiry
 
 GitHub CI copies and receipts use their own stream age limits. Leave per-message expiry off for that rollout.
@@ -707,15 +738,13 @@ scripts/up-dispatch.sh
 curl "http://$(tailscale ip -4):8766/healthz"
 ```
 
-Compose passes `DISPATCH_SERVER_URL`, `NATS_URLS` and `DISPATCH_MACHINE_ID` (as `ENVOY_MACHINE_ID`) from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+Compose passes `DISPATCH_SERVER_URL` and `NATS_URLS` from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
 The service does not mount an agent's `envoy.json`.
 Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
 When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.
 A shared Envoy listener creates it.
 If NATS confirms the stream is missing, Dispatch exits before serving.
 If NATS is unreachable or the stream read fails, Dispatch starts and checks again in the background.
-The service's health check reads `/healthz`, which answers `503` while Postgres does not answer, and, until the NATS server has once confirmed the outbox's inbox, while a subscription to it is sent and unanswered or was refused, so `docker compose ps` shows Dispatch unhealthy then.
-Docker restarts a container only when it exits, never for a failed health check, and no service here waits on Dispatch's health; the auto-deployer reads `/healthz` itself and stops a release that fails it ([Auto-deployer](#auto-deployer)).
 
 See the [Dispatch configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) for server settings.
 This table lists what this Compose deployment requires or sets.
@@ -725,7 +754,6 @@ This table lists what this Compose deployment requires or sets.
 | `DATABASE_URL` | Compose requires the URL of an external PostgreSQL server because it does not run PostgreSQL. |
 | `DISPATCH_SERVER_URL` | Compose requires a value. |
 | `NATS_URLS` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. |
-| `DISPATCH_MACHINE_ID` | Optional. The machine id of Dispatch's NATS grant, which Dispatch reads as `ENVOY_MACHINE_ID`: the outbox's NATS connection takes its replies under the inbox that it keys, and the outbox sends a lane's events in fast batches. Missing or empty, the outbox takes its replies under `_INBOX.` and sends one publish at a time. It is a line of its own beside the listener's `ENVOY_MACHINE_ID` in the same `compose/.env`, so the listener's id does not set it before the hub's grant holds the inbox. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Compose sets `1`. |
 | `DISPATCH_AGENT_TOKEN` | Compose requires a value. |
 | `DISPATCH_LISTEN_HOST` | Compose defaults to `127.0.0.1` and direct tailnet access needs the host's Tailscale IPv4 address (`tailscale ip -4`), never `0.0.0.0`. |
