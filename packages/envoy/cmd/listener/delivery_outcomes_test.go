@@ -2866,6 +2866,9 @@ func TestEveryNewListenerSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 		{Name: awaitingReceiptMetric},
 		{Name: owedOldestMetric},
 		{Name: presenceBacklogMetric},
+		{Name: expiryPlaceAgeMetric},
+		{Name: expiryKnownFromAgeMetric},
+		{Name: expiryFrontOverdueMetric},
 	}
 	if err := metricstest.CheckLabels(met, rows...); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,53 @@
+import { describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { newDpopKey } from "../dpop";
+import { BrokerTokenClient } from "../token-client";
+
+async function refusedWith(code: (signature: string) => string) {
+  const subject = `eyJhbGciOiJSUzI1NiJ9.${randomBytes(24).toString("base64url")}.${randomBytes(48).toString("base64url")}`;
+  const signature = subject.split(".")[2] as string;
+  const received: string[] = [];
+  const sent = code(signature);
+  const broker = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      received.push(new URLSearchParams(await request.text()).get("subject_token") ?? "");
+      return Response.json({ error: sent, error_description: "" }, { status: 400 });
+    },
+  });
+  try {
+    const client = new BrokerTokenClient({
+      brokerUrl: `http://127.0.0.1:${broker.port}`,
+      key: await newDpopKey(),
+      subject: {
+        read: async () => ({ token: subject, tokenType: "urn:ietf:params:oauth:token-type:jwt" }),
+        describe: () => "the projected service-account token",
+      },
+    });
+    const failure = await client.token().then(
+      () => "traded",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    return { subject, sent, received, failure };
+  } finally {
+    broker.stop(true);
+  }
+}
+
+describe("a broker refusal's error code", () => {
+  test("names no part of the subject token a broker lowercased into the code", async () => {
+    const { subject, sent, received, failure } = await refusedWith(
+      (signature) => `x${signature.toLowerCase().replace(/-/g, "").slice(0, 59)}`
+    );
+    expect(received).toContain(subject);
+    expect(sent).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
+    expect(failure).not.toBe("traded");
+    expect(failure.toLowerCase()).not.toContain(sent.slice(1, 17));
+  });
+
+  test("still shows a code the clients handle", async () => {
+    const { failure } = await refusedWith(() => "invalid_grant");
+    expect(failure).toContain("invalid_grant");
+  });
+});

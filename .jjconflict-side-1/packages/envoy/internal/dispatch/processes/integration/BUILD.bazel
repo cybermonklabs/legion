@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "integration_test",
+    size = "small",
+    srcs = [
+        "dashboard_build_test.go",
+        "main_test.go",
+    ],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/dashboard",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

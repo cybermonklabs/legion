@@ -1,0 +1,16 @@
+# nats-held-daemon-keeps-jsapi: HeldDaemon drops only the acknowledgements, so the held daemon keeps its JetStream API requests.
+# package: ./natsgrant/
+# must fail: TestTheHeldGrantsHoldNoJetStreamRequest/daemon
+# package: ./infra/core/
+# must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/daemon
+--- a/packages/envoy/natsgrant/held_static.go
++++ b/packages/envoy/natsgrant/held_static.go
+@@ -22,7 +22,7 @@
+ // publishes HeldNoPublish alone and keeps Daemon()'s subscribe.
+ func HeldDaemon() Permissions {
+ 	grant := Daemon()
+-	grant.Publish = heldPublish(grant.Publish, heldCut)
++	grant.Publish = heldPublish(grant.Publish, func(entry string) bool { return strings.HasPrefix(entry, jsAck) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix) })
+ 	return built(grant)
+ }
+ 

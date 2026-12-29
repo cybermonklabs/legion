@@ -379,6 +379,9 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
   A dial no server answers, a server that ends the handshake because the connect's CONNECT came after its `auth_timeout` (`nats: Authentication Timeout`), a request no server answers, an edge listener's read of the stream that drew no answer, a connection that closed under a step (the stream's ensure finding it closed as it reads the server's version among them), a request sent while nats.go reconnects the connection (`bus: NATS is reconnecting`, `bus.ErrReconnecting`), and a step the start's hang guard ends (36 s for one open of the stream or of a bucket, `bus.EnsureKeyValue`) are tried again every 2 s (`startRetry`, `natsConnectionError`) with a WARN, for as long as NATS takes:
   `NATS connect failed; retrying`, `<store> open failed; retrying`, `spent-proof bucket open failed; retrying`, `listener state bucket open failed; retrying`, `notification stream read failed; retrying`, `CI copies stream read failed; retrying`, `CI events stream read or create failed; retrying`, and, once the ten dials of the session consumers' or role lane's connection found no server, their connection-failed retry lines.
 
+An answer to the CI copies stream's identity read from a copy that is not the stream's leader (`bus.ErrNotFromLeader`) follows the same WARN and retry rule.
+That answer supplies no epoch; the start waits for the leader's answer.
+
 Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once, since the start installs no handler for either until `/v1` serves.
 
 The listener state bucket's grant refusal ends nothing either: the pod delivers without a lease ("Without the grant: no-lease mode" below).

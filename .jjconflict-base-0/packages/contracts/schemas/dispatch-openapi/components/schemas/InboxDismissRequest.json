@@ -1,0 +1,72 @@
+{
+  "properties": {
+    "artifact": {
+      "type": "string"
+    },
+    "dismiss_through": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    },
+    "kind": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "priority": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "project": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "restore": {
+      "type": "boolean"
+    },
+    "seen_replies": {
+      "additionalProperties": {},
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "threads": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "urgency": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}

@@ -59,6 +59,9 @@ const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 // armed by session, holds a registration's entry write in a listener process in
 // TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove and
 // TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove.
+//
+// Only a stopping listener reaches presence-observer-before-exit and listener-before-drain, so their holds outlive the
+// stop. TestExpiryJoinShutdownWaitsForItsPresenceObserver holds both in a listener process.
 func TestEachObservationBarrierHoldsItsSessionUntilReleased(t *testing.T) {
 	t.Parallel()
 	if !slices.Equal(observationBarrierNames, listenertest.Barriers) {

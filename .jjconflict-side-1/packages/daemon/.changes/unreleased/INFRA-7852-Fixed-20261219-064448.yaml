@@ -1,0 +1,30 @@
+kind: Fixed
+body: |-
+  Every key an outbox row goes out under names the row's id and its created_at, so a store made
+  afresh, restored from a backup or cloned no longer loses its notices to another store's rows of the
+  same id. The outbox counts its rows from 1 and such a store counts on from a number the old store
+  already published; the listener forwards and keeps a role message under the message id of its
+  dedupe key, and the stream drops a second message under one id inside its 72-hour duplicate window,
+  so a notice under `legion-outbox:<id>` was answered with the old store's copy and never delivered.
+  The runner now publishes row `<id>` under `legion-outbox:<id>:<created_at>`
+  (`record.OutboxPublishKey`), the row's created_at as Postgres stored it, in integer microseconds
+  since the epoch, and an update ask under `legion-update-ask:<claim>:<row>:<created_at>`; a retry
+  of a row builds the same key, and a re-held copy goes out under the key of the row it copies. The
+  daemon keeps each key it publishes an architect's notice under for 72 hours from its latest publish
+  attempt (`processed_events`, source `outbox-notice-published`), written again before each attempt,
+  and takes a listener's report of a failed forward under a key with a time as its own only where it
+  kept that key. The controller's notice read-back takes both forms and answers `NOTICE_NOT_FOUND`
+  for the row's id with another time (daemon API entry 20261219111956, controller-notice-key). The
+  key form of a release before, `legion-outbox:<id>`, is still read as this store's row, for a row in
+  flight across the upgrade, which goes out under each form once. The marks the daemon keeps of its
+  own publishes stay under `legion-outbox:<id>`. An alert's key, `outbox/<row id>`, is now
+  `outbox/<row id>/<created_at>`, for the same reason. One migration,
+  `20261221025943_processed_events_source_age`, indexes `processed_events` by source and
+  `processed_at`, so the prune of the kept keys before each attempt is a range delete over it. Its
+  build blocks writes to `processed_events` while it runs, which takes longer the more facts the store
+  has applied; an operator may build it beforehand with `create index concurrently` and the same
+  definition (the migration's header). Its way back drops the index, which loses nothing; the release
+  before then publishes `legion-outbox:<id>` again.
+time: 2026-12-19T09:03:10Z
+custom:
+  Issue: INFRA-7852

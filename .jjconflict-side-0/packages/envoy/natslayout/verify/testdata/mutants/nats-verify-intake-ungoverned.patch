@@ -1,0 +1,14 @@
+# nats-verify-intake-ungoverned: the family table no longer governs the deliveries' subjects, so a deliveries capture no row covers passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/intake-fence-row-dropped
+--- a/packages/envoy/natslayout/verify/coverage.go
++++ b/packages/envoy/natslayout/verify/coverage.go
+@@ -18,7 +18,7 @@
+ func governedSpaces() []string {
+ 	spaces := []string{bus.NotificationTopicPrefix + "envoy.>"}
+ 	for _, captures := range intakeCaptures() {
+-		spaces = append(spaces, captures...)
++		spaces = append(spaces, slices.DeleteFunc(captures, func(c string) bool { return strings.HasPrefix(c, bus.IntakeDeliverySubjects) })...)
+ 	}
+ 	return spaces
+ }

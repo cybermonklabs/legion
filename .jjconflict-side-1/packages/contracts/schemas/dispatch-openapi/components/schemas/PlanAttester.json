@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "place": {
+      "type": "integer"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "place"
+  ],
+  "type": "object"
+}

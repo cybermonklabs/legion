@@ -1,0 +1,12 @@
+{
+  "event_id": "dispatch-38",
+  "source": "dispatch",
+  "source_event_id": "38",
+  "topic": "notifications.dispatch.issue.ACME-11.comment.created",
+  "dedupe_key": "dispatch-38",
+  "issued_at": 1796123947955,
+  "payload_summary": "ACME-11 comment created: Tenants under fifty seats.",
+  "payload": "{\"id\":38,\"issue_key\":\"ACME-11\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":9,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"smoke\",\"proven\":true},\"notify\":true,\"created_at\":\"2026-12-01T11:19:07.955043Z\",\"payload\":{\"anchor\":null,\"answers\":null,\"artifact_id\":null,\"artifact_name\":\"\",\"ask_id\":\"8751139b-fbc9-48bb-bbd9-c2117efb8772\",\"ask_question\":\"Which tenants count as small?\",\"ask_sessions\":[\"00000000-0000-7000-8000-000000000001\"],\"ask_state\":\"open\",\"ask_waiting_on\":\"agent\",\"author\":{\"id\":\"smoke\",\"kind\":\"user\",\"proven\":true},\"body\":\"Tenants under fifty seats.\",\"created_at\":\"2026-12-01T11:19:07.956902Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":[],\"edited_at\":null,\"id\":\"12ae3c64-b76a-4428-9f73-7bf2133fccfc\",\"issue_key\":\"ACME-11\",\"mentions\":[],\"reply_block\":null,\"reply_to\":null,\"resolved\":false,\"resolved_at\":null,\"resolved_by\":null,\"suggestion\":null,\"suppress_route\":false,\"thread_logins\":[\"smoke\"],\"turn\":\"agent\"},\"quiet\":false}",
+  "trace_id": "dispatch-38",
+  "in_reply_to": "8751139b-fbc9-48bb-bbd9-c2117efb8772"
+}

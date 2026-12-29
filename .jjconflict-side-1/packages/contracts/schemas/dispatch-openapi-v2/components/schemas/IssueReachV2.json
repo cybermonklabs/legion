@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "holder_state": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_seen": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_holder": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_status": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_status_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "takeable_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "route_status",
+    "route_holder",
+    "route_status_reason",
+    "holder_state",
+    "last_seen",
+    "takeable_at"
+  ],
+  "type": "object"
+}

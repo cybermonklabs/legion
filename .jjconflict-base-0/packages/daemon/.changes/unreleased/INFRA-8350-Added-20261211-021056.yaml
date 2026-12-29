@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The worker image ships buildozer and buildifier beside `legion-carry`, built from the
+  tools module's selected versions, so a role can carry a map that sets `bazel_format` with
+  the image's own tools.
+time: 2026-12-11T02:10:56Z
+custom:
+    Issue: INFRA-8350

@@ -1,0 +1,13 @@
+{
+  "event_id": "dispatch-37",
+  "source": "dispatch",
+  "source_event_id": "37",
+  "topic": "notifications.dispatch.issue.ACME-11.ask.resolved",
+  "dedupe_key": "dispatch-37",
+  "issued_at": 1796123947910,
+  "payload_summary": "ACME-11 ask resolved: Which team owns the rollout?",
+  "payload": "{\"id\":37,\"issue_key\":\"ACME-11\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":8,\"type\":\"ask.resolved\",\"actor\":{\"kind\":\"user\",\"id\":\"smoke\",\"proven\":true},\"notify\":true,\"created_at\":\"2026-12-01T11:19:07.910331Z\",\"payload\":{\"anchor\":null,\"answer\":null,\"artifact_id\":null,\"asked_of\":null,\"asked_of_at\":null,\"asked_of_by\":null,\"author\":{\"id\":\"00000000-0000-7000-8000-000000000001\",\"kind\":\"session\"},\"block_id\":null,\"created_at\":\"2026-12-01T11:18:57.919499Z\",\"edited_at\":null,\"id\":\"1741ac0b-408a-44e4-b057-b27f80f4de3d\",\"issue_key\":\"ACME-11\",\"kind\":\"question\",\"multiple\":false,\"opened_event_id\":33,\"options\":[],\"question\":\"Which team owns the rollout?\",\"resolution\":{\"actor\":{\"id\":\"smoke\",\"kind\":\"user\",\"proven\":true},\"at\":\"2026-12-01T11:19:07.913901607Z\",\"dispatch_words\":\"The person chose not to answer this question. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed.\",\"kind\":\"declined\",\"reason\":\"Not mine to decide; ask the platform team.\"},\"state\":\"resolved\",\"thread_logins\":[],\"urgency\":\"med\"},\"quiet\":false}",
+  "trace_id": "dispatch-37",
+  "in_reply_to": "1741ac0b-408a-44e4-b057-b27f80f4de3d",
+  "urgency": "med"
+}

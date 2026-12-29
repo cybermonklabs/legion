@@ -1,0 +1,1 @@
+{"store":"gcp-secret-manager","secrets_prefix":"projects/000000000000/secrets/agent-secrets-","kms_key_name":"projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets","gcp_project":"000000000000","google_exchange_audience":"example-audience","secret_type_tag":true,"approver_fields":true}

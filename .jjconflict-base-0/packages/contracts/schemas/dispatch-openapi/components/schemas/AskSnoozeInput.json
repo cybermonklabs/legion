@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "snoozed_until": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "snoozed_until"
+  ],
+  "type": "object"
+}

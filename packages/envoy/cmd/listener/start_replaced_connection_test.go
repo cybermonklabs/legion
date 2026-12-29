@@ -146,7 +146,7 @@ func TestEachTryOfAStartStepUsesTheClientsCurrentConnection(t *testing.T) {
 		logger := logging.NewWithWriter("test-machine", logs)
 		client := connectForAStart(t, relay.relayed, logger)
 		done := make(chan *ciCopyEpoch, 1)
-		go func() { done <- openCICopyEpoch(t.Context(), client, logger) }()
+		go func() { done <- openCICopyEpoch(t.Context(), client, logger, nil) }()
 		testwait.Next(t, "the first try's read to reach NATS", &relay.swallowed, func(read string) bool { return read == subject })
 		relay.stall()
 		replaceConnection(t, client)

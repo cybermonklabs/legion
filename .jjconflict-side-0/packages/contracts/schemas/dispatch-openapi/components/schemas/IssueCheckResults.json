@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/CheckBlock"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    },
+    "verification_artifact_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checks",
+    "issue",
+    "verification_artifact_id"
+  ],
+  "type": "object"
+}

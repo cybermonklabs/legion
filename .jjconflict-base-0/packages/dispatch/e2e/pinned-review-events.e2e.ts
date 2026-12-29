@@ -1,0 +1,52 @@
+/** @stack real the server writes each review's event with the document and version it reviewed, and
+ *  the Pinned tab reads the pins back from the reader's stored issue state */
+import { createIssue, createNamedVersion, createProject, reviewArtifact } from "./api";
+import { expect, test } from "./test";
+import { asUser } from "./users";
+
+// SLOW(>=2s): 3.5 s - a project, an issue with its spec, an approval, a named version and a
+test("the Pinned tab names the document and the version of each review event", async ({
+  browser,
+}) => {
+  await createProject({ key: "REVIEW", name: "Review" });
+  const issue = await createIssue({ project: "REVIEW", spec: "The plan.", title: "Pin reviews" });
+  const id = issue.primary_artifact_id;
+  expect((await reviewArtifact(id, { state: "approved" }, { login: "alice" })).version).toBe(1);
+  expect((await createNamedVersion(id, "Second draft", { login: "alice" })).number).toBe(2);
+  expect(
+    (
+      await reviewArtifact(
+        id,
+        { reason: "Name the rollback path.", state: "changes_requested" },
+        { login: "alice" }
+      )
+    ).version
+  ).toBe(2);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/activity`);
+    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+    for (const line of ["approved spec.md v1", "requested changes on spec.md v2"]) {
+      const row = rows.filter({ hasText: line });
+      await expect(row).toHaveCount(1);
+      await row.getByRole("button", { name: "Pin" }).click();
+      await expect(row.getByRole("button", { name: "Unpin" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+    }
+
+    const margin = page.getByTestId("margin-sheet");
+    await margin.getByRole("tab", { name: "Pinned" }).click();
+    const cards = margin.getByRole("article");
+    await expect(cards).toHaveCount(2);
+    await expect(cards.getByText("Approved spec.md v1", { exact: true })).toHaveCount(1);
+    await expect(cards.getByText("Changes requested on spec.md v2", { exact: true })).toHaveCount(
+      1
+    );
+  } finally {
+    await alice.close();
+  }
+});

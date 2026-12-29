@@ -1,0 +1,118 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addValues": {
+        "architect.failure.cause": [
+          "assigned_head_moved"
+        ],
+        "architect.pendingCause": [
+          "assigned_head_moved"
+        ],
+        "workers.*.claim.failure.cause": [
+          "assigned_head_moved"
+        ],
+        "workers.*.claim.pendingCause": [
+          "assigned_head_moved"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addValues": {
+        "issues.*.architect.failure.cause": [
+          "assigned_head_moved"
+        ],
+        "issues.*.architect.pendingCause": [
+          "assigned_head_moved"
+        ],
+        "issues.*.workers.*.claim.failure.cause": [
+          "assigned_head_moved"
+        ],
+        "issues.*.workers.*.claim.pendingCause": [
+          "assigned_head_moved"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/reviews/assign",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "head",
+        "issue",
+        "pullRequest",
+        "repo"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "empty-object",
+      "routes": [
+        "POST /legion/v1/reviews/assign"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.architect.failure.cause",
+      "values": [
+        "assigned_head_moved"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.workers.*.claim.failure.cause",
+      "values": [
+        "assigned_head_moved"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.architect.pendingCause",
+      "values": [
+        "assigned_head_moved"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.workers.*.claim.pendingCause",
+      "values": [
+        "assigned_head_moved"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "architect.failure.cause",
+      "values": [
+        "assigned_head_moved"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "workers.*.claim.failure.cause",
+      "values": [
+        "assigned_head_moved"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "architect.pendingCause",
+      "values": [
+        "assigned_head_moved"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "workers.*.claim.pendingCause",
+      "values": [
+        "assigned_head_moved"
+      ]
+    }
+  ]
+}

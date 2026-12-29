@@ -1,0 +1,8 @@
+{
+  "status": 404,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Github-Api-Version-Selected": "2022-11-28"
+  },
+  "body": {"message":"Head does not exist","documentation_url":"https://docs.github.com/rest/branches/branches#merge-a-branch","status":"404"}
+}

@@ -1,0 +1,23 @@
+# nats-verify-jsapi-alias-token-nonempty-only: jsapi-alias takes any non-empty alias token, one holding whitespace among them.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/jsapi-alias-space-token
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -4,8 +4,6 @@
+ 	"slices"
+ 	"strings"
+ 
+-	"github.com/nats-io/nats-server/v2/server"
+-
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+@@ -981,7 +979,7 @@
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s overlaps %s", alias, jsAPI+">")
+ 			case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
+-			case !server.IsValidPublishSubject(tokens[1]):
++			case tokens[1] == "":
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %q is no subject token", tokens[1])
+ 			case slices.Contains(reserved, tokens[1]):
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token", tokens[1])

@@ -1,0 +1,19 @@
+diff --git a/packages/dispatch/web/src/api/query-refresh.ts b/packages/dispatch/web/src/api/query-refresh.ts
+index 2d2ef719605fc..afd61bf6ee1c1 100644
+--- a/packages/dispatch/web/src/api/query-refresh.ts
++++ b/packages/dispatch/web/src/api/query-refresh.ts
+@@ -323,7 +323,13 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
+     Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - Date.now())
+   );
+   if (wait > 0) {
+-    driveAfter(state, queryClient, hash, wait);
++    // Planted fault (e2e/planted-faults/b6): the scheduler loses the refresh the interval holds
++    // back from what it owes, and a timer of its own starts that fetch with no record of it.
++    forgive(state, hash);
++    window.setTimeout(
++      () => void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined),
++      wait
++    );
+     return;
+   }
+   forgive(state, hash);

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The outbox sends an unsubscribe request, an event stored as `subscription.remove_requested` without
+  `pending: true`, as `subscription.removed`: to the owner's topic and to the session it names,
+  whoever made it. This release writes no such event, so it sends nothing new by itself. A later
+  release stores a person's unsubscribe that way, and an outbox of this release that still runs
+  beside it then sends the request rightly.
+time: 2026-12-27T13:55:00Z
+custom:
+    Issue: INFRA-9377

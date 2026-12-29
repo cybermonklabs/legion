@@ -1,0 +1,15 @@
+# nats-render-check-alias-wildcard-allowed: the render's check passes an alias that holds a wildcard token.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-not-literal
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -504,9 +504,6 @@
+ 		if alias == "" {
+ 			continue
+ 		}
+-		if !literal(alias) {
+-			refuse(clauseAliasLiteral, "its alias %s is no literal subject", alias)
+-		}
+ 		for m, other := range a.services {
+ 			if m != k && server.SubjectMatchesFilter(alias, other.LocalSubject()) {
+ 				refuse(clauseAliasUnderImport, "its alias %s lies under the import %s", alias, other.LocalSubject())

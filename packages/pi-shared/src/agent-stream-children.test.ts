@@ -3,9 +3,11 @@ import {
   AGENT_STREAM_LIMITS,
   type AgentStreamHistoryPage,
   isAgentStreamHistoryCursor,
+  type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts";
 import { assistant, ids, materializedHistory, SESSION } from "../test/history-pages";
-import type { AgentStreamHistorySource } from "./agent-stream";
+import type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream";
 import { AgentStreamChildren } from "./agent-stream-children";
 
 const { historyMessages } = AGENT_STREAM_LIMITS;
@@ -105,8 +107,45 @@ describe("a subagent's transcript", () => {
       frames: [],
       kind: "history",
       session_id: SESSION,
+      transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
       v: 1,
     });
+  });
+
+  test("a page says what the read of its own rows says that they come from, as it is once the rows are taken, also when another read comes between", async () => {
+    const children = new AgentStreamChildren();
+    const taken = Promise.withResolvers<void>();
+    const open = Promise.withResolvers<void>();
+    let copied: TranscriptSources = { kind: "sessions", sessions: ["consulted"] };
+    const reads: AgentStreamHistoryRead<unknown>[] = [
+      {
+        messages: turns(2),
+        transcriptSources: () => copied,
+        withMessageBodies: async (use) => {
+          taken.resolve();
+          await open.promise;
+          return use(async (message) => message);
+        },
+      },
+      { ...materializedHistory<unknown>(turns(1)), transcriptSources: () => ({ kind: "none" }) },
+      materializedHistory<unknown>(turns(3)),
+    ];
+    const cursor = children.cursor("/sessions/parent/Sage.jsonl", { read: () => reads.shift() });
+    const first = page(children, cursor);
+    await taken.promise;
+    const second = await page(children, cursor);
+    expect([ids(second.frames), second.transcriptSources]).toEqual([["a1"], { kind: "none" }]);
+
+    copied = { kind: "incomplete", sessions: ["consulted"] };
+    open.resolve();
+    const { frames, transcriptSources } = await first;
+    expect([ids(frames), transcriptSources]).toEqual([["a1", "a2"], copied]);
+
+    const silent = await page(children, cursor);
+    expect([ids(silent.frames), silent.transcriptSources]).toEqual([
+      ["a1", "a2", "a3"],
+      UNKNOWN_TRANSCRIPT_SOURCES,
+    ]);
   });
 
   test("a cursor no child of this process was given, or one whose position was changed, gets no page", async () => {

@@ -1,0 +1,94 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
+)
+
+const testWriteRetry = 20 * time.Millisecond
+
+func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	const root = "LEGION-1"
+	runningArchitect(t, pool, records, sup, root)
+	clock := &waveClock{now: wakeOrigin}
+	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
+	logs := &syncBuffer{}
+	pacing.log, pacing.retry = slog.New(slog.NewJSONHandler(logs, nil)), testWriteRetry
+	var wokenMu sync.Mutex
+	var woken []string
+	pacing.wake = func(issue string, kind record.OutboxKind) {
+		wokenMu.Lock()
+		defer wokenMu.Unlock()
+		woken = append(woken, issue+" "+string(kind))
+	}
+	pacing.pacer.Join(wakepace.Second)
+	id := pacedCatchUp(t, pool, records, root, 1, wakeOrigin, record.CatchUpHeldAt)
+	open := refuseWrites(t, pool, "outbox", "old.next_at is distinct from new.next_at")
+
+	type catchUpRow struct {
+		nextAt, pacedAt time.Time
+		turns           int
+	}
+	read := func() catchUpRow {
+		t.Helper()
+		var row catchUpRow
+		if err := pool.QueryRow(ctx, `select next_at, (payload->>'paced_at')::timestamptz, coalesce((payload->>'paced_turns')::int, 0)
+			from outbox where id = $1`, id).Scan(&row.nextAt, &row.pacedAt, &row.turns); err != nil {
+			t.Fatalf("read the catch-up row: %v", err)
+		}
+		return row
+	}
+	kept := func() bool {
+		pacing.mu.Lock()
+		defer pacing.mu.Unlock()
+		_, ok := pacing.places[id]
+		return ok
+	}
+
+	pacing.hold(id, root)
+	turn := wakeOrigin.Add(testWakeInterval)
+	if at := pacing.estimate(id); !at.Equal(turn) {
+		t.Fatalf("the held catch-up's place estimates %s; want the pacer's next turn, %s", at, turn)
+	}
+	letOutCatchUps(t, clock, 1)
+	const releaseFailed = "wake: could not let out a held catch-up; trying again"
+	if count(logs, releaseFailed) == 0 {
+		t.Fatalf("the daemon's log = %q; want the let-out's refused write logged", logs.String())
+	}
+	if row, place := read(), kept(); !record.CatchUpIsHeld(row.nextAt) || !place {
+		t.Fatalf("after its let-out was refused the row is due at %s and its place kept %t; want it held, with its place kept for the retry",
+			row.nextAt, place)
+	}
+
+	open()
+	testwait.Until(t, "the refused let-out to be made again until the row is due", func() (string, bool) {
+		row, place := read(), kept()
+		return fmt.Sprintf("row %d due at %s, place kept %t", id, row.nextAt, place), !record.CatchUpIsHeld(row.nextAt) && !place
+	})
+	if row := read(); !row.nextAt.Equal(turn) || !row.pacedAt.Equal(turn) || row.turns != 1 {
+		t.Fatalf("the let-out catch-up is due at %s, paced at %s after %d turns; want due and paced at the let-out %s after its one turn",
+			row.nextAt, row.pacedAt, row.turns, turn)
+	}
+	wokenMu.Lock()
+	lanes := append([]string(nil), woken...)
+	wokenMu.Unlock()
+	if want := root + " " + string(record.OutboxKindNotice); len(lanes) != 1 || lanes[0] != want {
+		t.Fatalf("the lanes woken = %q; want %q once, by the retry's commit", lanes, want)
+	}
+	if at := pacing.estimate(id); !at.IsZero() {
+		t.Fatalf("the released catch-up's place estimates %s; want its place forgotten", at)
+	}
+}

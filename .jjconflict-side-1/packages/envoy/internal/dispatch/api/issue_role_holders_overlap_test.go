@@ -1,0 +1,141 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func waitsForIssueOwnerLock(t *testing.T, database *store.Store, issue string, pid uint32) bool {
+	t.Helper()
+	var waiting bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from pg_locks l where l.pid = $3 and not l.granted and `+issueOwnerLockKey+`)
+	`, store.IssueOwner(issue).LockKey(), int64(store.OwnerLockNamespace), int64(pid)).Scan(&waiting); err != nil {
+		t.Fatalf("read whether backend %d waits for %s's owner lock: %v", pid, issue, err)
+	}
+	return waiting
+}
+
+func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBeforeIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	owner := store.IssueOwner(issue)
+	first := issueRoleHolderSetEntry{Role: "architect", Session: "ses-first"}
+	second := issueRoleHolderSetEntry{Role: "tester", Session: "ses-second"}
+	publish := func(handler http.Handler, holders ...issueRoleHolderSetEntry) *httptest.ResponseRecorder {
+		return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+			map[string]any{"holders": holders, "actor": daemonSessionOf(legionProjectOf(issue))})
+	}
+
+	firstStore, firstPID := oneConnectionStore(t, deps)
+	firstDeps := deps
+	firstDeps.Store = firstStore
+	firstHandler := http.NewServeMux()
+	testcleanup.Add(t, Register(firstHandler, t.Context(), firstDeps).Wait)
+	conn, err := firstStore.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the first write's connection: %v", err)
+	}
+	_, err = conn.Exec(ctx, `select pg_advisory_lock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey())
+	conn.Release()
+	if err != nil {
+		t.Fatalf("hold %s at session level on backend %d: %v", owner.LockKey(), firstPID, err)
+	}
+	held := true
+	release := func() bool {
+		if !held {
+			return true
+		}
+		held = false
+		conn, err := firstStore.Pool.Acquire(ctx)
+		if err != nil {
+			t.Errorf("acquire the first write's connection to let go of %s: %v", owner.LockKey(), err)
+			return false
+		}
+		defer conn.Release()
+		var freed bool
+		if err := conn.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey()).Scan(&freed); err != nil || !freed {
+			t.Errorf("let go of %s on backend %d: freed %t, %v", owner.LockKey(), firstPID, freed, err)
+			return false
+		}
+		return true
+	}
+	defer release()
+
+	secondHandler, secondPID := oneConnectionHandler(t, deps)
+	secondAnswered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { secondAnswered <- publish(secondHandler, first, second) }()
+	if early := testwait.Until(t, "the second write to queue for "+owner.LockKey()+", its transaction begun", func() (*httptest.ResponseRecorder, bool) {
+		select {
+		case response := <-secondAnswered:
+			return response, true
+		default:
+		}
+		return nil, waitsForIssueOwnerLock(t, database, issue, secondPID)
+	}); early != nil {
+		t.Fatalf("the second write answered %d before it queued for %s: %s", early.Code, owner.LockKey(), early.Body.String())
+	}
+
+	firstAnswered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { firstAnswered <- publish(firstHandler, first) }()
+	if response := testwait.Receive(t, "the first write, on the backend that holds "+owner.LockKey(), firstAnswered); response.Code != http.StatusOK {
+		t.Fatalf("the first write: status=%d body=%s", response.Code, response.Body.String())
+	}
+	select {
+	case response := <-secondAnswered:
+		t.Fatalf("the second write answered %d while the test held %s: %s", response.Code, owner.LockKey(), response.Body.String())
+	default:
+	}
+	if !waitsForIssueOwnerLock(t, database, issue, secondPID) {
+		t.Fatalf("the second write no longer waits for %s once the first write committed, though the test holds it", owner.LockKey())
+	}
+
+	if !release() {
+		t.FailNow()
+	}
+	if response := testwait.Receive(t, "the second write, once the test let go of "+owner.LockKey(), secondAnswered); response.Code != http.StatusOK {
+		t.Fatalf("the second write: status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	for _, table := range []string{"issue_role_holders", "issue_role_session_holders"} {
+		recorded := recordedAtBySession(t, database, table, issue)
+		firstAt, firstStored := recorded[first.Session]
+		secondAt, secondStored := recorded[second.Session]
+		if len(recorded) != 2 || !firstStored || !secondStored || !secondAt.After(firstAt) {
+			t.Errorf("%s records %s at %s and %s at %s (%d rows), want %s, whose write waited for the owner lock, after %s, whose write held it",
+				table, first.Session, firstAt.Format(time.RFC3339Nano), second.Session, secondAt.Format(time.RFC3339Nano), len(recorded),
+				second.Session, first.Session)
+		}
+	}
+}
+
+func recordedAtBySession(t *testing.T, database *store.Store, table, issue string) map[string]time.Time {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select session, recorded_at from `+table+` where issue_key = $1`, issue)
+	if err != nil {
+		t.Fatalf("read %s of %s: %v", table, issue, err)
+	}
+	defer rows.Close()
+	recorded := map[string]time.Time{}
+	for rows.Next() {
+		var session string
+		var at time.Time
+		if err := rows.Scan(&session, &at); err != nil {
+			t.Fatalf("scan %s of %s: %v", table, issue, err)
+		}
+		recorded[session] = at
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %s of %s: %v", table, issue, err)
+	}
+	return recorded
+}

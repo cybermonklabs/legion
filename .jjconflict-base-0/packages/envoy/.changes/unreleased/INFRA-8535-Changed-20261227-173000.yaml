@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `listenerwire/native`: `RoleChainRow` has no `EffectiveEnd`, `RoleChainCallerListener` names the
+  listener as a caller of the chain, and `RoleChainIdentityMaxBytes` is 1,972.
+time: 2026-12-27T17:30:00Z
+custom:
+  Issue: INFRA-8535

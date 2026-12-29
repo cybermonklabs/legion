@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -538,6 +538,9 @@ func (s *session) rebase(coversTo int64) {
+ }
+ 
+ func (s *session) catchUp() error {
++	if _, err := s.log().Range(s.ctx(), s.id, 1, math.MaxInt64); err != nil {
++		return err
++	}
+ 	evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
+ 	if err != nil {
+ 		return fmt.Errorf("read the log after seq %d: %w", s.fed, err)

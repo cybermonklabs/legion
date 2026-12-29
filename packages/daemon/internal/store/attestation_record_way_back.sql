@@ -1,5 +1,4 @@
 -- Replace <PROJECT> with the project key, with its daemon stopped.
--- Operator instructions: docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md.
 begin;
 
 delete from outbox where kind = 'attestation_record' and project = '<PROJECT>';

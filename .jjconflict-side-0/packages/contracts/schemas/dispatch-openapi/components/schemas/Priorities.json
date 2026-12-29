@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "empty": {
+      "type": "string"
+    },
+    "priorities": {
+      "items": {
+        "$ref": "#/components/schemas/PriorityRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "priority_work_parked": {
+      "$ref": "#/components/schemas/PriorityWorkParked"
+    },
+    "work_under_no_priority": {
+      "$ref": "#/components/schemas/WorkUnderNoPriority"
+    }
+  },
+  "required": [
+    "priorities",
+    "work_under_no_priority",
+    "priority_work_parked"
+  ],
+  "type": "object"
+}

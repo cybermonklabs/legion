@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "assignee": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "project",
+    "assignee"
+  ],
+  "type": "object"
+}
