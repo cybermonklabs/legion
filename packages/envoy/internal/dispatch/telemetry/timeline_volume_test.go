@@ -132,6 +132,8 @@ func (v *readsOneIssue) seeds() {
 	t := v.t
 	store := seedTimelineVolume(t)
 	v.store = store
+	// The parts after this one go on with this reader, which saves each of them its start.
+	store.KeepReader(t)
 	waitForVolumeMerges(t, store, "the fill's merges to end")
 	t.Run("IssueRoots", func(t *testing.T) {
 		const at = "2026-12-19 09:00:00"

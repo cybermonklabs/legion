@@ -21,8 +21,12 @@ import (
 
 var sharedStore telemetrytest.SharedStore
 
+// TestMain stops the readers the timeline parts kept (telemetrytest.Store.KeepReader) after the
+// tests have run, so that no Redpanda Connect outlives the binary, and exits with the tests' code.
 func TestMain(m *testing.M) {
-	os.Exit(testwait.Run(m))
+	code := testwait.Run(m)
+	telemetrytest.StopKeptReaders()
+	os.Exit(code)
 }
 
 func migratedStore(t *testing.T) *telemetrytest.Store {

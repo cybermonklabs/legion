@@ -83,13 +83,15 @@ type Server struct {
 }
 
 type Store struct {
-	URL             string
-	NATSURL         string
-	JS              nats.JetStreamContext
-	Carried         []string
-	durables        map[string]string
-	reader          readerSetup
-	running         *runningReader
+	URL      string
+	NATSURL  string
+	JS       nats.JetStreamContext
+	Carried  []string
+	durables map[string]string
+	reader   readerSetup
+	running  *runningReader
+	// keepsReader keeps the running reader when the test that started it ends (KeepReader).
+	keepsReader     bool
 	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
@@ -126,8 +128,15 @@ func Start(t testing.TB, options Options) *Store {
 	if natsURL == "" || clickHouse == "" && !replicated {
 		t.Fatal(noServers)
 	}
+	// A reader a test kept (KeepReader) belongs to the store that test left. This store takes
+	// the same NATS durables and the same ClickHouse, and resets them, so that reader stops
+	// here rather than reading beside this store's own.
+	if stopped := stopKeptReaders(); stopped > 0 {
+		t.Logf("stopped %d reader(s) a test before kept: this store takes the same servers", stopped)
+	}
+	files := readerDir(t)
 	reader := readerSetup{binary: options.ReaderBinary,
-		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, log: filepath.Join(t.TempDir(), "reader.log")}
+		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, dir: files, log: filepath.Join(files, "reader.log")}
 	servers := []Server{{Name: "clickhouse", URL: clickHouse, Native: options.ClickHouseNative}}
 	if replicated {
 		servers = serviceReplicas(t, options)
@@ -181,6 +190,15 @@ func Start(t testing.TB, options Options) *Store {
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
 		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews}
+	t.Cleanup(func() {
+		// A kept reader goes on writing its log: StopKeptReaders removes the files instead.
+		if store.keepsReader {
+			return
+		}
+		if err := os.RemoveAll(files); err != nil {
+			t.Errorf("remove the store's reader files in %s: %v", files, err)
+		}
+	})
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -297,15 +315,14 @@ func (s *Store) TakeStart(view string) bool {
 }
 
 // Continue gives the store to t, a test that goes on from the store an earlier test left: it
-// changes nothing in the store, connects to its NATS for t, and starts its reader for t, as
-// Migrate did for the earlier test. The earlier test's cleanups closed its connection, stopped its
-// reader and removed its temporary directory, which held the reader's log, so the reader writes
-// its log in t's.
+// changes nothing in the store and connects to its NATS for t, whose connection the earlier test's
+// cleanup closed. Where that test kept the store's reader (KeepReader), the same reader reads on
+// for t, and Continue only checks that it still answers, which saves t the reader's start;
+// otherwise Continue starts one for t, as Migrate did for the earlier test. The reader's log and
+// its configuration are in a directory the test binary owns, not in a test's temporary directory,
+// so a kept reader writes a log that each test after it can still read.
 func (s *Store) Continue(t testing.TB) {
 	t.Helper()
-	if s.running != nil {
-		t.Fatal("go on from the store: its reader still runs, so the test that left it has not ended")
-	}
 	conn, err := nats.Connect(s.NATSURL)
 	if err != nil {
 		t.Fatalf("connect to the store's NATS at %s: %v", s.NATSURL, err)
@@ -316,8 +333,12 @@ func (s *Store) Continue(t testing.TB) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	s.JS = js
-	s.reader.log = filepath.Join(t.TempDir(), "reader.log")
-	s.StartReader(t)
+	if s.running == nil {
+		s.StartReader(t)
+		return
+	}
+	s.requireReaderRuns(t)
+	s.logReaderAtFailure(t)
 }
 
 // clearStore drops the store's databases on each server, and its logins and roles.

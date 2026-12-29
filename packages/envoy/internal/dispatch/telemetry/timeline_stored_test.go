@@ -427,6 +427,8 @@ func followsEachChangeAt(t *testing.T, first int) *followsEachChange {
 		return c
 	}
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
+	// The parts after this one go on with this reader, which saves each of them its start.
+	store.KeepReader(t)
 	holdTimelineRefreshes(t, store)
 	// On a store that holds its views, the fixture's refresh starts the timeline refresh.
 	needViews(t, store, timelineRefresh)
