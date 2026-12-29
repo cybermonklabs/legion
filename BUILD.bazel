@@ -263,6 +263,24 @@ harness_test(
     tags = ["block-network"],
 )
 
+_CI_REQUIRED_PARTS = [
+    (
+        "ci_required_native_test",
+        ["ci_required_test.NativeVetTest"],
+    ),
+    (
+        "ci_required_workspace_test",
+        ["ci_required_test.WorkspaceInputsTest"],
+    ),
+    (
+        "ci_required_guards_test",
+        [
+            "ci_package_parts_test",
+            "ci_required_test.SelectionGuardTest",
+        ],
+    ),
+]
+
 # keep
 [
     tool_harness_test(
@@ -279,33 +297,17 @@ harness_test(
             ".github/workflows/ci.yaml",
             ".github/workflows/ci-full.yaml",
         ],
+        env = {"CI_REQUIRED_SEPARATE": " ".join([suite for _, part in _CI_REQUIRED_PARTS for suite in part])} if name == "ci_required_test" else {},
         tags = ["block-network"],
         tools = [
             "git",
             "pyyaml",
         ],
     )
-    for name, suites in [
-        (
-            "ci_required_test",
-            ["ci_required_test.RequiredTest"],
-        ),
-        (
-            "ci_required_native_test",
-            ["ci_required_test.NativeVetTest"],
-        ),
-        (
-            "ci_required_workspace_test",
-            ["ci_required_test.WorkspaceInputsTest"],
-        ),
-        (
-            "ci_required_guards_test",
-            [
-                "ci_package_parts_test",
-                "ci_required_test.SelectionGuardTest",
-            ],
-        ),
-    ]
+    for name, suites in [(
+        "ci_required_test",
+        ["ci_required_test"],
+    )] + _CI_REQUIRED_PARTS
 ]
 
 # keep
