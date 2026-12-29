@@ -102,6 +102,12 @@ const lagStates = [
     rawEvents: true,
   },
   {
+    name: "the Experiment grade table is behind",
+    missing: "events.graded_runs",
+    answer: "old",
+    existing: true,
+  },
+  {
     name: "a messages part becomes queued after the change read",
     missing: "transcripts.messages",
     answer: "empty",
@@ -307,6 +313,21 @@ test.each([
     "events.session_invalidations",
     { log_pointer: 0, log_max_index: 0 },
   ],
+  [
+    "an ambiguous first log entry on required messages",
+    "transcripts.messages",
+    { log_pointer: 0, log_max_index: 0 },
+  ],
+  [
+    "an ambiguous first log entry on required resets",
+    "transcripts.resets",
+    { log_pointer: 0, log_max_index: 0 },
+  ],
+  [
+    "an ambiguous first log entry on required session batches",
+    "events.session_batches",
+    { log_pointer: 0, log_max_index: 0 },
+  ],
 ] as const)(
   "publishes provisionally with %s and keeps reading changes",
   async (_name, missing, status) => {
@@ -335,10 +356,14 @@ test.each([
         const rows = sql.includes("FROM system.replicas")
           ? replicaStatusRows(
               sql,
-              (table) =>
-                degraded && table === missing
-                  ? status
-                  : { queue_size: queuedMessage && table === "transcripts.messages" ? 1 : 0 },
+              (table) => {
+                const sampled = degraded && table === missing ? status : {};
+                if (sampled === null) return null;
+                return {
+                  ...sampled,
+                  queue_size: queuedMessage && table === "transcripts.messages" ? 1 : 0,
+                };
+              },
               known
             )
           : [];
@@ -355,10 +380,14 @@ test.each([
           "SELECT replica_proof_generation_id AS stamp FROM generation"
         )
         .get()?.stamp;
+    const notice = "Replica status unavailable. Results may be incomplete.";
     const unknown = () =>
-      model.db
-        .query("SELECT source, detail FROM coverage WHERE detail = ?")
-        .values("Replica status unavailable. Results may be incomplete.");
+      withSelection(model, { scope: { kind: "all" }, window: { hours: 24 } }, ({ receipt }) =>
+        receipt.coverage.filter(({ detail }) => detail === notice)
+      );
+    const expected = [
+      { source: missing, host: null, through: null, state: "unknown" as const, detail: notice },
+    ];
     try {
       const healthy = await model.refresh(sources, firstCut, signal);
       expect(unknown()).toEqual([]);
@@ -367,9 +396,7 @@ test.each([
       degraded = true;
       const provisional = await model.refresh(sources, laggedCut, signal);
       expect(provisional.observedAt).toBe(laggedCut.observedAt);
-      expect(unknown()).toEqual([
-        [missing, "Replica status unavailable. Results may be incomplete."],
-      ]);
+      expect(unknown()).toEqual(expected);
       expect(proof()).toBeNull();
 
       queuedMessage = true;
@@ -379,12 +406,20 @@ test.each([
       expect(model.current()?.id).toBe(provisional.id);
       expect(model.current()?.observedAt).toBe(laggedCut.observedAt);
       queuedMessage = false;
+      degraded = false;
       await model.refresh(sources, recoveredCut, signal);
-      expect(unknown()).toEqual([
-        [missing, "Replica status unavailable. Results may be incomplete."],
-      ]);
+      expect(unknown()).toEqual(expected);
       expect(proof()).toBeNull();
       expect(changes).toEqual([firstCut.to - 15 * minute, laggedCut.to - 15 * minute]);
+
+      const rebuilt = await model.refresh(
+        sources,
+        { ...recoveredCut, from: from - minute },
+        signal
+      );
+      expect(unknown()).toEqual([]);
+      expect(proof()).toEqual(expect.stringContaining(rebuilt.id));
+      expect(changes).toHaveLength(2);
     } finally {
       model.close();
       await server.stop(true);

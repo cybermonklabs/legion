@@ -20,7 +20,8 @@ import { openModel } from "../../model";
 import { idleHostDetail } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
 import { queries } from "../../sources/queries";
-import { StoreResponseError } from "../../sources/store";
+import { createReader, StoreResponseError } from "../../sources/store";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Evidence, RecoverableWorkCut, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
 import { effortByKey, storedEffort, targetWork } from "./target-work";
@@ -273,6 +274,82 @@ function fixture(): Sources {
   };
 }
 
+test.each([
+  ["missing load starts", "no replication status for transcripts.load_starts", 0],
+  ["queued reset after read", "replication is behind for transcripts.resets", 1],
+  ["changed backend", "the backend changed", 1],
+  ["ambiguous messages after read", "transcripts.messages", 1],
+  ["hidden invalidations", "events.session_invalidations", 1],
+] as const)("Timeline transcript handles %s", async (fault, detail, expectedReads) => {
+  let transcriptReads = 0;
+  const incoming = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      const headers = { "X-ClickHouse-Server-Display-Name": "transcript-replica" };
+      if (sql.includes("FROM system.replicas")) {
+        const rows = replicaStatusRows(sql, (table): Record<string, string | number> | null => {
+          if (table === "transcripts.load_starts" && fault === "missing load starts") return null;
+          if (table === "events.session_invalidations" && fault === "hidden invalidations")
+            return null;
+          if (transcriptReads === 0) return {};
+          if (table === "transcripts.resets" && fault === "queued reset after read")
+            return { queue_size: 1 };
+          if (table === "transcripts.messages" && fault === "ambiguous messages after read")
+            return { log_pointer: 0, log_max_index: 0 };
+          return {};
+        });
+        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+      }
+      if (sql !== queries.transcript) return new Response(null, { status: 422 });
+      transcriptReads++;
+      if (fault === "changed backend") headers["X-ClickHouse-Server-Display-Name"] = "other";
+      return storeAnswer(
+        JSON.stringify({ id: "message-1", at: t + minute, kind: "user", text: "One entry" }),
+        { headers }
+      );
+    },
+  });
+  const model = openModel(":memory:", migrations);
+  try {
+    const { id } = await model.refresh(fixture(), span, new AbortController().signal, refresh);
+    const env = { ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href };
+    const store = createReader(env);
+    const handle = createHandler(routes({ model, sources: createSources(env, store), store }));
+    const response = await handle(
+      new Request(
+        `http://localhost/api/timeline/transcript?root=DEMO-1&issue=DEMO-2&host=good&session=same&generation=${id}&${window}`,
+        { headers: header }
+      )
+    );
+    if (fault === "ambiguous messages after read" || fault === "hidden invalidations") {
+      expect(response.status).toBe(200);
+      const body = transcriptSchema.parse(await response.json());
+      expect(body.entries.rows.map(({ text }) => text)).toEqual(["One entry"]);
+      expect(body.receipt.coverage).toContainEqual({
+        source: detail,
+        host: null,
+        through: null,
+        state: "unknown",
+        detail: "Replica status unavailable. Results may be incomplete.",
+      });
+    } else {
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Retry-After")).toBe("2");
+      expect(errorSchema.parse(await response.json()).error).toMatchObject({
+        code: "unavailable",
+        message: expect.stringContaining(detail),
+      });
+    }
+    expect(transcriptReads).toBe(expectedReads);
+  } finally {
+    model.close();
+    await incoming.stop(true);
+  }
+});
+
 test("serves SQLite-backed pages, exact measured time, and scoped expansion through checked HTTP routes", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
@@ -281,6 +358,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     let sourceReads = 0;
     const onDemand = new Proxy(sources, {
       get(target, field) {
+        if (field === "proveReplica") return target.proveReplica;
         sourceReads++;
         if (field !== "transcript")
           throw new Error(`Unexpected request-time source read: ${String(field)}`);

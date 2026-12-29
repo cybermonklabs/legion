@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
-import { eventReplicaStatusSources } from "../../shared/contract";
+import {
+  type Coverage,
+  eventReplicaStatusSources,
+  replicaStatusUnavailable,
+} from "../../shared/contract";
 import type { StoreReader } from "./store";
 
 const experimentHistoryTables = [
@@ -20,9 +24,19 @@ const activityTables = [
   "events.session_intervals_epochs",
   "events.session_state_sets",
 ];
+const sessionTranscriptTables = [
+  "transcripts.loads",
+  "transcripts.resets",
+  "transcripts.messages",
+  "transcripts.tool_calls",
+];
+const sessionInvalidationStatus = ["events.session_invalidations"];
 
 const proofTables = {
-  activity: { required: activityTables, extra: eventReplicaStatusSources },
+  activity: {
+    required: activityTables,
+    extra: [...eventReplicaStatusSources, "events.graded_runs"],
+  },
   experimentHistory: { required: experimentHistoryTables, extra: ["events.tool_call_days"] },
   pullsHistory: {
     required: [],
@@ -35,14 +49,14 @@ const proofTables = {
       "events.project_visibility_ranked",
     ],
   },
+  skillReads: { required: sessionTranscriptTables, extra: sessionInvalidationStatus },
   skillOffers: {
-    required: [
-      "transcripts.loads",
-      "transcripts.resets",
-      "transcripts.messages",
-      "transcripts.tool_calls",
-    ],
-    extra: ["events.session_invalidations", "transcripts.system_prompts"],
+    required: sessionTranscriptTables,
+    extra: [...sessionInvalidationStatus, "transcripts.system_prompts"],
+  },
+  timelineTranscript: {
+    required: ["transcripts.load_starts", ...sessionTranscriptTables],
+    extra: sessionInvalidationStatus,
   },
 };
 type ReplicaProof = keyof typeof proofTables;
@@ -99,6 +113,17 @@ export function withReplicaScope<Args extends unknown[], Result>(
 /** Lists the sources whose replica status could not be read in both preflight statements. */
 export function unavailableReplicaStatus() {
   return scope.getStore()?.unavailable ?? [];
+}
+
+/** Coverage notices for a read whose replica status could not be verified. */
+export function replicaStatusCoverage(): Coverage[] {
+  return unavailableReplicaStatus().map((source) => ({
+    source,
+    host: null,
+    through: null,
+    state: "unknown",
+    detail: replicaStatusUnavailable,
+  }));
 }
 
 /** Checks the identity even when ClickHouse sends no rows. */

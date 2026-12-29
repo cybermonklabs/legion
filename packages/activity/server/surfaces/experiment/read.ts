@@ -1,7 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import { readSessionCutCoverage, surfacePreparation, unknownSessionsSource } from "../../model";
+import {
+  readSessionCutCoverage,
+  sessionRowsDetail,
+  surfacePreparation,
+  unknownSessionsSource,
+} from "../../model";
 import { readWork } from "../../model/work-sums";
 import { type Bindings, experimentScopeSql, iso, type SelectionRead } from "../../selection";
 import {
@@ -441,8 +446,35 @@ export function readExperimentList(db: Database, read: SelectionRead): Experimen
        GROUP BY experiment_id ORDER BY sessions DESC, id LIMIT 100`
     )
     .all({ from: read.from, to: read.to });
+  const coverage = read.receipt.coverage.filter(({ source }) => source !== unknownSessionsSource);
+  if (coverage.length !== read.receipt.coverage.length) {
+    const unknown = db
+      .query<
+        { host: string; reason: Parameters<typeof sessionRowsDetail>[0]; sessions: string },
+        [string]
+      >(
+        `SELECT host, reason, json_group_array(session_id ORDER BY session_id) AS sessions
+         FROM session_cut_notes
+         WHERE generation_id = ? AND state = 'unknown' AND reason NOT GLOB 'linked_*' AND (
+           reason = 'unknown_membership' OR host IN (
+             SELECT host FROM coverage
+             WHERE source IN ('experiment membership', 'legacy trial membership')
+           )
+         )
+         GROUP BY host, reason ORDER BY host, reason`
+      )
+      .all(read.receipt.generation);
+    for (const { host, reason, sessions } of unknown)
+      coverage.push({
+        source: unknownSessionsSource,
+        host,
+        through: null,
+        state: "unknown",
+        detail: sessionRowsDetail(reason, host, JSON.parse(sessions) as string[]),
+      });
+  }
   return {
-    receipt: read.receipt,
+    receipt: { ...read.receipt, coverage },
     experiments: rows.map((row) => ({ ...row, repository: repositoryExperiment.test(row.id) })),
   };
 }

@@ -215,9 +215,7 @@ function SkillEvidence({
     query.data.sessions;
   const historyChecked = earlierReads !== null;
   const replicaCoverage = query.data.receipt.coverage.filter(
-    ({ source, detail }) =>
-      (source === "transcripts.system_prompts" || source === "events.session_invalidations") &&
-      detail === replicaStatusUnavailable
+    ({ state, detail }) => state === "unknown" && detail === replicaStatusUnavailable
   );
   const priorReads = earlierReads ?? [];
   const unread = unmatchedSkillOffers(
@@ -304,11 +302,13 @@ function SkillEvidence({
             <summary>
               {notObserved
                 ? "Not observed · offered with no recorded read through the end of this window"
-                : !historyChecked
-                  ? "Unknown · earlier reads unverified"
-                  : appended
-                    ? "Unknown · transcript grew after this generation"
-                    : "Unknown · offered with no successful read to compare"}{" "}
+                : replicaCoverage.length > 0
+                  ? "Unknown · replica status unavailable"
+                  : !historyChecked
+                    ? "Unknown · earlier reads unverified"
+                    : appended
+                      ? "Unknown · transcript grew after this generation"
+                      : "Unknown · offered with no successful read to compare"}{" "}
               ({unread.length})
             </summary>
             <ul>

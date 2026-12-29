@@ -171,7 +171,12 @@ test("Ask about this session opens the experiment selection with a host-qualifie
   ]);
 });
 
-test("the Skills tab shows one session and opens a subagent separately", () => {
+const skillStatusCases = [
+  [null, "Not observed · offered with no recorded read through the end of this window"],
+  ["transcripts.resets", "Unknown · replica status unavailable"],
+] as const;
+
+test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (source, status) => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const { host, sessionId } = session;
   const params = { issue: issue.key, host, session: sessionId, generation: receipt.generation };
@@ -185,7 +190,21 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
     reason: null,
   };
   const data: SessionSkills = {
-    receipt,
+    receipt: source
+      ? {
+          ...receipt,
+          coverage: [
+            ...receipt.coverage,
+            {
+              source,
+              host: null,
+              through: null,
+              state: "unknown",
+              detail: "Replica status unavailable. Results may be incomplete.",
+            },
+          ],
+        }
+      : receipt,
     sessions: [
       {
         sessionId,
@@ -252,12 +271,16 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
   const inventory = page.getByText("Captured offer inventory (3)").parentElement;
   expect(inventory?.querySelector("li")?.textContent).toBe("explicitly-offered-guide");
   expect(inventory?.textContent).not.toContain("comparison-guide");
-  const unobserved = page.getByText(
-    "Not observed · offered with no recorded read through the end of this window (1)"
-  ).parentElement;
-  expect(Array.from(unobserved?.querySelectorAll("li") ?? [], (item) => item.textContent)).toEqual([
+  const unmatched = page.getByText(`${status} (1)`).parentElement;
+  expect(Array.from(unmatched?.querySelectorAll("li") ?? [], (item) => item.textContent)).toEqual([
     "explicitly-offered-guide",
   ]);
+  if (source) {
+    expect(
+      page.getByText("transcripts.resets. Replica status unavailable. Results may be incomplete.")
+    ).toBeDefined();
+    expect(page.queryByText(/^Not observed/)).toBeNull();
+  }
   const prior = page.getByText("Reads before this window (2)").parentElement;
   expect(prior?.textContent).toContain("earlier-guide");
   expect(prior?.querySelector("time")?.dateTime).toBe("2024-12-31T22:10:00.000Z");

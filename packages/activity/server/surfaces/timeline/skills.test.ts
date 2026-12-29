@@ -224,12 +224,17 @@ test("a tool result after the window end cannot prove a load inside it", async (
 });
 
 test.each([
-  ["all", "healthy"],
-  ["all", "hidden"],
-  ["window", "lagging"],
-  ["before", "lagging"],
-] as const)("Skill evidence %s handles %s prompt replication", async (period, replica) => {
+  ["all", "transcripts.system_prompts", "healthy", "ready"],
+  ["all", "transcripts.system_prompts", "hidden", "unknown"],
+  ["all", "transcripts.resets", "ambiguous", "unknown"],
+  ["window", "transcripts.system_prompts", "queued", "held"],
+  ["before", "transcripts.system_prompts", "queued", "ready"],
+  ["before", "transcripts.resets", "queued", "held"],
+  ["before", "transcripts.tool_calls", "queued after read", "held"],
+  ["before", "events.session_invalidations", "hidden", "unknown"],
+] as const)("Skill evidence %s with %s %s is %s", async (period, source, fault, outcome) => {
   const statements: string[] = [];
+  let evidenceRead = false;
   const incoming = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -237,15 +242,17 @@ test.each([
       const form = await request.formData();
       const sql = String(form.get("query"));
       statements.push(sql);
-      const rows = sql.includes("FROM system.replicas")
+      const isStatus = sql.includes("FROM system.replicas");
+      const rows = isStatus
         ? replicaStatusRows(
             sql,
-            (table) =>
-              table !== "transcripts.system_prompts"
-                ? { queue_size: 0 }
-                : replica === "hidden"
-                  ? null
-                  : { queue_size: replica === "lagging" ? 1 : 0 },
+            (table): Record<string, string | number> | null => {
+              if (table !== source) return {};
+              if (fault === "hidden") return null;
+              if (fault === "ambiguous") return { log_pointer: 0, log_max_index: 0 };
+              const queued = fault === "queued" || (fault === "queued after read" && evidenceRead);
+              return { queue_size: queued ? 1 : 0 };
+            },
             ["transcripts.system_prompts"]
           )
         : [
@@ -257,6 +264,7 @@ test.each([
               payload: period === "before" ? null : '"<skills>\\n- example: An offer.\\n</skills>"',
             },
           ];
+      if (!isStatus) evidenceRead = true;
       return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
         headers: { "X-ClickHouse-Server-Display-Name": "skills-replica" },
       });
@@ -265,23 +273,21 @@ test.each([
   try {
     const read = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href });
     const result = readSessionSkills(read, target, new AbortController().signal, period);
-    if (period === "window") {
+    if (outcome === "held") {
       await expect(result).rejects.toMatchObject({
+        status: 503,
         code: "skills_replica_held",
-        message: expect.stringContaining("replication is behind for transcripts.system_prompts"),
+        message: expect.stringContaining(`replication is behind for ${source}`),
       });
-      expect(statements.some((sql) => sql.includes("AS p FINAL"))).toBe(false);
-    } else if (period === "before") {
-      expect((await result).sessions[0]?.offered).toBeNull();
-      expect(statements).toHaveLength(1);
-      expect(statements[0]).not.toContain("system_prompts");
+      expect(evidenceRead).toBe(fault === "queued after read");
     } else {
-      expect((await result).sessions[0]?.offered).toEqual(["example"]);
-      expect((await result).replicaCoverage ?? []).toEqual(
-        replica === "hidden"
+      const evidence = await result;
+      expect(evidence.sessions[0]?.offered).toEqual(period === "before" ? null : ["example"]);
+      expect(evidence.replicaCoverage ?? []).toEqual(
+        outcome === "unknown"
           ? [
               {
-                source: "transcripts.system_prompts",
+                source,
                 host: null,
                 through: null,
                 state: "unknown",
@@ -290,6 +296,16 @@ test.each([
             ]
           : []
       );
+      expect(statements.map((sql) => sql.includes("FROM system.replicas"))).toEqual([
+        true,
+        true,
+        false,
+        true,
+        true,
+      ]);
+    }
+    if (period === "before") {
+      expect(statements.every((sql) => !sql.includes("system_prompts"))).toBe(true);
     }
   } finally {
     await incoming.stop(true);

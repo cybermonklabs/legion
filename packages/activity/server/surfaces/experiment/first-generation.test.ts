@@ -12,7 +12,7 @@ import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
 import { gradeMigrations } from "./grades";
-import { readExperiment } from "./read";
+import { readExperiment, readExperimentList } from "./read";
 import { migrations, refresh } from "./storage";
 
 const cut = {
@@ -86,11 +86,13 @@ async function firstGeneration(
     omitHosts = false,
     range = cut,
     transcriptSpans,
+    linkedIssueHost,
     experimentStore,
   }: {
     omitHosts?: boolean;
     range?: typeof cut;
     transcriptSpans?: Sources["transcriptSpans"];
+    linkedIssueHost?: string;
     experimentStore?: StoreReader;
   } = {}
 ) {
@@ -99,6 +101,25 @@ async function firstGeneration(
   if (!step) throw new Error("The Experiment surface has no refresh step.");
   const model = openModel(":memory:", [...migrations, ...gradeMigrations, ...pullsMigrations]);
   const sources = sourcesFor(members, transcriptSpans);
+  sources.experimentHosts = { modern: member.host, legacy: null };
+  if (linkedIssueHost) {
+    sources.issues = async function* () {
+      yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+    };
+    sources.memberships = async function* () {
+      yield {
+        issueKey: "DEMO-1",
+        host: linkedIssueHost,
+        sessionId: "linked-session",
+        title: null,
+        role: null,
+        startedAt: range.from,
+        endedAt: null,
+        evidence: ["title"],
+        sessionRowState: "rowless",
+      };
+    };
+  }
   if (experimentStore) sources.experiments = createSources({}, experimentStore).experiments;
   try {
     const generation = await model.refresh(sources, range, new AbortController().signal, [
@@ -128,6 +149,17 @@ async function firstGeneration(
           },
         },
         (selection) => readExperiment(model.db, selection)
+      ),
+      list: withSelection(
+        model,
+        {
+          scope: { kind: "all" },
+          window: {
+            from: new Date(range.from).toISOString(),
+            to: new Date(range.to).toISOString(),
+          },
+        },
+        (selection) => readExperimentList(model.db, selection)
       ),
       preparation: surfacePreparation(model.db, step.surface),
       members: model.db
@@ -206,7 +238,7 @@ test("the first Experiment response names the host when its member's committed r
 });
 
 test("a first-generation candidate without committed membership gives unknown coverage, tools and cost", async () => {
-  const { page, members } = await firstGeneration([], {
+  const { page, list, members } = await firstGeneration([], {
     async *experimentStore(_sql, _params, decode) {
       yield decode({
         host: member.host,
@@ -224,9 +256,36 @@ test("a first-generation candidate without committed membership gives unknown co
       detail: expect.stringContaining("On experiment-host, the store has only later session rows"),
     })
   );
+  expect(list.experiments).toEqual([]);
+  expect(list.receipt.coverage).toContainEqual(
+    expect.objectContaining({
+      source: "sessions unknown at the cut",
+      host: member.host,
+      state: "unknown",
+      detail: expect.stringContaining("the store has only later session rows"),
+    })
+  );
   expect(page.tools).toBeNull();
   expect(page.cost).toBeNull();
 });
+
+test.each(["dispatch-host", member.host])(
+  "the Experiment list has no membership warning for a link-only session on %s",
+  async (host) => {
+    const { page, list } = await firstGeneration([], { linkedIssueHost: host });
+    expect(page.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "sessions unknown at the cut",
+        state: "unknown",
+        detail: expect.stringContaining(`On ${host}, 1 session has an issue link`),
+      })
+    );
+    expect(list.experiments).toEqual([]);
+    expect(list.receipt.coverage.map(({ source }) => source)).not.toContain(
+      "sessions unknown at the cut"
+    );
+  }
+);
 
 test("a generation with members records an Experiment failure if the membership host read is empty", async () => {
   const result = await firstGeneration([member], { omitHosts: true });

@@ -38,7 +38,7 @@ function source(): Sources {
   };
 }
 
-test("warming names the replica check before the first issue and activity reads", async () => {
+test("warming names both replica checks around the first issue and activity reads", async () => {
   const model = openModel(":memory:");
   const watch = firstGenerationWatch(() => 0);
   const input = source();
@@ -71,6 +71,7 @@ test("warming names the replica check before the first issue and activity reads"
     expect.stringContaining(": checking the store replica."),
     expect.stringContaining(": reading issues."),
     expect.stringContaining(": reading activity."),
+    expect.stringContaining(": rechecking the store replica."),
   ]);
 });
 
@@ -108,18 +109,28 @@ test("the warming step never goes back within one try and names each stage, the 
   const watch = firstGenerationWatch(() => 0);
   const order = [
     "validating the refresh cut",
+    "checking the store replica",
+    "preparing the read model",
     "reading project visibility",
     "reading issues",
+    "reading session changes",
+    "reading memberships",
+    "reading experiment memberships",
     "reading which sessions the store shows",
     "reading coverage",
     "reading recoverable classifier proofs",
     "reading markers",
     "reading stage marks",
+    "reading activity",
+    "reading the first partial minute of activity",
+    "reading transcript spans",
     "reading classifier intervals",
     "certifying measured sessions",
     "reading recoverable classifier proofs",
     "recovering classifier intervals",
     "preparing surface data",
+    "rechecking the store replica",
+    "publishing the generation",
   ];
   const steps: number[] = [];
   for (const operation of order) {
@@ -129,6 +140,10 @@ test("the warming step never goes back within one try and names each stage, the 
     steps.push(Number(/Step (\d+) of/.exec(detail)?.[1]));
   }
   expect(steps).toEqual([...steps].sort((a, b) => a - b));
+  expect(steps[order.lastIndexOf("reading recoverable classifier proofs")]).toBe(
+    steps[order.indexOf("certifying measured sessions")]
+  );
+  expect(new Set(steps).size).toBe(order.length - 1);
   // A late coverage read in a refresh without proofs keeps the step it reached.
   watch.observe({ kind: "refresh-operation", operation: "validating the refresh cut" });
   watch.observe({ kind: "refresh-operation", operation: "reading stage marks" });

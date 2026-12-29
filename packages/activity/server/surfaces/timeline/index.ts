@@ -21,6 +21,7 @@ import { readSessionCutCoverage } from "../../model";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
 import { iso, type SelectionRead, staleGeneration, withSelection } from "../../selection";
 import { TranscriptObservationError } from "../../sources";
+import { ReplicaCutError, replicaStatusCoverage, withReplicaScope } from "../../sources/replica";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
 import { readSessionSkills, readSkillSubagents, readWorkflowSkillSessions } from "./skills";
@@ -559,7 +560,7 @@ export function routes({
       schema: transcriptSchema,
       summary: "Read recorded entries for a scoped session.",
       parameters: transcriptParameters,
-      async handle(context) {
+      handle: withReplicaScope(async (context: RouteContext) => {
         const {
           host,
           session,
@@ -571,23 +572,45 @@ export function routes({
           page,
         } = transcriptRequest(context);
         const after = position === null ? null : { at: position[0], id: position[1] };
-        const rows = await sources
-          .transcript(host, session, from, to, after, pageSize + 1, context.signal, observedAt)
-          .catch((error: unknown) => {
-            if (error instanceof TranscriptObservationError)
-              throw new HttpError(409, "stale_generation", error.message);
-            throw error;
-          });
-        if (model.current()?.id !== receipt.generation) throw staleGeneration();
-        return {
-          receipt,
-          entries: page(
-            rows,
-            ({ at, id }) => [at, id],
-            (row) => ({ ...row, at: iso(row.at) })
-          ),
-        };
-      },
+        const { signal } = context;
+        try {
+          await sources.proveReplica?.(signal);
+          const rows = await sources.transcript(
+            host,
+            session,
+            from,
+            to,
+            after,
+            pageSize + 1,
+            signal,
+            observedAt
+          );
+          await sources.proveReplica?.(signal);
+          if (model.current()?.id !== receipt.generation) throw staleGeneration();
+          const coverage = replicaStatusCoverage();
+          return {
+            receipt: coverage.length
+              ? { ...receipt, coverage: [...receipt.coverage, ...coverage] }
+              : receipt,
+            entries: page(
+              rows,
+              ({ at, id }) => [at, id],
+              (row) => ({ ...row, at: iso(row.at) })
+            ),
+          };
+        } catch (error) {
+          if (error instanceof TranscriptObservationError)
+            throw new HttpError(409, "stale_generation", error.message);
+          if (error instanceof ReplicaCutError)
+            throw new HttpError(
+              503,
+              "unavailable",
+              `The transcript read is held. The replica check reported ${error.reason}.`,
+              2
+            );
+          throw error;
+        }
+      }, "timelineTranscript"),
     }),
     ...(store
       ? [

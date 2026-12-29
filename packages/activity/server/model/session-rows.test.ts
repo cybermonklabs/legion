@@ -205,17 +205,90 @@ test("an issue link with no committed session row names the missing member as un
   }
 });
 
-test.each(["loading", "replaced", "rowless"] as const)(
-  "a link-only %s member keeps its preceding membership and observation",
+test.each(["replaced", "rowless"] as const)(
+  "a new link-only %s session contributes no markers in cold or incremental reads",
   async (reason) => {
     const model = openModel(":memory:");
-    const state: Parameters<typeof store>[0] = { ...empty() };
+    const cold = openModel(":memory:");
+    const state: Parameters<typeof store>[0] = { ...empty(), linkOnly: reason };
+    const source: Sources = {
+      ...store(state),
+      async *markers(cut) {
+        yield {
+          issueKey: "DEMO-1",
+          id: "issue-comment",
+          at: 50,
+          kind: "comment",
+          label: "Issue comment",
+          href: null,
+        };
+        if (
+          cut.sessions === undefined ||
+          cut.sessions.some(({ sessionId }) => sessionId === "linked")
+        )
+          yield {
+            issueKey: "DEMO-1",
+            id: "compaction-linked",
+            host,
+            sessionId: "linked",
+            at: 60,
+            kind: "compaction",
+            label: "Context compacted",
+            href: null,
+          };
+      },
+    };
     try {
-      await model.refresh(store(state), c0, signal());
+      await model.refresh(source, c0, signal());
+      await model.refresh(source, c1, signal());
+      await cold.refresh(source, c1, signal());
+      const markers = "SELECT id FROM markers ORDER BY id";
+      for (const arm of [cold, model]) {
+        expect(rows(arm, "linked").memberships).toBe(0);
+        expect(arm.db.query(markers).values()).toEqual([["issue-comment"]]);
+      }
+    } finally {
+      cold.close();
+      model.close();
+    }
+  }
+);
+
+test.each(["loading", "replaced", "rowless"] as const)(
+  "a link-only %s member keeps its preceding membership and work in full and incremental reads",
+  async (reason) => {
+    const model = openModel(":memory:");
+    const full = openModel(":memory:");
+    const state: Parameters<typeof store>[0] = { ...empty() };
+    const source: Sources = {
+      ...store(state),
+      async *markers(cut) {
+        if (cut.sessions && !cut.sessions.some(({ sessionId }) => sessionId === "linked")) return;
+        yield {
+          issueKey: "DEMO-1",
+          id: state.linkOnly ? "replacement-compaction" : "saved-compaction",
+          host,
+          sessionId: "linked",
+          at: 60,
+          kind: "compaction",
+          label: "Context compacted",
+          href: null,
+        };
+      },
+    };
+    const readWhole = { ...source, changedSessions: undefined };
+    const workThrough = "SELECT complete_through FROM session_work_coverage WHERE session_id = ?";
+    const workHistory =
+      "SELECT from_at, to_at, revision FROM session_work_history WHERE session_id = ?";
+    try {
+      await model.refresh(source, c0, signal());
+      await full.refresh(readWhole, c0, signal());
+      expect(model.db.query(workThrough).values("linked")).toEqual([[100]]);
       expect(rows(model, "linked")).toMatchObject({ memberships: 1, claims: 1 });
       state.linkOnly = reason;
       state.changed = new Set(["linked"]);
-      const held = await model.refresh(store(state), c1, signal());
+      const held = await model.refresh(source, c1, signal());
+      await full.refresh(readWhole, c1, signal());
       expect(rows(model, "linked")).toMatchObject({ memberships: 1, claims: 1 });
       expect(
         model.db
@@ -223,7 +296,13 @@ test.each(["loading", "replaced", "rowless"] as const)(
           .get("linked")
       ).toEqual({ state: "held", reason, data_at: 200 });
       expect(readSessionCutCoverage(model.db, held.id, host, "linked")?.state).toBe("held");
+      for (const arm of [model, full]) {
+        expect(arm.db.query(workThrough).values("linked")).toEqual([[100]]);
+        expect(arm.db.query(workHistory).values("linked")).toEqual([[20, 100, "1"]]);
+        expect(arm.db.query("SELECT id FROM markers").values()).toEqual([["saved-compaction"]]);
+      }
     } finally {
+      full.close();
       model.close();
     }
   }

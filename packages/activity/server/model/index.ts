@@ -1,9 +1,5 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import {
-  eventReplicaStatusSources,
-  replicaStatusUnavailable,
-  sessionsBeingAddedSource,
-} from "../../shared/contract";
+import { replicaStatusUnavailable, sessionsBeingAddedSource } from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
@@ -250,11 +246,13 @@ export const refreshOperations: readonly string[] = [
   "reading markers",
   "reading stage marks",
   "reading activity",
+  "reading the first partial minute of activity",
   "reading transcript spans",
   "reading classifier intervals",
   "certifying measured sessions",
   "recovering classifier intervals",
   "preparing surface data",
+  "rechecking the store replica",
   "publishing the generation",
 ];
 
@@ -804,6 +802,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     "INSERT OR REPLACE INTO stage_held_sessions VALUES (?, ?, ?, ?, ?, ?)"
   );
   const heldKeys = "SELECT host, session_id FROM stage_held_sessions";
+  const missingLinkedKeys =
+    "SELECT host, session_id FROM stage_session_rows WHERE state GLOB 'linked_*'";
+  const heldLinkedKeys = `${missingLinkedKeys} INTERSECT ${heldKeys}`;
   const keepHeldMemberships = (previousGeneration: string) => {
     db.run(`INSERT INTO stage_membership_claims (${tableColumns.membership_claims})
       SELECT ${tableColumns.membership_claims} FROM membership_claims c
@@ -1030,7 +1031,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     LEFT JOIN changed_sessions d ON (d.host, d.session_id) = (m.host, m.session_id)
     LEFT JOIN uncounted_work u ON (u.host, u.session_id) = (m.host, m.session_id)
     LEFT JOIN stage_coverage c ON c.source = 'transcripts' AND c.host = m.host
-    WHERE ${filter} ORDER BY m.host, m.session_id`;
+    WHERE (${filter}) AND (m.host, m.session_id) NOT IN (${missingLinkedKeys})
+    ORDER BY m.host, m.session_id`;
   type WorkCandidate = SessionKey & {
     revision: string | null;
     savedRevision: string | null;
@@ -1090,7 +1092,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     FROM (${memberSessions}) m LEFT JOIN stage_interval_revisions r USING (host, session_id)
     WHERE (?1 = 0 OR EXISTS (
       SELECT 1 FROM changed_sessions d WHERE d.host = m.host AND d.session_id = m.session_id
-    )) AND NOT EXISTS (
+    )) AND (m.host, m.session_id) NOT IN (${missingLinkedKeys})
+    AND NOT EXISTS (
       SELECT 1 FROM stage_session_work_coverage c WHERE c.host = m.host AND c.session_id = m.session_id
     )
     ORDER BY m.host, m.session_id`);
@@ -1262,6 +1265,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         OR (g.uncounted_work_generation_id IS g.id AND u.cause = 'recovery_unavailable'
           AND (?1 < h.from_at OR min(?2, w.complete_through) > h.to_at))
       )
+      AND (h.host, h.session_id) NOT IN (${missingLinkedKeys})
       AND NOT EXISTS (
         SELECT 1 FROM stage_previous_work_spans p WHERE (p.host, p.session_id) = (h.host, h.session_id)
       )
@@ -1420,9 +1424,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             ? "host IS NULL OR session_id IS NULL OR at < ? OR at >= ?"
             : "at < ? OR at >= ?";
         db.query(`DELETE FROM ${table} WHERE ${outside}`).run(cut.from, cut.to);
-        db.query(
-          `DELETE FROM ${table} WHERE (host, session_id) IN (SELECT host, session_id FROM changed_sessions)`
-        ).run();
+        const changedKeys = "SELECT host, session_id FROM changed_sessions";
+        const replaced =
+          table === "markers"
+            ? `${changedKeys} UNION ALL SELECT * FROM (${missingLinkedKeys} EXCEPT ${heldKeys})`
+            : changedKeys;
+        db.query(`DELETE FROM ${table} WHERE (host, session_id) IN (${replaced})`).run();
         if (table === "activity")
           db.query(`DELETE FROM activity WHERE at >= ? AND at < ?
             AND (host, session_id) IN (SELECT host, session_id FROM stage_activity_boundary)
@@ -1904,6 +1911,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
         }
         const experimentSessions = experimentKeys.all();
+        let keptUnreadRevision = false;
         if (sources.intervalRevisions) {
           operation = stage("reading classifier revisions");
           const unread: SessionKey[] = [];
@@ -1958,7 +1966,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             // as for any pending certificate, and the next refresh reads its revision again,
             // because it keeps no answer.
             stageEach(unread, ({ host, sessionId }) => {
-              keepLastRevision.run(host, sessionId);
+              if (keepLastRevision.run(host, sessionId).changes > 0) keptUnreadRevision = true;
               forgetRevisionAnswer.run(host, sessionId);
             });
             console.error(
@@ -1968,7 +1976,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           // The read of every member's revisions reads the store's members, which include the
           // sessions that wait to be added; their revisions are read again when they are added.
           for (const table of ["stage_interval_revisions", "stage_revision_answers"])
-            db.run(`DELETE FROM ${table} WHERE (host, session_id) IN (${waitingKeys})`);
+            db.run(`DELETE FROM ${table}
+              WHERE (host, session_id) IN (${waitingKeys})
+                OR (host, session_id) IN (${missingLinkedKeys})`);
         }
         const readProofs =
           sources.recoverableWork && sources.recoverableWorkProofs
@@ -2225,6 +2235,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           sources.markers(dispatchDelta ? sessionCut : { ...sessionCut, previous: null }, signal)
         )) {
           signal.throwIfAborted();
+          if (
+            row.host !== undefined &&
+            row.sessionId !== undefined &&
+            linksWithoutRows.has(`${row.host}\u0000${row.sessionId}`)
+          )
+            continue;
           staged.add(() =>
             marker.run(
               row.issueKey,
@@ -2239,6 +2255,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           );
         }
         if (dispatchDelta) keepDispatchMarks.run(from, to);
+        if (!delta && previous && linksWithoutRows.size > 0)
+          db.query(`INSERT INTO stage_markers (${tableColumns.markers})
+            SELECT ${tableColumns.markers} FROM markers
+            WHERE at >= ? AND at < ? AND (host, session_id) IN (${heldLinkedKeys})
+            ON CONFLICT (issue_key, id) DO NOTHING`).run(from, to);
         // Stage marks are marks, not measures: a project whose read fails publishes without its
         // stage marks, and the coverage says so. (The reader retries an unavailable store; a
         // read the store refuses, such as one past its memory limit, fails at once.)
@@ -2485,10 +2506,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         } else if (!delta && previous && linksWithoutRows.size > 0) {
           db.query(`INSERT INTO stage_activity (${tableColumns.activity})
             SELECT ${tableColumns.activity} FROM activity
-            WHERE at >= ? AND at < ? AND (host, session_id) IN (
-              SELECT host, session_id FROM stage_session_rows WHERE state GLOB 'linked_*'
-              INTERSECT ${heldKeys}
-            )`).run(from, to);
+            WHERE at >= ? AND at < ? AND (host, session_id) IN (${heldLinkedKeys})`).run(from, to);
         }
         for (const { host, sessions, dataAt } of cutHeldByHost.all())
           coverage.run(
@@ -2555,7 +2573,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           for await (const group of staged.read(sources.intervals(intervalCut, signal))) {
             signal.throwIfAborted();
             const key = `${group.host}\u0000${group.sessionId}`;
-            if (unresolvedRecovery.has(key)) continue;
+            if (linksWithoutRows.has(key) || unresolvedRecovery.has(key)) continue;
             if (seen.has(key)) throw new Error("The interval source repeated a session.");
             seen.add(key);
             const proof = certifiable.get(group.host, group.sessionId);
@@ -2810,18 +2828,25 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           operation = stage("rechecking the store replica");
           await sources.proveReplica(signal);
           const unavailable = new Set(unavailableReplicaStatus());
-          const previouslyUnverified = db.query(
-            "SELECT 1 FROM coverage WHERE source = ? AND state = 'unknown' AND detail = ?"
-          );
-          for (const source of eventReplicaStatusSources) {
-            if (
-              unavailable.has(source) ||
-              previouslyUnverified.get(source, replicaStatusUnavailable)
-            ) {
-              replicaVerified = false;
-              coverage.run(source, null, null, "unknown", replicaStatusUnavailable, null);
-            }
-          }
+          const previouslyUnverified = db.query<{ source: string }, [string, number]>(`
+            SELECT DISTINCT source FROM coverage
+            WHERE state = 'unknown' AND detail = ?1 AND (
+              ?2
+              OR EXISTS (SELECT 1 FROM stage_held_sessions)
+              OR EXISTS (SELECT 1 FROM stage_cut_held WHERE data_at IS NOT NULL)
+              OR EXISTS (
+                SELECT 1 FROM stage_session_work_history WHERE disposition <> 'recovered'
+              )
+              OR EXISTS (SELECT 1 FROM surface_preparations WHERE generation_id IS NOT NULL)
+            )`);
+          for (const { source } of previouslyUnverified.all(
+            replicaStatusUnavailable,
+            Number(delta !== null || keptUnreadRevision)
+          ))
+            unavailable.add(source);
+          replicaVerified = unavailable.size === 0;
+          for (const source of unavailable)
+            coverage.run(source, null, null, "unknown", replicaStatusUnavailable, null);
         }
         requireReplicaScope();
         operation = stage("publishing the generation");

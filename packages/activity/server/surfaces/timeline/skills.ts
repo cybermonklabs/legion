@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { type Coverage, replicaStatusUnavailable } from "../../../shared/contract";
+import type { Coverage } from "../../../shared/contract";
 import { type SessionSkills, workflowSkillSessionSchema } from "../../../shared/skills";
 import { HttpError } from "../../http";
 import { iso } from "../../selection";
 import { parseSkillLoads, parseSkillOffers } from "../../skill-loads";
 import { sessionRowsAtCut } from "../../sources/queries";
-import { ReplicaCutError, unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
+import { ReplicaCutError, replicaStatusCoverage, withReplicaScope } from "../../sources/replica";
 import {
   isRecoveryReadFailure,
   operatorCause,
@@ -356,22 +356,16 @@ export async function readSessionSkills(
   signal: AbortSignal,
   period: SkillPeriod = "all"
 ): Promise<SkillSections> {
-  if (period === "before" || !store.proveReplica)
-    return readSkillEvidence(store, selection, signal, period);
+  if (!store.proveReplica) return readSkillEvidence(store, selection, signal, period);
+  const proof = period === "before" ? "skillReads" : "skillOffers";
   try {
     return await withReplicaScope(async () => {
       await store.proveReplica?.(signal);
       const result = await readSkillEvidence(store, selection, signal, period);
       await store.proveReplica?.(signal);
-      const replicaCoverage: Coverage[] = unavailableReplicaStatus().map((source) => ({
-        source,
-        host: null,
-        through: null,
-        state: "unknown",
-        detail: replicaStatusUnavailable,
-      }));
+      const replicaCoverage = replicaStatusCoverage();
       return replicaCoverage.length === 0 ? result : { ...result, replicaCoverage };
-    }, "skillOffers")();
+    }, proof)();
   } catch (error) {
     if (error instanceof ReplicaCutError)
       throw new HttpError(

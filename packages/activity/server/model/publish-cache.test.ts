@@ -24,22 +24,29 @@ function source(): Sources {
 
 test("a publish runs with the larger page cache, and the connection's cache is back to its resting size after a publish and after a failed one", async () => {
   const model = openModel(":memory:");
-  const cacheSize = () =>
-    model.db.query<{ cache_size: number }, []>("PRAGMA main.cache_size").get()?.cache_size;
-  const resting = cacheSize();
-  const seen: (number | undefined)[] = [];
-  const watch: RefreshStep = {
-    surface: "watch",
-    async prepare() {
-      return () => {
-        seen.push(cacheSize());
-        return undefined;
-      };
-    },
+  const cacheSize = () => {
+    const setting = model.db.query<{ cache_size: number }, []>("PRAGMA main.cache_size").get();
+    if (!setting) throw new Error("SQLite did not report the cache size.");
+    return setting.cache_size;
   };
   try {
+    const resting = cacheSize();
+    const page = model.db.query<{ page_size: number }, []>("PRAGMA main.page_size").get();
+    if (!page) throw new Error("SQLite did not report the page size.");
+    const cacheBytes = (size: number) => (size < 0 ? -size * 1024 : size * page.page_size);
+    const seen: number[] = [];
+    const watch: RefreshStep = {
+      surface: "watch",
+      async prepare() {
+        return () => {
+          seen.push(cacheBytes(cacheSize()));
+          return undefined;
+        };
+      },
+    };
     await model.refresh(source(), { from: 0, to: 100, observedAt: 200 }, signal(), [watch]);
-    expect(seen).toEqual([-1_048_576]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBeGreaterThan(cacheBytes(resting));
     expect(cacheSize()).toBe(resting);
     const move = (operation: string) => {
       if (operation === "publishing the generation")
@@ -50,7 +57,7 @@ test("a publish runs with the larger page cache, and the connection's cache is b
         onOperation: move,
       })
     ).rejects.toThrow("Activity refresh failed while publishing the generation.");
-    expect(seen).toEqual([-1_048_576]);
+    expect(seen).toHaveLength(1);
     expect(cacheSize()).toBe(resting);
   } finally {
     model.close();

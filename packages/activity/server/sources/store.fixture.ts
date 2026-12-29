@@ -20,6 +20,7 @@ const replicaTables = [
   "transcripts.sessions",
   "transcripts.tool_calls",
   "transcripts.usage",
+  "events.graded_runs",
   "events.issue_sessions",
   "events.session_batches",
   "events.session_intervals_cuts",
