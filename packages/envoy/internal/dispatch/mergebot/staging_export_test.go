@@ -211,6 +211,68 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 
 var judgeNames = StagingConfig{VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names"}
 
+// The broad reading of a failed report job belongs to the staging transition, which knows it reads
+// a staging run. JudgeRun keeps its contract for every caller: a report job that did not pass
+// makes the run red, whether or not the settings name it.
+func TestJudgeRunKeepsItsContractForTheReportJob(t *testing.T) {
+	t.Parallel()
+	named := judgeNames
+	named.ReportJob = "report"
+	job := func(name, conclusion string) RunJob {
+		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}
+	}
+	for _, tc := range []struct {
+		name   string
+		config StagingConfig
+		jobs   []RunJob
+		want   RunState
+	}{
+		{"a failed report job with the settings naming it", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure")}, RunRed},
+		{"a failed report job with no report job configured", judgeNames, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure")}, RunRed},
+		{"a passed report job with the settings naming it", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "success")}, RunGreen},
+		{"a passed report job with no report job configured", judgeNames, []RunJob{job(contracts.CIOKJob, "success"), job("report", "success")}, RunGreen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.config.JudgeRun(tc.jobs, "sha"); got != tc.want {
+				t.Fatalf("JudgeRun = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFailedOnlyInReport(t *testing.T) {
+	t.Parallel()
+	named := judgeNames
+	named.ReportJob = "report"
+	job := func(name, conclusion string) RunJob {
+		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}
+	}
+	for _, tc := range []struct {
+		name   string
+		config StagingConfig
+		jobs   []RunJob
+		want   bool
+	}{
+		{"the report job alone failed", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure")}, true},
+		{"the report job timed out", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "timed_out")}, true},
+		{"the report job was cancelled", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "cancelled")}, true},
+		{"a third job failed beside it", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure"), job("lint", "failure")}, false},
+		{"the exempt job failed beside it", named, []RunJob{job(contracts.CIOKJob, "success"), job("private-names", "failure"), job("report", "failure")}, false},
+		{"the verdict job failed beside it", named, []RunJob{job(contracts.CIOKJob, "failure"), job("report", "failure")}, false},
+		{"a third job is still running", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure"), {Name: "lint", Status: "in_progress"}}, false},
+		{"the report job passed", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "success")}, false},
+		{"the report job was skipped", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "skipped")}, false},
+		{"no report job is configured", judgeNames, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure")}, false},
+		{"a matrix entry of the report job", named, []RunJob{job(contracts.CIOKJob, "success"), job("report (1)", "failure")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.config.failedOnlyInReport(tc.jobs); got != tc.want {
+				t.Fatalf("failedOnlyInReport = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestStagingSetupRecognizesConfiguredActionCleanup(t *testing.T) {
 	t.Parallel()
 	config := StagingConfig{SetupSteps: []string{"Run acme/prepare-runner"}}

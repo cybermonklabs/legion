@@ -211,18 +211,25 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(2)
 		}, 0, "splits 1"},
-		{"split-run-with-ci-passed-beside-a-failed-job", func(t *testing.T, w *stagingWindowRecord) {
+		{"split-run-with-ci-passed-beside-a-failed-report-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
-		}, 0, "splits 1"},
-		{"split-run-with-ci-passed-beside-a-failed-job-in-a-passed-run", func(t *testing.T, w *stagingWindowRecord) {
+		}, 1, "but run 9003 failed in its report job report alone, which lands the staging on ci's own result"},
+		{"lands-run-with-ci-passed-beside-a-failed-report-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "success"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(2)
+			windowStagingOf(t, w, windowS2).Verdict = "lands"
+		}, 0, "lands 1"},
+		{"split-run-with-ci-passed-beside-a-failed-report-job-in-a-passed-run", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal, r.Run.Conclusion = new(2), "success"
-		}, 0, "splits 1"},
+		}, 1, "but run 9003 failed in its report job report alone, which lands the staging on ci's own result"},
 		{"split-run-with-the-exempt-job-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
@@ -409,6 +416,21 @@ func TestStagingWindowArguments(t *testing.T) {
 				t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 2 with %q", code, &stdout, &stderr, tc.fault)
 			}
 		})
+	}
+}
+
+// The report job is the one job a staging run may list beside the single job. A settings file that
+// gives it the name of the single job or the verdict job describes no run GitHub can produce, so
+// the check refuses it rather than reading a run against it.
+func TestStagingRefusesAReportJobThatNamesTheSingleJob(t *testing.T) {
+	t.Parallel()
+	config := writeAuditActions(t, `{"workflow":"verify-group.yml","singleJob":"ci","reportJob":"ci","buildStep":"Build and test"}`)
+	var stdout, stderr bytes.Buffer
+	args := []string{"staging", "--build-step", "Build and test", "--ref-prefix", "automation/merge-bot/", "--github-api", "http://127.0.0.1:1",
+		"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--actions-config", config}
+	code := run(t.Context(), args, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), `reportJob "ci" cannot name the single job or the verdict job`) {
+		t.Fatalf("exit=%d stderr=%q, want exit 3 refusing a report job that names the single job", code, &stderr)
 	}
 }
 

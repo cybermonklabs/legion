@@ -85,15 +85,23 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 		fields := jobs.Field(job)
 		if job != contracts.CIJob {
 			// A staging push's run lists ci, and the one configured job beside it, and no other
-			// job, since GitHub lists a job its condition skips too. A job that takes ci's check
-			// name would make a run list ci twice.
-			if target.ReportJob == "" || job != target.ReportJob {
-				out.fail("%s has the job %q; a staging push's run lists %s%s, and no other job, since GitHub lists a job it skips too",
-					target.Workflow, job, contracts.CIJob, besideCIJob(target.ReportJob))
-			}
+			// job, since GitHub lists a job its condition skips too. GitHub lists a job under its
+			// display name, or its key where it has none, and one job of a matrix for each entry.
+			// A job that takes ci's check name would make a run list ci twice.
 			judgeEvidence(out, func() {
-				if name := fields.Field("name").OptionalText(); name == contracts.CIJob || name == ciReadyName {
+				name := fields.Field("name").OptionalText()
+				listed := name
+				if listed == "" {
+					listed = job
+				}
+				switch {
+				case name == contracts.CIJob || name == ciReadyName:
 					out.fail("%s job %q takes the check name %s, so a run would list two jobs named %s", target.Workflow, job, contracts.CIJob, contracts.CIJob)
+				case target.ReportJob == "" || listed != target.ReportJob:
+					out.fail("%s has the job %q; a staging push's run lists %s%s, and no other job, since GitHub lists a job it skips too",
+						target.Workflow, listed, contracts.CIJob, besideCIJob(target.ReportJob))
+				case !fields.Field("strategy").Missing():
+					out.fail("%s job %q takes a strategy, so its run lists one job for each entry of the matrix, not the one job %q", target.Workflow, listed, target.ReportJob)
 				}
 			})
 			continue
@@ -266,37 +274,74 @@ func stagingPushFilter(push evidence.Value) (staging, branchesOnly bool) {
 	return slices.Contains(list, stagingBranches) && branchFilterStarts(list), len(names) == 1
 }
 
-// stagingRefExample is a ref of the shape the merge bot pushes a staging to. A branch filter is
-// read against it, since the filter decides whether such a push starts a run.
-const stagingRefExample = "automation/merge-bot/00000000-0000-7000-8000-000000000000/1"
-
-// branchFilterStarts reports whether a push trigger with this branches filter starts a run of a
-// merge bot staging push. GitHub takes the last pattern of the list that matches the ref: an
-// exclusion, a pattern that starts with !, takes back the refs an earlier pattern matched, and a
-// later pattern matches them again.
-func branchFilterStarts(list []string) bool {
-	starts := false
-	for _, pattern := range list {
-		exclude := strings.HasPrefix(pattern, "!")
-		matches, read := branchPatternMatches(strings.TrimPrefix(pattern, "!"), stagingRefExample)
-		if !read {
-			// The pattern holds a character this check does not read. An exclusion it may be
-			// takes the staging pushes; another pattern gives them back to no check.
-			matches = exclude
-		}
-		if matches {
-			starts = !exclude
-		}
-	}
-	return starts
+// stagingRefExamples are refs of the shape the merge bot pushes a staging to: two stagings, with a
+// first push and a later one of each. A branch filter must treat them alike, since every staging
+// push must start a run of the workflow.
+var stagingRefExamples = []string{
+	"automation/merge-bot/00000000-0000-7000-8000-000000000000/1",
+	"automation/merge-bot/00000000-0000-7000-8000-000000000000/2",
+	"automation/merge-bot/0191f0a0-1b2c-7d3e-8f40-5a6b7c8d9e0f/11",
+	"automation/merge-bot/ffffffff-ffff-7fff-bfff-ffffffffffff/3",
 }
 
-// branchPatternMatches reports whether a GitHub branch pattern matches ref, and whether the
-// pattern holds only the wildcards this check reads: * for any characters but /, ** for any
-// characters, and ? for one character.
-func branchPatternMatches(pattern, ref string) (matches, read bool) {
+// branchFilterStarts reports whether a push trigger with this branches filter starts a run of
+// every merge bot staging push. GitHub takes the last pattern of the list that matches a ref: an
+// exclusion, a pattern that starts with !, takes back the refs the patterns before it matched, and
+// a later pattern matches them again. A pattern that takes back some staging refs and not others
+// leaves part of the stagings with no run, which is no approved form.
+func branchFilterStarts(list []string) bool {
+	starts, uneven := false, false
+	for _, pattern := range list {
+		exclude := strings.HasPrefix(pattern, "!")
+		all, some, read := branchPatternCovers(strings.TrimPrefix(pattern, "!"))
+		if !read {
+			// The pattern holds a character this check does not read. An exclusion of it may take
+			// the staging pushes; a pattern that is no exclusion gives back no certainty.
+			if exclude {
+				return false
+			}
+			continue
+		}
+		switch {
+		case all:
+			starts, uneven = !exclude, false
+		case some && exclude:
+			uneven = true
+		}
+	}
+	return starts && !uneven
+}
+
+// branchPatternCovers reports whether a GitHub branch pattern matches every staging ref example,
+// whether it matches any of them, and whether this check reads the pattern at all.
+func branchPatternCovers(pattern string) (all, some, read bool) {
+	expression, readable := branchPatternExpression(pattern)
+	if !readable {
+		return false, false, false
+	}
+	match, err := regexp.Compile(expression)
+	if err != nil {
+		return false, false, false
+	}
+	all = true
+	for _, ref := range stagingRefExamples {
+		if match.MatchString(ref) {
+			some = true
+		} else {
+			all = false
+		}
+	}
+	return all, some, true
+}
+
+// branchPatternExpression reads a GitHub branch pattern as a regular expression: * matches any
+// characters but /, ** matches any characters, and ? and + repeat the character before them, zero
+// or one and one or more. A character class, or a repetition of a wildcard, is a pattern this
+// check does not read.
+func branchPatternExpression(pattern string) (string, bool) {
 	var expression strings.Builder
 	expression.WriteString("^")
+	repeatable := false
 	for i := 0; i < len(pattern); i++ {
 		switch c := pattern[i]; c {
 		case '*':
@@ -306,15 +351,20 @@ func branchPatternMatches(pattern, ref string) (matches, read bool) {
 			} else {
 				expression.WriteString("[^/]*")
 			}
-		case '?':
-			expression.WriteString("[^/]")
-		case '+', '[', ']':
-			return false, false
+			repeatable = false
+		case '?', '+':
+			if !repeatable {
+				return "", false
+			}
+			expression.WriteByte(c)
+			repeatable = false
+		case '[', ']':
+			return "", false
 		default:
 			expression.WriteString(regexp.QuoteMeta(string(c)))
+			repeatable = true
 		}
 	}
 	expression.WriteString("$")
-	match, err := regexp.MatchString(expression.String(), ref)
-	return match && err == nil, err == nil
+	return expression.String(), true
 }

@@ -555,11 +555,21 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		// exempt timed out. The record holds no annotations, so where a cancelled job decides the
 		// verdict, the verdict is unread.
 		var besideRed, besideFailed, cancelled, exemptCancelled *job
+		// The report job publishes the run's results and runs no test of the group, so a run that
+		// failed in that job alone lands the staging (mergebot.StagingConfig.failedOnlyInReport).
+		var reportRed, otherRed *job
 		timedOut := false
 		for i := range r.Jobs {
 			j := &r.Jobs[i]
 			conclusion := cievidence.Conclusion(j.Conclusion)
 			exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
+			if conclusion.Class() != cievidence.ClassPass && conclusion.Class() != cievidence.ClassNoResult {
+				if actions.ReportJob != "" && j.Name == actions.ReportJob {
+					reportRed = cmp.Or(reportRed, j)
+				} else {
+					otherRed = cmp.Or(otherRed, j)
+				}
+			}
 			switch {
 			case conclusion.Class() == cievidence.ClassCancelled && exempt:
 				exemptCancelled = cmp.Or(exemptCancelled, j)
@@ -586,6 +596,8 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		runFailed := ended && runClass == cievidence.ClassFail
 		passed := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed
 		failure := class == cievidence.ClassFail || besideFailed != nil || runFailed
+		// ci passed, the report job did not, and no other job gives a verdict: the staging lands.
+		reportAlone := reportRed != nil && otherRed == nil && ended
 		switch {
 		case passed && class != cievidence.ClassPass:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
@@ -595,6 +607,10 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 			out.fail("the journal records staging %s's verdict %s, but run %d concluded %s, not success", s.ID, s.Verdict, id, run)
 		case passed && exemptCancelled != nil:
 			out.unread("the journal records staging %s's verdict %s, and run %d's exempt job %s was cancelled; a timeout of that job makes the run red, and the record holds no check-run annotations to show one", s.ID, s.Verdict, id, exemptCancelled.Name)
+		case reportAlone && mergebot.StagingVerdict(s.Verdict) != mergebot.StagingLands:
+			out.fail("the journal records staging %s's verdict %s, but run %d failed in its report job %s alone, which lands the staging on %s's own result",
+				s.ID, s.Verdict, id, reportRed.Name, ci.Name)
+		case reportAlone:
 		case !passed && cancelled != nil && !timedOut:
 			out.unread("the journal records staging %s's verdict %s, and run %d's job %s was cancelled; the bot restarts the run for a cancellation and judges it red for a timeout, and the record holds no check-run annotations to show which", s.ID, s.Verdict, id, cancelled.Name)
 		case !passed && !failure && exemptCancelled != nil:

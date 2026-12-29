@@ -143,9 +143,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   trigger does not name that pattern fails, and so does a tag or path filter beside the branches.
   A branch beside `automation/merge-bot/**`, such as `main`, passes. The branches are read in
   GitHub's order, where the last pattern that matches a ref decides: an exclusion that takes a
-  staging push back fails, and an exclusion of other refs, or one a later pattern undoes, passes. Other jobs
-  may not run beside `ci`: a staging push's run lists `ci`, and the job `--report-job` names,
-  and no other job, since GitHub lists a job its condition skips too. The bot reads `ci` among a
+  staging push back fails, and an exclusion of other refs, or one a later pattern undoes, passes.
+  Each pattern is read against several staging refs, two stagings with a first push and a later
+  one of each, where `*` matches no `/`, `**` matches any characters, and `?` and `+` repeat the
+  character before them: an exclusion that takes only some of them back fails, and a pattern this
+  check cannot read fails as an exclusion. Other jobs
+  may not run beside `ci`: a staging push's run lists `ci`, and the job `--report-job` names
+  under the name GitHub lists, which is a job's `name` where it has one and its key where it has
+  none, and no other job, since GitHub lists a job its condition skips too. A matrix on that job
+  fails, since GitHub lists one job for each entry. `--report-job` may not name `ci`. The bot reads `ci` among a
   staging run's jobs and counts a failure of another job as missing evidence. A workflow with no
   `ci` job fails, and so does another job that takes the check name `ci`, since its run would
   list `ci` twice. `ci` waits for no job and runs on every staging push and every pull
@@ -188,12 +194,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   commit than its staging's. A run of the configured workflow fails the check when it tests
   another commit, has an event other than `push`, has an actor other than the bot user, or does
   not list the configured `singleJob` exactly once, or lists the configured `verdictJob`.
-  A staging run lists the configured `singleJob`, and may list the job `report`, which the
-  publisher adds to the pull-request workflow and which GitHub lists even where its condition
-  skips it. It lists no other job, and a run that lists one fails, a second job named `report`
-  too. The verdict is the single job's; `report`'s conclusion never gives it, so this check reads
-  `report` as it reads the exempt job. The run's own conclusion, which GitHub takes from every
-  job, is still read, as the bot reads it. It also fails when a run ended and no
+  A staging run lists the configured `singleJob`, and may list the job `reportJob` names, which
+  the publisher adds to the pull-request workflow and which GitHub lists even where its condition
+  skips it. It lists no other job, and a run that lists one fails, a second job of that name
+  too. The verdict is the single job's. A run that failed in the report job alone lands the
+  staging, with the verdict `lands`, as the bot judges it: the report job publishes results and
+  tests nothing of the group. A run that failed in any other job, beside the report job or not,
+  is red, and a staging recorded `passed` or not `lands` for a run that failed in the report job
+  alone fails the check. The run's own conclusion, which GitHub takes from every job, is still
+  read, as the bot reads it. It also fails when a run ended and no
   journal staging pushed its ref; and when the journal names another run for a push, or no run
   for the push a staging ended on. The stagings of the window are those with activity in it:
   they started in it, or a push of them was intended or sent in it, also a first push still

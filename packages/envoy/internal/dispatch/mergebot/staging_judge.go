@@ -41,6 +41,41 @@ func SingleJobRun[J any](config StagingConfig, jobs []J, name func(J) string) bo
 	return single == 1
 }
 
+// reports names the one job the run may list beside the jobs that give the verdict. It publishes
+// the run's results and tests nothing of the group.
+func (c StagingConfig) reports(name string) bool {
+	return c.ReportJob != "" && name == c.ReportJob
+}
+
+// failedOnlyInReport reports whether the report job is the only job of the run that did not pass.
+// The report job's failure says nothing about the group's own tests, so the staging lands on the
+// verdict job's result and the run's failure is recorded as the run's cause. Any other job that
+// did not pass, the exempt job too, keeps the staging red with the report job's failure beside it.
+func (c StagingConfig) failedOnlyInReport(jobs []RunJob) bool {
+	if c.ReportJob == "" {
+		return false
+	}
+	report := false
+	for _, job := range jobs {
+		passed := job.Status == "completed"
+		if passed {
+			switch cievidence.Conclusion(job.Conclusion).Class() {
+			case cievidence.ClassPass, cievidence.ClassNoResult:
+			default:
+				passed = false
+			}
+		}
+		switch {
+		case passed:
+		case c.reports(job.Name):
+			report = true
+		default:
+			return false
+		}
+	}
+	return report
+}
+
 // JudgeRun reads the staging's exact head and the configured verdict job, or the single job of a
 // one-job run (SingleJobRun). Any job that is not exempt and failed or was cancelled makes the run
 // red.

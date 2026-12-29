@@ -99,6 +99,8 @@ func (target requiredSetTarget) checkInputs() error {
 		return errors.New("--ruleset-id must be a positive GitHub ruleset ID")
 	case path.Clean(target.Workflow) != target.Workflow || path.Dir(target.Workflow) != ".github/workflows" || (extension != ".yml" && extension != ".yaml"):
 		return errors.New("--workflow must name a .yml or .yaml file directly under .github/workflows/")
+	case target.ReportJob == contracts.CIJob:
+		return fmt.Errorf("--report-job cannot name the job %s", contracts.CIJob)
 	case target.CIAppID <= 0:
 		return errors.New("--ci-app-id must be a positive GitHub App ID")
 	case target.MergeBotAppID <= 0:

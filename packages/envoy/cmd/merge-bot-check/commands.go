@@ -88,6 +88,8 @@ func actionsEvidence(actions *mergebot.StagingConfig) error {
 		return fmt.Errorf("--actions-config workflow %q must be a .yml or .yaml filename under .github/workflows", actions.Workflow)
 	case strings.TrimSpace(actions.SingleJob) == "" && strings.TrimSpace(actions.VerdictJob) == "":
 		return fmt.Errorf("--actions-config must name singleJob or verdictJob")
+	case actions.ReportJob != "" && (actions.ReportJob == actions.SingleJob || actions.ReportJob == actions.VerdictJob):
+		return fmt.Errorf("--actions-config reportJob %q cannot name the single job or the verdict job", actions.ReportJob)
 	}
 	return nil
 }

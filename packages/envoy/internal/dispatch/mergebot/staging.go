@@ -471,7 +471,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return false, nil
 	}
 	cause := Cause{Complete: true}
-	if state == RunRed {
+	// A run that failed in its report job alone carries no evidence about the group's own tests.
+	// The cause of such a run is complete and names no member, which lands the staging and records
+	// the failed run as its cause.
+	if state == RunRed && !b.StagingConfig.failedOnlyInReport(jobs) {
 		members := make([]QueueEntry, len(s.Members))
 		for i, m := range s.Members {
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
