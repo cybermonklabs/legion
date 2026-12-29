@@ -171,7 +171,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
-  Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them ([attestation rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222161400_attestation_block_identity.md)).
+  Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them.
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them;
