@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -36,7 +35,10 @@ func TestReconcileReadsObservedPullRequestWordsEvenWhenLinksDecide(t *testing.T)
 			t.Parallel()
 			rig := newItemProtectionRig(t)
 			const number = 781
-			pull := firstSourcePull{title: "Work", branch: "work", body: tc.body, commits: []string{"feat: work\n\nDispatch: HIDE-1"}}
+			pull := firstSourcePull{
+				title: "Work", branch: "work", body: tc.body, commits: []string{"feat: work\n\nDispatch: HIDE-1"},
+				updated: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
+			}
 			if tc.commits != nil {
 				pull.commits = tc.commits
 			}
@@ -60,11 +62,7 @@ func TestReconcileReadsObservedPullRequestWordsEvenWhenLinksDecide(t *testing.T)
 			if err := QueueObservedPullRequest(rig.ctx, rig.pool, gadgetsRepo, number); err != nil {
 				t.Fatalf("queue observed pull request: %v", err)
 			}
-			reconcile := NewReconcile(rig.pool, client, nil, attributor)
-			reconcile.readsEveryWord = true
-			if err := reconcile.reconcilePullRequestHeads(rig.ctx, time.Now()); err != nil {
-				t.Fatalf("reconcile observed pull request: %v", err)
-			}
+			readUnreadWords(rig.ctx, NewReconcile(rig.pool, client, nil, attributor), time.Now().Add(time.Minute))
 			if got := reads.Load(); got != 1 {
 				t.Errorf("commit-list reads = %d, want 1 even when a link decides attribution", got)
 			}
@@ -93,9 +91,8 @@ func TestReconcileReadsObservedPullRequestWordsEvenWhenLinksDecide(t *testing.T)
 					t.Errorf("after complete reconcile, projects=%v use=%+v err=%v, want hidden=%t and known kind", reader.projects, use, err, reader.hidden)
 				}
 			}
-			queued, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, 10, time.Now(), true)
-			if err != nil || slices.Contains(queued, PullRequestKey{Repo: gadgetsRepo, Number: number}) {
-				t.Errorf("completed item remains queued: %+v, %v", queued, err)
+			if queued := listUnread(t, rig.ctx, rig.pool, 10, time.Now().Add(time.Hour)); len(queued) != 0 {
+				t.Errorf("completed item remains queued: %+v", queued)
 			}
 			var deliveries int
 			if err := rig.pool.QueryRow(rig.ctx, `select count(*) from delivery_pull_requests where lower(repo) = $1 and number = $2`, gadgetsRepo, number).Scan(&deliveries); err != nil || deliveries != 0 {
@@ -126,11 +123,8 @@ func TestReconcileKeepsObservedPullRequestUnreadWhenCommitReadFails(t *testing.T
 		t.Fatal(err)
 	}
 	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
-	r.readsEveryWord = true
-	now := time.Now()
-	if err := r.reconcilePullRequestHeads(rig.ctx, now); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	now := time.Now().Add(time.Minute)
+	readUnreadWords(rig.ctx, r, now)
 	var unread, absentInputs bool
 	if err := rig.pool.QueryRow(rig.ctx, `select item_claims_unread, own_inputs is null from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&unread, &absentInputs); err != nil {
 		t.Fatal(err)
@@ -139,9 +133,7 @@ func TestReconcileKeepsObservedPullRequestUnreadWhenCommitReadFails(t *testing.T
 		t.Errorf("failed complete read left unread=%t absentInputs=%t, want both true", unread, absentInputs)
 	}
 	refuse.Store(false)
-	if err := r.reconcilePullRequestHeads(rig.ctx, now.Add(15*time.Minute)); err != nil {
-		t.Fatalf("retry reconcile: %v", err)
-	}
+	readUnreadWords(rig.ctx, r, now.Add(15*time.Minute))
 	if err := rig.pool.QueryRow(rig.ctx, `select item_claims_unread, own_inputs is null from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&unread, &absentInputs); err != nil {
 		t.Fatal(err)
 	}
@@ -234,11 +226,7 @@ func TestRetainedItemClaimsDropRemovedLinksWithoutDroppingOwnWords(t *testing.T)
 	if err := QueueObservedPullRequest(rig.ctx, rig.pool, gadgetsRepo, number); err != nil {
 		t.Fatal(err)
 	}
-	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
-	r.readsEveryWord = true
-	if err := r.reconcilePullRequestHeads(rig.ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	readUnreadWords(rig.ctx, NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor()), time.Now().Add(time.Minute))
 	if _, err := rig.pool.Exec(rig.ctx, `delete from pull_request_heads where lower(repo) = $1 and number = $2`, gadgetsRepo, number); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +376,7 @@ func TestARefusedReadLeavesTheKeyOfItsRequestUnmarked(t *testing.T) {
 		t.Errorf("the refusal is stored: %t, and marked the key %d times; want it stored and the key unmarked", refused, marks)
 	}
 	if err := pgx.BeginFunc(keyed, rig.pool, func(tx pgx.Tx) error {
-		return refuseItemWords(keyed, tx, gadgetsRepo, number, time.Now())
+		return refuseItemWords(keyed, tx, gadgetsRepo, number, itemNotFound, time.Now())
 	}); err != nil || marks != 1 {
 		t.Errorf("control: the same write in a transaction of the request marked the key %d times, %v; want once", marks, err)
 	}
@@ -441,16 +429,22 @@ func TestReconcileObservedUnreadBackoffAndFairness(t *testing.T) {
 	claimMarkExec(t, rig.pool, `
 		insert into pull_request_item_claim_marks (repo, number, head_sha, own_unread)
 		select $1, n, 'unread-head-' || n, true from generate_series(1, $2::int) n`,
-		failingRepo, attributionBackfillRows)
+		failingRepo, unreadWordsCalls)
 	if err := settleItemMarks(rig.ctx, rig.pool); err != nil {
 		t.Fatal(err)
 	}
 	if err := QueueObservedPullRequest(rig.ctx, rig.pool, failingRepo, failingNumber); err != nil {
 		t.Fatal(err)
 	}
-	if err := QueueObservedPullRequest(rig.ctx, rig.pool, laterRepo, laterNumber); err != nil {
-		t.Fatal(err)
+	queued := now.Add(-time.Minute)
+	queue := func(number int) {
+		t.Helper()
+		if err := QueueObservedPullRequest(rig.ctx, rig.pool, laterRepo, number); err != nil {
+			t.Fatal(err)
+		}
+		claimMarkExec(t, rig.pool, `update pull_request_items set item_claims_retry_after = $3 where repo = $1 and number = $2`, laterRepo, number, queued)
 	}
+	queue(laterNumber)
 	pull := firstSourcePull{
 		title: "Visible work", branch: "work", commits: []string{"feat: ok"},
 		headRepo: laterRepo, baseRepo: laterRepo,
@@ -475,52 +469,42 @@ func TestReconcileObservedUnreadBackoffAndFairness(t *testing.T) {
 	}
 	serve(laterNumber)
 	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
-	r.readsEveryWord = true
-	prefix := make([]PullRequestKey, attributionBackfillRows)
-	for index := range prefix {
-		prefix[index] = PullRequestKey{Repo: failingRepo, Number: index + 1}
+	failing := make([]PullRequestKey, unreadWordsCalls)
+	for index := range failing {
+		failing[index] = PullRequestKey{Repo: failingRepo, Number: index + 1}
 	}
-	selected, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, attributionBackfillRows, now, true)
-	if err != nil || !slices.Equal(selected, prefix) {
-		t.Fatalf("first batch = %+v, %v, want the failing prefix %+v", selected, err, prefix)
+	later := PullRequestKey{Repo: laterRepo, Number: laterNumber}
+	if selected := listUnread(t, rig.ctx, rig.pool, len(failing)+1, now); !slices.Equal(selected, append(slices.Clone(failing), later)) {
+		t.Fatalf("the unread pull requests are %+v, want the failing ones and then %+v", selected, later)
 	}
-	if err := r.reconcileObservedItemClaims(rig.ctx, now); err != nil {
-		t.Fatalf("first reconcile pass: %v", err)
+	if next := readUnreadWords(rig.ctx, r, now); !next.Equal(now.Add(unreadWordsMore)) {
+		t.Errorf("the pass that used its calls up runs again at %s, want %s", next, now.Add(unreadWordsMore))
 	}
+	tried := failing[:unreadWordsCalls-observedItemReadCalls+1]
 	backedOff := observedUnreadState{
 		unread: true, ownUnread: true, goneSince: now, retryAfter: now.Add(15 * time.Minute),
 	}
-	for _, key := range prefix {
+	for _, key := range tried {
 		requireObservedUnreadState(t, rig, key, backedOff)
 	}
-	later := PullRequestKey{Repo: laterRepo, Number: laterNumber}
-	requireObservedUnreadState(t, rig, later, observedUnreadState{unread: true})
+	for _, key := range failing[len(tried):] {
+		requireObservedUnreadState(t, rig, key, observedUnreadState{unread: true, ownUnread: true})
+	}
+	requireObservedUnreadState(t, rig, later, observedUnreadState{unread: true, retryAfter: queued})
 	use, err := ReadGitHubItemUse(rig.ctx, rig.pool, failingRepo, "number", "1", []string{deliveryProject, "GDGT"}, false, true)
 	if err != nil || !use.Hidden {
 		t.Fatalf("backed-off unread item became visible: use=%+v err=%v", use, err)
 	}
-	queuedNow, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, attributionBackfillRows+1, now.Add(time.Minute), true)
-	if err != nil || !slices.Equal(queuedNow, []PullRequestKey{later}) {
-		t.Fatalf("next batch = %+v, %v, want only the later readable item %+v", queuedNow, err, later)
-	}
 
 	rig.link(t, rig.away, laterURL(freshNumber))
-	if err := QueueObservedPullRequest(rig.ctx, rig.pool, laterRepo, freshNumber); err != nil {
-		t.Fatal(err)
-	}
+	queue(freshNumber)
 	serve(freshNumber)
 	fresh := PullRequestKey{Repo: laterRepo, Number: freshNumber}
-	wantOrder := append([]PullRequestKey{later, fresh}, prefix...)
-	dueOrder, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, len(wantOrder), now.Add(15*time.Minute), true)
-	if err != nil || !slices.Equal(dueOrder, wantOrder) {
-		t.Fatalf("fresh-first order at retry_after = %+v, %v, want %+v", dueOrder, err, wantOrder)
+	wantOrder := slices.Concat(failing[len(tried):], []PullRequestKey{later, fresh}, tried)
+	if dueOrder := listUnread(t, rig.ctx, rig.pool, len(wantOrder), now.Add(15*time.Minute)); !slices.Equal(dueOrder, wantOrder) {
+		t.Fatalf("the order when the retries are due = %+v, want what was never tried first, %+v", dueOrder, wantOrder)
 	}
-	if err := deferObservedItemRead(rig.ctx, rig.pool, fresh, now.Add(-15*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.reconcileObservedItemClaims(rig.ctx, now.Add(time.Minute)); err != nil {
-		t.Fatalf("second reconcile pass: %v", err)
-	}
+	readUnreadWords(rig.ctx, r, now.Add(time.Minute))
 	for _, key := range []PullRequestKey{later, fresh} {
 		requireObservedUnreadState(t, rig, key, observedUnreadState{hasInputs: true})
 		use, err := ReadGitHubItemUse(rig.ctx, rig.pool, key.Repo, "number", strconv.Itoa(key.Number), []string{deliveryProject, "GDGT"}, false, true)
@@ -528,21 +512,8 @@ func TestReconcileObservedUnreadBackoffAndFairness(t *testing.T) {
 			t.Errorf("completed later item %+v remained unavailable: use=%+v err=%v", key, use, err)
 		}
 	}
-	for _, key := range prefix {
+	for _, key := range tried {
 		requireObservedUnreadState(t, rig, key, backedOff)
-	}
-
-	if err := deferObservedItemRead(rig.ctx, rig.pool, prefix[0], now.Add(16*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	beforeDue, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, len(prefix), now.Add(32*time.Minute-time.Microsecond), true)
-	if err != nil || !slices.Equal(beforeDue, prefix[1:]) {
-		t.Fatalf("before the later retry is due = %+v, %v, want %+v", beforeDue, err, prefix[1:])
-	}
-	wantOrder = append(slices.Clone(prefix[1:]), prefix[0])
-	dueOrder, err = ListObservedUnreadPullRequests(rig.ctx, rig.pool, len(prefix), now.Add(32*time.Minute), true)
-	if err != nil || !slices.Equal(dueOrder, wantOrder) {
-		t.Fatalf("due-time order = %+v, %v, want %+v", dueOrder, err, wantOrder)
 	}
 }
 
@@ -553,24 +524,30 @@ func TestReconcileObservedUnreadRateLimitDoesNotDeferItem(t *testing.T) {
 	rig.drain(t)
 	now := firstSourceMerged.Add(time.Hour)
 	fake := newFakeGitHub(t)
+	var reads atomic.Int32
 	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", unreadRemovalNumber), func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("Retry-After", "600")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
 	})
 	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
-	r.readsEveryWord = true
-	err := r.reconcileObservedItemClaims(rig.ctx, now)
-	if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Status != http.StatusForbidden || limited.Wait != 10*time.Minute {
-		t.Fatalf("rate-limited pass returned %v, want GitHub's 403 limit with a ten-minute wait", err)
+	words := r.unreadWords(anyQuota)
+	words.pass(rig.ctx, now)
+	if until := words.held["acme"]; !until.Equal(now.Add(10 * time.Minute)) {
+		t.Fatalf("the limited account is held until %s, want GitHub's ten minutes", until)
 	}
 	key := PullRequestKey{Repo: gadgetsRepo, Number: unreadRemovalNumber}
-	requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{unread: true, ownUnread: true})
+	requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{unread: true, ownUnread: true, retryAfter: now.Add(unreadWordsScan)})
 	rig.requireHidden(t, "after a rate limit", true)
-	queued, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, 1, now, true)
-	if err != nil || !slices.Equal(queued, []PullRequestKey{key}) {
-		t.Fatalf("rate-limited item left the due batch: %+v, %v", queued, err)
+	asked := reads.Load()
+	words.pass(rig.ctx, now.Add(6*time.Minute))
+	if got := reads.Load(); got != asked {
+		t.Errorf("GitHub was asked %d times while the limit stands, want never", got-asked)
+	}
+	if queued := listUnread(t, rig.ctx, rig.pool, 1, now.Add(10*time.Minute)); !slices.Equal(queued, []PullRequestKey{key}) {
+		t.Fatalf("the pull request is not due once the limit ends: %+v", queued)
 	}
 }
 
@@ -600,18 +577,14 @@ func TestReconcileObservedUnreadBackoffGrowsAndClearsOnCompleteRead(t *testing.T
 		{2 * time.Hour, 4 * time.Hour},
 		{72 * time.Hour, 96 * time.Hour},
 	} {
-		if err := r.reconcileObservedItemClaims(rig.ctx, now.Add(tc.at)); err != nil {
-			t.Fatalf("reconcile after %s: %v", tc.at, err)
-		}
+		readUnreadWords(rig.ctx, r, now.Add(tc.at))
 		requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{
 			unread: true, ownUnread: true, goneSince: now, retryAfter: now.Add(tc.retry),
 		})
 		rig.requireHidden(t, "after a refused read", true)
 	}
 	refuse.Store(false)
-	if err := r.reconcileObservedItemClaims(rig.ctx, now.Add(96*time.Hour)); err != nil {
-		t.Fatalf("complete read at retry_after: %v", err)
-	}
+	readUnreadWords(rig.ctx, r, now.Add(96*time.Hour))
 	requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{hasInputs: true})
 	rig.requireHidden(t, "after a complete read", false)
 }
@@ -639,10 +612,7 @@ func TestReconcileObservedUnreadNewWordsResetBackoff(t *testing.T) {
 		mustEncode(t, w, firstSourceCommitsJSON(unreadRemovalNumber, pull))
 	})
 	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
-	r.readsEveryWord = true
-	if err := r.reconcileObservedItemClaims(rig.ctx, now); err != nil {
-		t.Fatal(err)
-	}
+	readUnreadWords(rig.ctx, r, now)
 	backedOff := observedUnreadState{
 		unread: true, ownUnread: true, goneSince: now, retryAfter: now.Add(15 * time.Minute),
 	}
@@ -657,14 +627,11 @@ func TestReconcileObservedUnreadNewWordsResetBackoff(t *testing.T) {
 	rig.drain(t)
 	requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{unread: true, ownUnread: true})
 	rig.requireHidden(t, "after settling new unread words", true)
-	queued, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, 1, now.Add(time.Minute), true)
-	if err != nil || !slices.Equal(queued, []PullRequestKey{key}) {
-		t.Fatalf("new unread words did not retry immediately: %+v, %v", queued, err)
+	if queued := listUnread(t, rig.ctx, rig.pool, 1, now.Add(time.Minute)); !slices.Equal(queued, []PullRequestKey{key}) {
+		t.Fatalf("new unread words did not retry immediately: %+v", queued)
 	}
 	missing.Store(false)
-	if err := r.reconcileObservedItemClaims(rig.ctx, now.Add(time.Minute)); err != nil {
-		t.Fatalf("read new words before the old retry_after: %v", err)
-	}
+	readUnreadWords(rig.ctx, r, now.Add(time.Minute))
 	requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{hasInputs: true})
 	rig.requireHidden(t, "after reading the new words", false)
 }

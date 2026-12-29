@@ -239,6 +239,9 @@ The three share one module, which pins their dependency versions, and one image;
   Until there is an item, the triggers record a commit that a write replaces or deletes.
   The items and their commits stay after the live head is deleted.
   A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
+  The write of a head reads its commits only where attribution needs them, and wakes a reader (`delivery/unread_words.go`) that reads the rest after the commit.
+  Where GitHub refuses, the item holds since when (`item_claims_gone_since`) and why (`item_refusal`).
+  The reason counts only where `item_refused_at` is not earlier than that time, because the settlement and a server of the release before change the time alone.
   An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each address that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
   Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
   The save of an issue or a link waits for these searches, so each takes an index, and neither function keeps a plan from the time when there were few items.

@@ -74,12 +74,8 @@ func TestReadGitHubItemUseClassifiesUnobservedLinkedNumbers(t *testing.T) {
 	if err := QueueObservedPullRequest(ctx, database.Pool, "acme/shared", 88); err != nil {
 		t.Fatalf("QueueObservedPullRequest repeat: %v", err)
 	}
-	queued, err := ListObservedUnreadPullRequests(ctx, database.Pool, 10, time.Now(), false)
-	if err != nil {
-		t.Fatalf("ListObservedUnreadPullRequests: %v", err)
-	}
-	if !slices.Contains(queued, PullRequestKey{Repo: "acme/shared", Number: 88}) {
-		t.Errorf("ListObservedUnreadPullRequests = %+v, want acme/shared#88", queued)
+	if queued := listUnread(t, ctx, database.Pool, 10, time.Now().Add(time.Minute)); !slices.Contains(queued, PullRequestKey{Repo: "acme/shared", Number: 88}) {
+		t.Errorf("the unread pull requests are %+v, want acme/shared#88 among them", queued)
 	}
 	got, err := ReadGitHubItemUse(ctx, database.Pool, "acme/shared", "number", "88", partial, false, true)
 	if err != nil {
@@ -815,11 +811,8 @@ func TestTheTitleOfAMergedPullRequestWithoutAHeadHidesItAndNeverShowsIt(t *testi
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	reconcile := NewReconcile(database.Pool, fake.newTestClient(), nil, NewAttributor())
-	reconcile.readsEveryWord = true
-	if err := reconcile.reconcileObservedItemClaims(ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	exec(`update pull_request_items set item_claims_retry_after = now() - interval '1 minute'`)
+	readUnreadWords(ctx, NewReconcile(database.Pool, fake.newTestClient(), nil, NewAttributor()), time.Now())
 	var refused int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from pull_request_items where item_claims_gone_since is not null and item_words_unread`).Scan(&refused); err != nil || refused != 4 {
 		t.Fatalf("GitHub refused the words of %d pull requests, %v, want 4", refused, err)

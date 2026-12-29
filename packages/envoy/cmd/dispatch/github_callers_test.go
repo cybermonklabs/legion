@@ -522,6 +522,31 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
 			}
 		}},
+		{"unread_words", "the read of a new head's words (delivery.Reconcile.RunUnreadWords)", delivery.UnreadWordsCaller, func(t *testing.T) {
+			const repo = "acme/unread-words"
+			at := time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: repo, Number: 8, HeadSHA: fmt.Sprintf("%040d", 8), HeadRef: "work", BaseRef: "main", State: "open",
+				AttributionSource: "none", AttributionComplete: true, Title: "the new work", URL: "https://github.com/" + repo + "/pull/8", EventAt: &at, CheckedAt: &at,
+			}); err != nil {
+				t.Fatalf("store the head row of %s#8: %v", repo, err)
+			}
+			defer func() {
+				if _, err := database.Pool.Exec(t.Context(), `delete from pull_request_heads where repo = $1 and number = 8`, repo); err != nil {
+					t.Errorf("delete the head row of %s#8: %v", repo, err)
+				}
+			}()
+			reads := sentTo("/repos/" + repo + "/pulls/8")
+			ctx, stop := context.WithCancel(t.Context())
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RunUnreadWords(ctx, nil, counter.EnableQuotaObservation().Snapshot)
+			}()
+			testwait.Eventually(t, "the reader to ask GitHub for the new head", func() bool { return sentTo("/repos/"+repo+"/pulls/8") > reads })
+			stop()
+			testwait.Receive(t, "the reader to stop", ended)
+		}},
 		{"ci_results_repair", "the CI-results repair of the delivery reconcile's leased pass with no delivery settings row (delivery.Reconcile.WithCIResults): its check of the App's installations and its read of the CI-results run an event missed (delivery.CIResults.Read)", delivery.CIResultsRepairCaller, func(t *testing.T) {
 			repairDatabase := storetest.Open(t)
 			if _, err := repairDatabase.Pool.Exec(t.Context(), `

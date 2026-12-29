@@ -61,7 +61,6 @@ type Reconcile struct {
 	buildCommit       string
 	warnedRuns        map[warnedProductionRun]struct{}
 	log               *slog.Logger
-	readsEveryWord    bool
 }
 
 type reconcileClock interface {
@@ -400,9 +399,6 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
 	if err := (&store.Store{Pool: r.pool}).SettleItemClaimMarks(ctx, ""); err != nil {
 		r.logger().Warn("dispatch delivery: settle pull request item marks before the heads are read", "error", err)
-	}
-	if err := r.reconcileObservedItemClaims(ctx, now); err != nil {
-		return fmt.Errorf("read observed pull request words: %w", err)
 	}
 	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {
