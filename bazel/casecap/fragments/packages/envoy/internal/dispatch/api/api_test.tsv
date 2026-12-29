@@ -2690,7 +2690,6 @@
 ["TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority"]	300
 ["TestEveryProjectNamesAPerson"]	300
 ["TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne"]	300
-["TestEveryProjectRouteWritesAnotherPublicProjectsObject"]	300
 ["TestEveryProjectsSourcesLinkEachProjectTheyHold"]	300
 ["TestEveryQuestionReachesAPerson"]	300
 ["TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader"]	300

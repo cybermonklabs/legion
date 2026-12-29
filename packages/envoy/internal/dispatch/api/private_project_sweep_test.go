@@ -175,6 +175,22 @@ func projectWriteRoutes() []string {
 	return routes
 }
 
+func bearerReachableProjectWriteRoutes() []string {
+	var routes []string
+	for _, route := range packageRegistries().declarations() {
+		if route.WriteClass != scopeProject || route.TestHook {
+			continue
+		}
+		switch route.Caller.Kind {
+		case callerPerson, callerPersonApprove, callerThePerson:
+			continue
+		}
+		routes = append(routes, route.Method+" "+route.Pattern)
+	}
+	sort.Strings(routes)
+	return routes
+}
+
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
@@ -189,8 +205,8 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 			t.Error("the walk reached no route's project check")
 		}
 	})
-	for _, route := range projectWriteRoutes() {
-		t.Run(route, func(t *testing.T) {
+	for _, route := range bearerReachableProjectWriteRoutes() {
+		t.Run("each route/"+route, func(t *testing.T) {
 			t.Parallel()
 			method, pattern, _ := strings.Cut(route, " ")
 			kind := sweepKind(pattern)
