@@ -120,7 +120,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			break
 		}
 		before, raiseErr := 0, error(nil)
-		if !operatorMade {
+		if !operatorMade || config.Replicas > 1 {
 			before, raiseErr = raiseStream(ctx, logger, js, info, config.Replicas)
 		}
 		switch {
