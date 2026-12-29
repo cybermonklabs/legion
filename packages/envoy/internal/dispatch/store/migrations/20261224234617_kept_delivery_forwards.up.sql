@@ -45,3 +45,14 @@ create table outbox_kept_forward_cursor (
     sequence bigint not null,
     stream_id text not null
 );
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (envelope_id, post_id, post_kind, recorded_at, role, session_id)
+      on public.kept_delivery_forwards to dispatch_reader;
+    grant select (id, sequence, stream_id)
+      on public.outbox_kept_forward_cursor to dispatch_reader;
+  end if;
+end
+$$;

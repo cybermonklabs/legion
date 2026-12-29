@@ -22,3 +22,11 @@
 -- column, so it runs over this schema unchanged, and rolling back past it is an image rollback
 -- alone.
 alter table kept_delivery_expiries add column cause text, add column delivery_mode text;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (cause, delivery_mode) on public.kept_delivery_expiries to dispatch_reader;
+  end if;
+end
+$$;

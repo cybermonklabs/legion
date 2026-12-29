@@ -15,3 +15,11 @@
 -- no row. The release before names its columns in every write and reads no such column, so it
 -- runs over this schema unchanged, and rolling back past it is an image rollback alone.
 alter table comment_deliveries add column kept_expiry_envelope_id text;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (kept_expiry_envelope_id) on public.comment_deliveries to dispatch_reader;
+  end if;
+end
+$$;
