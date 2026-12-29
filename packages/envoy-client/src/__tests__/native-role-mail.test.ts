@@ -44,7 +44,7 @@ class Rig {
   readonly beats: Beat[] = [];
   onGive: RoleHost["give"] = () => {};
   onTell: (role: string, kind: string) => void = () => {};
-  onSend: () => void = () => {};
+  onSend: (request: RoleRequest) => void = () => {};
   onBeat: () => void = () => {};
   onDrop: (verb: RoleRequest["verb"]) => void = () => {};
   onLog: () => void = () => {};
@@ -82,7 +82,7 @@ class Rig {
       random: () => this.random(),
       wire: {
         send: (request, answer) => {
-          this.onSend();
+          this.onSend(request);
           const sent = { request, answer, dropped: false };
           this.sent.push(sent);
           this.seen.push(`${request.verb} ${request.request.role}`);
@@ -1222,10 +1222,10 @@ describe("the program's end", () => {
       rig.onBeat = () => {};
       throw new Error("the socket is gone");
     };
-    let sends = 0;
-    rig.onSend = () => {
-      sends += 1;
-      if (sends === 2) throw new Error("the socket is gone");
+    rig.onSend = ({ verb }) => {
+      if (verb !== "release") return;
+      rig.onSend = () => {};
+      throw new Error("the socket is gone");
     };
     rig.onLog = () => {
       rig.onLog = () => {

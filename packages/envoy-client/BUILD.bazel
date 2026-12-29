@@ -221,7 +221,6 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_connections", _CONNECTION_TESTS),
         ("bun_test_delivery", _DELIVERY_TESTS),
         ("bun_test_device_login", _DEVICE_LOGIN),
-        ("bun_test_native_role_faults", _NATIVE_ROLE_FAULTS),
         ("bun_test_native_role_orders", _NATIVE_ROLE_ORDERS),
         ("bun_test_native_role_cases", _NATIVE_ROLE_CASES),
         ("bun_test_native_roles", _NATIVE_ROLES),
@@ -235,6 +234,27 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
     ]
 ]
+
+envoy_bun_test_parts(
+    name = "bun_test_native_role_faults",
+    size = "small",
+    srcs = _NATIVE_ROLE_FAULTS,
+    api = True,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _NATIVE_ROLE_FAULTS],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    parts = [
+        ("waiting_mail", "(hidden mail in front|the host puts off|start with waiting mail): each fault "),
+        ("losses", "(the holder changes|gaps beside a loss|the leases are lost|the program ends|the host gives a role up|the rights change twice): each fault "),
+        ("words_several", "(.*: [0-9]+ words |several faults |a kind of call that is never answered)"),
+    ],
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
 
 envoy_bun_test_parts(
     name = "bun_test_dispatch_cli",

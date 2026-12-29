@@ -124,7 +124,7 @@ It judges a run by what the host is called with, what goes out and what is left 
 Clients that break one rule each at the edge of the library (`broken-clients.ts`) show that the judge finds what it is for.
 It also plays the host's words for one role in every order, as the block `words` of that file says.
 `LEGION_TEST_EVERY_CALL=1 bun test --timeout 600000 src/__tests__/native-role-mail-runs.test.ts` plays each fault at every call that goes out, and not only at those that the file names, and adds the longer orders of the words.
-The Bazel target does not pass that variable on, since the full set takes longer than a small test may.
+The Bazel targets do not pass that variable on, since the full set takes longer than a small test may.
 The host in these runs makes one claim by force of two calls, `holder` and then `take`, so it takes nothing where the holder is its own session and process.
 The case tests (`native-role-cases*.test.ts`) use `RoleMail` and `RoleWire` alone, on the same driven clock.
 Their mailbox service extends the lease model of the orders tests, adding pages, liveness and scheduled faults rather than another set of lease rules.
