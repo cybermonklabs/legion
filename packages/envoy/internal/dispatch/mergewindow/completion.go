@@ -739,6 +739,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			n := w.prs[i].Number
 			var classes [maxCompletionWorlds]VerdictKind
+			var replayAsked map[string]int
 			var first judgement
 			agree := len(worlds) > 0
 			for k, world := range worlds {
@@ -751,6 +752,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 						if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
 							verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
 						}
+						replayAsked = mergeAsked(replayAsked, verdict.asked)
 						classes[k] = completionClass(verdict.kind)
 						if k == 0 {
 							first = verdict
@@ -767,7 +769,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if !agree {
 				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
-				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: original.asked,
+				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: mergeAsked(mergeAsked(nil, original.asked), replayAsked),
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
 				h.kept = false
@@ -782,6 +784,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				continue
 			}
 			original := h.judged[m]
+			first.asked = mergeAsked(mergeAsked(nil, first.asked), original.asked)
 			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(original, first.unread, inputs)
 			first.conflictReadOnly = first.kind == NotJudged && original.conflictReadOnly && original.onlySameReads(first.unread)
 			h.judged[m] = first

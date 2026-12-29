@@ -967,16 +967,16 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		t.Run("the upper layer's stack not read", func(t *testing.T) {
 			s := window(upper(func(p *mergewindow.PullRequest) { p.StackKnown = false }), layer, alias)
 			v := mergewindow.Evaluate(s, answer(s, toUpper)).Heads
-			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: the stack of #2")
-			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: the stack of #2")
+			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: whether #2 holds it; the stack of #2")
+			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: whether #2 holds it; the stack of #2")
 		})
 		// A failed read leaves #2's older stack in place, but it is not evidence
 		// that #2 is a current holder or that it belongs to #3's stack.
 		t.Run("the upper layer's stack read failed", func(t *testing.T) {
 			s := window(upper(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), layer, alias)
 			v := mergewindow.Evaluate(s, answer(s, toUpper)).Heads
-			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: the stack of #2")
-			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: the stack of #2")
+			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: whether #2 holds it; the stack of #2")
+			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: whether #2 holds it; the stack of #2")
 		})
 	})
 	t.Run("a chain that reaches no open pull request is broken", func(t *testing.T) {
@@ -1719,12 +1719,12 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		{"its issue unread", fresh, linked(1, "", nil), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1"},
 		{"its issue read as none", fresh, linked(1, "", &read), linked(2, "ACME-3", &read), conflicting, mergewindow.Held, "Held by #2"},
 		{"its issue unread and nothing it conflicts with", fresh, linked(1, "", nil), linked(2, "ACME-1", &read), nil, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1"},
-		{"the holder's issue unread", fresh, linked(1, "ACME-2", &read), linked(2, "", nil), conflicting, mergewindow.NotJudged, "Not judged: the Dispatch issue of #2"},
+		{"the holder's issue unread", fresh, linked(1, "ACME-2", &read), linked(2, "", nil), conflicting, mergewindow.NotJudged, "Not judged: whether #2 holds it; the Dispatch issue of #2"},
 		{"an issue Dispatch does not hold", fresh, linked(1, "ACME-404", &read), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1"},
 		// The loader could not read ACME-9's rank: the ready #2 may rank above #1, so #1 gets no
 		// new success, and its title names the rank and why it was not read.
 		{"the holder's rank past its closure's bound", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-9", &read), conflicting, mergewindow.NotJudged,
-			"Not judged: the delivery rank of the Dispatch issue of #2 (" + boundReason + ")"},
+			"Not judged: whether #2 holds it; the delivery rank of the Dispatch issue of #2 (" + boundReason + ")"},
 		{"the holder's rank past its closure's bound and no conflict", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-9", &read), nil, mergewindow.Free, freeTitle(1)},
 		{"its own rank past its closure's bound", fresh, linked(1, "ACME-9", &read), linked(2, "ACME-3", &read), nil, mergewindow.NotJudged,
 			"Not judged: the delivery rank of the Dispatch issue of #1 (" + boundReason + ")"},
@@ -1805,6 +1805,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			return x
 		}
 		notJudgedChecks := func(head string) string { return "Not judged: the checks of #2 at " + head[:7] }
+		peerChecks := func(head string) string { return "Not judged: whether #2 holds it; the checks of #2 at " + head[:7] }
 		t.Run("a record that cannot be read, then one, then one gone, then a settlement", func(t *testing.T) {
 			x := reconciled(t, "s.txt")
 			x.h.CI.Refuse(x.q)
@@ -1818,7 +1819,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			if !present || stored != run.Conclusion || stored != "failure" {
 				t.Fatalf("posted unread verdict = %+v, journal conclusion = %q; want a recorded failure", run, stored)
 			}
-			x.w.require(t, "a refused read", create(x.p, "failure", notJudgedChecks(x.q)), create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "a refused read", create(x.p, "failure", peerChecks(x.q)), create(x.q, "failure", notJudgedChecks(x.q)))
 			x.h.CI.Failed(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
@@ -1836,7 +1837,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.CI.Absent(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "no record", create(x.p, "failure", notJudgedChecks(x.q)), create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "no record", create(x.p, "failure", peerChecks(x.q)), create(x.q, "failure", notJudgedChecks(x.q)))
 		})
 		t.Run("a record that cannot be read beside a clean answer", func(t *testing.T) {
 			x := reconciled(t, "other.txt")

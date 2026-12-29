@@ -65,6 +65,56 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 			t.Fatalf("#2's title = %q and line = %q, want neither to say #1 may hold it: with two places #2 is free", h.Title, v.Line)
 		}
 	})
+	t.Run("a fact that decides the rank of a pull request that conflicts with it", func(t *testing.T) {
+		t.Parallel()
+		s := window(
+			pull(1, issueAt("ACME", 30)),
+			pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2", LinkUnread: true}),
+		)
+		h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
+		if v.Kind != mergewindow.NotJudged || !strings.Contains(h.Title, "the Dispatch issue of #2") {
+			t.Fatalf("#1 = kind %v, title %q; want Not judged on the Dispatch issue of #2", v.Kind, h.Title)
+		}
+		if want := "Not judged: whether #2 holds it; the Dispatch issue of #2"; h.Title != want {
+			t.Fatalf("#1's title = %q, want %q: an unread rank decides whether #2 outranks #1 and holds it", h.Title, want)
+		}
+	})
+	t.Run("a fact another pull request at the same head brought", func(t *testing.T) {
+		t.Parallel()
+		s := window(
+			pull(1, issueAt("ACME", 30)),
+			pull(2, issueAt("ACME", 40), func(p *mergewindow.PullRequest) { p.Head, p.HeadRef = headOf(1), "b1" }),
+			pull(3, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }),
+		)
+		heads := mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(3)})).Heads
+		for _, n := range []int{1, 2} {
+			h, v := verdictOf(t, heads, n)
+			if v.Kind != mergewindow.NotJudged {
+				t.Fatalf("#%d = kind %v on %q, want Not judged on the checks of #3", n, v.Kind, v.Unread)
+			}
+			if want := "Not judged: whether #3 holds it; the checks of #3 at h3"; h.Title != want {
+				t.Fatalf("the title of the head #%d shares = %q, want %q", n, h.Title, want)
+			}
+		}
+	})
+	t.Run("a number in the path of a fact", func(t *testing.T) {
+		t.Parallel()
+		s := window(
+			pull(1, issueAt("ACME", 30)),
+			pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+				p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+				p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "src/#9.txt", Owners: []string{"owner@example.com"}}}
+			}),
+			pull(9, issueAt("ACME", 40)),
+		)
+		h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
+		if v.Kind != mergewindow.NotJudged || len(v.Unread) != 1 || v.Unread[0] != "the owners of src/#9.txt in #2" {
+			t.Fatalf("#1 = kind %v on %q, want Not judged on the owners of src/#9.txt in #2", v.Kind, v.Unread)
+		}
+		if want := "Not judged: whether #2 holds it; the owners of src/#9.txt in #2"; h.Title != want {
+			t.Fatalf("#1's title = %q, want %q: #9 is a file name here, and #9 itself holds nothing", h.Title, want)
+		}
+	})
 }
 
 // TestANotReadyPullRequestKeepsItsRunThroughAPeerRead: #1 is not ready for a reason of its own,
