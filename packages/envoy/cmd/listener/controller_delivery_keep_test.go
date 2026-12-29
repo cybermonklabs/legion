@@ -252,7 +252,7 @@ func keptDeliveryTestReply[T any](data []byte, handle func(T) (any, error)) bus.
 	result, err := handle(request)
 	if err != nil {
 		answer := bus.ControllerDeliveryAnswer{Error: err.Error()}
-		if errors.Is(err, dispatchstore.ErrControllerDeliveryPending) || errors.Is(err, dispatchstore.ErrControllerDeliveryMember) || errors.Is(err, dispatchstore.ErrControllerDeliveryStale) {
+		if errors.Is(err, dispatchstore.ErrControllerDeliveryMember) {
 			answer.Code = "ineligible"
 		}
 		return answer

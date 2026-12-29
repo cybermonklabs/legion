@@ -33,8 +33,8 @@ const (
 	ControllerDeliveryInitializeOperation    = "initialize"
 )
 
-// ErrAutomaticDeliveryIneligible reports that a session currently holds or is taking controller.
-var ErrAutomaticDeliveryIneligible = errors.New("the recipient holds or is taking a controller role")
+// ErrAutomaticDeliveryIneligible reports that a session currently holds a controller role.
+var ErrAutomaticDeliveryIneligible = errors.New("the recipient holds a controller role")
 
 // ControllerDeliveryStateRequest looks up the generation of an exact recipient session.
 type ControllerDeliveryStateRequest struct {

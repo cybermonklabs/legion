@@ -336,11 +336,13 @@ type LauncherState struct {
 type LauncherStart struct {
 	ID               string                    `json:"id"`
 	Generation       uint64                    `json:"generation"`
+	Claim            string                    `json:"claim,omitempty"`
 	TaskScope        bool                      `json:"taskScope,omitempty"`
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
 	ResumeFile       string                    `json:"resumeFile,omitempty"`
+	ResumeSessionID  string                    `json:"resumeSessionId,omitempty"`
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
@@ -1073,6 +1075,8 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start carries no generation", ErrMalformedFrame)
 	case len(f.Argv) == 0:
 		return fmt.Errorf("%w: launcher_start carries no argv", ErrMalformedFrame)
+	case strings.ContainsAny(f.Claim, "/\x00"):
+		return fmt.Errorf("%w: launcher_start claim %q is not a single path element", ErrMalformedFrame, f.Claim)
 	}
 	for name := range f.Files {
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {

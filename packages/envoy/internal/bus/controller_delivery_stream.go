@@ -79,24 +79,12 @@ func (c *Client) ensureControllerDeliveryStream(ctx context.Context, conn *nats.
 func updateAtomicNotificationStream(conn *nats.Conn, ctx context.Context, cfg *nats.StreamConfig) (*nats.StreamInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, PublishBound)
 	defer cancel()
-	body, err := json.Marshal(struct {
-		*nats.StreamConfig
-		AllowAtomic bool `json:"allow_atomic"`
-	}{cfg, true})
+	served, err := readStreamServed(ctx, conn, cfg.Name)
 	if err != nil {
 		return nil, err
 	}
-	response, err := controllerDeliveryStreamCall(ctx, conn, "STREAM.UPDATE", body)
-	if err != nil {
-		return nil, err
-	}
-	if response.StreamInfo == nil {
-		response.StreamInfo = &nats.StreamInfo{}
-	}
-	if err := json.Unmarshal(response.Config, &response.StreamInfo.Config); err != nil {
-		return nil, err
-	}
-	return response.StreamInfo, nil
+	served.settings.allowAtomic = true
+	return updateStreamWithServedSettings(ctx, conn, cfg, served.settings)
 }
 
 type controllerDeliveryStreamResponse struct {

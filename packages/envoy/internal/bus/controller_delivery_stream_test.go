@@ -38,6 +38,14 @@ func TestControllerDeliveryStreamKeepsAtomicPublishingAcrossAnOwnerUpdate(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
+	before, err := stream.Info(ctx)
+	if err != nil || !before.Config.AllowAtomicPublish {
+		t.Fatalf("owner did not enable atomic publishing on the notification stream: %+v, %v", before, err)
+	}
+	before.Config.AllowBatchPublish = true
+	if _, err := js.UpdateStream(ctx, before.Config); err != nil {
+		t.Fatalf("enable batch publishing independently of the controller delivery gate: %v", err)
+	}
 	legacy, err := owner.JS().StreamInfo(Stream)
 	if err != nil {
 		t.Fatal(err)
@@ -47,8 +55,20 @@ func TestControllerDeliveryStreamKeepsAtomicPublishingAcrossAnOwnerUpdate(t *tes
 		t.Fatalf("write another setting through the legacy owner: %v", err)
 	}
 	info, err := stream.Info(ctx)
-	if err != nil || !info.Config.AllowAtomicPublish || info.Config.MaxMsgs != 999 {
-		t.Fatalf("owner update did not keep atomic publishing on the actual stream: %+v, %v", info, err)
+	if err != nil || !info.Config.AllowAtomicPublish || !info.Config.AllowBatchPublish || info.Config.MaxMsgs != 999 {
+		t.Fatalf("legacy owner update did not retain atomic and batch publishing: %+v, %v", info, err)
+	}
+	served, err := readServedStream(owner.JS(), Stream, nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	served.info.Config.MaxMsgs = 998
+	if _, err := updateServedStream(owner.JS(), &served.info.Config, served.settings, nats.Context(ctx)); err != nil {
+		t.Fatalf("update the stream with its served settings: %v", err)
+	}
+	info, err = stream.Info(ctx)
+	if err != nil || !info.Config.AllowAtomicPublish || !info.Config.AllowBatchPublish || info.Config.MaxMsgs != 998 {
+		t.Fatalf("served owner update did not retain atomic and batch publishing: %+v, %v", info, err)
 	}
 	permit, err := owner.PrepareDeliveryPermit(ctx, "owner-update")
 	if err != nil {

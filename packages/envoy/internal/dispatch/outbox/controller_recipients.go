@@ -19,9 +19,10 @@ type controllerHolderReader interface {
 }
 
 type controllerRecipients struct {
-	holders map[string]struct{}
-	unread  error
-	roles   map[string]roleResolution
+	holders     map[string]struct{}
+	unread      error
+	roles       map[string]roleResolution
+	roleService bool
 }
 
 func readControllerRecipients(ctx context.Context, deps Deps) controllerRecipients {
@@ -42,6 +43,7 @@ func prepareRecipientRoles(ctx context.Context, deps Deps, want *wanted, found *
 		return nil
 	}
 	found.controllerRecipients = readControllerRecipients(ctx, deps)
+	found.roleService = deps.RoleSender != nil
 	var resolved map[string]roleResolution
 	if len(found.holders) != 0 {
 		resolved = resolveRoles(ctx, deps, slices.Collect(maps.Keys(want.copyRoles)))
@@ -95,6 +97,8 @@ func (d *destinations) addRoutineRole(role, address string) {
 	d.noteCopyRole(role)
 	switch {
 	case isControllerRole(role):
+	case d.roleService:
+		d.addRole(role, "publish route", address)
 	case d.unread != nil:
 		d.copyErr = d.unread
 	case !d.controllerSession(holderOf(d.roles, role)):
@@ -245,6 +249,9 @@ func (d *destinations) addLateControllerReplies() {
 }
 
 func (d *destinations) dedupeControllerAnswer(item *batchEvent) {
+	if d.roleService {
+		return
+	}
 	var repeated map[string]struct{}
 	for i := range d.list {
 		dest := &d.list[i]
@@ -254,7 +261,7 @@ func (d *destinations) dedupeControllerAnswer(item *batchEvent) {
 		if item.delivered.has(dest.subject) {
 			continue
 		}
-		forward := eventRoleForward(item.event.Type, dest.role, item.item, d.roles[dest.role])
+		forward := eventRoleForward(Deps{}, item.event, dest.role, item.item, d.roles[dest.role])
 		if forward.holder == "" || forward.err != nil || forward.skip != "" || !d.controllerSession(forward.holder) {
 			continue
 		}

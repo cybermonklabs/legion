@@ -248,7 +248,7 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 				if err != nil || outcome != cistore.RetirementStopped {
 					t.Fatalf("write the newer real stop: %v, %v", outcome, err)
 				}
-				if err := writer.Writer.DoneVerifying(h.ctx, newerRequest.Head, newerRequest.Revision); err != nil {
+				if err := writer.Writer.DoneVerifying(h.ctx, newerRequest); err != nil {
 					t.Fatalf("delete the newer stopped request: %v", err)
 				}
 				newer, newerRevision, _ = h.record()
@@ -355,7 +355,7 @@ func TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := writer.DoneVerifying(h.ctx, request.Head, request.Revision); err != nil {
+			if err := writer.DoneVerifying(h.ctx, request); err != nil {
 				t.Fatalf("delete the request as a permanent verify failure does: %v", err)
 			}
 			h.advanceSummaryTo(h.ciClock.Now().Add(2 * time.Minute))
