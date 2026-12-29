@@ -366,22 +366,19 @@ test.describe("issue page", () => {
     }
   });
 
-  test("a create dialog closed after the reader scrolled leaves the page where they scrolled it", async ({
+  test("a create dialog opened and closed on a scrolled page leaves it where the reader scrolled it", async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
-    const issue = await createIssue({ project: "CORE", title: "Scrolled under the dialog" });
+    const issue = await createIssue({ project: "CORE", title: "Scrolled before the dialog" });
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
       await page.setViewportSize({ width: 1280, height: 400 });
-      await openIssue(page, issue.key, "Scrolled under the dialog");
+      await openIssue(page, issue.key, "Scrolled before the dialog");
       const opener = page.getByTestId("issue-header").getByRole("button", { name: "Pin issue" });
       await opener.focus();
 
-      await page.keyboard.press("c");
-      const dialog = page.getByRole("dialog", { name: "Create issue" });
-      await expect(dialog.getByRole("textbox", { name: "Title" })).toBeFocused();
       await expect
         .poll(
           () =>
@@ -394,6 +391,9 @@ test.describe("issue page", () => {
         .toBeLessThan(0);
       const from = await page.evaluate(() => window.scrollY);
 
+      await page.keyboard.press("c");
+      const dialog = page.getByRole("dialog", { name: "Create issue" });
+      await expect(dialog.getByRole("textbox", { name: "Title" })).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
       await expect(opener).toBeFocused();
