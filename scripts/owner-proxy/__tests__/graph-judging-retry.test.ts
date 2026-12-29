@@ -116,3 +116,17 @@ test("a judge's reversal stands only when the record body names the item's last 
     reason: expect.stringContaining(line),
   });
 });
+
+test("a resumed item whose entry holds an act it began goes back to be finished, never judged again", async () => {
+  const url = "https://dispatch.example/issues/ACME-9";
+  const act = { type: "hand_on", via: "issue", url, to: "legion", tracked_by: "" } as const;
+  const begun = entry({ id: "e1", mode: "decide", verdict: "hand_on", act, reason: "r" });
+  const j = judging(state, { [A]: [clean] });
+  const resumed = work(A, { entry_id: "e1", reason: "resume", mode: "decide", previous: begun });
+  expect(await judgeGraphItem(resumed, j.deps)).toEqual(begun);
+  expect(j.recorded).toEqual([]);
+  expect(j.calls.filter((c) => c.startsWith("judge"))).toEqual([]);
+  const bare = work(A, { entry_id: "e1", reason: "resume", previous: entry({ id: "e1" }) });
+  await judgeGraphItem(bare, j.deps);
+  expect(j.recorded.map((e) => e.state)).toEqual(["in_progress", "final"]);
+});

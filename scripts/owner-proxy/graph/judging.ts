@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { readJudgeAnswer } from "./answer.ts";
 import type { GraphEntry } from "./entry.ts";
@@ -103,16 +103,17 @@ async function keepRun(
     at: deps.now().toISOString(),
     ...run,
   };
-  await writeFile(
-    join(deps.state, "judgements", `${basename(packet.dir)}-round-${round}.json`),
-    `${JSON.stringify(kept, null, 2)}\n`
-  );
+  const file = join(deps.state, "judgements", `${basename(packet.dir)}-round-${round}.json`);
+  await writeFile(`${file}.part`, `${JSON.stringify(kept, null, 2)}\n`);
+  await rename(`${file}.part`, file);
 }
 
 export async function judgeGraphItem(
   work: GraphWorkItem,
   deps: JudgingDeps
 ): Promise<GraphEntry | null> {
+  const begun = work.previous;
+  if (begun !== null && begun.state === "in_progress" && begun.act !== null) return begun;
   await deps.record(entryOf(work, deps, {}));
   try {
     return await judgeListed(work, deps);

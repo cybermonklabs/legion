@@ -1,6 +1,6 @@
 import type { GraphConfig } from "./config.ts";
 import { type GraphEntry, type GraphVerdict, latestEntries } from "./entry.ts";
-import type { WakeRecord } from "./wakes.ts";
+import { lastReadable, type WakeRecord } from "./wakes.ts";
 
 const VERDICTS: readonly GraphVerdict[] = ["close", "link", "hand_on", "ask"];
 const MODES: readonly GraphEntry["mode"][] = ["shadow", "decide"];
@@ -88,12 +88,16 @@ export interface VerdictAgeAlert {
 export function verdictAgeAlerts(
   config: GraphConfig,
   entries: readonly GraphEntry[],
+  wakes: readonly WakeRecord[],
   now: Date
 ): VerdictAgeAlert[] {
   if (config.mode === "off") return [];
+  const last = lastReadable(wakes);
+  const listed = last === undefined ? null : new Set([...last.owner, ...last.waiting_on]);
   const alerts: VerdictAgeAlert[] = [];
   for (const latest of latestEntries(entries).values()) {
     if (HAS_VERDICT.includes(latest.state)) continue;
+    if (listed !== null && !listed.has(latest.item)) continue;
     const since = entries
       .filter((e) => e.id === latest.id)
       .map((e) => e.at)

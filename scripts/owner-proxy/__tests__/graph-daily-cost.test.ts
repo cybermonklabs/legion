@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { modelCostLine, readKeptRuns } from "../graph/daily-cost.ts";
@@ -37,6 +37,19 @@ test("the model cost counts every round the parent kept, a retried judgement's t
   await judgeGraphItem(work(A, { reason: "resume" }), j.deps);
   expect(modelCostLine(await readKeptRuns(state), "shadow", DAY)).toBe(
     `graph_items shadow model cost, ${DAY}: $0.20 over 2 judge runs`
+  );
+});
+
+test("a kept run replaces its file whole, so a killed write never leaves a cut file", async () => {
+  keep("entry-questions-a-md-round-1.json", { cost: 9 });
+  const before = join(state, "before.json");
+  linkSync(join(state, "judgements", "entry-questions-a-md-round-1.json"), before);
+  const j = judging(state, { [A]: [() => ({ text: fenced(CLOSE) })] });
+  await judgeGraphItem(work(A), j.deps);
+  expect(JSON.parse(readFileSync(before, "utf8")).cost).toBe(9);
+  expect(readdirSync(join(state, "judgements"))).toEqual(["entry-questions-a-md-round-1.json"]);
+  expect(modelCostLine(await readKeptRuns(state), "shadow", DAY)).toContain(
+    "$0.10 over 1 judge runs"
   );
 });
 

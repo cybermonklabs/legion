@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { type GraphDailyDeps, graphDailyLines } from "../graph/daily.ts";
+import type { GraphEntry } from "../graph/entry.ts";
 import type { WakeRecord } from "../graph/wakes.ts";
 import { config, entry, graphCtx, HOUR_MS, NOW } from "./fixtures/graph-kind.ts";
 
@@ -45,7 +46,12 @@ test("graph_items not in the config gives its status line and reads nothing", as
   expect(
     await graphDailyLines(off, DAY, { entries: [], wakes: [], kept: EMPTY }, deps(calls))
   ).toEqual(["graph_items: off (not in config)"]);
-  const unknown = entry({ id: "e1", state: "unknown", sha_expected: "a".repeat(64) });
+  const unknown = entry({
+    id: "e1",
+    state: "unknown",
+    sha_expected: "a".repeat(64),
+    at: "2026-12-08T12:00:00.000Z",
+  });
   const lines = await graphDailyLines(
     off,
     DAY,
@@ -78,6 +84,32 @@ test("a shadow day gives each line in order, and every printed line loses its es
     `graph_items shadow model cost, ${DAY}: $0.00 over 0 judge runs`,
     "graph_items cost per acted-on item: off (graph.metrics_project not set)",
     "graph_items shadow, outcome within 7 days: 0 of 0 agree (close 0/0, link 0/0, hand_on 0/0, ask 0/0); 0 with no outcome",
+  ]);
+  expect(calls).toEqual([]);
+});
+
+test("a kind turned off still reports the day's verdicts and model cost, and reads nothing", async () => {
+  const calls: string[] = [];
+  const link: GraphEntry["act"] = {
+    type: "link",
+    urls: ["https://dispatch.example/issues/ACME-3"],
+  };
+  const act = entry({ id: "e1", state: "final", mode: "decide", verdict: "link", act: link });
+  const run = {
+    at: NOW.toISOString(),
+    mode: "decide" as const,
+    cost: 0.5,
+    unpriced: 0,
+    advisor: 0,
+  };
+  const input = { entries: [act], wakes: [], kept: { runs: [run], bad: [] } };
+  expect(await graphDailyLines(config({ mode: "off" }), DAY, input, deps(calls))).toEqual([
+    "graph_items: off",
+    `graph_items decide verdicts by act, ${DAY}: close 0, link 1, hand_on 0, ask 0`,
+    `graph_items decide writes by act, ${DAY}: close 0, link 0, hand_on 0, ask 0`,
+    `graph_items decide reversals, ${DAY}: 0`,
+    `graph_items decide asks, ${DAY}: made 0, reused 0`,
+    `graph_items decide model cost, ${DAY}: $0.50 over 1 judge runs`,
   ]);
   expect(calls).toEqual([]);
 });

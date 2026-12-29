@@ -24,11 +24,12 @@ export async function graphDailyLines(
   deps: GraphDailyDeps
 ): Promise<string[]> {
   const lines = [statusLine(config)];
+  lines.push(...modeLines(config, input.entries, day));
+  if (config.mode !== "off") lines.push(wakesLine(input.wakes, day));
+  for (const mode of modesOfDay(config, input.entries, day)) {
+    lines.push(modelCostLine(input.kept, mode, day));
+  }
   if (config.mode !== "off") {
-    lines.push(...modeLines(config, input.entries, day), wakesLine(input.wakes, day));
-    for (const mode of modesOfDay(config, input.entries, day)) {
-      lines.push(modelCostLine(input.kept, mode, day));
-    }
     lines.push(await actedOnCostLine(config, day, input.wakes, deps));
     if (config.mode === "shadow") {
       lines.push(await agreementLine(input.entries, deps.outcomesOf, deps.now()));

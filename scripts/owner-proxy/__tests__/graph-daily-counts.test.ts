@@ -113,21 +113,55 @@ test("an unknown write is named every day until an entry of its item settles it"
 
 test("a graph item without a verdict raises the age alert at due.graph_item, not at 30 minutes", () => {
   const first = (at: string) => entry({ id: "e1", item: B, at });
-  expect(verdictAgeAlerts(config(), [first(ago(31 * 60_000))], NOW)).toEqual([]);
-  expect(verdictAgeAlerts(config(), [first(ago(25 * HOUR_MS))], NOW)).toEqual([
+  expect(verdictAgeAlerts(config(), [first(ago(31 * 60_000))], [], NOW)).toEqual([]);
+  expect(verdictAgeAlerts(config(), [first(ago(25 * HOUR_MS))], [], NOW)).toEqual([
     { item: B, entry: "e1", since: ago(25 * HOUR_MS) },
   ]);
   const retried = [
     first(ago(25 * HOUR_MS)),
     entry({ id: "e1", item: B, state: "retry", at: ago(HOUR_MS) }),
   ];
-  expect(verdictAgeAlerts(config(), retried, NOW)).toHaveLength(1);
+  expect(verdictAgeAlerts(config(), retried, [], NOW)).toHaveLength(1);
   const judged = [
     ...retried,
     entry({ id: "e1", item: B, ...CLOSE, state: "final", at: ago(60_000) } as Partial<GraphEntry>),
   ];
-  expect(verdictAgeAlerts(config(), judged, NOW)).toEqual([]);
-  expect(verdictAgeAlerts(config({ mode: "off" }), [first(ago(25 * HOUR_MS))], NOW)).toEqual([]);
+  expect(verdictAgeAlerts(config(), judged, [], NOW)).toEqual([]);
+  expect(verdictAgeAlerts(config({ mode: "off" }), [first(ago(25 * HOUR_MS))], [], NOW)).toEqual(
+    []
+  );
+});
+
+test("the age alert clears once the latest readable wake no longer lists the item", () => {
+  const retried = [entry({ id: "e1", item: B, state: "retry", at: ago(25 * HOUR_MS) })];
+  const listed = (waiting: string[], at: string): WakeRecord => ({
+    at,
+    source: "graph_items",
+    ok: true,
+    owner: [],
+    waiting_on: waiting,
+    items: waiting.length,
+    listed: [],
+    running: 0,
+    waiting: 0,
+    dispatch_actor: null,
+  });
+  const gone: WakeRecord = {
+    at: ago(60_000),
+    source: "graph_items",
+    ok: false,
+    reason: "x",
+    dispatch_actor: null,
+  };
+  expect(verdictAgeAlerts(config(), retried, [listed([B], ago(2 * HOUR_MS))], NOW)).toHaveLength(1);
+  expect(
+    verdictAgeAlerts(
+      config(),
+      retried,
+      [listed([B], ago(2 * HOUR_MS)), listed([A], ago(HOUR_MS)), gone],
+      NOW
+    )
+  ).toEqual([]);
 });
 
 test("an in_progress entry stays out of the day's record unless it carries an act", () => {

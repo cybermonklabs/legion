@@ -5,7 +5,8 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { GraphConfig } from "../graph/config.ts";
 import { type GraphWakeDeps, graphWake } from "../graph/graph-wake.ts";
 import { readWakes } from "../graph/wakes.ts";
-import { A, B, type CtxStub, config, graphCtx, NOW, openItem } from "./fixtures/graph-kind.ts";
+import { A, B, type CtxStub, config, NOW, openItem } from "./fixtures/graph-kind.ts";
+import { SESSION, wakeDeps } from "./fixtures/wake-harness.ts";
 
 const scratch = temporaryDirectories("graph-wake");
 let state: string;
@@ -13,38 +14,7 @@ beforeEach(() => {
   state = scratch();
 });
 
-const SESSION = "01930000-0000-7000-8000-0000000000aa";
-
-function deps(
-  ctx: CtxStub,
-  over: Partial<GraphWakeDeps> = {}
-): GraphWakeDeps & { calls: string[] } {
-  const calls: string[] = [];
-  let n = 0;
-  return {
-    calls,
-    state,
-    run: graphCtx(ctx, calls),
-    get: async (path) => {
-      calls.push(`GET ${path}`);
-      if (path === "/api/v1/settings/project-default-assignees")
-        return { status: 200, body: [{ project: "REC", assignee: "ada@example.org" }] };
-      if (path.startsWith("/api/v1/asks/open")) return { status: 200, body: { asks: [] } };
-      return { status: 404, body: {} };
-    },
-    whoami: async () => {
-      calls.push("dispatch whoami");
-      return { ok: true, text: `Session ${SESSION} acts for ada@example.org.` };
-    },
-    checkJudge: async (dir) => {
-      calls.push(`check judge ${dir}`);
-      return null;
-    },
-    now: () => NOW,
-    newId: () => `id-${++n}`,
-    ...over,
-  };
-}
+const deps = (ctx: CtxStub, over: Partial<GraphWakeDeps> = {}) => wakeDeps(state, ctx, over);
 
 const wake = (c: GraphConfig, d: GraphWakeDeps) => graphWake(c, [], d);
 
