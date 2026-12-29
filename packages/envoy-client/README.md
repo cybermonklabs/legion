@@ -1722,8 +1722,11 @@ Dispatch's or a refusal that Dispatch gives every copy of the request alike sett
 (`sameForEveryCopy`; [`docs/write-answers.md`](docs/write-answers.md), "An answer to a copy Bun
 sent again"). A 401 or 403 leaves the outcome uncertain because the earlier copy can affect
 authentication or access. A 404 `PROJECT_NOT_FOUND` settles the write only on the listed project
-settings routes. Each of those four 503s, any other 404, 409, 410 or 412 outside the listed
-exceptions, a 429, a gateway's page and the airlock proxy's own answer leave it unsettled.
+settings routes. During a rolling release, a newer server can accept the first copy and an older
+server can return `NO_ROUTE` on the resend. Only `400 PRECONDITION_REQUIRED` settles a conditional
+comment edit's 400 response, since the first copy can remove a carried block that the resend needs.
+Other listed uncertainty cases include a 429, an airlock proxy response and a gateway page on a typed
+write. Raw `dispatch api` still prints a successful response body, including an HTML 200.
 The unsettled write's message says to check whether it took
 effect before retrying it, with no words of a key; for a PUT or a DELETE, it also says that Bun may
 have sent an earlier copy on a kept-alive connection that then closed, and it does not say what one

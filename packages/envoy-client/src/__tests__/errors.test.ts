@@ -427,30 +427,157 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     expect((error as DispatchGatewayError).advice).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
   });
 
-  test("a no-route answer to a delete is its refusal, since a server without the route gives it to every copy", async () => {
-    const { read, error } = await afterResend(
-      refusalAnswer("404 Not Found", "NOT_FOUND", "no route for DELETE /api/v1/comments/comment-1")
-    );
-    expect(read).toEqual(["GET /write HTTP/1.1", DELETE, DELETE]);
-    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(isNoRoute(error)).toBe(true);
-    expect(writeOutcomeUnknown(error)).toBe(false);
-  });
+  test.each(["NOT_FOUND", "NO_ROUTE"])(
+    "a delete can take effect before its resend meets a server answering %s",
+    async (code) => {
+      const path = "/api/v1/comments/comment-1";
+      const comments = new Set(["comment-1"]);
+      let onNewReplica = true;
+      const server = firstAnswerLost(() => {
+        if (onNewReplica) {
+          onNewReplica = false;
+          comments.delete("comment-1");
+          return rawAnswer("204 No Content", {}, "");
+        }
+        return refusalAnswer("404 Not Found", code, `no route for DELETE ${path}`);
+      });
+      try {
+        expect(await (await fetch(server.origin)).text()).toBe("ok");
+        const client = new DispatchClient(server.origin, bearerCredential("secret"), fetch, {
+          retryNoRoute: false,
+        });
+        const error = await client
+          .deleteComment("comment-1", actor)
+          .catch((caught: unknown) => caught);
+        expect(wire(server.copies)).toEqual([
+          [1, DELETE, "HTTP/1.1 204 No Content", false],
+          [2, DELETE, "HTTP/1.1 404 Not Found", true],
+        ]);
+        expect(comments.has("comment-1")).toBe(false);
+        expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+        expect(isNoRoute((error as DispatchWriteUnsettledError).last)).toBe(true);
+        expect(writeOutcomeUnknown(error)).toBe(true);
+      } finally {
+        server.stop();
+      }
+    }
+  );
 
-  test("a no-route answer to an ask follow, which no route rule names, is its refusal", async () => {
-    const follow = "PUT /api/v1/asks/ask-1/followers/session-1 HTTP/1.1";
+  test("an ask follow can take effect before its resend meets a server without the route", async () => {
+    const path = "/api/v1/asks/ask-1/followers/session-1";
+    const follow = `PUT ${path} HTTP/1.1`;
     const { read, error } = await afterResend(
-      refusalAnswer(
-        "404 Not Found",
-        "NOT_FOUND",
-        "no route for PUT /api/v1/asks/ask-1/followers/session-1"
-      ),
+      refusalAnswer("404 Not Found", "NOT_FOUND", `no route for PUT ${path}`),
       (client) => client.followAsk("ask-1", "session-1", actor)
     );
     expect(read).toEqual(["GET /write HTTP/1.1", follow, follow]);
-    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(isNoRoute(error)).toBe(true);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(isNoRoute((error as DispatchWriteUnsettledError).last)).toBe(true);
+    expect(writeOutcomeUnknown(error)).toBe(true);
+  });
+
+  test("a conditional edit can take effect before its resend names a removed block", async () => {
+    const path = "/api/v2/comments/comment-1/body";
+    const edit = `PUT ${path} HTTP/1.1`;
+    const liveBlocks = new Set(["first", "second"]);
+    const server = firstAnswerLost(() => {
+      if (liveBlocks.delete("second")) {
+        return rawAnswer("200 OK", { "Content-Type": "application/json", ETag: '"2"' }, "{}");
+      }
+      return refusalAnswer("400 Bad Request", "INVALID_COMMENT", "second is no longer live");
+    });
+    try {
+      expect(await (await fetch(server.origin)).text()).toBe("ok");
+      const credential = bearerCredential("secret");
+      const client = new DispatchClient(server.origin, {
+        ...credential,
+        headers: async (...args) => ({
+          ...(await credential.headers(...args)),
+          "If-Match": '"1", "2"',
+        }),
+      });
+      const replacement = JSON.stringify({
+        body: "One paragraph",
+        blocks: [
+          { id: "first", from: 0 },
+          { id: "second", from: 4 },
+        ],
+      });
+      const error = await client
+        .sendRoute("PUT", path, replacement)
+        .catch((caught: unknown) => caught);
+      expect(wire(server.copies)).toEqual([
+        [1, edit, "HTTP/1.1 200 OK", false],
+        [2, edit, "HTTP/1.1 400 Bad Request", true],
+      ]);
+      expect(server.copies.map((copy) => [copy.headers["if-match"], copy.body])).toEqual([
+        ['"1", "2"', replacement],
+        ['"1", "2"', replacement],
+      ]);
+      expect([...liveBlocks]).toEqual(["first"]);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+        code: "INVALID_COMMENT",
+      });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a conditional edit missing If-Match is a refusal for every copy", async () => {
+    const path = "/api/v2/comments/comment-1/body";
+    const edit = `PUT ${path} HTTP/1.1`;
+    const { read, error } = await afterResend(
+      refusalAnswer("400 Bad Request", "PRECONDITION_REQUIRED", "Give the body ETag"),
+      (client) => client.sendRoute("PUT", path, '{"body":"Replacement"}')
+    );
+    expect(read).toEqual(["GET /write HTTP/1.1", edit, edit]);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({ code: "PRECONDITION_REQUIRED", status: 400 });
     expect(writeOutcomeUnknown(error)).toBe(false);
+  });
+
+  test("a keyed write retries the downlevel route with its original key and leaves the outcome uncertain", async () => {
+    const path = "/api/v2/comments/comment-1/deliveries/1/state";
+    const take = `PUT ${path} HTTP/1.1`;
+    const committed: string[] = [];
+    const server = firstAnswerLost((request) => {
+      if (committed.length === 0) {
+        committed.push(request.headers["idempotency-key"] ?? "");
+        return rawAnswer("200 OK", { "Content-Type": "application/json" }, "{}");
+      }
+      return refusalAnswer("404 Not Found", "NO_ROUTE", `no route for PUT ${path}`);
+    });
+    try {
+      expect(await (await fetch(server.origin)).text()).toBe("ok");
+      const waits: number[] = [];
+      const client = new DispatchClient(server.origin, bearerCredential("secret"), fetch, {
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      });
+      const error = await client
+        .acceptCommentDelivery("comment-1", 1, { actor })
+        .catch((caught: unknown) => caught);
+      expect(committed).toHaveLength(1);
+      expect(committed[0]).toMatch(/^[0-9a-f-]+$/i);
+      expect(waits).toHaveLength(3);
+      expect(
+        server.copies.map((copy) => [copy.line, copy.headers["idempotency-key"], copy.delivered])
+      ).toEqual([
+        [take, committed[0], false],
+        [take, committed[0], true],
+        [take, committed[0], true],
+        [take, committed[0], true],
+        [take, committed[0], true],
+      ]);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({ attempts: 4, key: committed[0] });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+    } finally {
+      server.stop();
+    }
   });
 
   test("the proxy's own 407 to a keyed PUT leaves it unsettled, never that the proxy sent nothing on", async () => {

@@ -232,6 +232,44 @@ describe("DispatchClient", () => {
     );
   });
 
+  test("keeps Dispatch's pending pull report response typed for the caller's retry", async () => {
+    const run = "00000000-0000-4000-8000-000000000131";
+    const key = "pending-pull-report";
+    const requests: Array<{ method: string; path: string; key: string | null }> = [];
+    const pending = {
+      code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE",
+      error: "The pull identity is still pending.",
+    };
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        requests.push({
+          method: request.method,
+          path: new URL(request.url).pathname,
+          key: request.headers.get("Idempotency-Key"),
+        });
+        return Response.json(pending, { status: 503 });
+      },
+    });
+    onTestFinished(() => server.stop(true));
+    const client = new DispatchClient(server.url.origin, bearerCredential(fixtureSecret("dsp")));
+    const response = await client
+      .reportWorkflowRun(
+        "DSP-1",
+        run,
+        { launch: 1, binding_id: "00000000-0000-4000-8000-000000000132", summary: "Pending." },
+        undefined,
+        key
+      )
+      .catch((error: unknown) => error);
+    expect(requests).toEqual([
+      { method: "PUT", path: `/api/v2/issues/DSP-1/runs/${run}/reports`, key },
+    ]);
+    expect(response).toBeInstanceOf(DispatchServiceError);
+    expect(response).toMatchObject({ status: 503, fromDispatch: true, code: pending.code });
+  });
+
   test.each(["NO_ROUTE", "NOT_FOUND"])(
     "a report refuses a %s plural route without falling back",
     async (code) => {
@@ -262,6 +300,43 @@ describe("DispatchClient", () => {
       ]);
     }
   );
+
+  test("a report retries a downlevel route under the existing submission key", async () => {
+    const run = "00000000-0000-4000-8000-000000000001";
+    const path = `/api/v2/issues/DSP-1/runs/${run}/reports`;
+    const key = "saved-pull-report";
+    const { fetchImpl, requests } = fakeFetch(
+      Array.from({ length: 4 }, () =>
+        jsonResponse({ code: "NO_ROUTE", error: `no route for PUT ${path}` }, 404)
+      )
+    );
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      {
+        sleep: async () => {},
+      }
+    );
+    const error = await client
+      .reportWorkflowRun(
+        "DSP-1",
+        run,
+        { launch: 2, binding_id: "00000000-0000-4000-8000-000000000002", summary: "Checked." },
+        undefined,
+        key
+      )
+      .catch((caught: unknown) => caught);
+    expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
+      ["PUT", path],
+      ["PUT", path],
+      ["PUT", path],
+      ["PUT", path],
+    ]);
+    expect(keysOf(requests)).toEqual([key, key, key, key]);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/\bmay have reached\b.*\bagain\b/i);
+  });
 
   test("asks for a page of the issue listing with the filters and the updated_since boundary", async () => {
     const { fetchImpl, requests } = fakeFetch([
@@ -2156,16 +2231,18 @@ for (const [name, noRoute, answered, take, resendable] of [
   };
 
   // If this test fails because it is brittle, delete it.
-  test(`${name} checks its recipient again after a wait, so a session that closed meanwhile takes nothing`, async () => {
-    for (const first of [
-      () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404),
-      ...(resendable ? [] : [overloaded]),
-    ]) {
-      const { taking, sent } = closing(first);
-      await expect(taking).rejects.toThrow("the session closed");
-      expect(sent()).toBe(1);
-    }
-  });
+  if (!resendable) {
+    test(`${name} checks its recipient again after a wait, so a session that closed meanwhile takes nothing`, async () => {
+      for (const first of [
+        () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404),
+        overloaded,
+      ]) {
+        const { taking, sent } = closing(first);
+        await expect(taking).rejects.toThrow("the session closed");
+        expect(sent()).toBe(1);
+      }
+    });
+  }
 
   // If this test fails because it is brittle, delete it.
   test(`${name} that may be stored is sent to its end, so a session that closed meanwhile learns it took the post`, async () => {
@@ -2173,7 +2250,9 @@ for (const [name, noRoute, answered, take, resendable] of [
       () => {
         throw new TypeError("The socket connection was closed unexpectedly");
       },
-      ...(resendable ? [overloaded] : []),
+      ...(resendable
+        ? [overloaded, () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404)]
+        : []),
     ]) {
       const { taking, sent } = closing(first);
       expect((await taking) as unknown).toEqual(answered);

@@ -933,19 +933,31 @@ const resultArgs = {
 };
 
 describe("a bare - given to a text flag", () => {
-  const bareDash = (flag: string): string =>
-    `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`;
+  const bareDashProblem = (flag: string) =>
+    expect.stringMatching(new RegExp(`^${flag}\\s+-\\s.*${flag}-file\\b`));
 
-  // If this test fails because it is brittle, delete it.
-  test("is refused once per flag, in command-line order, listing no flags", () => {
-    expect(
-      parseCommand(result("--run", "-", "--observed", "-", "--negative-control", "-"), noFiles)
-    ).toEqual({
-      kind: "refused",
-      tool: "dispatch_result",
-      problems: [bareDash("--run"), bareDash("--observed"), bareDash("--negative-control")],
-      aboutAFlag: false,
-    });
+  test("refuses each bare dash in flag order and explains the file and stdin forms", () => {
+    const parsed = parseCommand(
+      result("--run", "-", "--observed", "-", "--negative-control", "-"),
+      noFiles
+    );
+    expect(parsed).toMatchObject({ kind: "refused", tool: "dispatch_result", aboutAFlag: false });
+    if (parsed.kind !== "refused") throw new Error("expected the command to be refused");
+    expect(parsed.problems.map((problem) => problem.split(" ")[0])).toEqual([
+      "--run",
+      "--observed",
+      "--negative-control",
+    ]);
+    for (const problem of parsed.problems) {
+      const flag = problem.split(" ")[0];
+      const fileFlag = `${flag}-file`;
+      expect(new Set(problem.match(/--[a-z]+(?:-[a-z]+)*/g))).toEqual(new Set([flag, fileFlag]));
+      expect(problem).toContain(`${fileFlag} <path>`);
+      expect(problem).toMatch(/\bfrom (?:a |the )?file\b/i);
+      expect(problem).toContain(`${fileFlag} -`);
+      expect(problem).toMatch(/\bfrom stdin\b/i);
+      expect(problem).toMatch(/\bone\b[^.]*\bflag\b[^.]*\bstdin\b/i);
+    }
   });
 
   test("every advertised text flag with a file alternative refuses a bare dash", () => {
@@ -971,7 +983,9 @@ describe("a bare - given to a text flag", () => {
         const parsed = parseCommand([...command.split(" "), flag, "-", "--dry-run"], noFiles);
         expect(parsed, `${command} ${flag}`).toMatchObject({
           kind: "refused",
-          problems: expect.arrayContaining([bareDash(flag)]),
+          problems: expect.arrayContaining([
+            expect.stringMatching(new RegExp(`^${flag}\\s.*${fileFlag}\\s`)),
+          ]),
         });
         checked++;
       }
@@ -983,11 +997,9 @@ describe("a bare - given to a text flag", () => {
   });
 
   test("--run=- reads as --run -", () => {
-    expect(parseCommand(result("--run=-"), noFiles)).toEqual({
+    expect(parseCommand(result("--run=-"), noFiles)).toMatchObject({
       kind: "refused",
       tool: "dispatch_result",
-      problems: [bareDash("--run")],
-      aboutAFlag: false,
     });
     expect(parseCommand(result("--run=-"), noFiles)).toEqual(
       parseCommand(result("--run", "-"), noFiles)
@@ -1003,7 +1015,7 @@ describe("a bare - given to a text flag", () => {
     ).toEqual({
       kind: "refused",
       tool: "dispatch_result",
-      problems: [bareDash("--verdict")],
+      problems: [bareDashProblem("--verdict")],
       aboutAFlag: false,
     });
   });
@@ -1095,22 +1107,25 @@ describe("a bare - given to a text flag", () => {
     expect(parseCommand(result("--run", "-", "--run", "-"), noFiles)).toStrictEqual({
       kind: "refused",
       tool: "dispatch_result",
-      problems: [bareDash("--run"), "--run is given twice"],
+      problems: [bareDashProblem("--run"), expect.stringMatching(/--run\b.*\btwice\b/)],
     });
     expect(parseCommand(result("--run", "-", "--run-file", "f"), file)).toStrictEqual({
       kind: "refused",
       tool: "dispatch_result",
-      problems: [bareDash("--run"), "--run and --run-file both set run"],
+      problems: [
+        bareDashProblem("--run"),
+        expect.stringMatching(/--run\b.*--run-file\b.*\bboth\b/),
+      ],
     });
     expect(parseCommand(["read", "--issue", "-", "ACME-12"], noFiles)).toStrictEqual({
       kind: "refused",
       tool: "dispatch_read",
-      problems: [bareDash("--issue"), "unexpected argument ACME-12: --issue is already -"],
+      problems: [bareDashProblem("--issue"), expect.stringMatching(/unexpected.*ACME-12.*--issue/)],
     });
     expect(parseCommand(result("--run", "-", "--runn", "x"), noFiles)).toStrictEqual({
       kind: "refused",
       tool: "dispatch_result",
-      problems: [bareDash("--run"), "unknown flag --runn"],
+      problems: [bareDashProblem("--run"), expect.stringMatching(/unknown\b.*--runn\b/)],
     });
   });
 });

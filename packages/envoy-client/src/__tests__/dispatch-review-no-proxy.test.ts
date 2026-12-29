@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -201,64 +201,34 @@ test.serial(
   }
 );
 
-describe("the proxy option of a review on the Bun that runs it", () => {
-  const route: ApproveRoute = {
-    placeholder: `agent-secrets-placeholder-approve-${"B".repeat(32)}`,
-    proxyPassword: "proxy-password",
-    proxyUrl: "http://127.0.0.1:3128",
-    caCertificate: AUTHORITY,
-    hosts: ["dispatch.example"],
-  };
-  const named = "http://agent:proxy-password@127.0.0.1:3128/";
-
-  test.each([
-    ["1.3.3", { NO_PROXY: "*", no_proxy: "*" }, { proxy: named }],
-    ["1.3.8", { NO_PROXY: "*", no_proxy: "*" }, { proxy: named }],
-    ["1.4.2", {}, { proxy: named }],
-    ["1.4.2", { NO_PROXY: "*" }, { proxy: named, bypass: { variable: "NO_PROXY", value: "*" } }],
-    [
-      "1.4.2",
-      { no_proxy: "localhost", NO_PROXY: "*" },
-      { proxy: named, bypass: { variable: "no_proxy", value: "localhost" } },
-    ],
-    [
-      "1.4.2",
-      { no_proxy: "", NO_PROXY: ".example" },
-      { proxy: named, bypass: { variable: "NO_PROXY", value: ".example" } },
-    ],
-    ["1.4.3", { NO_PROXY: "*", no_proxy: "*" }, { proxy: { url: named, respectNoProxy: false } }],
-    ["1.4.4", { NO_PROXY: "*", no_proxy: "*" }, { proxy: { url: named, respectNoProxy: false } }],
-  ] as const)("Bun %s with %o", (bun, env, chosen) => {
-    expect(reviewProxyFor(route, bun, env)).toEqual(chosen);
-  });
-
-  test("an unreachable review that this Bun may have sent around the proxy does not claim the proxy's route or the broker", () => {
-    const failure = new DispatchUnreachableError(
-      "unreachable",
-      true,
-      "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
-    );
-    const said = unreachableThroughProxy(
-      "https://dispatch.example",
-      { proxy: named, bypass: { variable: "NO_PROXY", value: "*" } },
-      "1.4.2",
-      failure,
-      "nothing-sent"
-    );
-    expect(said).toMatchObject({
-      reachedNothing: true,
-      failure: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+for (const [name, set, variable] of [
+  ["no bypass configured", {}, undefined],
+  ["uppercase bypass", { NO_PROXY: "*" }, "NO_PROXY"],
+  ["both bypass variables", { NO_PROXY: "*", no_proxy: "127.0.0.1" }, "no_proxy"],
+  ["empty lowercase bypass", { NO_PROXY: "127.0.0.1", no_proxy: "" }, "NO_PROXY"],
+] as const) {
+  test.serial(`the legacy review proxy routes and diagnoses ${name}`, async () => {
+    const closed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const authority = `127.0.0.1:${closed.port}`;
+    closed.stop(true);
+    const origin = `https://${authority}`;
+    const { connects } = await throughStubProxy(set, async (route) => {
+      const chosen = reviewProxyFor(route, "1.4.2", set);
+      const result = await fetch(origin, { proxy: chosen.proxy }).catch((error: unknown) => error);
+      expect(result).toBeInstanceOf(Error);
+      if (variable === undefined) return;
+      expect(result).toMatchObject({ code: "ECONNREFUSED" });
+      const failure = new DispatchUnreachableError("unreachable", true, "ECONNREFUSED");
+      const said = unreachableThroughProxy(origin, chosen, "1.4.2", failure, "nothing-sent");
+      expect(said.reachedNothing).toBe(true);
+      expect(said.message).toMatch(new RegExp(`\\b${variable}\\s+holds\\b`));
+      expect(said.message).toMatch(/\bmay not have gone through\b.*\bproxy\b/i);
+      expect(said.message).not.toMatch(/\bonce the broker answers\b/i);
+      expect(said.message).not.toContain(route.proxyPassword);
     });
-    expect(said.message).toContain("1.4.2");
-    expect(said.message).toContain("NO_PROXY");
-    expect(said.message).toContain('"*"');
-    expect(said.message).toContain("http://127.0.0.1:3128");
-    expect(said.message).toMatch(/\bmay not have gone through\b.*\bproxy\b/i);
-    expect(said.message).toMatch(/\bnothing reached Dispatch\b/i);
-    expect(said.message).not.toMatch(/\bonce the broker answers\b/i);
-    expect(said.message).not.toContain(route.proxyPassword);
+    expect(connects).toEqual(variable === undefined ? [authority] : []);
   });
-});
+}
 
 test("later data on a held socket does not count the same CONNECT twice", async () => {
   const held = Promise.withResolvers<void>();

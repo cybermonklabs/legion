@@ -27,8 +27,10 @@ So a copy of a token that is cut short, split by markup or overlapped by another
 The message names a body with no text in the part that the excerpt reads by its size in bytes.
 Only a body with nothing in it is "an empty body".
 
-A 2xx of a read, a `PUT` or a `DELETE` is no answer of Dispatch's either where its body is empty, not typed JSON or not JSON, but for a bodiless 204 or 205.
-Every route the client reads as JSON answers JSON, so such an answer is a `DispatchGatewayError` too, and a retry may succeed: a proxy or a captive portal in the way can be got past.
+Routes the typed client reads as JSON require JSON for a successful response, apart from an empty 204 or 205.
+A gateway page on one of those routes raises a `DispatchGatewayError`.
+`dispatch config` also validates the response for the setting and directs you to read it back if a write returns an unexpected success body.
+Raw `dispatch api` passes through other successful bodies, including an HTML page returned with HTTP 200.
 
 What asking again can do depends on the status (`gatewayAdvice`).
 A status that cannot clear gets the same answer until someone fixes the Dispatch URL, or whatever answers in its place.
@@ -190,7 +192,8 @@ These answers settle it:
 - A 2xx that is Dispatch's answer, as for any write.
 
 - Dispatch's refusal with status 400, 405, 413, 415 or 422 (`SAME_FOR_EVERY_COPY`).
-  These statuses judge the request's form, method, size, content type or values.
+  On `PUT /api/v2/comments/{id}/body`, the client treats only `400 PRECONDITION_REQUIRED` as definitive.
+  An earlier edit can remove a carried block and leave a later copy naming it, which can return `400 INVALID_COMMENT` even when `If-Match` names the new body.
 
 - Dispatch's refusal with one of these codes, at the status shown (`SAME_CODE_FOR_EVERY_COPY`).
   `SOURCE_ACCESS` (409): the GitHub App cannot read the source's repository or its branch.
@@ -207,26 +210,28 @@ These answers settle it:
 - Dispatch's `404 NOT_FOUND` to a `DELETE` of `/api/v1/comments/{id}` or `/api/v1/messages/{id}`.
   Those routes give it for a post with no row, or one the caller does not see.
   A delete keeps the post's row and marks it deleted, and no server statement deletes a comment's or a message's row.
-  So a second copy of a delete that landed gets `409 POST_DELETED`, which leaves the write unsettled, and never a not-found answer.
-
-- A no-route answer (`isNoRoute`), which a server without the route gives to every copy.
+  A second copy handled by the delete route can return `409 POST_DELETED`, which leaves the write unsettled.
 
 Every other answer leaves the write unsettled.
 A 401 or 403 leaves the write unsettled because the first copy may have used the authentication proof, revoked the credential, or changed the caller's access.
 A project access change can remove the caller's visibility, so `404 PROJECT_NOT_FOUND` on that route leaves the write unsettled too.
+A no-route response leaves a possible resend unsettled because a newer replica could apply the first copy during a rolling release and an older replica could refuse the next one.
 That holds for a 404, a 409, a 410 or a 412 with any other code, since an earlier copy's change can cause each.
 A `404 ARTIFACT_NOT_FOUND` or `404 NOT_FOUND` to an artifact's removal is one: a removal leaves no row, so the second copy of a removal that landed finds none.
 It holds for a 429 too, the end of the waits after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` among them, and for every 5xx, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT` among them.
 It holds for a non-2xx answer that did not come from Dispatch: a page in Dispatch's place, a redirect, or an answer of the airlock proxy.
 The write ends as a `DispatchWriteUnsettledError` with that answer as `last`.
 Its message says that Bun may have sent an earlier copy on a kept-alive connection that then closed, that the copy may have reached Dispatch, and to check whether the write took effect before you send it again.
-A 2xx page in Dispatch's place is a `DispatchGatewayError` with `mayHaveReachedDispatch` set, and its advice says the same.
+Typed calls that receive a 2xx gateway page raise `DispatchGatewayError` with `mayHaveReachedDispatch` set and give the same advice.
+Raw `dispatch api` returns the successful response body.
 A code that the list does not name leaves the write unsettled.
 
 A keyed `PUT` or `DELETE` reads its answers by the write table, with one change (`#sendWrite`).
-Every answer that the table does not settle on leaves the write in "may have landed", whatever state the table names, but for a no-route answer.
-So such a write ends as a `DispatchWriteUnsettledError` unless a later attempt under its key gets an answer that the table settles on.
+Every answer that the table does not settle on leaves the write in "may have landed".
+A no-route answer still allows the same-key retry.
+If no later answer settles the write, it ends as a `DispatchWriteUnsettledError`.
 See the proxy responses above for when a keyed PUT or DELETE retries and when it ends with an uncertain outcome.
+For a workflow report, `503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` reaches the host as a typed refusal so it can retry the stored submission with its original key.
 
 A `POST` or a `PATCH` is never sent again by Bun, so none of this applies to it.
 The reservation of a session move, a `POST` to `/api/v2/session-moves`, is sent once, and its answer's body is never read.

@@ -374,6 +374,7 @@ const PROJECT_SETTING_ROUTE =
   /\/api\/(?:v1\/projects\/[^/]+\/(?:default-assignee|default-repository|gated-steps|proven-sessions|spec-sources\/[^/]+\/[^/]+)|v[12]\/projects\/[^/]+\/(?:controller|legion\/daemon|architecture-sources\/[^/]+\/[^/]+))$/;
 
 const POST_DELETE_ROUTE = /\/api\/v1\/(?:comments|messages)\/[^/]+$/;
+const CONDITIONAL_COMMENT_ROUTE = /\/api\/v2\/comments\/[^/]+\/body$/;
 
 function sameForEveryCopy(
   method: string,
@@ -385,7 +386,12 @@ function sameForEveryCopy(
     refusal instanceof DispatchServiceError &&
     refusal.fromDispatch &&
     proxyOwnAnswer(answer) === undefined &&
-    (SAME_FOR_EVERY_COPY.has(refusal.status) ||
+    !isNoRoute(refusal) &&
+    ((SAME_FOR_EVERY_COPY.has(refusal.status) &&
+      (refusal.status !== 400 ||
+        method !== "PUT" ||
+        !CONDITIONAL_COMMENT_ROUTE.test(new URL(url).pathname) ||
+        refusal.code === "PRECONDITION_REQUIRED")) ||
       (Object.hasOwn(SAME_CODE_FOR_EVERY_COPY, refusal.code) &&
         SAME_CODE_FOR_EVERY_COPY[refusal.code] === refusal.status) ||
       (refusal.code === "PROJECT_NOT_FOUND" &&
@@ -394,8 +400,7 @@ function sameForEveryCopy(
       (method === "DELETE" &&
         refusal.code === "NOT_FOUND" &&
         refusal.status === 404 &&
-        POST_DELETE_ROUTE.test(new URL(url).pathname)) ||
-      isNoRoute(refusal))
+        POST_DELETE_ROUTE.test(new URL(url).pathname)))
   );
 }
 
@@ -3097,28 +3102,27 @@ export class DispatchClient {
               signal
             );
     } catch (error) {
+      const refusal = error instanceof DispatchWriteUnsettledError ? error.last : error;
       if (
         receiptId === undefined &&
-        (error instanceof DispatchNoRouteError ||
-          isNoRoute(error) ||
-          (error instanceof DispatchServiceError &&
-            error.fromDispatch &&
-            error.status === 404 &&
-            error.code === "NO_ROUTE" &&
-            error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)))
+        (refusal instanceof DispatchNoRouteError || isNoRoute(refusal))
       ) {
-        throw new Error(
-          "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
-        );
+        const summary = "Dispatch did not confirm its durable report capability.";
+        const outcome = refusal === error ? "" : " The report may have reached Dispatch.";
+        throw new Error(`${summary}${outcome} ${retryWords}`);
       }
       if (
-        error instanceof DispatchServiceError &&
-        error.fromDispatch &&
-        (error.status < 500 ||
-          (error.status === 503 && error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+        refusal instanceof DispatchServiceError &&
+        refusal.fromDispatch &&
+        ((refusal === error && refusal.status < 500) ||
+          (refusal.status === 503 && refusal.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
       ) {
         throw scrubError(
-          new DispatchServiceError(redact(error.code), error.status, redact(messageFor(error)))
+          new DispatchServiceError(
+            redact(refusal.code),
+            refusal.status,
+            redact(messageFor(refusal))
+          )
         );
       }
       throw new Error(`Dispatch did not confirm the task report. ${retryWords}`);
@@ -3589,11 +3593,26 @@ export class DispatchClient {
 
   async #noRoute<T>(attempt: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!this.#retryNoRoute) return await attempt();
-    return await retryNoRoute(attempt, isNoRoute, {
-      exhausted: () => new DispatchNoRouteError(),
-      signal: signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]),
-      sleep: this.#sleep,
-    });
+    let unsettled: DispatchWriteUnsettledError | undefined;
+    return await retryNoRoute(
+      attempt,
+      (error) => {
+        if (
+          error instanceof DispatchWriteUnsettledError &&
+          error.key !== undefined &&
+          isNoRoute(error.last)
+        ) {
+          unsettled = error;
+          return true;
+        }
+        return isNoRoute(error);
+      },
+      {
+        exhausted: () => unsettled ?? new DispatchNoRouteError(),
+        signal: signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]),
+        sleep: this.#sleep,
+      }
+    );
   }
 
   #refusalOfNoRoute(
@@ -3780,7 +3799,14 @@ export class DispatchClient {
     const resent = writes && sentAgainByBun(method);
     const unsettled = (refusal: Error, attempts: number): Error =>
       resent
-        ? new DispatchWriteUnsettledError(refusal, attempts, undefined, undefined, undefined, true)
+        ? new DispatchWriteUnsettledError(
+            refusal,
+            attempts,
+            headers?.[IDEMPOTENCY_KEY_HEADER],
+            undefined,
+            undefined,
+            true
+          )
         : refusal;
     let toldStale = false;
     let current: SentRequest;
@@ -4156,7 +4182,7 @@ export class DispatchClient {
     for (;;) {
       const step = writeStep(state, event, stores);
       state =
-        resent && last.answer !== undefined && last.event !== "no-route" && step.action !== "settle"
+        resent && last.answer !== undefined && step.action !== "settle"
           ? "may-have-landed"
           : step.state;
       if ((event === "silence" || event === "in-flight") && !upload) {
@@ -4463,7 +4489,7 @@ export class DispatchClient {
       );
     } else if (answer !== undefined) {
       own =
-        event === "no-route" && routeSpent
+        event === "no-route" && routeSpent && !resent
           ? new DispatchNoRouteError()
           : this.#payloadOrError(method, url, answer, rowStores(write.row));
     }

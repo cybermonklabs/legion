@@ -637,11 +637,13 @@ test.each([false, true])(
     const binding = "00000000-0000-4000-8000-000000000132";
     const { promise: firstSent, resolve: markSent } = Promise.withResolvers<void>();
     const sent: string[] = [];
+    const keys: Array<string | null> = [];
     let available = false;
     let handoffs = 0;
     const fetchReceipt = (async (_input, init) => {
       init?.signal?.throwIfAborted();
       sent.push(String(init?.body));
+      keys.push(new Headers(init?.headers).get("Idempotency-Key"));
       markSent();
       if (!available) {
         return Response.json(
@@ -689,7 +691,12 @@ test.each([false, true])(
         return "interrupted";
       }
     );
-    await firstSent;
+    await Promise.race([
+      firstSent,
+      result.then((status) => {
+        throw new Error(`the report ended as ${status} before it was sent`);
+      }),
+    ]);
     if (stop) restart.abort();
     else available = true;
     expect(await result).toBe(stop ? "interrupted" : "accepted");
@@ -706,6 +713,8 @@ test.each([false, true])(
     expect(sent).toHaveLength(2);
     expect(JSON.parse(sent[0]!)).toMatchObject({ body, pull_request: pull });
     expect(sent[1]).toBe(sent[0]);
+    expect(keys[0]).toEqual(expect.any(String));
+    expect(keys[1]).toBe(keys[0]);
     expect(handoffs).toBe(1);
   }
 );

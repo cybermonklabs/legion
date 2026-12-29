@@ -23014,8 +23014,8 @@ const postIdArgs = (tool: string, id: string): Record<string, unknown> =>
 
 const noRouteSentence = {
   dispatch_edit_comment: "predates post corrections",
-  dispatch_delete_comment: "predates post corrections",
-  dispatch_delete_message: "predates post corrections",
+  dispatch_delete_comment: /may or may not have taken effect.*before retrying/i,
+  dispatch_delete_message: /may or may not have taken effect.*before retrying/i,
   dispatch_resolve_comment: "a new release of Dispatch is in progress",
 } as const;
 
@@ -23052,7 +23052,7 @@ for (const tool of [
     );
 
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain(noRouteSentence[tool]);
+    expect((error as Error).message).toMatch(noRouteSentence[tool]);
     if (tool === "dispatch_resolve_comment") {
       expect((error as Error).message).not.toContain("holds no comment");
     }
@@ -23411,11 +23411,11 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
     expect((error as Error).message).not.toContain("predates post corrections");
   });
 
-  test(`${tool} for ${name}, answered no route for the write, says the server predates post corrections`, async () => {
+  test(`${tool} reports the no-route response for ${name} according to whether the method can be resent`, async () => {
     const error = await runWithFixture(tool, args, postFixture("served"));
 
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("predates post corrections");
+    expect((error as Error).message).toMatch(noRouteSentence[tool]);
   });
 }
 

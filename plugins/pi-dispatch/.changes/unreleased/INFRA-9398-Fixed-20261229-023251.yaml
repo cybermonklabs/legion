@@ -5,6 +5,8 @@ body: |-
   If certificate verification fails before a review reaches Dispatch, the error distinguishes a failure through the proxy from a direct connection failure. The command still reports an uncertain outcome when an earlier attempt may have reached Dispatch.
 
   Bun can resend a PUT or DELETE when a reused connection closes. When an earlier copy may have reached Dispatch, `dispatch` tells you to check the result before retrying. This includes a 401 or 403 refusal, `PROJECT_NOT_FOUND` outside the supported project settings routes, and `DELETE_CONTENDED` from `delete-comment` or `delete-message`. If the connection or proxy tunnel for `dispatch api POST /api/v2/session-moves` is refused, the command reports that no reservation was made.
+
+  During a rolling release, an older server can refuse a resend because it lacks the route even if a newer server applied the first copy. `dispatch` reports the outcome as uncertain. Raw `dispatch api` still prints a successful HTTP response body as received.
 time: 2026-12-29T02:32:51Z
 custom:
   Issue: INFRA-9398

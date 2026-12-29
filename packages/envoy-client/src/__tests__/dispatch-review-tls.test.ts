@@ -158,7 +158,7 @@ test("a review through Cipher's proxy whose TLS handshake refused Dispatch's cer
     const message = (ended as Error).message;
     expect(message).toContain(`through Cipher's proxy at ${proxy.url}`);
     expect(message).toContain("unreachable: DEPTH_ZERO_SELF_SIGNED_CERT");
-    expect(message).toContain("Nothing reached Dispatch.");
+    expect(message).toMatch(/\bnothing\b[^.!?]*\breached Dispatch\b/i);
     expect(message).not.toContain("may have reached Dispatch");
     expect(message).not.toContain("once the broker answers");
   } finally {
