@@ -153,7 +153,8 @@ var consumerRepairsPublish = []string{
 }
 
 var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
-	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
+	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*",
+	"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 

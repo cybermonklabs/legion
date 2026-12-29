@@ -43,8 +43,8 @@ Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 ### Listener grant
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' and the merge-state purge is the base `HostPermissions` and
-`DispatchPermissions` are built from.
+but the session consumers', the merge-state purge and the reads of the records of moves is the base
+`HostPermissions` and `DispatchPermissions` are built from.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -406,6 +406,14 @@ sequence. They hold none of nats.go's other key-value calls (a direct get, a wat
 No listener of this release makes these calls. The edge grant holds them all but the bucket's
 create, so an edge listener writes claims only in a bucket a full listener made.
 
+Last in `ListenerPermissions` come the two leader reads of the records of session moves, the bucket `envoy_transfers` (`natsgrant.TransferReads`): `$JS.API.STREAM.INFO.KV_envoy_transfers`, whose answer lists the keys where the request asks for them, and `$JS.API.STREAM.MSG.GET.KV_envoy_transfers`.
+A record says which message path serves its session.
+`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `EdgePermissions`, `DispatchPermissions` and the auth service's `listener`, `webhook-listener`, `edge-listener` and `dispatch` kinds hold both reads.
+None of them holds a put of a record, a consumer on the bucket or a direct get of it: a replica answers a direct get, and its answer can be older than the record that the leader holds.
+`HostPermissions` holds no subject of the bucket, since a host's sessions share its user.
+On a hub without a layout step every client sits in one account, where a client can have the server store an answer under a record's key by naming that key as its request's reply subject, as on a lane (above).
+A hub with a step keeps such an answer out of the bucket ([The account layout](nats-hub.md#the-account-layout)).
+
 ### Session grant
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
@@ -747,7 +755,9 @@ calls for `envoy_webhook_redelivery`; publication of every session's agent-strea
 subscription to every session's agent-stream frames; publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and subscription to every subject
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; the two leader reads of the records
+of session moves, `$JS.API.STREAM.INFO.KV_envoy_transfers` and
+`$JS.API.STREAM.MSG.GET.KV_envoy_transfers`, with no direct get there; and subscription to every subject
 under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
 the listener spells it (`natsgrant.DispatchReplyPrefix`), whose `outbox` token no other grant's
 allow entry reaches. A `gcp:NatsHub` user with
@@ -788,8 +798,8 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `audit-read`,
-`audit-drill`, `audit-drill-control` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `session-move`,
+`audit-read`, `audit-drill`, `audit-drill-control` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
@@ -810,6 +820,23 @@ request can read message bodies from any project on that stream, and a create re
 the drill consumer push copies to a subject of its choosing. Any subscriber to that subject can
 receive those copies, and a stream that captures the subject can store them while a client
 subscribes. Use a separate account only for the drill and remove its entry afterwards.
+
+`session-move/-/*=<account>` names the account of the tool that moves a session from one message path to the other.
+The entry takes no machine id and requires `*`, since a session's mail path belongs to no project.
+The tool connects as the CONNECT user `service` with the inbox prefix `_INBOX_envoy._session_move`, the only subjects its login subscribes.
+Its grant (`natsgrant.SessionMove`) writes the records of moves, `$KV.envoy_transfers.>`, and makes eight reads, each answered by the stream's leader:
+
+- the info and the stored-message get of `KV_envoy_transfers` and of `ENVOY_NOTIFICATIONS`;
+
+- the info of each consumer of `ENVOY_NOTIFICATIONS`;
+
+- the stored-message get of `KV_envoy_session_consumers`, `KV_envoy_interests` and `KV_envoy_known_sessions`.
+
+The login can read no mailbox, write no other store and no notification topic, and create, delete, pull from or acknowledge on no consumer, and it holds no direct get.
+A stored-message get names its message in its body, which NATS does not check, so the login can read every message of the notification stream.
+What runs under this account can write the record of any session, so only an administrator may be able to start it, and nothing else may run under it.
+The auth service sees only the account, so the deployment keeps that rule.
+A broker built before this kind refuses to start while `BROKER_NATS_SERVICES` lists one, so deploy a broker that knows it before you add the entry.
 
 A verification workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
 `capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
