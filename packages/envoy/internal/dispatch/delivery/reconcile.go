@@ -386,7 +386,7 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list partial pull requests: %w", err)
 	}
-	if err := boundedFanOut(ctx, reconcilePartialConcurrency, partials, r.completePartialPullRequest); err != nil {
+	if err := boundedFanOut(ctx, reconcilePartialConcurrency, rowsByPullRequest(partials), r.completePartialPullRequests); err != nil {
 		return fmt.Errorf("rate-limited completing partial pull requests: %w", err)
 	}
 	return nil
@@ -596,14 +596,15 @@ func (r *Reconcile) storeGoneAttributionInputs(ctx context.Context, pr DeliveryP
 	}
 }
 
-func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryPullRequest) error {
+func (r *Reconcile) completePartialPullRequests(ctx context.Context, rows []DeliveryPullRequest) error {
+	pr := rows[0]
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
 		slog.Warn("dispatch delivery: partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
 	if failed := historyReadFailed(ctx, pr.Repo, pr.Number); failed != nil {
-		r.leavePartialPullRequest(ctx, pr, failed)
+		r.leavePartialPullRequests(ctx, rows, failed)
 		return nil
 	}
 	fetched, err := FetchPullRequest(ctx, r.clock, r.github, owner, repo, pr.Number)
@@ -613,8 +614,10 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 			return limited
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
-				slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
+			for _, row := range rows {
+				if markErr := MarkPullRequestUnfetchable(ctx, r.pool, row.Repo, row.Number, err.Error()); markErr != nil {
+					slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", row.Repo, "number", row.Number, "error", markErr)
+				}
 			}
 			return nil
 		}
@@ -625,29 +628,44 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.logger(), r.pool, r.events, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
-		if limited, ok := githubapp.AsRateLimit(err); ok {
-			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
-			return limited
+	messages, err := r.attributor.completionHistory(ctx, r.clock, r.logger(), r.pool, r.events, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil)
+	if err != nil {
+		return r.partialCompletionFailed(ctx, rows, err)
+	}
+	for i, row := range rows {
+		if _, err := r.attributor.storeCompletion(ctx, r.pool, row.Repo, row.Number, fetched, messages, nil); err != nil {
+			if stop := r.partialCompletionFailed(ctx, rows[i:i+1], err); stop != nil {
+				return stop
+			}
 		}
-		if historyRefusedForGood(err) {
-			r.leavePartialPullRequest(ctx, pr, err)
-			return nil
-		}
-		slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", pr.Repo, "number", pr.Number, "error", err)
-		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
 	}
 	return nil
 }
 
-func (r *Reconcile) leavePartialPullRequest(ctx context.Context, pr DeliveryPullRequest, cause error) {
+func (r *Reconcile) partialCompletionFailed(ctx context.Context, rows []DeliveryPullRequest, err error) error {
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", rows[0].Repo, "number", rows[0].Number, "error", err)
+		return limited
+	}
+	if historyRefusedForGood(err) {
+		r.leavePartialPullRequests(ctx, rows, err)
+		return nil
+	}
+	slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", rows[0].Repo, "number", rows[0].Number, "error", err)
+	githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", rows[0].Repo, rows[0].Number, err)
+	return nil
+}
+
+func (r *Reconcile) leavePartialPullRequests(ctx context.Context, rows []DeliveryPullRequest, cause error) {
 	if !historyRefusedForGood(cause) {
-		slog.Info("dispatch delivery: a partial pull request's history is left for a later pass", "repo", pr.Repo, "number", pr.Number, "error", cause)
+		slog.Info("dispatch delivery: a partial pull request's history is left for a later pass", "repo", rows[0].Repo, "number", rows[0].Number, "error", cause)
 		return
 	}
-	slog.Info("dispatch delivery: a partial pull request's whole history is refused for good; it is marked unfetchable", "repo", pr.Repo, "number", pr.Number, "error", cause)
-	if err := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, cause.Error()); err != nil {
-		slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", err)
+	slog.Info("dispatch delivery: a partial pull request's whole history is refused for good; it is marked unfetchable", "repo", rows[0].Repo, "number", rows[0].Number, "error", cause)
+	for _, pr := range rows {
+		if err := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, cause.Error()); err != nil {
+			slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", err)
+		}
 	}
 }
 

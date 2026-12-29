@@ -2329,6 +2329,9 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	}
 	facts.CommitMessages = messagesRead
 	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
+	if err != nil && read.whole && read.at.merged && mayBeCut(read.at, len(listed.Messages)) {
+		noteHistoryReadFailed(ctx, pullRepo, number, err)
+	}
 	attributed.messages = messagesRead
 	attributed.historyCut = cut
 	return attributed, err

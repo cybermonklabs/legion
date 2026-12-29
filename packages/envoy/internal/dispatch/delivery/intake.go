@@ -738,23 +738,35 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 }
 
 func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
+	messages, err := a.completionHistory(ctx, waits, logger, pool, broker, github, owner, repo, repoFull, number, fetched, read)
+	if err != nil {
+		return false, err
+	}
+	return a.storeCompletion(ctx, pool, repoFull, number, fetched, messages, mergeEventAt)
+}
+
+func (a *Attributor) completionHistory(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) ([]string, error) {
 	messages := read
 	if messages == nil {
 		token := func() (string, error) { return github.RepositoryToken(ctx, owner, repo) }
 		history, _, err := readPullRequestHistory(ctx, waits, logger, github, token, owner, repo, number, historyOf(fetched.payload), nil)
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
-				return false, limited
+				return nil, limited
 			}
-			return false, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
+			return nil, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
 		}
 		messages = history
 	}
 	if read == nil || len(read) >= pullRequestCommitListCap {
 		if err := a.storeWholeHistory(ctx, pool, broker, repoFull, fetched.payload, messages); err != nil {
-			return false, err
+			return nil, err
 		}
 	}
+	return messages, nil
+}
+
+func (a *Attributor) storeCompletion(ctx context.Context, pool *store.Pool, repoFull string, number int, fetched FetchedPullRequest, messages []string, mergeEventAt *time.Time) (bool, error) {
 	inputs := attributionInputsFrom(attributionFacts{
 		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,
 		HeadRef: fetched.HeadRef, CommitMessages: messages,
