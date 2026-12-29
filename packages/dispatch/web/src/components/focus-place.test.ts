@@ -951,6 +951,20 @@ test("an armed press whose commit takes its control away as rows arrive above it
   expect(landed).toBe("Three");
 });
 
+test("an armed press whose commit draws its row again hands the focus to that row", async () => {
+  const landed = await inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: ["Save"], row: true, rows: ["One"] });
+    try {
+      clickPress(line.button("Save"));
+      line.redraw({ labels: [], rows: ["One", "Two"] });
+      return landing();
+    } finally {
+      line.remove();
+    }
+  });
+  expect(landed).toBe("Two");
+});
+
 test("an armed press whose commit leaves its container nothing walks back over the main content to the nearest control in sight", async () => {
   const landed: Record<string, string | null> = {};
   for (const way of ["the line goes", "the line keeps only a disabled box"] as const) {

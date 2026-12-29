@@ -223,6 +223,11 @@ test.each([
   }
 });
 
+const STOOD: Readonly<Record<string, readonly string[]>> = {
+  "after the rows": ["One", "Two"],
+  "before older rows": ["Three", "Four"],
+};
+
 function GrowingList({
   answer,
   box: Box,
@@ -231,12 +236,18 @@ function GrowingList({
 }: {
   answer: Promise<void>;
   box: "article" | "section";
-  control: "after the rows" | "before the rows" | "before a document" | "under a heading";
+  control:
+    | "after the rows"
+    | "before the rows"
+    | "before older rows"
+    | "before rows and a button"
+    | "before a document"
+    | "under a heading";
   redraws: boolean;
 }): ReactNode {
   const [held, setHeld] = useState(false);
   const [landed, setLanded] = useState(false);
-  const stood = control === "after the rows" ? ["One", "Two"] : [];
+  const stood = STOOD[control] ?? [];
   const names = landed ? ["One", "Two", "Three", "Four"] : stood;
   const more = landed ? null : (
     <p>
@@ -253,7 +264,11 @@ function GrowingList({
   );
   return (
     <main>
-      <button type="button">Filter</button>
+      <ul>
+        <li>
+          <button type="button">Filter</button>
+        </li>
+      </ul>
       <Box>
         {control === "under a heading" ? <h2>Rows</h2> : null}
         {control === "after the rows" ? null : more}
@@ -268,6 +283,9 @@ function GrowingList({
           </ul>
         )}
         {control === "after the rows" ? more : null}
+        {control === "before rows and a button" && landed ? (
+          <button type="button">Next</button>
+        ) : null}
       </Box>
     </main>
   );
@@ -307,8 +325,11 @@ async function landingOf(
 
 test.each([
   ["rows arriving above it", "Two", "section", "after the rows", false],
-  ["rows arriving below it", "Filter", "section", "before the rows", false],
-  ["rows arriving below it in its own card", "Filter", "article", "before the rows", false],
+  ["rows arriving between it and older ones", "Three", "section", "before older rows", false],
+  ["the first rows of its list arriving", "One", "section", "before the rows", false],
+  ["the first rows of its own card arriving", "One", "article", "before the rows", false],
+  ["the first rows arriving under a heading", "One", "section", "under a heading", false],
+  ["the first rows and a button arriving", "One", "section", "before rows and a button", false],
   ["every row drawn again", "Four", "section", "after the rows", true],
   ["a document with rows of its own arriving", "Four", "section", "before a document", false],
 ] as const)(
@@ -332,13 +353,11 @@ test.each([
     "after the rows",
     { Filter: -900, Four: 2_060, One: -80, Three: 2_000, Two: -20 },
   ],
-  ["no control above it in sight", "One", "before the rows", { Filter: -900 }],
-  ["no control above it and its heading in sight", "One", "under a heading", { Filter: -900 }],
   [
-    "no other control in sight",
+    "none of the first rows of its list in sight",
     "the main content",
     "before the rows",
-    { Filter: -900, Four: 2_180, One: 2_000, Three: 2_120, Two: 2_060 },
+    { Four: 2_180, One: 2_000, Three: 2_120, Two: 2_060 },
   ],
 ] as const)(
   "when the landing takes a held press's control away with %s, the focus goes to %s",

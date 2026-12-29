@@ -136,8 +136,9 @@ function regionPlaceOf(region: HTMLElement | null, element: Element): RegionPlac
 function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | null {
   const { region, stood } = around;
   if (!present(region)) return null;
-  const walk = walkFrom(drawnIn(region), { ...around, element, index: stood.length }, region);
-  const landed = landFirstInSight(placesOf(walk));
+  const lost = { ...around, element, index: stood.length };
+  const back = walkFrom(drawnIn(region), lost, region);
+  const landed = landFirstInSight(back);
   if (landed !== null) return landed;
   focusOwnStop(region);
   return document.activeElement === region ? region : null;
@@ -239,11 +240,9 @@ export function useFocusPlace(
     }
     if (press.yieldsTo?.() === true) return;
     place.current = null;
-    let walked: readonly HTMLElement[] = [];
-    if (held.container.isConnected) {
-      const walk = walkFrom(focusableIn(held.container), held, held.container);
-      if (walk.back.length > 0) walked = placesOf(walk);
-    }
+    const walked = held.container.isConnected
+      ? walkFrom(focusableIn(held.container), held, held.container)
+      : [];
     const fallbackControl = fallback(held.container, held.index);
     const candidates =
       fallbackControl === null || takesText(fallbackControl)
@@ -1681,29 +1680,18 @@ export function focusOwnStop(region: HTMLElement): void {
 
 type LostPlace = Pick<Place, "drawn" | "element" | "index" | "spots" | "stood">;
 
-interface Walk {
-  readonly arrived: readonly HTMLElement[];
-  readonly back: readonly HTMLElement[];
-  readonly rowsArrived: boolean;
-}
-
-function walkFrom(controls: readonly HTMLElement[], lost: LostPlace, within: Element): Walk {
-  const before = new Set(lost.drawn);
+function walkFrom(
+  controls: readonly HTMLElement[],
+  lost: LostPlace,
+  within: Element
+): HTMLElement[] {
   const index = placeLeft(lost, within, controls);
-  const left = withoutNewRows(controls, index, lost, before, within);
-  const rowsArrived = left < index;
-  const atPlace = rowsArrived ? () => false : atPlaceOf(rowsIn(lost.spots), within);
-  const takesFocus = (control: HTMLElement) => !takesText(control);
-  return {
-    arrived: controls.slice(left).filter((control) => !before.has(control) && takesFocus(control)),
-    back: placesFrom(controls, left, atPlace).filter(takesFocus),
-    rowsArrived,
-  };
-}
-
-function placesOf({ arrived, back, rowsArrived }: Walk): HTMLElement[] {
-  const places = [...back, ...arrived];
-  if (!rowsArrived) return places;
+  const byRows = placesByNewRows(controls, index, lost, within);
+  if (byRows === null) {
+    const atPlace = atPlaceOf(rowsIn(lost.spots), within);
+    return placesFrom(controls, index, atPlace).filter((control) => !takesText(control));
+  }
+  const places = byRows.filter((control) => !takesText(control));
   const clips = new Map<Element, boolean>();
   return [...places.filter((control) => inSightWhole(control, clips)), ...places];
 }
@@ -1716,27 +1704,47 @@ export function inSightWhole(element: Element, clips: Map<Element, boolean>): bo
   return liesWithin(boxOf(element), sightOf(clippingBoxes(element, clips)));
 }
 
-function withoutNewRows(
-  controls: readonly Element[],
+function placesByNewRows(
+  controls: readonly HTMLElement[],
   index: number,
-  { spots, stood }: LostPlace,
-  before: ReadonlySet<Element>,
+  { drawn, spots, stood }: LostPlace,
   within: Element
-): number {
-  const listDrawnAgain = stood.at(-1)?.isConnected === false;
-  if (listDrawnAgain) return index;
+): HTMLElement[] | null {
   const own = rowsIn(spots);
-  const inNewRow = (control: Element) =>
+  const listDrawnAgain = stood.at(-1)?.isConnected === false;
+  const rowDrawnAgain = own[0]?.isConnected === false;
+  if (listDrawnAgain || rowDrawnAgain) return null;
+  const before = new Set(drawn);
+  const arrived = (control: Element | undefined): control is Element =>
+    control !== undefined &&
     !before.has(control) &&
-    inRowWithin(control, within) &&
     !own.some((row) => row === control.closest(ROW_SELECTOR));
-  let left = index;
-  for (const control of controls.slice(0, index).reverse()) {
-    if (!inNewRow(control)) break;
-    left -= 1;
+  const inNewRow = (at: number) => {
+    const control = controls[at];
+    return arrived(control) && inRowWithin(control, within);
+  };
+  const newOutsideRows = (at: number) => arrived(controls[at]) && !inNewRow(at);
+  let end = index;
+  while (newOutsideRows(end - 1)) end -= 1;
+  let start = end;
+  while (inNewRow(start - 1)) start -= 1;
+  const moreThanRows = newOutsideRows(start - 1);
+  if (moreThanRows) return null;
+  if (start === end) {
+    start = index;
+    end = index;
+    while (inNewRow(end)) end += 1;
   }
-  const above = controls[left - 1];
-  return above === undefined || before.has(above) ? left : index;
+  const first = controls[start];
+  if (first === undefined || start === end) return null;
+  const list = spots.find(({ parent }) => parent.isConnected && parent.contains(first))?.parent;
+  const old = (control: HTMLElement) =>
+    before.has(control) && inRowWithin(control, list instanceof Element ? list : within);
+  return [
+    ...controls.slice(0, start).reverse().filter(old),
+    ...controls.slice(end).filter(old),
+    ...controls.slice(start, end),
+  ];
 }
 
 function placeLeft(lost: LostPlace, within: Element, controls: readonly Element[]): number {
