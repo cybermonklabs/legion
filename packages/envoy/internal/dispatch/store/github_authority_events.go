@@ -77,10 +77,7 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 		ended.Connections = tag.RowsAffected()
 		// A proof stands only for a connection that is connected at the proof's generations. So
 		// this deletes each proof of the user but those of a connection the revocation left.
-		if _, err := tx.Exec(ctx, `delete from github_reader_proofs p where p.github_user_id = $1 and not exists (
-			select 1 from github_connections c where c.issuer = p.issuer and c.subject = p.subject
-			and c.github_user_id = p.github_user_id and c.state = 'connected'
-			and c.connection_generation = p.connection_generation and c.token_generation = p.token_generation)`,
+		if _, err := tx.Exec(ctx, `delete from github_reader_proofs where github_user_id = $1`,
 			change.GitHubUserID); err != nil {
 			return ended, fmt.Errorf("delete the reader proofs of user %d: %w", change.GitHubUserID, err)
 		}

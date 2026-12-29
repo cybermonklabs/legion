@@ -328,7 +328,7 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "branch", branch)
 		return nil
 	}
-	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, tx, repo, branch, payload["after"], payload["head_subject"])
+	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, in.pool, repo, branch, payload["after"], payload["head_subject"])
 	if err != nil {
 		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 	}

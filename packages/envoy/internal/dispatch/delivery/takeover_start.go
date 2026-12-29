@@ -137,9 +137,6 @@ func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
 // plan keeps nothing.
 func createdAfterStart(from uint64, ends streamEnds) startPlan {
 	start := min(withinStream(from, ends).start, firstMessage(ends))
-	if start == from {
-		return startPlan{start: start}
-	}
 	return startPlan{start: start, pastEnd: from}
 }
 
