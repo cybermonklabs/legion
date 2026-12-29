@@ -3,20 +3,27 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -695,5 +702,246 @@ func TestARosterPassOverTheNextAttemptKeepsTheReportedDeliveryWhoseResultIsOwed(
 			rig.replay("over the next attempt")
 			lostResultEnds[0].end(rig, rig.waitOut("over the next attempt"))
 		})
+	}
+}
+
+func TestNativeAcceptanceRetriesItsFirstBriefAfterPlanEdit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repository = "acme/widgets"
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	parent := createScratchDispatchIssue(t, board.base, "legion")
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/LEGION", map[string]string{"default_repository": repository}, nil)
+	child := createBlockersIssue(t, board.base, "LEGION", "Delegated ledger reconciliation", parent, nil)
+	setDispatchStatus(t, board.base, parent, "in_progress")
+	setDispatchStatus(t, board.base, child, "in_progress")
+	client := typedPlanDispatchClient(t, config.Config{Project: "LEGION", DispatchURL: board.base})
+
+	pool := isolatedOutboxPool(t)
+	if _, err := pool.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'LEGION', $1, 'Accept ledger reconciliation', 'admitted', 1, 'in_progress', 'A', 1)`, parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, parent); err != nil {
+		t.Fatal(err)
+	}
+	st := openOutboxStore(t, pool)
+	rig := newIssueRig(t)
+	rig.sup.store, rig.sup.deps.Store = st, st
+	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: rig.project,
+		records: record.NewStore(), outbox: &outbox{supervisor: rig.sup}, log: quietLogger(), now: time.Now}
+	rig.sup.deps.TaskText = w.taskText
+	lifecycle, err := st.OpenTreeLifecycle(ctx, rig.project, parent, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := claim.NewToken(rig.project, parent, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: owner, Project: rig.project,
+		Issue: parent, Tree: parent, TreeEpoch: lifecycle.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := fake.NewConn()
+	rig.conns.Register(owner, conn)
+	rig.rt.ScriptPodRepository(owner, repository)
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: owner}); err != nil {
+		t.Fatal(err)
+	}
+	rig.sayReady(owner, machine)
+	session := machine.Claim().Session
+	if err := client.PutRoleHolders(ctx, parent, []dispatch.RoleHolder{{Role: "architect", Session: session, Claim: string(owner)}}); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(view dispatch.WorkflowSnapshot) {
+		t.Helper()
+		if err := w.applyTaskSnapshot(ctx, view, client, nil); err != nil {
+			t.Fatalf("reconcile the selected acceptance: %v", err)
+		}
+		testwait.Returns(t, "the architect's prompt send to settle", machine.Wait)
+	}
+	read := func() dispatch.WorkflowSnapshot { return readTypedPlan(t, client, parent) }
+	starts := func() int { return len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume")) }
+	initialStarts := starts()
+	const firstText = "Check the original ledger receipt."
+	const changedText = "Check the revised ledger receipt."
+	const nextText = "Compare the later totals with the published ledger."
+	planRef := dispatch.DocumentRef(parent, false, "plan-md") + "#b-"
+	authored := fmt.Sprintf(`:::plan_task{#delegated role="implementer" issue="dispatch://%s"}
+Use the original child's verified result.
+:::
+
+:::plan_task{#accept role="acceptance" agent="owner" needs="%sdelegated"}
+%s
+:::
+`, child, planRef, firstText)
+	var artifact struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	path := "/api/v1/issues/" + parent + "/artifacts"
+	dispatchCall(t, board.base, http.MethodPost, path, map[string]string{"name": "plan.md", "content": authored}, &artifact)
+	planID := uuid.NewString()
+	tasks := []dispatch.WorkflowTask{
+		{ID: "delegated", Role: "implementer", ChildIssue: child, Needs: []string{}, Merges: new(false)},
+		{ID: "accept", Role: "acceptance", Agent: "owner", Needs: []string{planRef + "delegated"}},
+	}
+	selectVersion := func(version int) {
+		t.Helper()
+		_, err := client.PutTaskPlan(ctx, parent, planID, dispatch.TaskPlanWrite{
+			Generation: 1, Source: "owner", Group: "owner",
+			PlanDocument: &dispatch.PlanDocument{ArtifactID: artifact.Artifact.ID, Version: version}, Tasks: tasks,
+		})
+		if err != nil {
+			t.Fatalf("select acceptance version %d: %v", version, err)
+		}
+	}
+	selectVersion(1)
+	pass(read())
+	if held := typedPlanSlot(t, read(), "accept"); held.Ready || held.Attempt != "" || len(conn.Prompts()) != 0 {
+		t.Fatalf("the architect received acceptance before the delegated child closed: %+v", held)
+	}
+
+	closeChild := func() (dispatch.CloseRecord, error) {
+		reading := readTypedPlan(t, client, child)
+		return client.RequestClose(ctx, child, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: reading.Revision})
+	}
+	var refused *dispatch.Error
+	if _, err := closeChild(); !errors.As(err, &refused) || refused.Code != "CLOSE_DELIVERY_MISSING" {
+		t.Fatalf("verified close before the child's protected merge = %v", err)
+	}
+	recordScratchProtectedMerge(t, board.database, child)
+	if merged := readTypedPlan(t, client, child); !merged.Open || !slices.ContainsFunc(merged.PullRequests, func(pull dispatch.WorkflowPull) bool {
+		return pull.Repository == repository && pull.Number == 42 && pull.State == "merged" && pull.Base == "main" &&
+			pull.Protected && pull.Merge == strings.Repeat("b", 40)
+	}) {
+		t.Fatalf("the isolated protected merge is not on the original open child: %+v", merged.PullRequests)
+	}
+	closed, err := closeChild()
+	if err != nil || closed.Issue != child || closed.Outcome != "closed" {
+		t.Fatalf("verify close of the child after its merge: %+v, %v", closed, err)
+	}
+	childView := readTypedPlan(t, client, child)
+	if childView.Open || childView.Status != "done" || childView.People == nil ||
+		childView.People.Status.Changed == nil || childView.People.Status.Changed.EventID <= 0 {
+		t.Fatalf("Dispatch has no verified child-close event: %+v", childView.People)
+	}
+	evidence := strconv.FormatInt(childView.People.Status.Changed.EventID, 10)
+	wantInput := dispatch.WorkflowDependencyInput{Issue: child, Evidence: evidence}
+	ready := read()
+	if slot := typedPlanSlot(t, ready, "accept"); !slot.Ready || slot.Attempt != "" || !slices.Equal(slot.DependencyInputs, []dispatch.WorkflowDependencyInput{wantInput}) {
+		t.Fatalf("verified close did not release acceptance with child receipt %s/%s: %+v", child, evidence, slot)
+	}
+	pass(ready)
+	taken := read()
+	slot := typedPlanSlot(t, taken, "accept")
+	if attempt, found := taskAttemptOf(taken, slot.Attempt); !slot.LaunchReady || !found || !slices.Equal(attempt.Definition.DependencyInputs, []dispatch.WorkflowDependencyInput{wantInput}) {
+		t.Fatalf("the acceptance attempt did not keep the child's verified close: %+v / %+v", slot, attempt)
+	}
+	conn.FailPrompt(runtime.ErrPromptUnanswered)
+	pass(taken)
+	prompts := conn.Prompts()
+	launch, found, err := st.LatestTaskLaunch(ctx, parent, slot.Key, slot.Attempt)
+	if err != nil || !found || launch.Claim != owner || launch.Session != session || launch.ProcessGeneration == 0 ||
+		len(prompts) != 1 || prompts[0].DeliveryID != launch.BindingID || !strings.Contains(prompts[0].Message, firstText) ||
+		starts() != initialStarts {
+		t.Fatalf("the original acceptance was not first sent to the existing architect: launch %+v (%v), prompts %+v", launch, err, prompts)
+	}
+	first := prompts[0]
+	if c := machine.Claim(); c.Pending == nil || c.Pending.ID != first.DeliveryID || c.Pending.SendFailures != 1 || !c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the lost first answer did not leave the same unread delivery: %+v", c.Pending)
+	}
+
+	var current struct {
+		Token string `json:"token"`
+	}
+	dispatchCall(t, board.base, http.MethodGet, path+"/plan-md/text", nil, &current)
+	if current.Token == "" {
+		t.Fatal("the original plan has no edit precondition")
+	}
+	edited := strings.Replace(authored, firstText, changedText, 1) + fmt.Sprintf(`
+:::plan_task{#later role="acceptance" agent="owner" needs="%saccept"}
+%s
+%s
+:::
+`, planRef, changedText, nextText)
+	var version struct {
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	dispatchCall(t, board.base, http.MethodPost, path, map[string]any{
+		"name": "plan.md", "content": edited, "precondition": map[string]string{"document": current.Token},
+	}, &version)
+	if version.Version.Number != 2 {
+		t.Fatalf("the edit wrote plan version %d, want 2", version.Version.Number)
+	}
+	tasks = append(tasks, dispatch.WorkflowTask{ID: "later", Role: "acceptance", Agent: "owner", Needs: []string{planRef + "accept"}})
+	selectVersion(2)
+	selected := read()
+	if selected.Plan == nil || selected.Plan.ID != planID || selected.Plan.Version == nil || *selected.Plan.Version != 2 ||
+		typedPlanSlot(t, selected, "accept").Attempt != launch.Attempt || typedPlanSlot(t, selected, "later").Attempt != "" ||
+		!slices.ContainsFunc(selected.Plan.Tasks, func(task dispatch.WorkflowTask) bool {
+			return task.ID == "accept" && strings.TrimSpace(task.Text) == changedText
+		}) {
+		t.Fatalf("the edited plan did not retain the same acceptance and change its instructions: %+v", selected.Plan)
+	}
+	conn.FailPrompt(nil)
+	pass(selected)
+	prompts = conn.Prompts()
+	if len(prompts) != 2 || prompts[1].SendID == first.SendID || prompts[1].DeliveryID != first.DeliveryID ||
+		prompts[1].Message != first.Message || starts() != initialStarts {
+		t.Fatalf("the retried acceptance changed the delivery or first brief: first %+v, sends %+v", first, prompts)
+	}
+	t.Logf("replayed launch %s/%d and binding %s with identical prompt bytes", launch.Attempt, launch.Launch, launch.BindingID)
+	if !strings.Contains(first.Message, "Dependency "+child+".") ||
+		!strings.Contains(first.Message, "](/api/v1/issues/"+child+"/events?ids="+evidence+")") {
+		t.Errorf("the first and retried acceptance omitted the scoped verified child-close receipt %s/%s: %q", child, evidence, first.Message)
+	}
+
+	c := machine.Claim()
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: owner, DeliveryID: launch.BindingID}); err != nil {
+		t.Fatal(err)
+	}
+	if begun := machine.Claim(); begun.State != supervise.StateWorking || begun.Session != session || begun.Pending == nil ||
+		begun.Pending.ID != launch.BindingID || begun.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the first accepted turn did not use the original binding and session: %+v", begun.Pending)
+	}
+	attempt, _ := taskAttemptOf(read(), launch.Attempt)
+	placement := slices.IndexFunc(attempt.Launches, func(saved dispatch.WorkflowLaunch) bool {
+		return saved.Number == launch.Launch && saved.BindingID == launch.BindingID && saved.Session == session && saved.Placement != nil
+	})
+	if placement < 0 {
+		t.Fatalf("Dispatch did not keep the original confirmed placement: %+v", attempt.Launches)
+	}
+	commit := attempt.Launches[placement].Placement.Revision
+	receipt, err := client.SubmitRunReport(ctx, parent, launch.Attempt, report.Submission{Launch: launch.Launch, BindingID: launch.BindingID, Session: session,
+		Facts: report.Facts{Summary: "The architect accepted the ledger.", Verdict: "pass", Commit: commit}})
+	if err != nil || !receipt.ForLaunch(parent, launch.Attempt, launch.Launch, session) || receipt.Status != report.Accepted {
+		t.Fatalf("the accepted turn did not settle the original launch: %+v (%v)", receipt, err)
+	}
+	for _, event := range []supervise.Event{
+		supervise.StreamTurnEnd{Claim: owner, Generation: c.Generation},
+		supervise.StreamPromptResult{Claim: owner, DeliveryID: launch.BindingID, SendID: prompts[1].SendID, Generation: c.Generation,
+			AgentInvoked: true, Status: shimwire.PromptStatusCompleted},
+	} {
+		if err := machine.Handle(ctx, event); err != nil {
+			t.Fatalf("settle the original accepted turn with %T: %v", event, err)
+		}
+	}
+	pass(read())
+	pass(read())
+	view := read()
+	later := typedPlanSlot(t, view, "later")
+	newLaunch, found, err := st.LatestTaskLaunch(ctx, parent, later.Key, later.Attempt)
+	prompts = conn.Prompts()
+	if err != nil || !found || newLaunch.Attempt == launch.Attempt || newLaunch.BindingID == launch.BindingID ||
+		newLaunch.Claim != owner || newLaunch.Session != session || newLaunch.ProcessGeneration != launch.ProcessGeneration ||
+		len(prompts) != 3 || prompts[2].DeliveryID != newLaunch.BindingID || !strings.Contains(prompts[2].Message, changedText) ||
+		!strings.Contains(prompts[2].Message, nextText) || starts() != initialStarts {
+		t.Fatalf("the architect did not receive just one new brief from version 2: launch %+v (%v), prompts %+v", newLaunch, err, prompts)
 	}
 }
