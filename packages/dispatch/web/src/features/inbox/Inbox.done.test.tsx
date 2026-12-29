@@ -331,9 +331,7 @@ test("Done shows and filters the delegated dismissal of an ask the owner answere
     expect(within(marked).getByRole("button", { name: "Agree" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Filter" }));
     await user.click(screen.getByRole("button", { name: "Filter by answered by" }));
-    await user.click(
-      screen.getByRole("option", { name: "Owner proxy · token xy-token, 1 rows" })
-    );
+    await user.click(screen.getByRole("option", { name: "Owner proxy · token xy-token, 1 rows" }));
     await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1"]));
   } finally {
     unmount();
@@ -497,6 +495,28 @@ function ask1Answers(root: HTMLElement): HTMLElement[] {
     ...root.querySelectorAll<HTMLElement>('li[data-answer-row="ask-1"][data-done-entry="answer"]'),
   ];
 }
+
+test("saving the unchanged answer closes the editor without sending a replacement", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  const sent = changeReads();
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(await within(pane).findByRole("radio", { name: "Ship" })).toBeChecked();
+    await user.click(await within(pane).findByRole("button", { name: "Save answer" }));
+    await waitFor(() =>
+      expect(within(pane).queryByRole("button", { name: "Save answer" })).toBeNull()
+    );
+    expect(sent).toEqual([]);
+    expect(ask1Answers(pane)).toHaveLength(1);
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
 
 test("Change answer opens the seeded form in the column; after Save the row keeps its place and the record shows the change", async () => {
   const widthWas = widenToReadingPane();

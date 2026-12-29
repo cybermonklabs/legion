@@ -81,6 +81,18 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
   };
 }
 
+function sameAnswer(left: AnswerValue, right: AnswerValue): boolean {
+  const leftText = left.text?.trim() ? left.text : null;
+  const rightText = right.text?.trim() ? right.text : null;
+  const leftOptions = new Set(left.selected);
+  const rightOptions = new Set(right.selected);
+  return (
+    leftText === rightText &&
+    leftOptions.size === rightOptions.size &&
+    left.selected.every((label) => rightOptions.has(label))
+  );
+}
+
 function feedbackBase(original: AnswerRow) {
   return {
     askId: original.askId,
@@ -144,6 +156,7 @@ export async function readAnswerFeedback(
   }
 
   const replacements: { changed: AnswerRow; original: AnswerRow }[] = [];
+  const unchangedFrom = new Map<number, AnswerRow>();
   const events = await readAnswerEvents(read, needEvents);
   for (const changed of needEvents) {
     const event = object(events.get(changed.eventId), "answer event");
@@ -163,13 +176,18 @@ export async function readAnswerFeedback(
     if (changed.stamp.actor !== "owner" || payload.previous_answer == null) continue;
     const previous = object(payload.previous_answer, "previous answer");
     const previousInstant = instant(previous.at, "previous answer time");
-    const original = byAskAndTime.get(answerKey(changed.askId, previousInstant));
+    const prior = byAskAndTime.get(answerKey(changed.askId, previousInstant));
     if (
-      original === undefined ||
-      previous.user !== original.user ||
+      prior === undefined ||
+      previous.user !== prior.user ||
       previousInstant >= changed.answerInstant
     ) {
       throw new Error(`Dispatch could not match the previous answer for event ${changed.eventId}`);
+    }
+    const original = unchangedFrom.get(prior.eventId) ?? prior;
+    if (sameAnswer(changed.answer, prior.answer)) {
+      unchangedFrom.set(changed.eventId, original);
+      continue;
     }
     replacements.push({ changed, original });
   }

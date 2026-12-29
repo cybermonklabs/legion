@@ -739,17 +739,41 @@ export function useAskAnswerForm({
       : selected.length > 0
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
-  const sendAnswer = (text: string, event?: Event) => {
+  const sendAnswer = (text: string, event?: Event, offerClarification = false) => {
     if (answerRefusal !== null) return;
+    const answerSelection = isApproval || hasOptions ? selected : [];
+    const previous = replacing.current;
+    const input = answerAskInput(displayedAsk, answerSelection, text, previous);
+    if (previous !== undefined) {
+      const previousText = previous.text?.trim() ? previous.text : undefined;
+      const previousOptions = new Set(previous.selected ?? []);
+      if (
+        input.text === previousText &&
+        new Set(answerSelection).size === previousOptions.size &&
+        answerSelection.every((label) => previousOptions.has(label))
+      ) {
+        cancelChanging();
+        return;
+      }
+    }
+    if (
+      offerClarification &&
+      !isApproval &&
+      !hasOptions &&
+      isQuestionShapedAnswer(ownWords(text).trim())
+    ) {
+      choiceFocus.grant();
+      setQuestionChoice(true);
+      return;
+    }
     submitGuard.guard(() => {
       setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
-      const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
         ask,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress()),
         inboxSend: inInbox,
-        input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
+        input,
         questionWords: question.line(),
         timing: beginNamedPress(TIMING_MARK.askAnswer, event, displayedAsk.issue_key),
       });
@@ -785,14 +809,7 @@ export function useAskAnswerForm({
 
   const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
     event.preventDefault();
-    if (answerRefusal !== null) return;
-    const text = words.read();
-    if (!isApproval && !hasOptions && isQuestionShapedAnswer(ownWords(text).trim())) {
-      choiceFocus.grant();
-      setQuestionChoice(true);
-      return;
-    }
-    sendAnswer(text, press);
+    sendAnswer(words.read(), press, true);
   };
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;

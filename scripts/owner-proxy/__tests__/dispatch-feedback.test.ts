@@ -269,6 +269,46 @@ test("a document ask correction is found without an agreement", async () => {
   ]);
 });
 
+test("an unchanged saved answer preserves the proxy agreement and the original event for a later change", async () => {
+  const original = answer(1, proxyAct);
+  const unchanged = changeEvent(24, 3, original);
+  unchanged.payload.answer = answer(3);
+  const changed = changeEvent(25, 4, unchanged.payload.answer);
+  const savedMark = {
+    ask_id: askId,
+    answer_event_id: 11,
+    answer_at: at(1),
+    agreed_at: at(2),
+    current: false,
+  };
+  const history = [answerRow(11, original), answerRow(24, unchanged.payload.answer)];
+  const before = await readDispatchFeedback(
+    reader({ answers: history, agreements: [savedMark], events: [unchanged] }),
+    sources
+  );
+  expect(before).toMatchObject([
+    { kind: "agreement", originalAnswerEventId: 11, original: { actor: "proxy" } },
+  ]);
+  const after = await readDispatchFeedback(
+    reader({
+      answers: [...history, answerRow(25, changed.payload.answer)],
+      agreements: [savedMark],
+      events: [unchanged, changed],
+    }),
+    sources
+  );
+  expect(after).toMatchObject([
+    {
+      kind: "disagreement",
+      originalAnswerEventId: 11,
+      changedAnswerEventId: 25,
+      original: { actor: "proxy", answer: { selected: ["Ship"], text: null } },
+      answer: { selected: ["Hold"], text: null },
+      supersededAgreement: { at: at(2), actor: "owner" },
+    },
+  ]);
+});
+
 test("later pages keep each dismissal event's actor separate from the reply author", async () => {
   const comment = {
     kind: "comment",
