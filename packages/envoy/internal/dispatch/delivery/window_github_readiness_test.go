@@ -775,6 +775,9 @@ func TestGitHubReadinessChecksEventDuringASweepsHeadMoveReadsTheNewHead(t *testi
 		where repo = 'acme/widgets' and number = 7`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed the h1 observation: %v (%v)", err, tag)
 	}
+	if tag, err := pool.Exec(ctx, `update pull_request_heads set head_sha = 'h2' where repo = 'acme/widgets' and number = 7`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("move the head row to h2: %v (%v)", err, tag)
+	}
 	got, head := raceChecksEventWithSweepCommit(t, ctx, pool)
 	if head != "h1" {
 		t.Fatalf("control: the facts row names %s; want h1, the head before the move", head)
