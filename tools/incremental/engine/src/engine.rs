@@ -1830,24 +1830,80 @@ impl<'a> Engine<'a> {
         if !self.world.is_foreseeing() {
             return None;
         }
-        let facts = &self.store.facts;
-        let asker = self.held.get(unit).and_then(|held| held.asker);
         let older = self.store.older(unit).iter().take(OLDER);
         let records = self.store.records(unit).iter().chain(older);
+        let rest = |rest: &Question| World::answers(rest).then(|| self.world.foreseen_by(rest)).flatten();
+        self.find_asked(unit, records, |question| self.world.untold(question), rest)
+    }
+
+    /// The places of the outputs that the results of this unit name: where a run of it writes. `None` where it has no
+    /// result: then nobody knows.
+    pub fn places_of(&self, unit: &str) -> Option<Vec<PathBuf>> {
+        let places = self.world.places();
+        let older = self.store.older(unit).iter().take(OLDER);
+        let mut records = self.store.records(unit).iter().chain(older).peekable();
+        records.peek()?;
+        let at = records.flat_map(|record| record.outputs.values()).filter_map(|kept| match kept {
+            Kept::Path(path, _) => places.at(path),
+            Kept::Text(_) => None,
+        });
+        Some(at.map(|at| at.components().collect()).collect())
+    }
+
+    /// The unit, of those that write at these places (`writes`), at whose output the record of this unit asks about a path,
+    /// itself or through what an answer of the plug-in rests on. The plan orders a unit only by the paths that its records
+    /// ask about themselves ([`Reads`]), so nothing orders these two: the run decides this unit before that one writes
+    /// there, or after. `new` writes where nobody knows, as it has no result: a path that is not there now is one where it
+    /// can write.
+    pub fn reads_from(&self, unit: &str, writes: &BTreeMap<PathBuf, String>, new: Option<&str>) -> Option<String> {
+        let writer = |question: &Question| {
+            let (Question::File(path)
+            | Question::Link(path)
+            | Question::Dir(path)
+            | Question::DirWithout(path, _)
+            | Question::OthersIn(path, _)
+            | Question::Tree(path)) = question
+            else {
+                return None;
+            };
+            let place: PathBuf = self.world.place(path).components().collect();
+            let mut above = place.ancestors().filter_map(|above| writes.get(above));
+            let mut below = writes.range(place.clone()..).take_while(|(one, _)| one.starts_with(&place));
+            let found = above.find(|by| *by != unit).or_else(|| below.find(|(_, by)| *by != unit).map(|(_, by)| by));
+            let new = || new.filter(|new| *new != unit && self.world.answer(question) == Some(Answer::Absent));
+            found.map(String::as_str).or_else(new).map(str::to_owned)
+        };
+        match self.used(unit) {
+            Some(record) => self.find_asked(unit, std::iter::once(&record), writer, writer),
+            None => {
+                let older = self.store.older(unit).iter().take(OLDER);
+                self.find_asked(unit, self.store.records(unit).iter().chain(older), writer, writer)
+            }
+        }
+    }
+
+    /// The first that `asked` gives of the questions in these records of this unit, or, for a question that the plug-in
+    /// answers, that `rest` gives of what its answer rests on, also where a layer that the store kept gave it.
+    fn find_asked<'r, T>(
+        &self,
+        unit: &str,
+        records: impl Iterator<Item = &'r Rc<Record>>,
+        asked: impl Fn(&Question) -> Option<T>,
+        rest: impl Fn(&Question) -> Option<T>,
+    ) -> Option<T> {
+        let facts = &self.store.facts;
+        let asker = self.held.get(unit).and_then(|held| held.asker);
         let notes = records.flat_map(|record| record.notes.iter().flat_map(|list| list.iter()));
         let questions: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
         questions.into_iter().find_map(|number| {
             let question = facts.questions.get(number);
             if World::answers(question) {
-                return self.world.untold(question);
+                return asked(question);
             }
             let by = std::cell::RefCell::new(None);
-            self.today.rests_on(asker, number, |rest| {
-                let rest = facts.questions.get(rest);
-                let Some(unit) = World::answers(rest).then(|| self.world.foreseen_by(rest)).flatten() else {
-                    return false;
-                };
-                by.borrow_mut().get_or_insert(unit);
+            self.today.rests_on_or_layered(facts, asker, number, |one| {
+                let Some(found) = rest(facts.questions.get(one)) else { return false };
+                by.borrow_mut().get_or_insert(found);
                 true
             });
             by.into_inner()
