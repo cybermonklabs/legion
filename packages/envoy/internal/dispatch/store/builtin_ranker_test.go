@@ -24,15 +24,6 @@ func requireServerWithoutTextsearch(t *testing.T, store *Store) {
 	}
 }
 
-func builtinRankingRecords(t *testing.T, store *Store) int {
-	t.Helper()
-	var rows int
-	if err := store.Pool.QueryRow(context.Background(), `select count(*) from search_builtin_ranking`).Scan(&rows); err != nil {
-		t.Fatalf("count the rows of search_builtin_ranking: %v", err)
-	}
-	return rows
-}
-
 func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -87,13 +78,10 @@ func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 			if err := store.Pool.QueryRow(ctx, `select applied_checksum from schema_migrations where version = $1`, pgTextsearchVersion).Scan(&recorded); err != nil || recorded != applied {
 				t.Errorf("schema_migrations records %d at %q, %v; want the file's own checksum %q", pgTextsearchVersion, recorded, err, applied)
 			}
-			ranking, err := store.SettleSearchRanking(ctx)
+			ranking, err := store.SearchRanking(ctx, store.Pool)
 			if err != nil || ranking.Ranker() != RankerBuiltin || ranking.Reason() != serverOffersNoTextsearch {
-				t.Errorf("SettleSearchRanking answered ranker %v, reason %q, %v; want the built-in ranker because %s",
+				t.Errorf("SearchRanking answered ranker %v, reason %q, %v; want the built-in ranker because %s",
 					ranking.Ranker(), ranking.Reason(), err, serverOffersNoTextsearch)
-			}
-			if rows := builtinRankingRecords(t, store); rows != 1 {
-				t.Errorf("search_builtin_ranking holds %d rows after a built-in boot settled, want 1", rows)
 			}
 			built, err := store.BuildSearchIndexes(ctx)
 			want := slices.DeleteFunc(searchIndexBuildResults(), func(built SearchIndexBuildResult) bool { return strings.Contains(built.Name, "bm25") })
@@ -109,6 +97,40 @@ func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 				t.Errorf("the second migrate changed schema_migrations from %s to %s", applications, again)
 			}
 		})
+	}
+}
+
+func TestEachBaselineChosenAloneRunsWithoutPgTextsearch(t *testing.T) {
+	t.Parallel()
+	migrations, err := EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baselines []int
+	for _, migration := range migrations {
+		if migration.Baseline == nil || !createsTextsearch(migration) {
+			continue
+		}
+		baselines = append(baselines, migration.Version)
+		chosen := slices.Clone(baselines)
+		for _, covered := range migration.Baseline.Covers {
+			chosen = append(chosen, covered.Version)
+		}
+		t.Run(migration.Name, func(t *testing.T) {
+			t.Parallel()
+			store := openEmptyTestStore(t)
+			requireServerWithoutTextsearch(t, store)
+			applied, err := store.MigrateVersions(context.Background(), nil, chosen)
+			if err != nil {
+				t.Fatalf("run the baseline and the versions it covers on a server without pg_textsearch: %v", err)
+			}
+			if !slices.Contains(applied, migration.Version) {
+				t.Errorf("the run applied %d versions, and not the baseline", len(applied))
+			}
+		})
+	}
+	if len(baselines) == 0 {
+		t.Fatal("no embedded baseline creates pg_textsearch, so this test shows nothing")
 	}
 }
 

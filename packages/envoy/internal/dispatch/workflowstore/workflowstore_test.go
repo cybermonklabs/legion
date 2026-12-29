@@ -15,7 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,6 +30,61 @@ var daemon = model.Actor{Kind: "session", ID: "legion-daemon:LEG"}
 var t0 = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 
 func minute(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
+
+func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	const repo = "example-org/source"
+	const original = "1111111111111111111111111111111111111111"
+	const corrected = "2222222222222222222222222222222222222222"
+	a := TaskAttempt{ID: "review-run", Definition: report.AttemptPlanTask{Role: "reviewer"}}
+	w := TaskWorkflow{
+		TaskWorkflow: report.TaskWorkflow{
+			Attempts:     []TaskAttempt{a},
+			PullRequests: []TaskPull{{Repository: repo, Number: 1, Head: corrected, State: "open"}},
+		},
+		byAttempt: map[string]taskAttemptState{a.ID: {decision: report.TaskWaiting}},
+	}
+	placement := report.Placement{Repository: repo, PullRequest: 1, Revision: corrected}
+	record := func(id int, head, name, state, conclusion string) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `
+			insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id,
+				app_slug, check_suite_id, status, conclusion, html_url, first_stored_at,
+				last_message_at, stream_seq, stream_epoch, delivery)
+			values ($1, 1, $2, $3, $4, 1, 'actions', 0, $5, $6, '', now(), now(), $1, 1, 'fixture')
+			on conflict (check_run_id) do update set status = excluded.status, conclusion = excluded.conclusion
+		`, id, repo, head, name, state, conclusion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assert := func(label, reason string, held bool, names ...string) {
+		t.Helper()
+		reads, err := w.readReviewChecks(t.Context(), pool, &a, &placement, corrected,
+			func(ctx context.Context, q store.Queryer, repo, head string) (ReviewCIEvidence, error) {
+				evidence, err := cievents.Read(ctx, q, repo, head)
+				return ReviewCIEvidence{Known: evidence.Known, Runs: evidence.Runs, Statuses: evidence.Statuses}, err
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reads) != 1 || reads[0].Head != corrected || reads[0].Number != 1 || reads[0].Repository != repo ||
+			reads[0].Reason != reason || !slices.Equal(reads[0].Checks, names) || reviewChecksHold(reads) != held {
+			t.Errorf("%s: readiness is %+v, want %s at %s with checks %v and held %t",
+				label, reads, reason, corrected, names, held)
+		}
+	}
+	record(1, original, "ci-ok", "completed", "success")
+	assert("only H1 has evidence", "checks_unread", true)
+	record(2, corrected, "ci-ok", "queued", "")
+	record(3, corrected, "merge-window", "in_progress", "")
+	assert("H2 ci-ok queued", "checks_pending", true, "ci-ok")
+	w.PullRequests[0].State = "merged"
+	assert("H2 merged before ci-ok ended", "checks_pending", true, "ci-ok")
+	record(2, corrected, "ci-ok", "completed", "success")
+	assert("only the H2 merge check remains", "merge_checks_pending", false, "merge-window")
+	record(3, corrected, "merge-window", "completed", "success")
+	assert("H2 checks ended", "checks_complete", false)
+}
 
 func implementer(id string) StepWrite {
 	return StepWrite{
@@ -705,18 +762,36 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	}
 }
 
+// workflow_nodes also carries plan_cancellation_answers, which migration 20261225092611 adds: a plan
+// keeps each accepted cancellation write there by document version, so a retry replays its answer.
 func TestTheTablesAreThePriorityShape(t *testing.T) {
 	pool := storetest.Open(t).Pool
-	for _, pair := range [][2]string{{"priority_nodes", "workflow_nodes"}, {"priority_tuples", "workflow_tuples"}} {
-		priority, workflow := tableShape(t, pool, pair[0]), tableShape(t, pool, pair[1])
+	for _, pair := range []struct{ priority, workflow, extra string }{
+		{"priority_nodes", "workflow_nodes", "plan_cancellation_answers jsonb NO '{}'::jsonb"},
+		{"priority_tuples", "workflow_tuples", ""},
+	} {
+		priority, workflow := tableShape(t, pool, pair.priority), tableShape(t, pool, pair.workflow)
 		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
-			t.Fatalf("the schema holds no table %s to compare with", pair[0])
+			t.Fatalf("the schema holds no table %s to compare with", pair.priority)
 		}
-		if !slices.Equal(workflow.columns, priority.columns) {
-			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
+		columns := workflow.columns
+		if pair.extra != "" {
+			if !slices.Contains(columns, pair.extra) {
+				t.Errorf("%s carries no %q among\n%v", pair.workflow, pair.extra, columns)
+			}
+			columns = slices.DeleteFunc(slices.Clone(columns), func(column string) bool { return column == pair.extra })
 		}
-		if !slices.Equal(workflow.indexes, priority.indexes) {
-			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair[1], workflow.indexes, pair[0], priority.indexes)
+		if !slices.Equal(columns, priority.columns) {
+			t.Errorf("%s carries, beside %q, the columns\n%v\nwant %s's\n%v", pair.workflow, pair.extra, columns, pair.priority, priority.columns)
+		}
+		wantIndexes := priority.indexes
+		if pair.workflow == "workflow_nodes" {
+			// Reverse lookups of plans with qualified needs or child issues use this index.
+			wantIndexes = append(wantIndexes, "CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes "+
+				"USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
+		}
+		if !slices.Equal(workflow.indexes, wantIndexes) {
+			t.Errorf("%s carries the indexes\n%v\nwant\n%v", pair.workflow, workflow.indexes, wantIndexes)
 		}
 	}
 }

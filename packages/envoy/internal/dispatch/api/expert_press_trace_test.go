@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -51,15 +53,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 
 	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
+		"cookie-get-ask":             17 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             15 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
+		"cookie-post-answer":         37 + 4*timeoutBookkeepingStatements,
 		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements,
 		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       51 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswerChange: 57 + 6*timeoutBookkeepingStatements,
 		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements,
 		meInboxCookieList:            10,
 		meInboxCookieListNoTrees:     10,
@@ -67,15 +69,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		meInboxCookieCountsNoTrees:   4,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             5,
+		"bearer-get-ask":             3,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         12,
+		"cookie-post-answer":         13,
 		"cookie-post-comment":        12,
 		expertPressSendName:          10,
-		expertPressBlockAnswer:       17,
-		expertPressBlockAnswerChange: 21,
+		expertPressBlockAnswer:       18,
+		expertPressBlockAnswerChange: 22,
 		expertPressAskReply:          13,
 		meInboxCookieList:            10,
 		meInboxCookieListNoTrees:     10,

@@ -709,8 +709,42 @@ func withAsOfValue(t *testing.T, target, value string) string {
 	return parsed.RequestURI()
 }
 
-func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
-	t.Parallel()
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the check t-routes: each route of
+// kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
+// nothing written after it, for each of four callers. Every read at the cut is made first, once
+// the world has settled and the event horizon has reached it; the cut is the database's clock
+// after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
+// written again; and once that has settled, and the keyword table's fill has read every event
+// past the cut (fillTextVersionsPast), each route is read with as_of at the cut. The as_of read
+// is held to the read at the cut by asOfComparison, and every statement it sends is held to the
+// writes a read may make (asOfReadWrites): the DPoP proof's replay row, a personal token's
+// last_used_at and the caches Dispatch rebuilds. The callers' sessions were tied when they were
+// verified, so before the rows a read-only token of a session no request has tied reads the first
+// route with as_of (asOfRig.untiedCaller): its read must send its session's tie, and that insert
+// must be one an as_of read may make.
+//
+// Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
+// cut is the harness's cut and that is otherwise alice's read-only token that holds person
+// (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
+//
+// Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
+// 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
+// person route, which the as_of read must then be refused alike, and 404 for a read of what only
+// the writes after the cut made. And the writes after the cut must change what each row reads at
+// the present, for one caller at least, so no row passes because nothing it reads moved.
+//
+// Before the cut, the world gains a comment of alice's that its search word matches and whose
+// node is reserved for her (seedHiddenComment), so INFRA-1149's visibility hides it from one of
+// the callers, bob's (asOfOtherPerson). Each search read whose query matches it (asOfRead.hidden)
+// must show it to alice's caller and not to bob's, at the cut and as of it (hiddenShown), so a
+// search row cannot pass because the comment matched nothing or because no caller had it hidden.
+//
+// Before the cut, the world also gains an ask answered and then resolved
+// (seedAnsweredThenResolved), whose answer's words the keyword table's version of it at the cut
+// holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
+// with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
+// so the row cannot pass because the ask matched nothing.
+func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []apiRoute) {
 	rig := newAsOfRig(t)
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	world.seedHiddenComment(t, rig.handler, rig.database)
@@ -721,17 +755,14 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			brokerTestPerson, asOfOtherPerson, brokerTestPerson)
 	}
-	mux, ok := rig.handler.(*http.ServeMux)
-	if !ok {
-		t.Fatalf("the rig's handler is %T, want the *http.ServeMux register mounted", rig.handler)
-	}
+	rows := getRowsOf(table)
 	rig.settle(t)
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]asOfAnswer{}
 	for rowIndex, row := range asOfEqualityRows {
 		for readIndex, read := range row.reads(world) {
-			if _, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
+			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
 				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.route, read.target, pattern)
 			}
 			for callerIndex, caller := range callers {
@@ -956,7 +987,7 @@ func fixedSearchProblems(route string, cut asof.Cut, world *asOfWorld, read asOf
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut))
 	}
 	absent := absentPointers(answer.header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := asof.ValidAbsent(route, absent); err != nil {
+	if err := asof.ValidAbsent(route, declaredAbsent(route), absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	doc, err := decodeAsOfBody(answer.body)
@@ -1117,7 +1148,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, c.cut))
 	}
 	absent := absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := asof.ValidAbsent(c.route, absent); err != nil {
+	if err := asof.ValidAbsent(c.route, declaredAbsent(c.route), absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	thenDoc, thenErr := decodeAsOfBody(then.body)

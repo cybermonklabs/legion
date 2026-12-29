@@ -276,12 +276,12 @@ func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit 
 		searching = deadline
 	}
 	for _, words := range a.searches[request.Words] {
-		hits, err := request.Search(searching, words)
+		found, err := request.Search(searching, words)
 		a.mu.Lock()
 		if a.found == nil {
 			a.found = map[string][]going.Hit{}
 		}
-		a.found[words] = hits
+		a.found[words] = found.Hits
 		a.mu.Unlock()
 		if err != nil {
 			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
@@ -497,10 +497,9 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 // is the 300-byte User-Agent and whose caller is a broker token of the 300-byte caller id; the
 // first row's filters, with the longest issue status; an answer of 50 results, each with a kind, a
 // uuid id, a long title and a long snippet; and every other column at the largest value it takes
-// (each step, the cold-budget drops at their full sample, a filtered_pass step of each kind at its
-// longest outcome and largest time, the longest shape and fallback reason, a vector set, a route's
-// status). Its client and caller id are stored as the access log cuts them, its words whole and
-// marked whole, and its row holds no title and no snippet.
+// (each step, the longest shape and fallback reason, a vector set, a route's status). Its client
+// and caller id are stored as the access log cuts them, its words whole and marked whole, and its
+// row holds no title and no snippet.
 //
 // The third is an answerer search, whose words no route bounds, of 2,000 such characters, its
 // question's client 300 bytes: its record keeps the first 1,000 UTF-16 units of the words, marks
@@ -1083,6 +1082,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 				record.Words, deref(record.FallbackReason), record.Status, reason, status)
 		}
 	}
+	served.embedBudget = searchEmbedBudget
 	for _, row := range []struct{ words, reason, agent string }{
 		{"lighthouse refused", searchFallbackEmbedFailed, "pi-envoy/1.4.0 (fallback-embed-failed)"},
 		{"lighthouse wedged", searchFallbackEmbedTimeout, "claude-envoy/1.4.0 (fallback-embed-timeout)"},
@@ -1099,6 +1099,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		requireSearchRecordFields(t, "the search of "+row.words, record, want, before, after)
 	}
 
+	served.embedBudget = pastTheRun
 	const abandonedAgent = "codex-envoy/1.4.0 (fallback-embed-cancelled)"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1261,19 +1262,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 			handler.ServeHTTP(recorder, request)
 			answered <- recorder
 		}()
-		pid, early := statementWaitsOrSearchAnswers(t, database, trace, mark, meaning, answered)
-		if early != nil {
-			t.Fatalf("the search of %q answered %d %s before its meaning statement waited on embeddings", words, early.Code, early.Body.String())
-		}
-		if hedgeAfter > 0 {
-			testwait.Until(t, "the keyword statement the hedge started to answer beside the held meaning statement", func() (string, bool) {
-				return "it has not answered", statementTraceAt(trace.recorded()[mark:], keyword, true) >= 0
-			})
-		}
-		var cancelled bool
-		if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
-			t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", pid, cancelled, err)
-		}
+		endHeldMeaningStatement(t, database, trace, mark, meaning, keyword, hedgeAfter > 0, answered)
 		answer := testwait.Receive(t, "the search to answer", answered)
 		after := time.Now()
 		release()

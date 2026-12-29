@@ -1,79 +1,3 @@
-// Package accesslog writes Dispatch's one line per served request.
-//
-// The line names the callers behind the requests Dispatch serves, and what each request spent.
-// Handler wraps one route and logs, when the request ends, the method, the route pattern (never a
-// path's ids alone), the caller the authentication layer resolved and the credential behind it,
-// the Host the request was sent to, the address and user agent it came from, the status, the time
-// it took and the bytes of body it wrote, how much of that time went to the database, to waits for
-// a pooled connection and to reads of the listener's session list, and how many requests it sent
-// to GitHub (Timing). The Host is how an operator sees which of the server's addresses each caller
-// still uses before one is retired. [Refused] writes the same fields for a request whose forwarded
-// address the router rejects before routing. Each line's db_ms is charged to the request's caller
-// on the server's ledger ([Shares]), which counts it by caller kind on /metrics and logs, once a
-// minute, each caller that held more than a tenth of the database time the process charged.
-//
-// The line is an INFO write to the process logger, with no access-log setting. In the server the
-// write goes synchronously to stderr, so a blocked log pipe stalls the request. Match Message
-// whole: the previous-shared-token warning starts with the same words.
-//
-// The API routes in both versions, the document and live websockets, the sign-in routes and the
-// GitHub REST proxy write a line. So does a 404 for an unmatched server path, including a server
-// path called with a method no route serves. Dashboard pages and assets, load balancer checks
-// on /healthz, startup and liveness checks on /livez, and /metrics scrapes write none.
-//
-// Before a route runs, the 403 cookie-origin refusal (including a cookie write at a former
-// address), the 421 host refusal in local sign-in mode, and ServeMux's 307 for an unclean path or
-// a missing trailing slash write none. The 410 for a path under /api/v1 once DISPATCH_API_V1_END
-// takes effect writes one, under the route that would have served it or under "unmatched".
-// The 400 FORWARDED_FOR_INVALID refusal writes one under [RefusedRoute].
-//
-// The four timing fields and github_calls are on every line write emits, immediately after bytes
-// and before the optional fields, and read zero when nothing was counted; a member's line (Member)
-// carries none.
-// The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
-// reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
-// With Dispatch's test hooks enabled, a request's line also carries request_started_at: the UTC
-// wall-clock time at entry to the server's root handler, independent of the clock for elapsed_ms.
-//
-// A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
-// so the line names the caller the socket was admitted as.
-//
-// A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
-// query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
-// no cut carries no cut field. The line never carries the time of the cut.
-//
-// A signed-in person's successful Inbox request names what it did there: how many threads it
-// dismissed (NoteInboxDismissed), the state and the page of a replies read (NoteInboxState,
-// NoteInboxPage), and how many rows of an Inbox read carry an approval gate or quote document text
-// (NoteInboxGated, NoteInboxQuoted).
-//
-// The line never carries a token, a cookie, a query string's values, a request body or a response
-// body. An issue list's line names the parameters its query uses (query_keys), each once and sorted,
-// from the names the lists take. Any other name in a query can be text its caller wrote, as after
-// an & a search did not encode, so no line carries it. A search's line
-// carries the keyed hash of the search in place of its query string (NoteSearch): the key is one
-// the server makes when it starts and never writes out, so the hash tells repeats of one search
-// apart from other searches and gives a reader no way back to the text. A read of a route that
-// reads in more than one form carries the form it was read in (NoteReadShape), which the route
-// builds from what it parsed its query into, never from the query's text. An issue list's line
-// names the form of its advances filter and never the priority it names (NoteAdvancesForm). A
-// streamed answer's line names what the stream reported of itself (StartStream): when it took its
-// pooled connection and how long it held it, how many blocks it fetched, how long its first byte
-// took where it read a row after that byte, and the cause of an early end.
-// A dashboard page's line carries the build the page names (web_build): its request header, or the
-// one query parameter its live socket names it in, since a browser sets no header on a websocket.
-// A replies read's inbox_state and inbox_page are words the route chose from its parsed query,
-// never the query's text. The text in the line a caller wrote - the method, the path, the Host, the
-// session id a bearer names, the address a proxy forwarded, the user agent and the page's build -
-// is each clipped to fieldBytes without keeping a partial rune (Clip). A
-// search's record names the caller noted on the request (Caller), which is the line's caller but
-// for a broker token whose proved session the line names, where the record keeps the token's
-// writer. It keeps the same cut of shared text a database column can store. Where it cannot, the
-// record replaces first and then cuts (searchorigin). An issue create's line says how long the
-// create waited on the two searches it makes of its project, the near-copy gate before its write
-// and the related-item check after its commit, marks a step that did not run, and says how long the
-// check took from its choice of answer to its answer where it chose one and how long its embedding
-// call ran where one did (NoteCreateSteps).
 package accesslog
 
 import (
@@ -85,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -97,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // The caller kinds the line names, one per way Dispatch authenticates a request.
@@ -125,9 +51,37 @@ const (
 	KindAnonymous = "anonymous"
 )
 
-// Message is the line every served request writes. Match it whole (msg="dispatch: request"):
-// the previous-shared-token warning's message starts with the same words.
+// Message is the message of the line every served request writes. Match it whole
+// (`"message":"dispatch: request"`): the previous-shared-token warning's message starts with the
+// same words.
 const Message = "dispatch: request"
+
+var stderrLogger = slog.New(logging.NewCloudHandler(os.Stderr))
+
+var installed atomic.Pointer[slog.Logger]
+
+func lineLogger() *slog.Logger {
+	if logger := installed.Load(); logger != nil {
+		return logger
+	}
+	return stderrLogger
+}
+
+func writeLine(logger *slog.Logger, attrs []slog.Attr) {
+	if logger == nil {
+		logger = lineLogger()
+	}
+	logger.LogAttrs(context.Background(), slog.LevelInfo, Message, attrs...)
+}
+
+// SetOutput makes w the line's output: each line is one Write of one JSON object that ends in a
+// newline, from the request's goroutine. It returns the function that puts back the output that
+// was in effect. The output is process-wide, so a test that sets it runs beside no other that
+// reads or sets it.
+func SetOutput(w io.Writer) (restore func()) {
+	previous := installed.Swap(slog.New(logging.NewCloudHandler(w)))
+	return func() { installed.Store(previous) }
+}
 
 // RefusedRoute is the route the line of a request refused before any route read it names
 // (Refused), as an unmatched path's line names the router's own "unmatched".
@@ -206,6 +160,9 @@ type recorder struct {
 	flushed                                          bool
 	cut                                              CutSource
 	timing                                           Timing
+	commit                                           string
+	priorities                                       prioritiesLabels
+	prioritiesLastWrite                              time.Time
 	clock                                            clock.Clock
 	start                                            time.Time
 	stream                                           streamFacts
@@ -522,8 +479,15 @@ func (rec *recorder) sending() {
 }
 
 func (rec *recorder) sent() {
-	if rec.observer != nil && !rec.observed {
-		rec.lastWrite = rec.clock.Now()
+	if rec.observer == nil || (rec.observed && rec.priorities.api == 0) {
+		return
+	}
+	now := rec.clock.Now()
+	if !rec.observed {
+		rec.lastWrite = now
+	}
+	if rec.priorities.api != 0 {
+		rec.prioritiesLastWrite = now
 	}
 }
 
@@ -568,22 +532,21 @@ func RecordRequestStart(next http.Handler) http.Handler {
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
 // passes on to net/http, unless the request was marked closed by its client (MarkClosedByClient):
 // that line reads 499 and carries no aborted, whether the handler ended its body by panicking or
-// not. The time the line records is read on the real clock, and the line goes to the default logger
-// as it is when the line is written (HandlerOn). The line's address is the caller's as Dispatch
-// keys it (auth.ForwardedAddress). The line's db_ms is charged to the request's caller on shares
-// (Shares), nil charging nothing.
+// not. The time the line records is read on the real clock, and the line goes to the line's output
+// as it is when the line is written (SetOutput, else stderr). Its address is the caller's as
+// Dispatch keys it (auth.ForwardedAddress), and its db_ms is charged on shares.
 func Handler(route string, next http.Handler, shares *Shares) http.Handler {
 	return HandlerOn(route, next, nil, nil, shares)
 }
 
-// HandlerOn is Handler timing each request on clk, nil being clock.Real(), and writing its line,
-// and the one debug line of a request its client closed (ClosedByClient), to logger, nil being
-// the default logger as it is when each line is written, charging the line's db_ms on shares. A
-// server that times work of its own inside the request on a clock a test drives (api's
-// Deps.Clock, which the answers read's sessionanswers.Latency shares in a test) times the
-// request's line on that clock too, so the line and that work read one clock; a server that
-// writes its own lines to a logger of its own (api's Deps.Logger) writes its requests' lines
-// there too.
+// HandlerOn is Handler timing each request on clk, nil being clock.Real(), and writing its line to
+// logger, nil being the line's output (SetOutput, else stderr), and the one debug line of a request
+// its client closed (ClosedByClient) to logger too, nil being the default logger, charging the
+// line's db_ms on shares. A server that times work of its own inside the request on a clock a test
+// drives (api's Deps.Clock, which the answers read's sessionanswers.Latency shares in a test) times
+// the request's line on that clock too, so the line and that work read one clock; a server that
+// writes its own lines to a logger of its own (api's Deps.Logger) writes its requests' lines there
+// too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -614,6 +577,19 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, sh
 
 const bufferBeforeChunkingSize = 2048
 
+type commitKey struct{}
+
+// WithCommit sets the serving build on the server's base context, so carrying it costs no
+// per-request allocation. Unstamped builds use an empty commit.
+func WithCommit(ctx context.Context, commit string) context.Context {
+	return context.WithValue(ctx, commitKey{}, commit)
+}
+
+func commitOf(ctx context.Context) string {
+	commit, _ := ctx.Value(commitKey{}).(string)
+	return commit
+}
+
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
 	rec := &recorder{
@@ -626,6 +602,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		clock:          clk,
 		start:          start,
 		logger:         logger,
+		commit:         commitOf(r.Context()),
 	}
 	if observer := observerOf(r.Context()); observer != nil {
 		rec.observer, rec.method = observer, r.Method
@@ -652,6 +629,15 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		rec.stream.end = StreamEndWrite
 	}
 	panic(http.ErrAbortHandler)
+}
+
+// NotePrioritiesForm labels a read before it can fail, so failures keep the form they tried.
+// Call it on the handler's goroutine before any response write.
+func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesForm) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.priorities = prioritiesLabels{api, form}
+		rec.prioritiesLastWrite = time.Time{}
+	}
 }
 
 // Note records who the server took this request's sender for. The authentication layer calls it
@@ -882,6 +868,8 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+const searchCausePrefix = "search_"
+
 // NoteSearchDegraded records the mark of a search's answer on its request's line: reason, the value
 // of the answer's degraded member, which the line names as search_degraded, and cause, the
 // reason's cause, which it names under the field search_<reason> and leaves out where it is empty.
@@ -949,19 +937,19 @@ func noted(step CreateStep) notedStep {
 	return kept
 }
 
-func (s notedStep) attrs(attrs []any, name, answerName, embedName string) []any {
+func (s notedStep) attrs(attrs []slog.Attr, stepName, msName, answerName, embedName string) []slog.Attr {
 	if s.step == "" {
 		return attrs
 	}
-	attrs = append(attrs, name+"_step", s.step)
+	attrs = append(attrs, slog.String(stepName, s.step))
 	if s.timed {
-		attrs = append(attrs, name+"_ms", s.ms)
+		attrs = append(attrs, slog.Int(msName, s.ms))
 	}
 	if s.answered {
-		attrs = append(attrs, answerName, s.answerMS)
+		attrs = append(attrs, slog.Int(answerName, s.answerMS))
 	}
 	if s.embedded {
-		attrs = append(attrs, embedName, s.embedMS)
+		attrs = append(attrs, slog.Int(embedName, s.embedMS))
 	}
 	return attrs
 }
@@ -1437,14 +1425,14 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 // The member's store time and its requests to GitHub stay on the request's line, which counted
 // them, so this line carries none.
 // A member that answered below 500 writes no line, and nor does a member of a request its client
-// closed, whose own line reads StatusClientClosed for them all. The line goes to the logger the
-// request's line goes to (HandlerOn).
+// closed, whose own line reads StatusClientClosed for them all. The line is written as the
+// request's own line is and goes where it goes (writeLine).
 func Member(r *http.Request, route, path string, status int, elapsed time.Duration, written int) {
 	if status < http.StatusInternalServerError {
 		return
 	}
-	kind, id, credential, enclosing := KindAnonymous, "", "", ""
-	logger := slog.Default()
+	kind, id, credential, enclosing, commit := KindAnonymous, "", "", "", ""
+	var logger *slog.Logger
 	if rec, _ := r.Context().Value(callerKey{}).(*recorder); rec != nil {
 		if errors.Is(rec.request.Err(), context.Canceled) {
 			return
@@ -1452,28 +1440,30 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		rec.mu.Lock()
 		kind, id, credential = rec.caller.lineFields()
 		rec.mu.Unlock()
-		enclosing = rec.route
-		logger = rec.log()
+		enclosing, commit = rec.route, rec.commit
+		logger = rec.logger
 	}
-	attrs := []any{
-		fieldMethod, http.MethodGet,
-		fieldRoute, route,
-		fieldPath, Clip(path),
-		fieldCallerKind, kind,
-		fieldCaller, Clip(id),
-		fieldHost, Clip(r.Host),
-		fieldAddress, Clip(auth.ForwardedAddress(r)),
-		fieldPeer, peerAddress(r),
-		fieldUserAgent, Clip(r.UserAgent()),
-		fieldStatus, status,
-		fieldElapsedMS, elapsed.Milliseconds(),
-		fieldBytesWritten, written,
-		fieldMemberOf, enclosing,
-	}
+	attrs := make([]slog.Attr, 0, 15)
+	attrs = append(attrs,
+		slog.String(fieldMethod, http.MethodGet),
+		slog.String(fieldRoute, route),
+		slog.String(fieldPath, Clip(path)),
+		slog.String(fieldCallerKind, kind),
+		slog.String(fieldCaller, Clip(id)),
+		slog.String(fieldHost, Clip(r.Host)),
+		slog.String(fieldAddress, Clip(auth.ForwardedAddress(r))),
+		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.Int(fieldStatus, status),
+		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
+		slog.Int(fieldBytesWritten, written),
+		slog.String(fieldCommit, commit),
+		slog.String(fieldMemberOf, enclosing),
+	)
 	if credential != "" {
-		attrs = append(attrs, fieldCredential, credential)
+		attrs = append(attrs, slog.String(fieldCredential, credential))
 	}
-	logger.Info(Message, attrs...)
+	writeLine(logger, attrs)
 }
 
 const (
@@ -1511,6 +1501,8 @@ const (
 
 	fieldGitHubCalls = "github_calls"
 
+	fieldCommit = "commit"
+
 	fieldReadShape = "read_shape"
 
 	fieldCredential = "credential"
@@ -1531,7 +1523,13 @@ const (
 
 	fieldSearchDegraded = "search_degraded"
 
-	fieldSearchCausePrefix = "search_"
+	fieldNearCopyStep = "near_copy_step"
+	fieldNearCopyMS   = "near_copy_ms"
+
+	fieldRelatedCheckStep = "related_check_step"
+	fieldRelatedCheckMS   = "related_check_ms"
+	fieldRelatedAnswerMS  = "related_answer_ms"
+	fieldRelatedEmbedMS   = "related_embed_ms"
 
 	fieldCut = "cut"
 
@@ -1551,6 +1549,8 @@ const (
 	fieldStreamEnd = "stream_end"
 
 	fieldRequestID = "request_id"
+
+	fieldLogID = "log_id"
 
 	fieldUploadSource = "upload_source"
 
@@ -1620,129 +1620,138 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
 	}
+	if rec.observer != nil && rec.priorities.api != 0 {
+		observed := status
+		if aborted {
+			observed = http.StatusInternalServerError
+		}
+		rec.observer.observePriorities(observed, cmp.Or(rec.prioritiesLastWrite, returned).Sub(rec.start), rec.priorities)
+	}
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	lineKind, lineID, lineCredential := caller.lineFields()
-	attrs := []any{
-		fieldMethod, Clip(r.Method),
-		fieldRoute, rec.route,
-		fieldPath, Clip(r.URL.EscapedPath()),
-		fieldCallerKind, lineKind,
-		fieldCaller, Clip(lineID),
-		fieldHost, Clip(r.Host),
-		fieldAddress, Clip(address),
-		fieldPeer, peerAddress(r),
-		fieldUserAgent, Clip(r.UserAgent()),
-		fieldStatus, status,
-		fieldElapsedMS, elapsed.Milliseconds(),
-		fieldBytesWritten, rec.written,
-		fieldDatabaseMS, database,
-		fieldDatabaseCalls, rec.timing.statements.Load(),
-		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
-		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
-		fieldGitHubCalls, rec.timing.githubCalls.Load(),
-	}
+	attrs := make([]slog.Attr, 0, 25)
+	attrs = append(attrs,
+		slog.String(fieldMethod, Clip(r.Method)),
+		slog.String(fieldRoute, rec.route),
+		slog.String(fieldPath, Clip(r.URL.EscapedPath())),
+		slog.String(fieldCallerKind, lineKind),
+		slog.String(fieldCaller, Clip(lineID)),
+		slog.String(fieldHost, Clip(r.Host)),
+		slog.String(fieldAddress, Clip(address)),
+		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.Int(fieldStatus, status),
+		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
+		slog.Int64(fieldBytesWritten, rec.written),
+		slog.Int64(fieldDatabaseMS, database),
+		slog.Int64(fieldDatabaseCalls, rec.timing.statements.Load()),
+		slog.Int64(fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds()),
+		slog.Int64(fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds()),
+		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
+		slog.String(fieldCommit, rec.commit),
+	)
 	if readShape != "" {
-		attrs = append(attrs, fieldReadShape, readShape)
+		attrs = append(attrs, slog.String(fieldReadShape, readShape))
 	}
 	if lineCredential != "" {
-		attrs = append(attrs, fieldCredential, lineCredential)
+		attrs = append(attrs, slog.String(fieldCredential, lineCredential))
 	}
 	if messageID != "" {
-		attrs = append(attrs, fieldMessageID, messageID)
+		attrs = append(attrs, slog.String(fieldMessageID, messageID))
 	}
 	if envelopeID != "" {
-		attrs = append(attrs, fieldEnvoyEnvelopeID, envelopeID)
+		attrs = append(attrs, slog.String(fieldEnvoyEnvelopeID, envelopeID))
 	}
 	if !storedAt.IsZero() {
-		attrs = append(attrs, fieldEnvoyStoredAt, storedAt.Format(time.RFC3339Nano), fieldPluginReceiptToAcceptMS, elapsedMs)
+		attrs = append(attrs, slog.String(fieldEnvoyStoredAt, storedAt.Format(time.RFC3339Nano)), slog.Float64(fieldPluginReceiptToAcceptMS, elapsedMs))
 	}
 	if searchKey != "" {
-		attrs = append(attrs, fieldSearchKey, searchKey)
+		attrs = append(attrs, slog.String(fieldSearchKey, searchKey))
 	}
 	if searchShape != "" {
-		attrs = append(attrs, fieldSearchShape, searchShape)
+		attrs = append(attrs, slog.String(fieldSearchShape, searchShape))
 	}
 	if searchFallback != "" {
-		attrs = append(attrs, fieldSearchFallback, searchFallback)
+		attrs = append(attrs, slog.String(fieldSearchFallback, searchFallback))
 	}
 	if searchDegraded != "" {
-		attrs = append(attrs, fieldSearchDegraded, searchDegraded)
+		attrs = append(attrs, slog.String(fieldSearchDegraded, searchDegraded))
 		if searchDegradedCause != "" {
-			attrs = append(attrs, fieldSearchCausePrefix+searchDegraded, searchDegradedCause)
+			attrs = append(attrs, slog.String(searchCausePrefix+searchDegraded, searchDegradedCause))
 		}
 	}
-	attrs = nearCopy.attrs(attrs, "near_copy", "", "")
-	attrs = relatedCheck.attrs(attrs, "related_check", "related_answer_ms", "related_embed_ms")
+	attrs = nearCopy.attrs(attrs, fieldNearCopyStep, fieldNearCopyMS, "", "")
+	attrs = relatedCheck.attrs(attrs, fieldRelatedCheckStep, fieldRelatedCheckMS, fieldRelatedAnswerMS, fieldRelatedEmbedMS)
 	if ciHeadsSet {
-		attrs = append(attrs, fieldCIHeadsWhole, ciHeads.Whole, fieldCIHeadsNotWhole, ciHeads.NotWhole,
-			fieldCIHeadsUnknown, ciHeads.Unknown, fieldCIHeadsFailed, ciHeads.Failed)
+		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
+			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
 	}
 	if word := cut.word(); word != "" {
-		attrs = append(attrs, fieldCut, word)
+		attrs = append(attrs, slog.String(fieldCut, word))
 	}
 	if build := pageBuild(rec.route, r); build != "" {
-		attrs = append(attrs, fieldWebBuild, Clip(build))
+		attrs = append(attrs, slog.String(fieldWebBuild, Clip(build)))
 	}
 	if keys := queryKeys(rec.route, r); keys != "" {
-		attrs = append(attrs, fieldQueryKeys, keys)
+		attrs = append(attrs, slog.String(fieldQueryKeys, keys))
 	}
 	if advancesForm != "" {
-		attrs = append(attrs, fieldAdvancesForm, advancesForm)
+		attrs = append(attrs, slog.String(fieldAdvancesForm, advancesForm))
 	}
 	if rec.stream.streamed {
 		attrs = rec.streamAttrs(attrs, returned, aborted)
 	} else if rec.stream.end != "" {
-		attrs = append(attrs, fieldStreamEnd, rec.stream.end)
+		attrs = append(attrs, slog.String(fieldStreamEnd, rec.stream.end))
 	}
 	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
-		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
+		attrs = append(attrs, slog.String(fieldRequestID, rec.browserTimingID))
 	}
 	if logID != "" {
-		attrs = append(attrs, "log_id", logID)
+		attrs = append(attrs, slog.String(fieldLogID, logID))
 	}
 	if caller.kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {
-			attrs = append(attrs, fieldUploadSource, contracts.DispatchFilePickerUploadSource, fieldArtifactID, uploadArtifactID, fieldArtifactVersion, uploadArtifactVersion)
+			attrs = append(attrs, slog.String(fieldUploadSource, contracts.DispatchFilePickerUploadSource), slog.String(fieldArtifactID, uploadArtifactID), slog.Int(fieldArtifactVersion, uploadArtifactVersion))
 		}
 		if directMessageID != "" {
-			attrs = append(attrs, fieldDispatchMessageID, directMessageID)
+			attrs = append(attrs, slog.String(fieldDispatchMessageID, directMessageID))
 			if liveViewMessage {
-				attrs = append(attrs, fieldMessageSource, contracts.DispatchLiveViewMessageSource)
+				attrs = append(attrs, slog.String(fieldMessageSource, contracts.DispatchLiveViewMessageSource))
 			}
 		}
 	}
 	if caller.kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
-			attrs = append(attrs, fieldInboxDismissed, inboxDismissed)
+			attrs = append(attrs, slog.Int(fieldInboxDismissed, inboxDismissed))
 		}
 		if word := inboxState.word(); word != "" {
-			attrs = append(attrs, fieldInboxState, word)
+			attrs = append(attrs, slog.String(fieldInboxState, word))
 		}
 		if word := inboxPage.word(); word != "" {
-			attrs = append(attrs, fieldInboxPage, word)
+			attrs = append(attrs, slog.String(fieldInboxPage, word))
 		}
 		if inboxGatedSet {
-			attrs = append(attrs, fieldInboxGated, inboxGated)
+			attrs = append(attrs, slog.Int(fieldInboxGated, inboxGated))
 		}
 		if inboxQuotedSet {
-			attrs = append(attrs, fieldInboxQuoted, inboxQuoted)
+			attrs = append(attrs, slog.Int(fieldInboxQuoted, inboxQuoted))
 		}
 	}
 	if aborted && !rec.closedByClient {
-		attrs = append(attrs, fieldAborted, true)
+		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
 	kind, key := caller.chargeKey(address)
 	shares.charge(kind, key, database)
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
-		attrs = append(attrs, fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano))
+		attrs = append(attrs, slog.String(fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano)))
 	}
 	if rec.stream.stopWatch != nil {
 		rec.stream.stopWatch()
 	}
-	rec.log().Info(Message, attrs...)
+	writeLine(rec.logger, attrs)
 }
 
-func (rec *recorder) streamAttrs(attrs []any, end time.Time, aborted bool) []any {
+func (rec *recorder) streamAttrs(attrs []slog.Attr, end time.Time, aborted bool) []slog.Attr {
 	stream := &rec.stream
 	if !stream.holdStart.IsZero() {
 		released := stream.holdEnd
@@ -1750,19 +1759,19 @@ func (rec *recorder) streamAttrs(attrs []any, end time.Time, aborted bool) []any
 			released = end
 		}
 		attrs = append(attrs,
-			fieldStreamHoldStartMS, stream.holdStart.Sub(rec.start).Milliseconds(),
-			fieldStreamHoldMS, released.Sub(stream.holdStart).Milliseconds())
+			slog.Int64(fieldStreamHoldStartMS, stream.holdStart.Sub(rec.start).Milliseconds()),
+			slog.Int64(fieldStreamHoldMS, released.Sub(stream.holdStart).Milliseconds()))
 	}
-	attrs = append(attrs, fieldStreamFetches, stream.fetches)
+	attrs = append(attrs, slog.Int64(fieldStreamFetches, stream.fetches))
 	if stream.rowsAfterFirstByte {
-		attrs = append(attrs, fieldFirstByteMS, stream.firstByte.Sub(rec.start).Milliseconds())
+		attrs = append(attrs, slog.Int64(fieldFirstByteMS, stream.firstByte.Sub(rec.start).Milliseconds()))
 	}
 	cause := stream.end
 	if (aborted || cause != "") && rec.timedOut() {
 		cause = StreamEndTimeout
 	}
 	if cause != "" {
-		attrs = append(attrs, fieldStreamEnd, cause)
+		attrs = append(attrs, slog.String(fieldStreamEnd, cause))
 	}
 	return attrs
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -382,7 +384,7 @@ func runScopedReadCostsPart(t *testing.T) {
 		}
 	}
 	t.Logf("statements and round trips of %s text reads, part %d:\n%s", group, part, report.String())
-	compareScopedReadCosts(t, allReads, reads, costs)
+	compareScopedReadCosts(t, allReads, reads, costs, rig)
 }
 
 func scopedCostOnlyReads() []scopedRead {
@@ -401,13 +403,14 @@ func scopedCostOnlyReads() []scopedRead {
 var scopedCostPasses = []string{"cold", "warm", "kept", "not modified"}
 
 type scopedCostRig struct {
-	handler  http.Handler
-	database *store.Store
-	served   *server
-	pool     *store.Pool
-	sent     *storetest.SentStatements
-	guard    *scopedCostGuard
-	cookie   *http.Cookie
+	handler   http.Handler
+	database  *store.Store
+	served    *server
+	pool      *store.Pool
+	sent      *storetest.SentStatements
+	guard     *scopedCostGuard
+	cookie    *http.Cookie
+	exchanges map[string]map[string][2]int
 }
 
 func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
@@ -439,23 +442,28 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 	if err != nil {
 		t.Fatalf("parse alice's session cookie: %v", err)
 	}
-	return &scopedCostRig{handler: handler, database: database, served: served, pool: recorded.Pool, sent: sent, guard: guard, cookie: cookie}
+	return &scopedCostRig{
+		handler: handler, database: database, served: served, pool: recorded.Pool, sent: sent, guard: guard, cookie: cookie,
+		exchanges: map[string]map[string][2]int{},
+	}
 }
 
 func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read scopedRead, trees bool) map[string]scopedReadCount {
 	t.Helper()
 	target := read.target(f)
 	counts := map[string]scopedReadCount{}
+	exchanges := map[string][2]int{}
+	r.exchanges[scopedReadVariant(read, trees)] = exchanges
 	r.serve(t, target, trees, "", read.wantStatus(), "the warming")
 	r.coldConnections(t)
 	r.served.listAnswers, r.served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
-	_, counts["cold"] = r.measure(t, target, trees, "", read.wantStatus(), "cold")
+	_, counts["cold"], exchanges["cold"] = r.measure(t, target, trees, "", read.wantStatus(), "cold")
 	r.served.listAnswers, r.served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
-	warm, warmCount := r.measure(t, target, trees, "", read.wantStatus(), "warm")
-	counts["warm"] = warmCount
+	warm, warmCount, warmExchanges := r.measure(t, target, trees, "", read.wantStatus(), "warm")
+	counts["warm"], exchanges["warm"] = warmCount, warmExchanges
 	if read.kept && !read.asOf {
 		before := r.served.listAnswers.answered()
-		_, counts["kept"] = r.measure(t, target, trees, "", read.wantStatus(), "kept")
+		_, counts["kept"], exchanges["kept"] = r.measure(t, target, trees, "", read.wantStatus(), "kept")
 		if after := r.served.listAnswers.answered(); after != before+1 {
 			t.Errorf("the kept pass was answered %d times from the kept answers, want once", after-before)
 		}
@@ -465,12 +473,12 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 		if etag == "" {
 			t.Fatalf("the warm answer of %s carries no ETag", target)
 		}
-		_, counts["not modified"] = r.measure(t, target, trees, etag, http.StatusNotModified, "not modified")
+		_, counts["not modified"], exchanges["not modified"] = r.measure(t, target, trees, etag, http.StatusNotModified, "not modified")
 	}
 	return counts
 }
 
-func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag string, status int, pass string) (*httptest.ResponseRecorder, scopedReadCount) {
+func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag string, status int, pass string) (*httptest.ResponseRecorder, scopedReadCount, [2]int) {
 	t.Helper()
 	awaitQuietDatabase(t, r.database, false)
 	statements, trips := r.sent.StatementCount(), r.sent.RoundTripCount()
@@ -489,17 +497,27 @@ func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag st
 			count.Statements++
 		}
 	}
-	for _, trip := range r.sent.RoundTripsSince(trips) {
+	exchanges := r.sent.RoundTripsSince(trips)
+	for _, trip := range exchanges {
 		if trip.Kind != storetest.RoundTripStartup &&
 			!(trip.Kind == storetest.RoundTripSimple && len(trip.Statements) == 1 && scopedReadConnectionSetup(trip.Statements[0])) {
 			count.RoundTrips++
 		}
 	}
-	return response, count
+	return response, count, [2]int{trips, trips + len(exchanges)}
 }
 
-func scopedReadConnectionSetup(statement storetest.SentStatement) bool {
-	return statement.ConnectionFirst && statement.SQL == store.RecordDefaultStatementTimeoutQuery
+func (r *scopedCostRig) logExchanges(t *testing.T, name, pass string, exchanges []storetest.RoundTrip) {
+	t.Helper()
+	span := r.exchanges[name][pass]
+	for index, trip := range exchanges[span[0]:span[1]] {
+		t.Logf("%s %s exchange %d: kind=%s connection=%d application=%q prepared=%q closes=%d refused=%+v",
+			name, pass, index+1, trip.Kind, trip.Connection, trip.ApplicationName, trip.Prepared, trip.Closes, trip.Refused)
+		for _, statement := range trip.Statements {
+			t.Logf("%s %s exchange %d statement: sql=%q failed=%t code=%q connection_first=%t",
+				name, pass, index+1, statement.SQL, statement.Failed, statement.Code, statement.ConnectionFirst)
+		}
+	}
 }
 
 func (r *scopedCostRig) serve(t *testing.T, target string, trees bool, etag string, status int, pass string) *httptest.ResponseRecorder {
@@ -553,73 +571,6 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 	conn.Release()
 }
 
-type scopedCostRequest struct{}
-
-type scopedCostGuard struct {
-	mu        sync.Mutex
-	measuring bool
-	foreign   []string
-}
-
-func (g *scopedCostGuard) begin() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.measuring, g.foreign = true, nil
-}
-
-func (g *scopedCostGuard) end() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.measuring = false
-	return g.foreign
-}
-
-func (g *scopedCostGuard) note(ctx context.Context, sql string) {
-	if ctx.Value(scopedCostRequest{}) != nil || strings.HasPrefix(sql, "select cardinality(array[") {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.measuring {
-		compact := strings.Join(strings.Fields(sql), " ")
-		g.foreign = append(g.foreign, compact[:min(len(compact), 160)])
-	}
-}
-
-func (g *scopedCostGuard) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	g.note(ctx, data.SQL)
-	return ctx
-}
-
-func (*scopedCostGuard) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (g *scopedCostGuard) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if data.Batch != nil {
-		for _, queued := range data.Batch.QueuedQueries {
-			g.note(ctx, queued.SQL)
-		}
-	}
-	return ctx
-}
-
-func (*scopedCostGuard) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (*scopedCostGuard) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (g *scopedCostGuard) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
-	g.note(ctx, data.SQL)
-	return ctx
-}
-
-func (*scopedCostGuard) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
-
-func (g *scopedCostGuard) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
-	g.note(ctx, "copy into "+data.TableName.Sanitize())
-	return ctx
-}
-
-func (*scopedCostGuard) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
-
 func readScopedReadCostsGolden(t *testing.T) map[string]map[string]scopedReadCount {
 	t.Helper()
 	data, err := os.ReadFile(scopedReadCostsGolden)
@@ -637,7 +588,7 @@ func readScopedReadCostsGolden(t *testing.T) map[string]map[string]scopedReadCou
 	return golden
 }
 
-func compareScopedReadCosts(t *testing.T, allReads, partReads []scopedRead, costs map[string]map[string]scopedReadCount) {
+func compareScopedReadCosts(t *testing.T, allReads, partReads []scopedRead, costs map[string]map[string]scopedReadCount, rig *scopedCostRig) {
 	t.Helper()
 	partVariants := make(map[string]bool, 2*len(partReads))
 	for _, read := range partReads {
@@ -705,6 +656,8 @@ func compareScopedReadCosts(t *testing.T, allReads, partReads []scopedRead, cost
 		return
 	}
 	golden := readScopedReadCostsGolden(t)
+	var exchanges []storetest.RoundTrip
+	exchangesRead := false
 	for _, name := range slices.Sorted(maps.Keys(costs)) {
 		budget, ok := golden[name]
 		if !ok {
@@ -718,6 +671,11 @@ func compareScopedReadCosts(t *testing.T, allReads, partReads []scopedRead, cost
 			case !ok:
 				t.Errorf("%s %s: %d statements and %d round trips, and the budget holds no such pass", name, pass, count.Statements, count.RoundTrips)
 			case count != want:
+				if !exchangesRead {
+					exchanges = rig.sent.RoundTrips()
+					exchangesRead = true
+				}
+				rig.logExchanges(t, name, pass, exchanges)
 				t.Errorf("%s %s: %d statements and %d round trips, the budget holds %d and %d: a change that intends to "+
 					"move a count writes %s again with -update-text-read-costs and gives the reason in its pull request, "+
 					"and every other change must match it", name, pass,

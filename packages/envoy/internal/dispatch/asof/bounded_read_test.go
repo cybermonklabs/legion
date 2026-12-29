@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -91,5 +92,12 @@ func TestABoundedReadLeavesItsCallerFreeToReadBesideIt(t *testing.T) {
 			}
 		}
 		release()
+	}
+}
+
+func execFixture(t *testing.T, ctx context.Context, database *store.Store, what, sql string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, sql); err != nil {
+		t.Fatalf("%s: %v", what, err)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // SearchWriteCommittedLine is the line a process writes for each item a transaction of its own
@@ -41,8 +43,15 @@ type takenSearchItems struct {
 }
 
 func stampSearchWrites(config *pgx.ConnConfig) {
-	config.RuntimeParams[searchWriteStampsSetting] = "on"
-	config.OnNotice = noteQueuedSearchItem
+	pgdsn.SetRuntimeParam(config.RuntimeParams, searchWriteStampsSetting, "on")
+	pgdsn.SetRuntimeParam(config.RuntimeParams, "client_min_messages", "notice")
+	onNotice := config.OnNotice
+	config.OnNotice = func(conn *pgconn.PgConn, notice *pgconn.Notice) {
+		noteQueuedSearchItem(conn, notice)
+		if onNotice != nil {
+			onNotice(conn, notice)
+		}
+	}
 	config.Tracer = multitracer.New(config.Tracer, searchWriteStamps{})
 }
 

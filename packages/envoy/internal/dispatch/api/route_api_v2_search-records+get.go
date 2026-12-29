@@ -11,7 +11,7 @@ import (
 )
 
 var _ = declareRow(func(s *server) routeRow {
-	least, fallback, most := searchRecordsList.limits()
+	least, fallback, most := searchRecordsList.Limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightFiltered,
@@ -35,10 +35,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
 			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
-			"mark its answer carried: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial; " +
-			"null where it answered no page or carried none. degraded_cause is the mark's cause: beside meaning_partial, graph_missing, " +
-			"graph_cold, reach_failed, graph_held or filter_budget, the first in that order where its meaning half " +
-			"met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
+			"mark of the page it found: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial, kept where a " +
+			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
+			"beside meaning_partial, graph_missing, graph_cold, reach_failed, graph_held or filter_budget, the first in that order " +
+			"where its meaning half met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
 			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
@@ -47,12 +47,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
 			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
-			"pg_textsearch or a recorded move from built-in ranking is waiting for every search index to be built; " +
-			"an always-BM25 database keeps its BM25 path during a build; absent where the read failed before it " +
-			"chose one, and in a record an older build stored); the embed step holds calls besides (each HTTP " +
-			"call its query embedding sent to the model service, in the order they began, as deployment, us, " +
-			"outcome, taken, idle_us, and headers and other_headers where an answer came; absent for an " +
-			"embedder other than Azure's and in a record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
+			"pg_textsearch; absent where the read failed before it chose one, and in a record an older build " +
+			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
+			"model service, in the order they began, as deployment, us, outcome, taken, idle_us, and headers " +
+			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
+			"record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
 			strconv.Itoa(searchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
 			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +

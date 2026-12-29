@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to a caller rule the router can
@@ -129,6 +128,9 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a subscription remover's rule on a path that names no session", "GET /api/v1/limits", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerSubscriptionRemover}
 		}},
+		{"a named session's rule on a path that names no session", "GET /api/v1/limits", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerNamedSession}
+		}},
 		{"an own-session rule on a route that writes into no session", "GET /api/v1/limits", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerOwnSession}
 		}},
@@ -172,7 +174,8 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	}
 	for _, plant := range rowPlants {
 		t.Run(plant.why, func(t *testing.T) {
-			planted := slices.Clone(rowRegistry)
+			registries := withRouteRegistry(packageRegistries().declarations())
+			planted := slices.Clone(registries.api.rows)
 			index := slices.IndexFunc(planted, func(build func(*server) routeRow) bool {
 				built := build(&server{})
 				return built.Method+" "+built.Pattern == plant.row
@@ -186,10 +189,8 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 				plant.change(&built)
 				return built
 			}
-			kept := rowRegistry
-			rowRegistry = planted
-			testcleanup.Add(t, func() { rowRegistry = kept })
-			refusal := registerRefusal(t)
+			registries.api.rows = planted
+			refusal := registerRefusalOf(t, registries)
 			method, pattern, _ := strings.Cut(plant.row, " ")
 			for _, version := range plant.versions {
 				refused(t, refusal, method+" "+version+pattern)
@@ -447,10 +448,19 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a broker token proving another session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 			{why: "a broker token proving the path's session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, admitted: true},
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"session_id": "s-2"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
-			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, admitted: true},
-			{why: "the shared token naming no session, which the handler refuses", caller: shared, path: map[string]string{"session_id": "s-1"}, admitted: true},
+			{why: "a broker token proving another session, whose body names the path's", caller: session("s-2"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "the shared token naming no session", caller: shared, path: map[string]string{"session_id": "s-1"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, admitted: true},
 			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-2"}, admitted: true},
+		}},
+		{"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report", []callerCase{
+			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, body: "{}", decode: true, refusal: apicode.SessionScope},
+			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, admitted: true},
+			{why: "the shared token naming another session", caller: shared, path: map[string]string{"session_id": "s-2"}, body: pathSessionBody, decode: true, refusal: apicode.SessionScope},
+			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, decode: true, admitted: true},
+			{why: "the shared token naming no session, which the handler refuses", caller: shared, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, admitted: true},
+			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, refusal: apicode.SessionScope},
 		}},
 		{"GET /api/v2/covered-repositories", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
@@ -540,9 +550,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
-		{"PUT /api/v2/issues/{key}/runs/{run}/report", reportCases(false)},
-		{"GET /api/v2/issues/{key}/runs/{run}/report", reportCases(false)},
-		{"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}", reportCases(false)},
+		{reportWriteRow, reportCases(false)},
+		{latestReportReadRow, reportCases(false)},
+		{receiptReportReadRow, reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.NotAuthor},
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.NotAuthor},
@@ -725,7 +735,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if c.viewer != nil {
 						request = request.WithContext(withHeldViewer(request.Context(), *c.viewer))
 					}
-					if route.Caller.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id") {
+					if route.Caller.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "id") {
 						request.SetPathValue("id", "00000000-0000-0000-0000-000000000001")
 						request = request.WithContext(context.WithValue(request.Context(), seenDocumentKey{}, model.Artifact{ID: request.PathValue("id")}))
 					}

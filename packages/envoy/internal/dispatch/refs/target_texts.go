@@ -28,11 +28,11 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 			select d.node_id, d.artifact_id::text, d.block_id, held.text
 			from document_blocks d
 			join lateral (
-				select t.text from document_block_texts t
+				select t.present, t.text from document_block_history t
 				where t.artifact_id = d.artifact_id and t.block_id = d.block_id
 				order by t.version desc limit 1
 			) held on true
-			where d.node_id = any($1) and held.text is not null`, nodes)
+			where d.node_id = any($1) and held.present`, nodes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the texts of document blocks: %w", err)
 		}
@@ -57,6 +57,10 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 			}
 			continue
 		}
+		owned := ""
+		if clause := item.andOwned("item"); clause != "" {
+			owned = ` and exists (select from ` + tables.items + ` item where item.id = b.` + tables.item + clause + `)`
+		}
 		rows, err := q.Query(ctx, `
 			select b.node_id, held.text
 			from `+tables.blocks+` b
@@ -65,7 +69,7 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 				where t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
 				order by t.revision desc limit 1
 			) held on true
-			where b.node_id = any($1) and b.position is not null and held.text is not null`, nodes)
+			where b.node_id = any($1) and b.position is not null and held.text is not null`+owned, nodes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
 		}

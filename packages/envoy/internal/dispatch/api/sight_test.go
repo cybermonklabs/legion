@@ -27,9 +27,9 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 		return true
 	}
 	if route.Sight == sightPath || route.Sight == sightProjectSettings {
-		notFound, noun := sightNotFound(route)
+		notFound, message := sightNotFound(route.ProjectOf, route.IDs)
 		name, status, _ := codePair(route.Version, notFound)
-		return response.Code == status && refusal.Code == name && refusal.Error == noun+" not found"
+		return response.Code == status && refusal.Code == name && refusal.Error == message
 	}
 	return response.Code == forbidden && refusal.Code == restricted
 }
@@ -56,7 +56,8 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 
 func refusesEveryBrowser(rule callerRule) bool {
 	switch rule.Kind {
-	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader, callerServiceAlone:
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader, callerServiceAlone,
+		callerIssuePlan, callerNoticeDaemon:
 		return true
 	}
 	return false
@@ -69,7 +70,7 @@ func answersEveryBrowserItsRule(route apiRoute) bool {
 func refusesEveryBrowserLate(rule callerRule) bool {
 	switch rule.Kind {
 	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove, callerSessionMoveConsumer, callerBoxSession,
-		callerProvenSession, callerPrivacyStore:
+		callerProvenSession, callerPrivacyStore, callerNamedSession, callerWorkflowWaitSession:
 		return true
 	}
 	return false

@@ -30,11 +30,11 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	t.Parallel()
 	every := []string{
 		"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream presence",
-		"GitHub call receipts", "caller shares", "GitHub rate publisher",
+		"GitHub call receipts", "caller shares", "GitHub rate publisher", "database sampler",
 	}
 	api := []string{"sign-in discovery", "service token discovery", "keyword fill", "BM25 counts fill", "GitHub snippet evictions", "comment list warm-up", "embedder keep-warm"}
 	rooms := []string{"schema admission"}
-	rate := []string{"GitHub rate reading"}
+	apiAndWorker := []string{"GitHub rate reading", "event horizon observer"}
 	worker := []string{
 		"outbox publisher", "embedding queue", "meaning vectors fill",
 		"meaning vector index build", "meaning vector prewarm", "search items worker", "file text extractor", "search word counts walk", "search index build", "index retirement",
@@ -42,7 +42,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
 		"compaction sweep", "display tree fill", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
-		"CI verify", "kept backlink counts", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
+		"CI verify", "kept backlink counts", "table sizes", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
 		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts",
 		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
 		"registry prune", "event store migrations", "deferred index migrations", "boot repairs", "CI intake", "private projects",
@@ -51,13 +51,13 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		set  roles.Set
 		want []string
 	}{
-		{roles.Set(roles.API), slices.Concat(every, api, rate)},
+		{roles.Set(roles.API), slices.Concat(every, api, apiAndWorker)},
 		{roles.Set(roles.Rooms), slices.Concat(every, rooms)},
-		{roles.Set(roles.Worker), slices.Concat(every, worker, rate)},
-		{roles.Set(roles.API | roles.Rooms), slices.Concat(every, api, rooms, rate)},
-		{roles.Set(roles.API | roles.Worker), slices.Concat(every, api, worker, rate)},
-		{roles.Set(roles.Rooms | roles.Worker), slices.Concat(every, rooms, worker, rate)},
-		{roles.All, slices.Concat(every, api, rooms, worker, rate)},
+		{roles.Set(roles.Worker), slices.Concat(every, worker, apiAndWorker)},
+		{roles.Set(roles.API | roles.Rooms), slices.Concat(every, api, rooms, apiAndWorker)},
+		{roles.Set(roles.API | roles.Worker), slices.Concat(every, api, worker, apiAndWorker)},
+		{roles.Set(roles.Rooms | roles.Worker), slices.Concat(every, rooms, worker, apiAndWorker)},
+		{roles.All, slices.Concat(every, api, rooms, worker, apiAndWorker)},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			runner := jobRunner{roles: tc.set}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -48,7 +50,7 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "HELD", "Lighthouse keeper roster", "The keeper logs the tide.")
 	comment := searchComment(t, handler, issue.Key, "alice", "The lighthouse lamp needs a new wick.")
 	query := keywords("wick").Encode()
-	if healthy := searchResponseOn(t, handler, "/api/v1/search/results", query); !searchFound(healthy, "comment", comment) {
+	if healthy := searchResponseOn(t, handler, "/api/v1/search/results", query); !answerHoldsHit(healthy, "comment", comment) {
 		t.Fatalf("the search before any read was held answered %+v, want the comment %s", healthy.Results, comment)
 	}
 
@@ -167,13 +169,103 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 		t.Fatalf("the search lost the page its fallback had found: it answered %d %s, want 200", answer.Code, answer.Body.String())
 	}
 	response := decodeBody[displaymodel.SearchResponse](t, answer)
-	if response.Degraded != contracts.SearchDegradedMeaningTimeout || !searchFound(response, "comment", comment) {
+	if response.Degraded != contracts.SearchDegradedMeaningTimeout || !answerHoldsHit(response, "comment", comment) {
 		t.Fatalf("the search answered %+v marked %q, want the comment %s marked %q",
 			response.Results, response.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
 	}
 }
 
-func searchFound(response displaymodel.SearchResponse, kind, id string) bool {
+type batchTimeoutKey struct{}
+
+type planReadBounds struct {
+	*pageEndsPastTheDeadline
+	mu   sync.Mutex
+	sent map[string]time.Duration
+}
+
+var planHitReads = map[string]string{
+	"which needs the reader sees": `from unnest($1::text[]) with ordinality k(key, ordinality)`,
+	"the redrawn headline":        projectedSearchSnippetSQL,
+}
+
+func (p *planReadBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
+}
+
+func (p *planReadBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
+	if timeout == nil {
+		return
+	}
+	if strings.Contains(data.SQL, "set_config('statement_timeout'") && len(data.Args) > 0 {
+		if ms, err := strconv.Atoi(fmt.Sprint(data.Args[0])); err == nil {
+			*timeout = time.Duration(ms) * time.Millisecond
+		}
+	}
+	for name, fragment := range planHitReads {
+		if strings.Contains(data.SQL, fragment) {
+			p.mu.Lock()
+			p.sent[name] = *timeout
+			p.mu.Unlock()
+		}
+	}
+}
+
+func (p *planReadBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// A plan hit takes two reads after its page: which of the plan's needs its reader sees, and the
+// headline of the text he may read. Each is sent under a statement_timeout of at most
+// searchAfterPageBound, now and at a past time, and a page that ends as the search's deadline passes
+// (pageEndsPastTheDeadline) still answers, its snippet without the need its reader may not see.
+//
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	reads := &planReadBounds{pageEndsPastTheDeadline: &pageEndsPastTheDeadline{}}
+	rig := newPrivateProjectRig(t, testServerOptions{
+		settle: time.Hour, clock: clocktest.WithNow(clock.Real(), reads.now), tracer: reads,
+	})
+	rig.database.TextVersionsReachMargin = asOfReachMargin
+	producer := rig.issue(t, privateTestProject, "First producer", nil)
+	consumer := rig.issue(t, brokerTestProject, "Assembly plan", nil)
+	createIssueDocument(t, rig.handler, producer, "plan.md",
+		":::plan_task{#hidden-input role=\"implementer\"}\nPrepare the first input.\n:::\n")
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
+		":::plan_task{#assemble role=\"implementer\" needs=\"dispatch://"+producer+"/artifact/plan-md#b-hidden-input\"}\n"+
+			"Record the orrery ledger before assembly.\n:::\n")
+	settleServed(t, rig.served)
+	cut := databaseCut(t, rig.database)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	fillTextVersionsPast(t, rig.database, cut)
+	rig.makePrivate(t)
+	settleServed(t, rig.served)
+
+	const path = "/api/v1/search/results?q=orrery&kind=document&keywords_only=true"
+	for _, at := range []struct{ name, path string }{{"now", path}, {"at a past time", withAsOf(t, path, cut)}} {
+		t.Run(at.name, func(t *testing.T) {
+			reads.ahead.Store(0)
+			reads.sent = map[string]time.Duration{}
+			reads.armed.Store(true)
+			response := rig.serve(rig.caller.presenting(t, http.MethodGet, at.path, scopedToken, nil))
+			reads.armed.Store(false)
+			if reads.ahead.Load() == 0 {
+				t.Fatalf("the search answered %d %s and no page's statement ended, so its deadline never passed", response.Code, response.Body)
+			}
+			requireTaken(t, "search past its deadline", response, http.StatusOK)
+			hit := searchResultOf(decodeBody[displaymodel.SearchResponse](t, response), "document", plan.ID)
+			if hit == nil || !strings.Contains(hit.Snippet, "ledger before assembly.") || strings.Contains(hit.Snippet, producer) {
+				t.Errorf("the search answered %s, want the plan %s with its prose and without the need of %s", response.Body, plan.ID, producer)
+			}
+			for name := range planHitReads {
+				if bound := reads.sent[name]; bound <= 0 || bound > searchAfterPageBound {
+					t.Errorf("the read of %s was sent under a statement_timeout of %s, want one of at most %s", name, bound, searchAfterPageBound)
+				}
+			}
+		})
+	}
+}
+
+func answerHoldsHit(response displaymodel.SearchResponse, kind, id string) bool {
 	return slices.ContainsFunc(response.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == kind && hit.ID == id })
 }
 

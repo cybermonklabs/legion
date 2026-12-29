@@ -366,10 +366,10 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	}
 }
 
-// Every transaction a search of the present opens, keyword or meaning, and a related-item check's,
-// is REPEATABLE READ and read only (beginSearchScan): its statements share one snapshot, and
-// Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the
-// cut decorator opens every transaction at a cut. The control is a transaction the pool opens with no options,
+// Every transaction a search opens, keyword or meaning, at the present or at a cut, and a
+// related-item check's, is REPEATABLE READ and read only (beginSearchScan): its statements share one
+// snapshot, and Postgres refuses a write in one of the present (SQLSTATE 25006). The cut decorator
+// itself makes a transaction at a cut read only. The control is a transaction the pool opens with no options,
 // which the same reads must see as READ COMMITTED and writable.
 // If this test fails because it is brittle, delete it.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
@@ -396,7 +396,10 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 		{"related-item check", func() (pgx.Tx, error) { return served.beginMeaningScan(ctx) }, "repeatable read", "on"},
 		{"keyword search at a cut", func() (pgx.Tx, error) {
 			return served.beginKeywordRead(asof.WithCut(ctx, cut), atCut, searchStatementBound)
-		}, "read committed", "on"},
+		}, "repeatable read", "on"},
+		{"meaning search at a cut", func() (pgx.Tx, error) {
+			return served.beginMeaningRead(asof.WithCut(ctx, cut), atCut, searchStatementBound)
+		}, "repeatable read", "on"},
 		{"control: a transaction with no options", func() (pgx.Tx, error) { return database.Pool.Begin(ctx) }, "read committed", "off"},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
@@ -413,7 +416,7 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 			if isolation != scan.isolation || readOnly != scan.readOnly {
 				t.Errorf("transaction_isolation = %q and transaction_read_only = %q, want %q and %q", isolation, readOnly, scan.isolation, scan.readOnly)
 			}
-			if scan.readOnly != "on" || scan.isolation != "repeatable read" {
+			if scan.readOnly != "on" || strings.HasSuffix(scan.name, " at a cut") {
 				return
 			}
 			_, err = tx.Exec(ctx, `update issues set title = title where false`)

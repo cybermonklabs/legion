@@ -1,10 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
   type Artifact,
   type BlockPath,
+  DELETED_POST_DELIVERY_ERROR,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
@@ -6444,7 +6445,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires a nonblank reason\. Dispatch posts it as a message before closing/
+        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold records it on the event/
       );
     }
   });
@@ -6496,6 +6497,7 @@ describe("executeDispatchTool", () => {
           title: "x",
           status: closedAt === null ? "retro" : "done",
           closed_at: closedAt,
+          last_seq: 31,
           labels: [],
           route: null,
           external_links: [],
@@ -6514,10 +6516,20 @@ describe("executeDispatchTool", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-  const closeCall = (fetchImpl: typeof fetch) =>
+  const closeCall = (
+    fetchImpl: typeof fetch,
+    fold?: { readonly target: string; readonly sequence: number }
+  ) =>
     executeDispatchTool({
       tool: "dispatch_issue_update",
-      args: { issue: "ACME-175", status: "done", reason: "Shipped in owner/repo#7." },
+      args: {
+        issue: "ACME-175",
+        status: "done",
+        reason: "Shipped in owner/repo#7.",
+        ...(fold === undefined
+          ? {}
+          : { folded_into: fold.target, expected_sequence: fold.sequence }),
+      },
       cwd: "/workspace",
       host: "omp",
       sessionId: "session-42",
@@ -6527,6 +6539,43 @@ describe("executeDispatchTool", () => {
       fetchImpl,
       writeRetry,
     });
+
+  test("a fold retry sends the original sequence with the target and reason in one PATCH", async () => {
+    const server = closingServer(
+      {
+        message: () => {
+          throw new Error("a fold posted a separate reason message");
+        },
+        patch: () =>
+          response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
+      },
+      "2026-12-26T00:00:00Z"
+    );
+    const result = await closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 });
+    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
+    expect(server.requests[1]?.body).toMatchObject({
+      status: "done",
+      folded_into: "ACME-176",
+      fold_reason: "Shipped in owner/repo#7.",
+      expected_sequence: 17,
+    });
+    expect(result.text).toContain("folded into dispatch://ACME-176");
+  });
+
+  test("a fold with no definitive reply tells the caller to retry with the original sequence", async () => {
+    const server = closingServer({
+      message: () => {
+        throw new Error("a fold posted a separate reason message");
+      },
+      patch: () => {
+        throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
+      },
+    });
+
+    await expect(closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 })).rejects.toThrow(
+      "repeat the same fold with --expected-sequence 17"
+    );
+  });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
     const server = closingServer({
@@ -18212,6 +18261,143 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
+  test("a read of a comment and of a message prints each failed attempt with its reason and its times", async () => {
+    const id = "22222222-2222-4222-8222-222222222222";
+    const failed = (fields: Record<string, unknown>) => ({
+      attempt: 1,
+      delivery: "steer",
+      session_id: "s1",
+      envelope_id: null,
+      state: "failed",
+      reply_id: null,
+      created_at: "2026-12-27T10:01:00Z",
+      ...fields,
+    });
+    const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+    const post = (fields: Record<string, unknown>) => ({
+      issue_key: "DSP-1",
+      author: { kind: "user", id: "sami" },
+      body: "Look at this.",
+      created_at: "2026-12-27T10:01:00Z",
+      ...fields,
+    });
+    const answers: Record<string, unknown> = {
+      [`/api/v1/comments/${id}`]: {
+        comment: post({
+          id,
+          deliveries: [
+            failed({ target: "session:s1", error: "no live session s1", ...times }),
+            failed({ target: "session:s1", attempt: 2, state: "sent", error: null }),
+            failed({ target: "session:s2", error: "not sent", stopped_at: times.stopped_at }),
+            failed({ target: "session:s3", error: "side turn failed" }),
+            failed({ target: "session:s4", error: DELETED_POST_DELIVERY_ERROR, ...times }),
+          ],
+        }),
+        replies: [
+          post({
+            id: "comment-3",
+            deliveries: [
+              failed({
+                target: "role:reviewer",
+                error: "refused.",
+                first_tried_at: times.first_tried_at,
+                stopped_at: "2026-12-27T10:02:42Z",
+              }),
+            ],
+          }),
+        ],
+      },
+      [`/api/v1/issues/DSP-1/messages/${id}`]: {
+        message: post({
+          id,
+          target: "session:s1",
+          deliveries: [
+            failed({ error: "no live session s1", ...times }),
+            failed({ attempt: 2, state: "queued", error: null }),
+          ],
+        }),
+        replies: [],
+      },
+      [`/api/v1/messages/${id}`]: {
+        message: post({
+          id,
+          issue_key: null,
+          target: "role:reviewer",
+          deliveries: [
+            failed({ error: "no live session s1", ...times }),
+            failed({
+              attempt: 2,
+              session_id: "",
+              error: "no session holds it",
+              first_tried_at: "2026-01-01T01:59:30+02:00",
+              stopped_at: "2026-01-02T10:02:42Z",
+            }),
+          ],
+        }),
+        replies: [],
+      },
+      "/api/v1/references": emptyGraph("comment"),
+    };
+    const read = (
+      kind: string,
+      args: Record<string, string> = { ref: `dispatch://DSP-1/${kind}/${id}` }
+    ) =>
+      executeDispatchTool({
+        tool: "dispatch_read",
+        args,
+        sessionId: "s1",
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async (url: RequestInfo | URL): Promise<Response> => {
+          const answer = answers[new URL(String(url)).pathname];
+          if (answer === undefined) throw new Error(`unexpected request: ${url}`);
+          return response(answer);
+        }) as typeof fetch,
+      });
+
+    setSystemTime(new Date("2026-12-29T00:00:00Z"));
+    try {
+      expect((await read("comment")).text.split("\n").slice(0, 13)).toEqual([
+        "Comment:",
+        `${id} · user sami`,
+        "Body: Look at this.",
+        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to session:s1: sent",
+        "Attempt 1 to session:s2 failed: not sent. Dispatch never tried to send it, and gave up at 10:02 UTC on 28 December.",
+        "Attempt 1 to session:s3 failed: side turn failed",
+        `Attempt 1 to session:s4 failed: ${DELETED_POST_DELIVERY_ERROR}`,
+        "Reply chain:",
+        "comment-3 · user sami",
+        "Body: Look at this.",
+        "Attempt 1 to role:reviewer failed: refused. Dispatch tried at 10:02 UTC on 27 December and gave up within a minute.",
+        "Referenced by:",
+      ]);
+      expect((await read("message")).text.split("\n").slice(0, 7)).toEqual([
+        "Message:",
+        `${id} · user sami`,
+        "Body: Look at this.",
+        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to session:s1: queued",
+        "Reply chain:",
+        "- none",
+      ]);
+      expect((await read("message", { message: id })).text.split("\n").slice(0, 7)).toEqual([
+        "Message:",
+        `${id} · user sami`,
+        "Body: Look at this.",
+        "Attempt 1 to role:reviewer failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to role:reviewer failed: no session holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
+        "Reply chain:",
+        "- none",
+      ]);
+    } finally {
+      setSystemTime();
+    }
+  });
+
   // If this test fails because it is brittle, delete it.
   test("a reply's quote of a parent its author deleted prints the deleted line, not (removed)", async () => {
     const deleted = "11111111-1111-4111-8111-111111111111";
@@ -20392,14 +20578,45 @@ describe("executeDispatchTool", () => {
       expect(graphIn).toEqual(["child_of,blocked_by", ""]);
     });
 
+    const lens = "eeeeeeee-0000-4000-8000-000000000060";
+    const partOfIn = edgeIn(
+      "part_of",
+      { kind: "lens", id: lens, ref: `dispatch://lens/${lens}`, project: "DSP" },
+      { text: "Trade-off lens" },
+      "2026-09-13T10:00:00Z"
+    );
+    const partOfInLine = `- part_of from lens dispatch://lens/${lens} (Trade-off lens · 2026-09-13T10:00:00Z)`;
+    const mentionsOfOthers = Array.from({ length: 200 }, (_, index) =>
+      edgeIn(
+        "mentions",
+        {
+          ...nodes.theirs,
+          id: `mention-${index}`,
+          ref: `dispatch://DSP-50/comment/mention-${index}`,
+        },
+        { text: "See dispatch://DSP-42." },
+        new Date(Date.UTC(2026, 8, 11, 10, 0, 200 - index)).toISOString()
+      )
+    );
+    const olderBlock = edgeIn(
+      "blocked_by",
+      nodes.waiting,
+      { text: "Waiting work" },
+      "2026-08-01T10:00:00Z"
+    );
     const refusedCases: [string, readonly EdgeIn[], readonly string[]][] = [
-      ["edges into the issue", edgesIn, edgesInLines],
-      ["no edge into the issue", [], ["- none"]],
+      ["edges into the issue", [...edgesIn, partOfIn], [...structuralInLines, partOfInLine]],
+      ["no edge set on purpose into the issue", [...mentionsIn, ...ownContentIn], []],
+      [
+        "200 mentions and one blocked_by link older than all of them",
+        [...mentionsOfOthers, olderBlock],
+        ["- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)"],
+      ],
     ];
     // If this test fails because it is brittle, delete it.
     test.each(refusedCases)(
-      "after a refused references read prints the refusal and Referenced by from the graph read (%s), asking the route once",
-      async (_case, edgesInto, referencedBy) => {
+      "after a refused references read prints the refusal, the edges set on purpose into the issue from one read of those kinds, and that it read no link from text (%s)",
+      async (_case, edgesInto, setOnPurpose) => {
         const { graphIn, requests, sections } = await readIssue(
           () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
           edgesInto
@@ -20411,14 +20628,18 @@ describe("executeDispatchTool", () => {
             `- unavailable: REFERENCES_TIMEOUT: ${refusal}`,
             ...between,
             "Referenced by:",
-            ...referencedBy,
+            ...setOnPurpose,
+            `- links from text, and links to this issue's documents: not read (unavailable: REFERENCES_TIMEOUT: ${refusal}). The links set on purpose to the issue itself are all listed here.`,
             ...linksSection,
           ].join("\n")
         );
         expect(requests.filter((path) => path === "/api/v1/issues/DSP-42/references")).toEqual([
           "/api/v1/issues/DSP-42/references",
         ]);
-        expect(graphIn).toEqual(["child_of,blocked_by", ""]);
+        expect(graphIn).toEqual([
+          "child_of,blocked_by",
+          "child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by",
+        ]);
       }
     );
   });
@@ -20556,16 +20777,21 @@ describe("executeDispatchTool", () => {
       }
       if (target.pathname === "/api/v1/issues/DSP-42/references") {
         referencesRequested = true;
-        return {
-          ok: false,
-          status: 404,
-          statusText: "Not Found",
-          headers: new Headers({ "Content-Type": "application/json" }),
-          text: async () => {
-            referenceResponseRead.resolve();
-            return JSON.stringify({ error: "missing reference", code: "NOT_FOUND" });
+        const missing = JSON.stringify({ error: "missing reference", code: "NOT_FOUND" });
+        const body = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              controller.enqueue(new TextEncoder().encode(missing));
+              controller.close();
+              referenceResponseRead.resolve();
+            },
           },
-        } as unknown as Response;
+          { highWaterMark: 0 }
+        );
+        return new Response(body, {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") {
         return new Response(JSON.stringify({ error: "event read failed", code: "EVENTS_FAILED" }), {

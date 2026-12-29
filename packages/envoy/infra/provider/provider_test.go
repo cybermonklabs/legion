@@ -236,7 +236,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
-		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
+		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
 		"tailnet", "tailnetAuthKey", "tailnetIdentity",
 		"staticPublishDeny", "protectedConsumers",
@@ -465,6 +465,11 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
+	outsideTake := dispatch.InputProperties["requireOutsideTaskArchitectSession"]
+	require.Equal(t, "boolean", outsideTake.Type)
+	require.True(t, outsideTake.Plain)
+	require.False(t, outsideTake.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "requireOutsideTaskArchitectSession")
 	require.NotContains(t, dispatch.InputProperties, "nativeRemovalStep")
 	existingCluster := dispatch.InputProperties["existingCluster"]
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchCluster", existingCluster.Ref)
@@ -510,11 +515,13 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, connectionBudget.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "connectionBudget")
 	budget := s.Types["envoy-infra:gcp:DispatchConnectionBudget"]
-	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles", "otherProcesses"}, slices.Collect(maps.Keys(budget.Properties)))
+	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles", "otherProcesses", "previousReplicas"}, slices.Collect(maps.Keys(budget.Properties)))
 	require.Equal(t, "integer", budget.Properties["maxConnections"].Type)
 	require.Equal(t, "integer", budget.Properties["otherDatabases"].Type)
-	require.Equal(t, "object", budget.Properties["roles"].Type)
-	require.Equal(t, "integer", budget.Properties["roles"].AdditionalProperties.Type)
+	for _, field := range []string{"roles", "previousReplicas"} {
+		require.Equal(t, "object", budget.Properties[field].Type, field)
+		require.Equal(t, "integer", budget.Properties[field].AdditionalProperties.Type, field)
+	}
 	require.Equal(t, "array", budget.Properties["otherProcesses"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchProcess", budget.Properties["otherProcesses"].Items.Ref)
 	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles"}, budget.Required)

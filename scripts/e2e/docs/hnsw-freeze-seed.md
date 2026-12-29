@@ -18,7 +18,7 @@ On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 The existing libpq guard requires `DATABASE_URL` to name exactly `127.0.0.1`, `localhost` or `::1` and refuses other inputs before any directory creation or build.
 Give PostgreSQL disk-backed storage rather than the runner's small memory-backed default.
-The server README's approximately 14 GB is an older size observation, not an assertion that this fixed fixture is ten times the current production database.
+The size of about 14 GB that [A large test database](../../../docs/site/src/content/docs/dispatch/server/large-test-database.md) gives for a full `--scale 1` run is an observation, not an assertion that this fixed fixture is ten times the current production database.
 Size the disk for the actual corpus, its WAL and the fills; the proof reuses one seeded database rather than making scale-sized clones.
 Record the disk allocation and inspect the reported actual row counts and heap/TOAST pages before comparing runs.
 Keep durability enabled (`fsync`, `synchronous_commit` and `full_page_writes`) and pin `shared_buffers`, `maintenance_work_mem` and `effective_cache_size` for a comparable measurement.
@@ -114,6 +114,7 @@ The proof disables ordinary autovacuum only on the HNSW heaps, on the migrated d
 
 The [shared helper](lib/hnsw-freeze.md) builds the two actual server binaries and the unmodified seed command.
 `--base-commit` must name the recorded main commit, not a feature-disabled head binary.
+In a checkout with migration `20261228100954_drop_finished_fill_tables`, that commit must be `legion-envoy-v51.5.9` or later: every earlier release reads tables that the migration drops.
 Only seed-mode server builds use production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` mechanism.
 The head binary is stamped with the checkout's `git rev-parse HEAD` value and is reused unchanged for warm, high and low.
 The separate main binary is stamped with the validated `--base-commit` value.

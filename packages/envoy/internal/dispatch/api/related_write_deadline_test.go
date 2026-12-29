@@ -71,7 +71,9 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 			}
 			defer close(embedder.release)
 			trace := &relatedWriteDeadlineTrace{keyword: make(chan struct{}, 1)}
-			handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, clock: clk, tracer: trace})
+			handler, database, _ := newTestServer(t, testServerOptions{
+				embedder: embedder, clock: clk, tracer: trace, writeSearchBudget: relatedWriteSearchBudget,
+			})
 			createSuggestionProject(t, handler, "LATE")
 			target := createSearchIssue(t, handler, "LATE", "Zymurgy ledger reconciliation", "")
 			hostSpec := "# Spec\n\nPlanning notes.\n"
@@ -167,7 +169,13 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 				}
 				suggestions = checks[0].Suggestions
 				where, source = `source_kind = 'decision_block' and source_block_id = $1`, "window"
-				if markdown := newestVersionMarkdown(t, database, host.PrimaryArtifactID); !strings.Contains(markdown, blockQuestion) {
+				var markdown string
+				if err := database.Pool.QueryRow(t.Context(), `
+					select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number desc limit 1
+				`, host.PrimaryArtifactID).Scan(&markdown); err != nil {
+					t.Fatalf("read the committed document: %v", err)
+				}
+				if !strings.Contains(markdown, blockQuestion) {
 					t.Fatalf("committed document = %q, want the new ask block's question %q", markdown, blockQuestion)
 				}
 			}

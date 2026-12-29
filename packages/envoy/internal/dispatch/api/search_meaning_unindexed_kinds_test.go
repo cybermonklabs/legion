@@ -155,7 +155,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	held := newHeldSearchEmbedder()
 	held.pass, held.vectors["astrolabe"] = "astrolabe", queryVector()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		embedder: held, store: database, slotWait: busySlotWait, clock: clocktest.Held(), embedBudget: pastTheRun,
+		embedder: held, store: database, slotWait: busySlotWait, clock: clocktest.Held(),
 	})
 	testcleanup.Add(t, sync.OnceFunc(func() { close(held.release) }))
 	startHeldSearches(t, handler, held, make(chan *httptest.ResponseRecorder, 5))
@@ -210,7 +210,7 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
 		"astrolabe": embeddingSignals(entered),
 	}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, embedBudget: searchEmbedBudget})
 	corpus := seedKindSearchCorpus(t, handler, "SLOW", "Astrolabe survey")
 	processAllPending(t, database, embedder)
 	target := "/api/v1/search/results?q=astrolabe&kind=comment"

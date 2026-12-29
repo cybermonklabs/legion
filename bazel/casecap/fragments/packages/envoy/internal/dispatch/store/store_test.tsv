@@ -358,7 +358,6 @@
 ["TestScannedTimestampsCarryUTCWhateverTheHostZone"]	1800
 ["TestSearchIndexesAPathologicalBodyInBoundedTime"]	1800
 ["TestSearchMigrationsLockOneTableAtATime"]	1800
-["TestSearchTableFillCompleteFromTheMigration"]	1800
 ["TestSearchTableHoldsFixedValuesOnly"]	1800
 ["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]	1800
 ["TestSearchTableNormalizesNames"]	1800

@@ -14,6 +14,7 @@ const ciRepositoryShared = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
 
 type ciRepositoryRead struct {
 	CI           map[string]any       `json:"ci"`
+	CIUnread     bool                 `json:"ci_unread"`
 	Results      []ciRepositoryResult `json:"results"`
 	ComparedWith []struct {
 		Commit string `json:"commit"`
@@ -498,6 +499,9 @@ func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdere
 	read := rig.read(t)
 
 	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "unread", "case": "read_failed", "commit": nil, "repo": nil})
+	if !read.CIUnread {
+		t.Error("c1 reads no head, since Dispatch cannot order the merges, and carries no ci_unread")
+	}
 	if read.PassStands.Answer != "unknown" || read.PassStands.Reason != "read_failed" {
 		t.Errorf("c1 reads %q (reason %q), want unknown for read_failed: Dispatch cannot tell which merge of acme/widgets, the repository c1 names, is the newest",
 			read.PassStands.Answer, read.PassStands.Reason)

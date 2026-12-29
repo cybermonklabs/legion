@@ -26,9 +26,6 @@ import (
 // disabling triggers. That produces the exact state a deployment holds right after the table and
 // trigger migrations commit and before the fill runs, while keeping the live trigger enabled
 // for subsequent writes (such as the post-trigger COPY of a lower event id).
-//
-// Base verdict: fails at the base commit (FillIssueLastEventIDs and issue_last_event do not
-// exist).
 func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 	t.Parallel()
 
@@ -402,16 +399,26 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 			t.Fatalf("begin the append: %v", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
+		rowsRead := func() int64 {
+			t.Helper()
+			var read int64
+			if err := tx.QueryRow(ctx, `
+				select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) from pg_stat_xact_user_tables where relname = 'events'
+			`).Scan(&read); err != nil {
+				t.Fatalf("read the transaction's counts of events: %v", err)
+			}
+			return read
+		}
 		appendReads := func(seq int) int64 {
 			t.Helper()
-			before := rowsReadOf(t, ctx, tx, "events")
+			before := rowsRead()
 			if _, err := tx.Exec(ctx, `
 				insert into events (issue_key, seq, type, actor, payload, notify)
 				values ($1, $2, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false)
 			`, k1, seq); err != nil {
 				t.Fatalf("append event %d: %v", seq, err)
 			}
-			return rowsReadOf(t, ctx, tx, "events") - before
+			return rowsRead() - before
 		}
 		if read := appendReads(5001); read > 100 {
 			t.Errorf("the append to the issue with no row read %d events, want at most 100 of its 5,001", read)

@@ -20,7 +20,7 @@ var _ = declareSettingGroup(settingGroup{
 				" Every query embedding (a search's, and a write's related-item check) sends two calls at once and takes the first answer; with this set, one goes to each deployment, with the same credential." +
 				" The answer is compared as `DISPATCH_AZURE_EMBED_DEPLOYMENT`'s vectors, whichever deployment answered, so the two must serve one model and version. The embedding queue never calls it."},
 		{Name: "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", Required: "when `DISPATCH_EMBEDDER` is `azure`",
-			Description: "The deployment's tokens-per-minute quota, a positive integer; background embedding takes two thirds of it, leaving the rest to search queries."},
+			Description: "The tokens a minute that Dispatch counts on from the deployment, a positive integer no greater than its quota; background embedding takes two thirds of it, leaving the rest to search queries."},
 		{Name: "DISPATCH_AZURE_EMBED_KEY", File: true, Required: "when `DISPATCH_EMBEDDER` is `azure` and the keyless sign-in is unset",
 			Description: "The deployment's API key, the key form of credential; refused alongside the keyless sign-in (`DISPATCH_AZURE_TENANT_ID`, `DISPATCH_AZURE_CLIENT_ID`, `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`)."},
 		{Name: "DISPATCH_EMBED_KEEP_WARM_INTERVAL", Default: "no keep-warm", Required: "no",

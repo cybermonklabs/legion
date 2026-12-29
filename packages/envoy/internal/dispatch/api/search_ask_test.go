@@ -506,3 +506,52 @@ func TestTheReadsAfterAPageSeeTheSnapshotOfTheirAccess(t *testing.T) {
 		}
 	})
 }
+
+// A keyword search at a past time reads its page in the snapshot that its reader's access was read
+// in. So a reader who loses a project right after that read is told nothing of what is written there
+// next. Bob's search at a time when VAULT held two comments has read that he may read VAULT when
+// alice makes it private and then deletes one of them: his page holds both and counts two, the
+// answer to a reader of VAULT as it stood. Alice's search at the same time, after it, holds the one
+// that is left, the control: the page read a moment later is another page.
+func TestAPastTimeKeywordSearchReadsItsPageInTheSnapshotOfItsAccess(t *testing.T) {
+	t.Parallel()
+	hook := &afterTheViewerRead{}
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: hook}, "VAULT", "Orrery restoration", "Gear notes.")
+	seedMember(t, w.database, w.served.deps, "bob", "full", "")
+	kept := searchComment(t, w.handler, w.issue, "alice", "The bezel is brass.")
+	deleted := searchComment(t, w.handler, w.issue, "alice", "The bezel is steel.")
+	cut := w.cut(t)
+	awaitDatabasePast(t, w.database, cut.Time())
+	w.fill(t, cut)
+	comments := func(answer searchAnswer) (ids []string) {
+		for _, result := range answer.Results {
+			ids = append(ids, result.ID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	both := []string{kept, deleted}
+	slices.Sort(both)
+
+	written := false
+	hook.act = func() {
+		hook.act = func() {
+			makeMessageProjectPrivate(t, w.served.deps)
+			deleteThreadComment(t, w.handler, deleted, "alice")
+			written = true
+		}
+		hook.armed.Store(true)
+	}
+	hook.armed.Store(true)
+	answer := w.searchAtAs(t, keywords("bezel"), cut, "bob")
+	if !written {
+		t.Fatal("the search read its reader's access once, so nothing was written between its own read of it and its page")
+	}
+	if found := comments(answer); !slices.Equal(found, both) || answer.Total != 2 {
+		t.Errorf("bob's page holds %v and counts %d, want both comments %v and 2, as VAULT stood when his access was read", found, answer.Total, both)
+	}
+	after := w.searchAtAs(t, keywords("bezel"), cut, "alice")
+	if found := comments(after); !slices.Equal(found, []string{kept}) || after.Total != 1 {
+		t.Errorf("control: alice's page after the delete holds %v and counts %d, want %s alone and 1", found, after.Total, kept)
+	}
+}

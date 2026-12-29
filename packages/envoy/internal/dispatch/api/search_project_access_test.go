@@ -56,10 +56,11 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	if custom != nil {
 		answering = custom
 	}
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answering})
-	served.writeSearchBudget = meaningVerdictBound(t)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		embedder: embedder, answerer: answering, slotWait: pastTheRun, relatedBound: meaningVerdictBound(t),
+	})
+	served.searchBound = pastTheRun
 	database.TextVersionsReachMargin = asOfReachMargin
-	served.withRelatedBound(sharedWaitBound(t))
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
 	projects := []string{"OPEN"}
@@ -312,8 +313,8 @@ type accessTransitionAnswerer struct {
 }
 
 func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
-	hits, err := request.Search(ctx, projectAccessWord)
-	a.first <- accessTransitionResult{hits: hits, err: err}
+	found, err := request.Search(ctx, projectAccessWord)
+	a.first <- accessTransitionResult{hits: found.Hits, err: err}
 	if err != nil {
 		return err
 	}
@@ -322,8 +323,8 @@ func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Reques
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	hits, err = request.Search(ctx, projectAccessWord)
-	a.second <- accessTransitionResult{hits: hits, err: err}
+	found, err = request.Search(ctx, projectAccessWord)
+	a.second <- accessTransitionResult{hits: found.Hits, err: err}
 	if err != nil {
 		return err
 	}
@@ -927,7 +928,7 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{projectAccessWord: queryVector()}}
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t)})
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	side := createInteractionIssue(t, handler, "SIDE", "Side notes", "Notes on the side.")
 	shared := createSearchAsk(t, handler, side.Key, "Where is the "+projectAccessWord+" kept?", "North shed", "South shed")

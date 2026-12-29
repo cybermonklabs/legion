@@ -156,7 +156,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 // 57014 at the transaction's bound, and a wait whose holder lets go inside that bound answers nil
 // and leaves the transaction's bound in force after it.
 //
-//nolint:paralleltest // each wait that is to succeed has to end inside its transaction's own 5 s bound (keptBound), a wall-clock bound parallel tests' load could push past.
+//nolint:paralleltest // each wait that is to succeed has to end inside its transaction's own bound (keptBound), two thirds of the role's 30 s (RoleStatementTimeout), a wall-clock bound parallel tests' load could push past.
 func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
@@ -177,7 +177,7 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 	const lockSQL = `select pg_advisory_xact_lock(hashtext('dispatch-test-kept-bound'))`
 	const (
 		ownBound  = 200 * time.Millisecond
-		keptBound = 5 * time.Second
+		keptBound = RoleStatementTimeout * 2 / 3
 	)
 	for _, wait := range []struct {
 		name string

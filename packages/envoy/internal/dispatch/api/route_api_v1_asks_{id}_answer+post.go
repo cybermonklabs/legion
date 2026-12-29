@@ -42,15 +42,17 @@ var _ = declareRoute(routeDecl{
 		"published_destinations and retries failed sends with backoff. The outbox can keep a role copy for " +
 		fmt.Sprintf("the next session to claim an unheld role. It can keep it for %s at a time, at most %s, ",
 			countInWords(wholeDurationUnits(roleholder.KeptRoleWindow, time.Hour), "hour"), countInWords(roleholder.MaxRoleKeeps, "time")) +
-		"before recording role.undelivered. If the role holder is unresponsive, delivery stays pending " +
+		"before it stops and says so in a comment on the ask's issue or document. If the role holder is unresponsive, delivery stays pending " +
 		"until the holder responds. A replacement answer notifies the parties its new text names. An " +
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +
 		"does not record named_targets. A token the secrets broker minted for a person's pod acts for its " +
 		"person but does not answer or approve for them: it is 403 PERSON_POD_TOKEN and writes nothing.",
 	Handler:             (*server).answerAsk,
+	GoingExempt:         "an answer records a person's answer to an ask in their name",
 	Successor:           successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:          scopeProject,
 	ID:                  &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	HidesRow:            missingRowV1,
 	ApproveOnly:         true,
 	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
@@ -58,4 +60,5 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: askMentionResponse{}, Request: answerAskInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
+	DecisionBlockExempt: "refusing a person's answer text would stop the person answering the ask, which the rule exists to keep possible; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)",
 })

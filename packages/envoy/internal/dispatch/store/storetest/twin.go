@@ -18,8 +18,8 @@ import (
 // by a file copy of database's files (createDatabase), dropped after t ends, as Open's clone is.
 // pgvector draws each HNSW element's level at random, so only a copy of a graph's files holds the
 // same graph: a test that compares a database with one that took other writes from the same state
-// (the meaning arms' twin, the store README's "The hidden-owner rule and its test") copies it with
-// Twin before those writes, and the two then differ by those writes alone.
+// (the meaning arms' twin) copies it with Twin before those writes, and the two then differ by those
+// writes alone.
 //
 // CREATE DATABASE refuses a template another session is connected to (SQLSTATE 55006), so Twin
 // first closes every connection of database's pool and of each of pools, the pools of a server
