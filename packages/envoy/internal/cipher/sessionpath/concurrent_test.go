@@ -111,7 +111,7 @@ func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
 			s := fixture(t)
 			if name == "lapsed" {
 				connect(t, s, "example-session", Legacy)
-				away(t, s, "example-session", "32 days")
+				away(t, s, "example-session", "34 days")
 			}
 			holder, err := s.Pool.Begin(t.Context())
 			if err != nil {
@@ -346,7 +346,7 @@ func TestTheChangedSessionsWaitNoLongerThanTheirLimit(t *testing.T) {
 func TestTheSweepLeavesAPathThatWasUsedWhileItWaited(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
-	away(t, s, "example-session", "32 days")
+	away(t, s, "example-session", "34 days")
 	using, err := s.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
