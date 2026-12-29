@@ -1,0 +1,24 @@
+--- a/packages/pi-envoy/src/host-records.ts	2026-12-29 22:03:43.444325492 +0000
++++ b/packages/pi-envoy/src/host-records.ts	2026-12-29 22:03:47.173325058 +0000
+@@ -327,8 +327,6 @@
+     }
+     if (records.some((record) => isForeign(binding, record))) {
+       into.copiedThrough = ordinal;
+-      into.cards.length = 0;
+-      into.cardsByKey.clear();
+       into.tagged.length = 0;
+     }
+     const own = records.filter((record) => !isForeign(binding, record));
+@@ -369,12 +367,6 @@
+     if (!hasTag && !card) return;
+     const stored = { entry, row: entryRow(binding, entry, ordinal) };
+     if (hasTag) into.tagged.push(stored);
+-    const cardSession = stringField(field(field(entry, "details"), "envoyIdentity"), "sessionId");
+-    if (
+-      card &&
+-      (cardSession === undefined ? into.copiedThrough >= 0 : cardSession !== binding.sessionId)
+-    )
+-      return;
+     if (!card) return;
+     into.cards.push(stored);
+     for (const key of storedCardKeys(entry)) push(into.cardsByKey, key, stored);
