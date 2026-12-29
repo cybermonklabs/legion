@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -266,12 +269,23 @@ func TestABoundMergerReturnsAFailedRequiredCheckOnce(t *testing.T) {
 	}
 }
 
-// R13, R23, R52: Dispatch takes a merger's return only from the bound launch's own session, at its
-// current binding, naming the merged head and task, for a required check that failed at the
-// merged work's unchanged head. It refuses every other caller or cause with its code and reason,
-// and returns nothing.
 func TestABoundMergerReturnRefusesAnyOtherCallerOrCause(t *testing.T) {
 	m := newBoundMergerFixture(t)
+	hide := false
+	m.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+		if hide {
+			return workflowPullSight{Hidden: []workflowstore.PullReference{{Repository: settlementRepo, Number: settlementPull}}}, nil
+		}
+		return workflowPullSight{}, nil
+	}
+	t.Cleanup(func() { m.served.workflowPullVisibility = nil })
+	submitLimited := func(facts report.Facts) *httptest.ResponseRecorder {
+		t.Helper()
+		hide = true
+		response := m.submit(t, m.merger, m.binding, m.mergerWorker, facts)
+		hide = false
+		return response
+	}
 	type refusal struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
@@ -291,6 +305,19 @@ func TestABoundMergerReturnRefusesAnyOtherCallerOrCause(t *testing.T) {
 	refuse("refuse the merger's defect alone while every required check passes",
 		m.submit(t, m.merger, m.binding, m.mergerWorker, facts), http.StatusConflict, refusal{"RUN_REPORT_CONFLICT",
 			"Dispatch has recorded no required check that failed at " + taskWorkflowHead + "; a merger reports an incidental defect without returning work"})
+	refuse("refuse the limited merger's defect alone while every required check passes",
+		submitLimited(facts), http.StatusConflict, refusal{"RUN_REPORT_CONFLICT",
+			"Dispatch has recorded no required check that failed; a merger reports an incidental defect without returning work"})
+	m.observeHead(t, lifecycleNextHead)
+	movedHead := facts
+	movedHead.Commit = lifecycleNextHead
+	refuse("refuse a return after its base merge changed the head",
+		m.submit(t, m.merger, m.binding, m.mergerWorker, movedHead), http.StatusConflict, refusal{"RUN_REPORT_CONFLICT",
+			"the assigned head " + lifecycleNextHead + " is not the merged work's head " + taskWorkflowHead + ", so the merger repairs what its base merge changed"})
+	refuse("refuse a limited return after its base merge changed the head",
+		submitLimited(movedHead), http.StatusConflict, refusal{"RUN_REPORT_CONFLICT",
+			"the assigned head is not the merged work's head, so the merger repairs what its base merge changed"})
+	m.observeHead(t, taskWorkflowHead)
 
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
@@ -305,11 +332,16 @@ func TestABoundMergerReturnRefusesAnyOtherCallerOrCause(t *testing.T) {
 	refuse("refuse a return of another head",
 		m.submit(t, m.merger, m.binding, m.mergerWorker, otherHead), http.StatusBadRequest,
 		refusal{"RUN_REPORT_INPUT", "a merger's return names the assigned pull request's head " + taskWorkflowHead})
+	refuse("refuse a limited return of another head",
+		submitLimited(otherHead), http.StatusBadRequest,
+		refusal{"RUN_REPORT_INPUT", "a merger's return names the assigned pull request's head"})
 	otherTask := facts
 	otherTask.FailedTasks = []string{"review"}
 	refuse("refuse a return of a task the merger does not merge",
 		m.submit(t, m.merger, m.binding, m.mergerWorker, otherTask), http.StatusBadRequest,
 		refusal{"RUN_REPORT_INPUT", "a merger's return names no task other than the one it merges, " + taskSlotIn(t, m.workflow(t), "work").Key})
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the limited merger's valid return", submitLimited(facts), http.StatusOK))
+	m.requireOneReturn(t, receipt.ID)
 }
 
 // R7a, R52: a merger launch retired without a report no longer holds the failure, so the failure

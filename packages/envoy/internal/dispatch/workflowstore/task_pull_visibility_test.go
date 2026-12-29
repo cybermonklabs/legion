@@ -3,11 +3,14 @@ package workflowstore
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -86,6 +89,9 @@ func TestWorkflowPullCutDaemonKeepsOnlyTaskPulls(t *testing.T) {
 		Attempts: []report.TaskAttempt{{Definition: report.AttemptPlanTask{Repository: bound.Repository, PullRequest: bound.Number},
 			Launches: []report.AttemptLaunch{{Placement: placement}}, PreparedPlacement: placement,
 			Report: &report.Receipt{Facts: report.Facts{Commit: "bound-head", PullRequest: &report.ResultPullRequest{Repository: bound.Repository, Number: bound.Number}}}}}}
+	workflow.Attempts = append(workflow.Attempts, report.TaskAttempt{
+		Definition: report.AttemptPlanTask{Repository: linked.Repository, PullRequest: linked.Number},
+	})
 	answer := cut.Workflow(workflow, func(*report.TaskAttempt) bool { return true })
 	if len(answer.PullRequests) != 2 || len(answer.Checks) != 1 {
 		t.Fatalf("daemon pull bounds: %+v", answer)
@@ -103,6 +109,9 @@ func TestWorkflowPullCutDaemonKeepsOnlyTaskPulls(t *testing.T) {
 	a := answer.Attempts[0]
 	if a.Definition.PullRequest != bound.Number || a.Launches[0].Placement == nil || a.PreparedPlacement == nil || a.Report.PullRequest == nil || a.Report.Commit != "bound-head" {
 		t.Fatal("daemon lost launch or delivery evidence")
+	}
+	if answer.Attempts[1].Definition.PullRequest != 0 {
+		t.Fatal("daemon got an address for a merely linked pull")
 	}
 	if ordinary := cut.Workflow(workflow, func(*report.TaskAttempt) bool { return false }); len(ordinary.PullRequests) != 0 {
 		t.Fatal("ordinary reader got a hidden pull")
@@ -192,7 +201,8 @@ func TestWorkflowPullCutForeignDaemonIsTaskLocal(t *testing.T) {
 	if second.Definition.PullRequest != 0 || second.PreparedPlacement != nil || second.Launches[0].Placement != nil || second.Report.PullRequest != nil {
 		t.Fatalf("taking daemon got the second task's addresses: %+v", second)
 	}
-	if len(got.Checks) != 0 || len(got.CIFailures) != 0 || got.OpeningGitHubReference != nil ||
+	if len(got.Checks) != 0 || len(got.CIFailures) != 0 || got.OpeningGitHubReference == nil ||
+		*got.OpeningGitHubReference != (report.OpeningGitHubReference{Kind: "pull_request"}) ||
 		held.Step.PullRequest != nil || len(held.ReviewChecks) != 0 || source.Definition.PullRequest != 0 {
 		t.Fatalf("taking daemon got evidence beyond its launch fields: %+v", got)
 	}
@@ -206,6 +216,11 @@ func TestWorkflowPullCutForeignDaemonIsTaskLocal(t *testing.T) {
 		{"taken again", func(w *TaskWorkflow) { w.Tasks[0].Attempt = "replacement" }},
 		{"not current", func(w *TaskWorkflow) { w.Attempts[0].Current = false }},
 		{"another team", func(w *TaskWorkflow) { w.Attempts[0].TeamProject = "CCC" }},
+		{"release required", func(w *TaskWorkflow) { w.Tasks[0].ReleaseRequired = true }},
+		{"missing slot", func(w *TaskWorkflow) { w.Attempts[0].TaskKey = "default/missing" }},
+		{"folded", func(w *TaskWorkflow) {
+			w.byAttempt = map[string]taskAttemptState{"held": {revokedByFold: true}}
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			copy := *workflow
@@ -215,6 +230,9 @@ func TestWorkflowPullCutForeignDaemonIsTaskLocal(t *testing.T) {
 				t.Fatal("daemon kept an attempt it no longer holds")
 			}
 		})
+	}
+	if workflow.DaemonHoldsAttempt("", &workflow.Attempts[0]) || workflow.DaemonHoldsAttempt("BBB", nil) {
+		t.Fatal("an unnamed project or missing attempt acquired daemon access")
 	}
 }
 
@@ -257,5 +275,196 @@ func TestWorkflowPullCutReadsDependencyAndJoinerPulls(t *testing.T) {
 	got := cut.Workflow(w.TaskWorkflow, nil)
 	if len(got.PullRequests) != 1 || len(got.Tasks[0].DependencyInputs) != 0 {
 		t.Fatalf("joiner's identity was assigned to the task's own pull or input escaped the cut: %+v", got)
+	}
+}
+
+func TestWorkflowPullCutCancelledArchiveUsesReleaseOwner(t *testing.T) {
+	pull := PullReference{Repository: "example/hidden", Number: 73}
+	w := &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{
+		Tasks: []report.TaskSlot{{Key: "default/removed", Cancelled: true,
+			Archive: &report.TaskArchive{Repository: pull.Repository, Commit: "archived-commit", Tag: "archived-tag"}}},
+		Attempts: []report.TaskAttempt{{ID: "released", TaskKey: "default/removed",
+			Report: &report.Receipt{Facts: report.Facts{PullRequest: &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number}}}}},
+	}}
+	cut := NewPullCut([]PullReference{pull}, w.AnswerPullObservations(), nil)
+	if got := cut.Workflow(w.TaskWorkflow, nil); got.Tasks[0].Archive != nil {
+		t.Fatalf("cancelled task disclosed its archive: %+v", got.Tasks[0].Archive)
+	}
+}
+
+func TestWorkflowPullCutKeepsDefaultBranchHead(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	seedIssues(t, pool, "AAA", seededIssue{"AAA-1", "todo", nil})
+	_, err := pool.Exec(t.Context(), `insert into merge_window_repositories
+		(repo, default_branch, base_sha, required_checks, read_at) values ('example/repo', 'main', 'trunk-head', '{}', now())`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{Issue: "AAA-1",
+		PullRequests: []report.TaskPull{{Repository: "example/repo", Number: 91, Head: "trunk-head"}},
+		Attempts:     []report.TaskAttempt{{Report: &report.Receipt{Facts: report.Facts{Commit: "trunk-head"}}}},
+	}}
+	observations, err := w.ReadAnswerPullObservations(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := NewPullCut([]PullReference{{"example/repo", 91}}, observations, nil)
+	got := cut.Workflow(w.TaskWorkflow, nil)
+	if len(got.PullRequests) != 0 || got.Attempts[0].Report.Commit != "trunk-head" {
+		t.Fatalf("default head was hidden with the PR: %+v", got)
+	}
+}
+
+func TestWorkflowPullCutSourceDenialBeatsOwnDaemon(t *testing.T) {
+	pull := PullReference{Repository: "example/hidden", Number: 85}
+	opening := report.TaskPull{Repository: pull.Repository, Number: pull.Number, Head: "head"}
+	observations := []PullCutObservation{{PullReference: pull, TaskBound: true, Commits: []string{"head"}, OpeningPull: &opening}}
+	cut := NewPullCut([]PullReference{pull}, observations, nil).WithSourceHidden([]PullReference{pull}, observations).ForOwnDaemon()
+	workflow := report.TaskWorkflow{PullRequests: []report.TaskPull{{Repository: pull.Repository, Number: pull.Number, Head: "head"}},
+		OpeningGitHubReference: &report.OpeningGitHubReference{Repository: pull.Repository, Number: pull.Number, Kind: "pull_request"}}
+	got := cut.Workflow(workflow, func(*report.TaskAttempt) bool { return true })
+	if len(got.PullRequests) != 0 || got.OpeningGitHubReference == nil || *got.OpeningGitHubReference != (report.OpeningGitHubReference{Kind: "pull_request"}) {
+		t.Fatalf("source denial gave the daemon an address: %+v", got)
+	}
+}
+
+func TestWorkflowPullCutOpeningExceptionEndsWithFirstPlan(t *testing.T) {
+	pull := PullReference{Repository: "example/hidden", Number: 86}
+	opening := report.OpeningGitHubReference{Repository: pull.Repository, Number: pull.Number, Kind: "pull_request"}
+	w := &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{OpeningGitHubReference: &opening}}
+	read := func(own bool) report.OpeningGitHubReference {
+		t.Helper()
+		cut := NewPullCut([]PullReference{pull}, w.AnswerPullObservations(), nil)
+		if own {
+			cut = cut.ForOwnDaemon()
+		}
+		got := cut.Workflow(w.TaskWorkflow, func(*report.TaskAttempt) bool { return own })
+		if got.OpeningGitHubReference == nil {
+			t.Fatal("the answer no longer says that GitHub opened the issue")
+		}
+		return *got.OpeningGitHubReference
+	}
+	bare := report.OpeningGitHubReference{Kind: "pull_request"}
+	if got := read(true); got != opening {
+		t.Fatalf("own daemon before the first plan got %+v, want %+v", got, opening)
+	}
+	if got := read(false); got != bare {
+		t.Fatalf("another reader before the first plan got %+v, want %+v", got, bare)
+	}
+	w.Plan = &Plan{ID: "first", Tasks: []PlanTask{{ID: "work"}}}
+	if got := read(true); got != bare {
+		t.Fatalf("own daemon after the first plan got %+v, want %+v", got, bare)
+	}
+}
+
+func TestWorkflowPullCutKeepsAnOlderDefaultStart(t *testing.T) {
+	pull := PullReference{Repository: "example/repo", Number: 87}
+	w := &TaskWorkflow{positionalSteps: []StepRead{{Step: Step{
+		StartCommit: "older-default-head", EndCommit: "pull-head", PullRequest: &StepPullRequest{Repo: pull.Repository, Number: pull.Number},
+	}}}}
+	cut := NewPullCut([]PullReference{pull}, w.AnswerPullObservations(), nil)
+	answer := cut.Receipt(report.Receipt{Facts: report.Facts{Commit: "older-default-head"}}, false)
+	if answer.Commit != "older-default-head" {
+		t.Fatalf("a positional input became private evidence of its later pull: %+v", answer)
+	}
+}
+
+func TestTakeKeepsTheFullDependencyListAndItsReplay(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	const issue, visibleIssue, hiddenIssue = "AAA-1", "AAA-2", "HHH-1"
+	seedIssues(t, pool, "AAA", seededIssue{issue, "in_progress", nil}, seededIssue{visibleIssue, "todo", nil})
+	seedIssues(t, pool, "HHH", seededIssue{hiddenIssue, "todo", nil})
+	needs := []string{"dispatch://" + visibleIssue, "dispatch://" + hiddenIssue}
+	task := PlanTask{ID: "work", Role: "implementer", Needs: &needs,
+		QualifiedNeeds: []TaskNeed{{Reference: needs[0], Issue: visibleIssue}, {Reference: needs[1], Issue: hiddenIssue}}}
+	plan := &Plan{Issue: issue, Tasks: []PlanTask{task}}
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if err := SyncTaskPlan(t.Context(), tx, issue, nil, plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	var revision int64
+	if err := tx.QueryRow(t.Context(), `select readiness_revision from workflow_task_slots where issue_key = $1 and task_key = $2`,
+		issue, task.TaskKey()).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	var evidence string
+	if err := tx.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, coalesce(max(seq), 0) + 1, 'pull_request.finalized', '{"kind":"user","id":"reader"}'::jsonb, '{}'::jsonb, false
+		from events where issue_key = $1 returning id::text`, hiddenIssue).Scan(&evidence); err != nil {
+		t.Fatal(err)
+	}
+	full := []TaskDependencyResult{{Issue: visibleIssue, Repository: "example/visible", Revision: "visible"},
+		{Issue: hiddenIssue, Repository: "example/hidden", Revision: "hidden"},
+		{Issue: visibleIssue, Repository: "example/hidden", Revision: "hidden-evidence", Evidence: evidence}}
+	w := &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{Issue: issue, Project: "AAA", Open: true,
+		Tasks: []report.TaskSlot{{ID: task.ID, Key: task.TaskKey(), Ready: true, ReadinessRevision: revision, DependencyInputs: full}}},
+		Plan: plan, byTaskKey: map[string]taskSlotState{task.TaskKey(): {}}, bySlug: map[string]int{task.ID: 0},
+		byAttempt: map[string]taskAttemptState{}, dependencies: map[string]resolvedTaskDependencies{task.TaskKey(): {inputs: full, ready: true}}}
+	team, request := uuid.NewString(), uuid.NewString()
+	take := func(request string, sees func(project string) bool, inputs []TaskDependencyResult) (report.TaskGrant, bool, error) {
+		t.Helper()
+		visibility, err := w.TaskDependencyEvidenceVisibility(WithDependencyVisibility(t.Context(), func(project string, _ bool) bool { return sees(project) }), tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithDependencyInputMatcher(t.Context(), func(full, sent []report.TaskDependencyResult, replay bool) bool {
+			return PullCut{}.MatchesDependencyEcho(full, sent, replay, true, visibility.Visible)
+		})
+		return w.Take(ctx, tx, task.TaskKey(), "BBB", TaskTake{TeamRun: team, RequestID: request, ReadinessRevision: revision, DependencyInputs: inputs},
+			TaskAuthority{}, func() error { return nil })
+	}
+	limited := func(project string) bool { return project != "HHH" }
+	everything := func(string) bool { return true }
+	answer := *w
+	answer.Tasks = slices.Clone(w.Tasks)
+	answerPlan := *w.Plan
+	answerPlan.Tasks = slices.Clone(w.Plan.Tasks)
+	answer.Plan = &answerPlan
+	if err := answer.FilterTaskDependencyEvidence(WithDependencyVisibility(t.Context(), func(project string, _ bool) bool {
+		return limited(project)
+	}), tx); err != nil {
+		t.Fatal(err)
+	}
+	echo := answer.Tasks[0].DependencyInputs
+	if !reflect.DeepEqual(echo, full[:1]) {
+		t.Fatalf("limited answer = %+v, want only %+v", echo, full[:1])
+	}
+	changed := full[0]
+	changed.Revision = "changed"
+	for name, inputs := range map[string][]TaskDependencyResult{"changed visible entry": {changed}, "omitted visible entry": nil} {
+		if _, _, err := take(uuid.NewString(), limited, inputs); !errors.Is(err, ErrTaskStale) {
+			t.Fatalf("%s: error %v, want %v", name, err, ErrTaskStale)
+		}
+	}
+	if _, _, err := take(uuid.NewString(), everything, full[:1]); !errors.Is(err, ErrTaskStale) {
+		t.Fatalf("a new take left out an entry its caller sees: error %v, want %v", err, ErrTaskStale)
+	}
+	grant, granted, err := take(request, limited, echo)
+	if err != nil || !granted || grant.Attempt == "" {
+		t.Fatalf("take without the hidden entry = %+v, changed %t, error %v", grant, granted, err)
+	}
+	var saved []TaskDependencyResult
+	if err := tx.QueryRow(t.Context(), `select task->'dependency_inputs' from workflow_task_attempts where issue_key = $1 and id = $2`,
+		issue, grant.Attempt).Scan(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(saved, full) {
+		t.Fatalf("saved inputs = %+v, want the full list %+v", saved, full)
+	}
+	w.Tasks[0].Attempt = grant.Attempt
+	w.addAttempt(TaskAttempt{ID: grant.Attempt, Task: task.ID, TaskKey: task.TaskKey(), TeamRun: team, TeamProject: "BBB",
+		Definition: report.AttemptPlanTask{DependencyInputs: full}})
+	if again, moved, err := take(request, everything, echo); err != nil || moved || again.Attempt != grant.Attempt {
+		t.Fatalf("repeat after the entry became visible = %+v, changed %t, error %v", again, moved, err)
+	}
+	if again, moved, err := take(request, everything, full); err != nil || moved || again.Attempt != grant.Attempt {
+		t.Fatalf("repeat with the saved full list = %+v, changed %t, error %v", again, moved, err)
+	}
+	if _, _, err := take(request, limited, []TaskDependencyResult{{Issue: "EEE-1"}}); !errors.Is(err, ErrTaskStale) {
+		t.Fatalf("a repeat with an entry that was never saved: error %v, want %v", err, ErrTaskStale)
 	}
 }

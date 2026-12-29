@@ -65,6 +65,13 @@ func (w *TaskWorkflow) AnswerPullObservations(extra ...PullCutObservation) []Pul
 	}
 	if opening := w.OpeningGitHubReference; opening != nil && opening.Kind != "issue" {
 		add(opening.Repository, opening.Number)
+		if w.Plan == nil {
+			pull := report.TaskPull{Repository: opening.Repository, Number: opening.Number, RepositoryID: opening.RepositoryID, PullID: opening.PullID}
+			if observed := w.Pull(opening.Repository, opening.Number); observed != nil {
+				pull = *observed
+			}
+			observations = append(observations, PullCutObservation{PullReference: PullReference{opening.Repository, opening.Number}, OpeningPull: &pull})
+		}
 	}
 	for key, state := range w.checkState {
 		for _, number := range state.pullRequests {
@@ -79,7 +86,7 @@ func (w *TaskWorkflow) AnswerPullObservations(extra ...PullCutObservation) []Pul
 	for _, source := range w.positionalSteps {
 		step := source.Record()
 		if step.Repo != nil && step.PullRequest != nil {
-			add(*step.Repo, *step.PullRequest, source.StartCommit, source.EndCommit)
+			add(*step.Repo, *step.PullRequest, source.EndCommit)
 		}
 	}
 	for _, failure := range w.CIFailures {
@@ -91,7 +98,7 @@ func (w *TaskWorkflow) AnswerPullObservations(extra ...PullCutObservation) []Pul
 	}
 	for i := range w.Tasks {
 		if slot := &w.Tasks[i]; slot.Archive != nil {
-			if attempt := w.TaskResultAttempt(slot); attempt != nil {
+			if attempt := w.ReleaseOwner(slot); attempt != nil {
 				if pull := ResultPullRequest(attempt); pull != nil {
 					add(pull.Repository, pull.Number, slot.Archive.Commit)
 				}
@@ -182,22 +189,60 @@ func (w *TaskWorkflow) ReadAnswerPullObservations(ctx context.Context, q store.Q
 	if len(repositories) != 0 {
 		rows, err := q.Query(ctx, `select h.repo, h.number, coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 			h.head_sha, coalesce(h.merge_commit_sha, ''), case when pull_request_head_in_repo(h.repo, h.number) then h.head_ref else '' end,
-			exists (select from workflow_task_pull_requests b where b.issue_key = $1 and lower(b.repo) = lower(h.repo) and b.number = h.number)
+			exists (select from workflow_task_pull_requests b where b.issue_key = $1 and lower(b.repo) = lower(h.repo) and b.number = h.number),
+			h.state, h.base_ref, case when not h.base_sha_unordered and h.base_sha_head = h.head_sha and h.base_sha_ref = h.base_ref
+				and h.base_sha_event_at is not distinct from h.event_at then coalesce(h.base_sha, '') else '' end,
+			coalesce(pull_request_head_in_repo(h.repo, h.number) and (`+store.ProtectedPullRequestMerge+`), false)
 			from unnest($2::text[], $3::integer[]) named(repo, number)
-			join pull_request_heads h on lower(h.repo) = named.repo and h.number = named.number`, w.Issue, repositories, numbers)
+			join pull_request_heads h on lower(h.repo) = named.repo and h.number = named.number
+			left join merge_window_repositories r on r.repo = lower(h.repo)
+			left join repository_default_branches b on b.repo = lower(h.repo)`, w.Issue, repositories, numbers)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var p PullCutObservation
 			var head, merge string
-			if err := rows.Scan(&p.Repository, &p.Number, &p.RepositoryID, &p.PullID, &head, &merge, &p.Branch, &p.TaskBound); err != nil {
+			var opening report.TaskPull
+			if err := rows.Scan(&p.Repository, &p.Number, &p.RepositoryID, &p.PullID, &head, &merge, &p.Branch, &p.TaskBound,
+				&opening.State, &opening.Base, &opening.BaseCommit, &opening.Protected); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			p.Commits = []string{head, merge}
 			p.TaskBound = p.TaskBound || IsLegionBranch(w.Issue, p.Branch)
+			if ref := w.OpeningGitHubReference; w.Plan == nil && ref != nil && ref.Kind != "issue" &&
+				strings.EqualFold(ref.Repository, p.Repository) && ref.Number == p.Number {
+				opening.Repository, opening.Number, opening.Head, opening.Merge = p.Repository, p.Number, head, merge
+				opening.RepositoryID, opening.PullID = p.RepositoryID, p.PullID
+				p.OpeningPull = &opening
+			}
 			observations = append(observations, p)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(repositories) != 0 {
+		rows, err := q.Query(ctx, `select workflow_task_readiness_base_tip(
+			r.default_branch, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at))
+			from merge_window_repositories r
+			left join workflow_task_readiness_base_tips tip on tip.repo = r.repo and tip.base_ref = r.default_branch
+			where lower(r.repo) = any($1::text[])`, repositories)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var head *string
+			if err := rows.Scan(&head); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if head != nil && *head != "" {
+				observations = append(observations, PullCutObservation{VisibleCommits: []string{*head}})
+			}
 		}
 		err = rows.Err()
 		rows.Close()

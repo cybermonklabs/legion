@@ -15,18 +15,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type workflowPullVisibility func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) ([]workflowstore.PullReference, error)
-type workflowPullVisibilityKey struct{}
+type workflowPullSight struct {
+	Hidden       []workflowstore.PullReference
+	SourceHidden []workflowstore.PullReference
+}
 
-// workflowPullCut is the stage-A seam for the item-use reader: without that reader nothing is hidden.
-func (s *server) workflowPullCut(ctx context.Context, q store.Queryer, reader model.Viewer, workflow *workflowstore.TaskWorkflow, extra ...workflowstore.PullCutObservation) (workflowstore.PullCut, error) {
-	visibility, installed := ctx.Value(workflowPullVisibilityKey{}).(workflowPullVisibility)
-	if !installed {
-		return workflowstore.PullCut{}, nil
+type workflowPullVisibility func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error)
+
+func (s *server) workflowPullCut(ctx context.Context, q store.Queryer, reader model.Viewer, load func() (*workflowstore.TaskWorkflow, error), extra ...workflowstore.PullCutObservation) (workflowstore.PullCut, *workflowstore.TaskWorkflow, error) {
+	if s.workflowPullVisibility == nil {
+		return workflowstore.PullCut{}, nil, nil
+	}
+	workflow, err := load()
+	if err != nil {
+		return workflowstore.PullCut{}, nil, err
 	}
 	observations, err := workflow.ReadAnswerPullObservations(ctx, q, extra...)
 	if err != nil {
-		return workflowstore.PullCut{}, err
+		return workflowstore.PullCut{}, nil, err
 	}
 	var pulls []workflowstore.PullReference
 	for _, observation := range observations {
@@ -36,9 +42,9 @@ func (s *server) workflowPullCut(ctx context.Context, q store.Queryer, reader mo
 			pulls = append(pulls, pull)
 		}
 	}
-	hidden, err := visibility(ctx, q, reader, pulls)
-	if err != nil || len(hidden) == 0 {
-		return workflowstore.PullCut{}, err
+	sight, err := s.workflowPullVisibility(ctx, q, reader, pulls)
+	if err != nil || len(sight.Hidden)+len(sight.SourceHidden) == 0 {
+		return workflowstore.PullCut{}, workflow, err
 	}
 	var keys []string
 	for _, observation := range observations {
@@ -49,24 +55,30 @@ func (s *server) workflowPullCut(ctx context.Context, q store.Queryer, reader mo
 	}
 	hiddenKeys, err := hiddenIssueKeys(ctx, q, keys)
 	if err != nil {
-		return workflowstore.PullCut{}, err
+		return workflowstore.PullCut{}, nil, err
 	}
-	return workflowstore.NewPullCut(hidden, observations, func(branch string) bool {
+	cut := workflowstore.NewPullCut(append(slices.Clone(sight.Hidden), sight.SourceHidden...), observations, func(branch string) bool {
 		for _, key := range workflowBranchIssueKey.FindAllString(strings.ToUpper(branch), -1) {
 			if hiddenKeys[key] {
 				return false
 			}
 		}
 		return true
-	}), nil
+	})
+	return cut.WithSourceHidden(sight.SourceHidden, observations), workflow, nil
 }
 
 var workflowBranchIssueKey = regexp.MustCompile(`[A-Z][A-Z0-9]{1,9}-[0-9]+`)
 
-func workflowDaemonReader(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow) (func(*report.TaskAttempt) bool, error) {
+func workflowDaemonReader(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, cut workflowstore.PullCut) (workflowstore.PullCut, func(*report.TaskAttempt) bool, error) {
 	own := writer.provesProjectDaemon(workflow.Project)
+	openingPull := own && workflow.Plan == nil
+	if openingPull {
+		cut = cut.ForOwnDaemon()
+	}
 	allowed := make(map[string]bool)
-	if writer.provesProjectDaemon(writer.callerProject) && !own {
+	holdingTeamDaemon := writer.provesProjectDaemon(writer.callerProject) && !own
+	if holdingTeamDaemon {
 		for i := range workflow.Attempts {
 			attempt := &workflow.Attempts[i]
 			if !workflow.DaemonHoldsAttempt(writer.callerProject, attempt) {
@@ -77,7 +89,7 @@ func workflowDaemonReader(ctx context.Context, q store.Queryer, writer issueWrit
 				if errors.As(err, &refusal) {
 					continue
 				}
-				return nil, err
+				return cut, nil, err
 			}
 			teamIssue := attempt.TeamIssue
 			if teamIssue == "" {
@@ -92,12 +104,12 @@ func workflowDaemonReader(ctx context.Context, q store.Queryer, writer issueWrit
 						(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled')
 				) lifecycle order by seq desc limit 1
 			), false)`, teamIssue).Scan(&stopped); err != nil {
-				return nil, err
+				return cut, nil, err
 			}
 			allowed[attempt.ID] = !stopped
 		}
 	}
-	return func(attempt *report.TaskAttempt) bool {
+	return cut, func(attempt *report.TaskAttempt) bool {
 		return own || attempt != nil && allowed[attempt.ID]
 	}, nil
 }
@@ -199,19 +211,22 @@ func answerPullObservations(answer any) []workflowstore.PullCutObservation {
 }
 
 func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer issueWriter, issue, attempt string, answer any) (any, error) {
-	if _, installed := ctx.Value(workflowPullVisibilityKey{}).(workflowPullVisibility); !installed {
-		return answer, nil
-	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, q, issue)
-	if err != nil {
-		return nil, err
-	}
+	return s.cutTaskWriteAnswerUsing(ctx, q, func() (issueWriter, error) { return writer, nil }, issue, attempt, answer)
+}
+
+func (s *server) cutTaskWriteAnswerUsing(ctx context.Context, q store.Queryer, writer func() (issueWriter, error), issue, attempt string, answer any) (any, error) {
 	reader, _ := viewerFrom(ctx)
-	cut, err := s.workflowPullCut(ctx, q, reader, workflow, answerPullObservations(answer)...)
+	cut, workflow, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) {
+		return readTaskWorkflowForWrite(ctx, q, issue)
+	}, answerPullObservations(answer)...)
+	if err != nil || cut.Empty() {
+		return answer, err
+	}
+	caller, err := writer()
 	if err != nil {
 		return nil, err
 	}
-	holds, err := workflowDaemonReader(ctx, q, writer, workflow)
+	cut, holds, err := workflowDaemonReader(ctx, q, caller, workflow, cut)
 	if err != nil {
 		return nil, err
 	}
@@ -224,47 +239,32 @@ func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer
 }
 
 func (s *server) planAnswer(ctx context.Context, q store.Queryer, r *http.Request, record model.PlanRecord) (model.PlanRecord, error) {
-	if _, installed := ctx.Value(workflowPullVisibilityKey{}).(workflowPullVisibility); !installed {
-		return record, nil
-	}
-	writer, err := s.requestWriter(r, nil)
-	if err != nil {
-		return model.PlanRecord{}, err
-	}
-	answer, err := s.cutTaskWriteAnswer(ctx, q, writer, record.Issue, "", record)
+	answer, err := s.cutTaskWriteAnswerUsing(ctx, q, func() (issueWriter, error) { return s.requestWriter(r, nil) }, record.Issue, "", record)
 	if err != nil {
 		return model.PlanRecord{}, err
 	}
 	return answer.(model.PlanRecord), nil
 }
 
-func (s *server) taskDependencyMatcher(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow) (context.Context, error) {
-	_, installed := ctx.Value(workflowPullVisibilityKey{}).(workflowPullVisibility)
+func (s *server) taskDependencyMatcher(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, project string) (context.Context, error) {
 	reader, held := viewerFrom(ctx)
-	restricted := installed || held && !access.SeesEveryRow(reader)
-	if !restricted {
-		return ctx, nil
-	}
-	cut, err := s.workflowPullCut(ctx, q, reader, workflow)
+	cut, asked, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) { return workflow, nil })
 	if err != nil {
 		return ctx, err
 	}
-	var issues []string
-	for _, slot := range workflow.Tasks {
-		for _, input := range slot.DependencyInputs {
-			issues = append(issues, input.Issue)
-		}
+	restricted := asked != nil || held && !access.SeesEveryRow(reader)
+	if !restricted {
+		return ctx, nil
 	}
-	for _, attempt := range workflow.Attempts {
-		for _, input := range attempt.Definition.DependencyInputs {
-			issues = append(issues, input.Issue)
-		}
-	}
-	hidden, err := hiddenIssueKeys(ctx, q, issues)
+	visibility, err := workflow.TaskDependencyEvidenceVisibility(taskDependencyContext(ctx, project), q)
 	if err != nil {
 		return ctx, err
 	}
 	return workflowstore.WithDependencyInputMatcher(ctx, func(full, sent []report.TaskDependencyResult, replay bool) bool {
-		return cut.MatchesDependencyEcho(full, sent, replay, restricted, func(issue string) bool { return !hidden[issue] })
+		return cut.MatchesDependencyEcho(full, sent, replay, restricted, visibility.Visible)
 	}), nil
+}
+
+func readTaskWorkflowForWrite(ctx context.Context, q store.Queryer, issue string) (*workflowstore.TaskWorkflow, error) {
+	return workflowstore.ReadTaskWorkflow(ctx, q, issue)
 }

@@ -96,33 +96,52 @@ func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bo
 
 // FilterTaskDependencyEvidence removes issue references the workflow snapshot's reader cannot see.
 func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store.Queryer) error {
-	var tasks []*PlanTask
-	if w.Plan != nil {
-		for i := range w.Plan.Tasks {
-			tasks = append(tasks, &w.Plan.Tasks[i])
+	visibility, err := w.TaskDependencyEvidenceVisibility(ctx, q)
+	if err != nil {
+		return err
+	}
+	for _, task := range w.dependencyEvidenceTasks() {
+		task.FilterReferenceIssues(func(issue string) bool { return visibility.issues[issue] })
+		task.DependencyInputs = slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
+			return !visibility.Visible(input)
+		})
+	}
+	filterSlot := func(slot *TaskSlot) {
+		slot.DependencyInputs = slices.DeleteFunc(slices.Clone(slot.DependencyInputs), func(input TaskDependencyResult) bool {
+			return !visibility.Visible(input)
+		})
+		if slot.DelegatedResult != nil && !visibility.Visible(*slot.DelegatedResult) {
+			slot.DelegatedResult = nil
 		}
 	}
-	for i := range w.Attempts {
-		tasks = append(tasks, (*PlanTask)(&w.Attempts[i].Definition))
+	for i := range w.Tasks {
+		filterSlot(&w.Tasks[i])
 	}
-	slots := make([]PlanTask, 0, len(w.Tasks)+1)
-	for _, slot := range w.Tasks {
-		task := PlanTask{DependencyInputs: slices.Clone(slot.DependencyInputs)}
-		if slot.DelegatedResult != nil {
-			task.DependencyInputs = append(task.DependencyInputs, *slot.DelegatedResult)
-		}
-		slots = append(slots, task)
+	if w.PlanCustody != nil {
+		filterSlot(w.PlanCustody)
 	}
-	for i := range slots {
-		tasks = append(tasks, &slots[i])
-	}
+	return nil
+}
+
+type TaskDependencyEvidenceVisibility struct {
+	issues map[string]bool
+	owners map[string]string
+}
+
+func (v TaskDependencyEvidenceVisibility) Visible(input TaskDependencyResult) bool {
+	return v.issues[input.Issue] && (v.owners[input.Evidence] == "" || v.issues[v.owners[input.Evidence]])
+}
+
+// TaskDependencyEvidenceVisibility is shared by snapshot projection and take validation.
+func (w *TaskWorkflow) TaskDependencyEvidenceVisibility(ctx context.Context, q store.Queryer) (TaskDependencyEvidenceVisibility, error) {
+	tasks := w.dependencyEvidenceTasks()
 	var issues []string
 	for _, task := range tasks {
 		issues = task.AppendReferenceIssues(issues)
 	}
 	owners, err := dependencyEvidenceIssues(ctx, q, tasks)
 	if err != nil {
-		return err
+		return TaskDependencyEvidenceVisibility{}, err
 	}
 	for _, issue := range owners {
 		issues = append(issues, issue)
@@ -135,30 +154,37 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 		}
 		allowed, err := r.visible(ctx, issue)
 		if err != nil {
-			return err
+			return TaskDependencyEvidenceVisibility{}, err
 		}
 		seen[issue] = allowed
 	}
-	for _, task := range tasks {
-		task.FilterReferenceIssues(func(issue string) bool { return seen[issue] })
-		task.DependencyInputs = slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
-			owner := owners[input.Evidence]
-			return owner != "" && !seen[owner]
-		})
-	}
-	for i := range w.Tasks {
-		slot := &w.Tasks[i]
-		visible := func(input TaskDependencyResult) bool {
-			return seen[input.Issue] && (owners[input.Evidence] == "" || seen[owners[input.Evidence]])
-		}
-		slot.DependencyInputs = slices.DeleteFunc(slices.Clone(slot.DependencyInputs), func(input TaskDependencyResult) bool {
-			return !visible(input)
-		})
-		if slot.DelegatedResult != nil && !visible(*slot.DelegatedResult) {
-			slot.DelegatedResult = nil
+	return TaskDependencyEvidenceVisibility{issues: seen, owners: owners}, nil
+}
+
+func (w *TaskWorkflow) dependencyEvidenceTasks() []*PlanTask {
+	var tasks []*PlanTask
+	if w.Plan != nil {
+		for i := range w.Plan.Tasks {
+			tasks = append(tasks, &w.Plan.Tasks[i])
 		}
 	}
-	return nil
+	for i := range w.Attempts {
+		tasks = append(tasks, (*PlanTask)(&w.Attempts[i].Definition))
+	}
+	appendSlot := func(slot TaskSlot) {
+		task := &PlanTask{DependencyInputs: slices.Clone(slot.DependencyInputs)}
+		if slot.DelegatedResult != nil {
+			task.DependencyInputs = append(task.DependencyInputs, *slot.DelegatedResult)
+		}
+		tasks = append(tasks, task)
+	}
+	for _, slot := range w.Tasks {
+		appendSlot(slot)
+	}
+	if w.PlanCustody != nil {
+		appendSlot(*w.PlanCustody)
+	}
+	return tasks
 }
 
 func dependencyEvidenceIssues(ctx context.Context, q store.Queryer, tasks []*PlanTask) (map[string]string, error) {

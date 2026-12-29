@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -64,7 +65,7 @@ func (s *server) verifyTaskArchives(ctx context.Context, submitted []workflowsto
 	return verified, nil
 }
 
-func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan,
+func (s *server) guardRemovedTasks(r *http.Request, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan,
 	reasons map[string]string, verified map[string]workflowstore.TaskArchive,
 ) error {
 	if !previous.TaskForm() {
@@ -91,11 +92,12 @@ func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, s
 	if len(removed) == 0 {
 		return nil
 	}
-	return guardTaskArchives(ctx, tx, issue, removed, reasons, verified)
+	return s.guardTaskArchives(r, tx, issue, removed, reasons, verified)
 }
 
-func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, reasons map[string]string, verified map[string]workflowstore.TaskArchive) error {
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+func (s *server) guardTaskArchives(r *http.Request, tx pgx.Tx, issue string, removed, reasons map[string]string, verified map[string]workflowstore.TaskArchive) error {
+	ctx := r.Context()
+	workflow, err := readTaskWorkflowForWrite(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -115,7 +117,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 		archive, ok := verified[slot.Key]
 		if reported != nil && !reported.Delivered {
 			if reasons[id] == "" {
-				return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs an explicit disposition: transfer it or cancel it with its verified remote archive", id, reported.Report.Commit)
+				return s.unmergedTaskWorkRefusal(r, tx, issue, id, reported, " and needs an explicit disposition: transfer it or cancel it with its verified remote archive")
 			}
 			var repository string
 			for _, launch := range reported.Launches {
@@ -125,7 +127,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 				}
 			}
 			if !ok || !strings.EqualFold(archive.Repository, repository) || archive.Commit != reported.Report.Commit {
-				return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", id, reported.Report.Commit)
+				return s.unmergedTaskWorkRefusal(r, tx, issue, id, reported, " and needs its verified remote archive")
 			}
 		}
 		if !ok {
@@ -155,4 +157,17 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 		}
 	}
 	return nil
+}
+
+func (s *server) unmergedTaskWorkRefusal(r *http.Request, tx pgx.Tx, issue, task string, attempt *workflowstore.TaskAttempt, suffix string) error {
+	answer, err := s.cutTaskWriteAnswerUsing(r.Context(), tx, func() (issueWriter, error) { return s.requestWriter(r, nil) },
+		issue, attempt.ID, *attempt.Report)
+	if err != nil {
+		return err
+	}
+	revision := ""
+	if commit := answer.(report.Receipt).Commit; commit != "" {
+		revision = " at " + commit
+	}
+	return errorf(apicode.PlanInput, "task %s still holds unmerged work%s%s", task, revision, suffix)
 }

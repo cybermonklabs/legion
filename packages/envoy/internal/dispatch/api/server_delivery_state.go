@@ -6,12 +6,13 @@ import (
 )
 
 type serverDeliveryState struct {
-	sweepBatch            int
-	deliveryHub           *deliveryHub
-	deliveryAcceptLatency *metrics.Histogram
-	eventRelay            *eventStreamRelay
-	detached              duty.Work
-	beforeTreeStore       func()
+	sweepBatch             int
+	deliveryHub            *deliveryHub
+	deliveryAcceptLatency  *metrics.Histogram
+	eventRelay             *eventStreamRelay
+	detached               duty.Work
+	beforeTreeStore        func()
+	workflowPullVisibility workflowPullVisibility
 }
 
 const deliveryAcceptSeconds = "envoy_dispatch_delivery_accept_seconds"

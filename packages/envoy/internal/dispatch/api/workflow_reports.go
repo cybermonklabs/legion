@@ -715,7 +715,7 @@ func (s *server) releaseMergerCI(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, write.writer.callerProject), write.tx, write.issue)
+	workflow, err := readTaskWorkflowForWrite(taskDependencyContext(ctx, write.writer.callerProject), write.tx, write.issue)
 	if err != nil {
 		return err
 	}
@@ -1120,7 +1120,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return write.keepRefusal(launch.Number, errorf(apicode.RunReportInput, "%s", refused.Message))
 		}
 	} else {
-		taskReport, err = taskReportFor(write, launch, input.Facts)
+		taskReport, err = s.taskReportFor(write, launch, input.Facts)
 		if err != nil {
 			return write.keepRefusal(launch.Number, err)
 		}

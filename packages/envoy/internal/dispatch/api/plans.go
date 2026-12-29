@@ -527,6 +527,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
 	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
 	}, answer, eligibility...)
@@ -709,7 +710,7 @@ func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if !write.taskForm {
 		return nil, nil, s.refusePositionalPlan(r, write.issue, write.project, write.actor)
 	}
-	if err := guardRemovedTasks(ctx, tx, write.issue, write.previous, selected, write.reasons, write.archives); err != nil {
+	if err := s.guardRemovedTasks(r, tx, write.issue, write.previous, selected, write.reasons, write.archives); err != nil {
 		return nil, nil, err
 	}
 	if err := bindTaskPullRequests(ctx, tx, s.deps.Events, selected, write.pullReads); err != nil {
@@ -960,6 +961,7 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	if held.ProductionCheckRole != "" {
 		productionRole = &held.ProductionCheckRole
 	}
+	// A queued launch still needs to confirm against the original slot revision.
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,
@@ -991,7 +993,7 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 }
 
 func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) (model.PlanRecord, error) {
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, selected.Issue)
+	workflow, err := readTaskWorkflowForWrite(ctx, tx, selected.Issue)
 	if err != nil {
 		return model.PlanRecord{}, err
 	}

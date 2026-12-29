@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -26,15 +27,19 @@ type PullCutObservation struct {
 	Commits              []string
 	Branch               string
 	TaskBound            bool
+	VisibleCommits       []string
+	OpeningPull          *report.TaskPull
 }
 
 // PullCut cuts copies of answers after their state has been derived.
 type PullCut struct {
-	hidden        map[PullReference]bool
-	bound         map[PullReference]bool
-	commits       map[string][]PullReference
-	branchVisible func(string) bool
-	retained      map[PullReference]bool
+	hidden         map[PullReference]bool
+	bound          map[PullReference]bool
+	opening        map[PullReference]report.TaskPull
+	commits        map[string][]PullReference
+	visibleCommits map[string]bool
+	branchVisible  func(string) bool
+	retained       map[PullReference]bool
 }
 
 // NewPullCut keeps a shared commit whenever a visible pull also names it.
@@ -42,7 +47,7 @@ func NewPullCut(hidden []PullReference, observations []PullCutObservation, branc
 	if len(hidden) == 0 {
 		return PullCut{}
 	}
-	cut := PullCut{hidden: make(map[PullReference]bool), bound: make(map[PullReference]bool), commits: make(map[string][]PullReference), branchVisible: branchVisible}
+	cut := PullCut{hidden: make(map[PullReference]bool), bound: make(map[PullReference]bool), opening: make(map[PullReference]report.TaskPull), commits: make(map[string][]PullReference), visibleCommits: make(map[string]bool), branchVisible: branchVisible}
 	for _, p := range hidden {
 		cut.hidden[p.normalized()] = true
 	}
@@ -59,6 +64,12 @@ func NewPullCut(hidden []PullReference, observations []PullCutObservation, branc
 			cut.hidden[ref] = true
 		}
 		cut.bound[ref] = cut.bound[ref] || p.TaskBound
+		if p.OpeningPull != nil {
+			cut.opening[ref] = *p.OpeningPull
+		}
+		for _, commit := range p.VisibleCommits {
+			cut.visibleCommits[commit] = true
+		}
 		for _, commit := range p.Commits {
 			if commit != "" && !slices.Contains(cut.commits[commit], ref) {
 				cut.commits[commit] = append(cut.commits[commit], ref)
@@ -66,6 +77,30 @@ func NewPullCut(hidden []PullReference, observations []PullCutObservation, branc
 		}
 	}
 	return cut
+}
+
+// WithSourceHidden denies the daemon exception when the repository itself is hidden.
+func (c PullCut) WithSourceHidden(hidden []PullReference, observations []PullCutObservation) PullCut {
+	blocked := NewPullCut(hidden, observations, nil)
+	c.bound = maps.Clone(c.bound)
+	c.opening = maps.Clone(c.opening)
+	for ref := range blocked.hidden {
+		c.bound[ref] = false
+		delete(c.opening, ref)
+	}
+	return c
+}
+
+// ForOwnDaemon admits the opening pull only to the issue's own project daemon.
+func (c PullCut) ForOwnDaemon() PullCut {
+	c.bound = maps.Clone(c.bound)
+	for ref := range c.opening {
+		if c.bound == nil {
+			c.bound = make(map[PullReference]bool)
+		}
+		c.bound[ref] = true
+	}
+	return c
 }
 
 func (c PullCut) Empty() bool {
@@ -82,6 +117,9 @@ func (c PullCut) keeps(repository string, number int, daemon bool) bool {
 }
 
 func (c PullCut) hiddenCommit(commit string, daemon bool) bool {
+	if c.visibleCommits[commit] {
+		return false
+	}
 	pulls := c.commits[commit]
 	if len(pulls) == 0 {
 		return false
@@ -177,6 +215,16 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 		return input
 	}
 	own := holds != nil && holds(nil)
+	if own {
+		input.PullRequests = slices.Clone(input.PullRequests)
+		for ref, pull := range c.opening {
+			if c.hidden[ref] && c.bound[ref] && !slices.ContainsFunc(input.PullRequests, func(p report.TaskPull) bool {
+				return (PullReference{p.Repository, p.Number}).normalized() == ref
+			}) {
+				input.PullRequests = append(input.PullRequests, pull)
+			}
+		}
+	}
 	c.retained = make(map[PullReference]bool)
 	inputReports := make(map[string]bool)
 	retain := func(repository string, number int) {
@@ -304,8 +352,8 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 			input.CIFailures[i].JobName, input.CIFailures[i].LogURL = nil, nil
 		}
 	}
-	if p := input.OpeningGitHubReference; p != nil && p.Kind != "issue" && c.Hidden(p.Repository, p.Number) && (!own || !c.bound[PullReference{p.Repository, p.Number}.normalized()]) {
-		input.OpeningGitHubReference = nil
+	if p := input.OpeningGitHubReference; p != nil && p.Kind != "issue" && c.Hidden(p.Repository, p.Number) && !c.keeps(p.Repository, p.Number, own) {
+		input.OpeningGitHubReference = &report.OpeningGitHubReference{Kind: "pull_request"}
 	}
 	return input
 }
@@ -353,8 +401,8 @@ func matchingDependencyInputs(ctx context.Context, full, sent []report.TaskDepen
 }
 
 // MatchesDependencyEcho allows only hidden omissions, except that a replay may retain an old cut.
-func (c PullCut) MatchesDependencyEcho(full, sent []report.TaskDependencyResult, replay, restricted bool, issueVisible func(string) bool) bool {
+func (c PullCut) MatchesDependencyEcho(full, sent []report.TaskDependencyResult, replay, restricted bool, visible func(report.TaskDependencyResult) bool) bool {
 	return dependencyInputsMatch(full, sent, replay, restricted, func(input report.TaskDependencyResult) bool {
-		return (issueVisible == nil || issueVisible(input.Issue)) && !c.hiddenCommit(input.Revision, false)
+		return (visible == nil || visible(input)) && !c.hiddenCommit(input.Revision, false)
 	})
 }

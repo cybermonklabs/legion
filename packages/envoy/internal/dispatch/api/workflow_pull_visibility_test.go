@@ -32,6 +32,13 @@ func TestWorkflowPullVisibilityReaderBounds(t *testing.T) {
 		values ($1, $2, $3, 'default/work', $4, 735, 736)`, repository, number, rig.issue.Key, "legion/"+rig.issue.Key+".work")
 	otherDaemon := outageByItsDaemon(t, rig.routeTour, rig.project(t), nil).As
 	session := rig.worker(t, "workflow-cut-session")
+	rig.served.workflowPullVisibility = func(ctx context.Context, q store.Queryer, reader model.Viewer, pulls []workflowstore.PullReference) (workflowPullSight, error) {
+		if !slices.Contains(pulls, workflowstore.PullReference{Repository: repository, Number: number}) {
+			t.Fatalf("visibility batch omitted the task pull: %+v", pulls)
+		}
+		return workflowPullSight{Hidden: []workflowstore.PullReference{{Repository: repository, Number: number}}}, nil
+	}
+	t.Cleanup(func() { rig.served.workflowPullVisibility = nil })
 	for _, test := range []struct {
 		name   string
 		caller tourCaller
@@ -42,12 +49,6 @@ func TestWorkflowPullVisibilityReaderBounds(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := rig.requestFor(t, http.MethodGet, "/workflow", test.caller, nil)
-			request = request.WithContext(context.WithValue(request.Context(), workflowPullVisibilityKey{}, workflowPullVisibility(func(ctx context.Context, q store.Queryer, reader model.Viewer, pulls []workflowstore.PullReference) ([]workflowstore.PullReference, error) {
-				if !slices.Contains(pulls, workflowstore.PullReference{Repository: repository, Number: number}) {
-					t.Fatalf("visibility batch omitted the task pull: %+v", pulls)
-				}
-				return []workflowstore.PullReference{{Repository: repository, Number: number}}, nil
-			})))
 			response := wantStatus(t, "read cut workflow", rig.serve(request), http.StatusOK)
 			answer := decodeBody[issueWorkflowSnapshot](t, response)
 			if test.daemon {
@@ -66,12 +67,19 @@ func TestWorkflowPullVisibilityReaderBounds(t *testing.T) {
 			}
 		})
 	}
+	rig.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+		return workflowPullSight{SourceHidden: []workflowstore.PullReference{{Repository: repository, Number: number}}}, nil
+	}
+	denied := wantStatus(t, "repository denial also binds the own daemon", rig.call(t, http.MethodGet, "/workflow", rig.daemon, nil), http.StatusOK)
+	if strings.Contains(denied.Body.String(), repository) || strings.Contains(denied.Body.String(), head) {
+		t.Fatalf("source-hidden task pull escaped: %s", denied.Body)
+	}
+	rig.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+		return workflowPullSight{Hidden: []workflowstore.PullReference{{Repository: repository, Number: number}}}, nil
+	}
 	seedExec(t, rig.database, "leave only an issue link", `delete from workflow_task_pull_requests where repo = $1 and number = $2`, repository, number)
 	seedExec(t, rig.database, "use an unrelated branch", `update pull_request_heads set head_ref = 'unrelated' where repo = $1 and number = $2`, repository, number)
 	request := rig.requestFor(t, http.MethodGet, "/workflow", rig.daemon, nil)
-	request = request.WithContext(context.WithValue(request.Context(), workflowPullVisibilityKey{}, workflowPullVisibility(func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) ([]workflowstore.PullReference, error) {
-		return []workflowstore.PullReference{{Repository: repository, Number: number}}, nil
-	})))
 	response := wantStatus(t, "daemon gets no merely linked pull", rig.serve(request), http.StatusOK)
 	if strings.Contains(response.Body.String(), repository) {
 		t.Fatalf("daemon got merely linked pull: %s", response.Body)
@@ -89,6 +97,12 @@ func TestWorkflowPullVisibilityNoHiddenPullIsByteIdentical(t *testing.T) {
 	after, _ := json.Marshal(answer)
 	if !bytes.Equal(before, after) {
 		t.Fatalf("empty cut changes bytes: %s -> %s", before, after)
+	}
+	s := &server{}
+	record := model.PlanRecord{Issue: "AAA-1", Tasks: []model.PlanTask{{Repository: "example/repo", PullRequest: 1}}}
+	got, err := s.planAnswer(t.Context(), nil, nil, record)
+	if err != nil || !reflect.DeepEqual(got, record) {
+		t.Fatalf("public plan answer read its caller or database: %+v, %v", got, err)
 	}
 }
 
@@ -127,19 +141,20 @@ func TestWorkflowPullVisibilityForeignDaemonLosesStoppedCustody(t *testing.T) {
 	const repository, head = "example/concealed", "abcdef0123456789abcdef0123456789abcdef0123"
 	const number = 931847
 	seedExec(t, source.database, "record a hidden bound pull", `insert into pull_request_heads
-		(repo, number, issue_key, head_sha, head_ref, base_ref, state, attribution_complete)
-		values ($1, $2, $3, $4, $5, 'main', 'open', true)`, repository, number, source.issue.Key, head, "legion/"+source.issue.Key+".work")
+		(repo, number, issue_key, head_sha, head_ref, base_ref, state, attribution_complete, merge_commit_sha)
+		values ($1, $2, $3, $4, $5, 'main', 'open', true, '')`, repository, number, source.issue.Key, head, "legion/"+source.issue.Key+".work")
 	seedExec(t, source.database, "bind the hidden pull to this task", `insert into workflow_task_pull_requests
 		(repo, number, issue_key, task_key) values ($1, $2, $3, 'default/work')`, repository, number, source.issue.Key)
 	seedExec(t, source.database, "put the bound address in the saved definition", `update workflow_task_attempts
 		set task = task || jsonb_build_object('repository', $3::text, 'pull_request', $4::int)
 		where issue_key = $1 and id = $2`, source.issue.Key, grant.Attempt, repository, number)
+	source.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+		return workflowPullSight{Hidden: []workflowstore.PullReference{{Repository: repository, Number: number}}}, nil
+	}
+	t.Cleanup(func() { source.served.workflowPullVisibility = nil })
 	read := func(caller tourCaller) string {
 		t.Helper()
 		request := source.requestFor(t, http.MethodGet, "/workflow", caller, nil)
-		request = request.WithContext(context.WithValue(request.Context(), workflowPullVisibilityKey{}, workflowPullVisibility(func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) ([]workflowstore.PullReference, error) {
-			return []workflowstore.PullReference{{Repository: repository, Number: number}}, nil
-		})))
 		return wantStatus(t, "read outside custody view", source.serve(request), http.StatusOK).Body.String()
 	}
 	if body := read(taker.daemon); !strings.Contains(body, `"hidden_from_project":true`) || !strings.Contains(body, repository) {
@@ -148,10 +163,182 @@ func TestWorkflowPullVisibilityForeignDaemonLosesStoppedCustody(t *testing.T) {
 	if body := read(taker.worker(t, "session-outside-cut")); strings.Contains(body, repository) || strings.Contains(body, head) {
 		t.Fatalf("same-project session got the daemon exception: %s", body)
 	}
+	for _, test := range []struct {
+		name string
+		sql  string
+	}{
+		{"closed", `update workflow_task_slots set closed_at = now() where issue_key = $1 and task_key = 'default/work'`},
+		{"cancelled", `update workflow_task_slots set cancelled = true where issue_key = $1 and task_key = 'default/work'`},
+		{"released", `update workflow_task_slots set attempt = null where issue_key = $1 and task_key = 'default/work'`},
+		{"taken again", `update workflow_task_slots set attempt = $2::uuid where issue_key = $1 and task_key = 'default/work'`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			seedExec(t, source.database, "restore the held slot", `update workflow_task_slots set attempt = $2::uuid, closed_at = null, cancelled = false
+				where issue_key = $1 and task_key = 'default/work'`, source.issue.Key, grant.Attempt)
+			if test.name == "taken again" {
+				replacement := uuid.NewString()
+				seedExec(t, source.database, "record a replacement attempt held by another team", `insert into workflow_task_attempts
+					(issue_key, id, task_key, task_id, plan_id, plan_version, team_run, team_project, task, fix_check)
+					select issue_key, $3::uuid, task_key, task_id, plan_id, plan_version, $4::uuid, $5, task - 'team_issue' - 'team_plan_attempt', fix_check
+					from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
+					source.issue.Key, grant.Attempt, replacement, uuid.NewString(), legionProjectOf(source.issue.Key))
+				seedExec(t, source.database, "retake the slot", test.sql, source.issue.Key, replacement)
+			} else {
+				seedExec(t, source.database, "end the original team's custody", test.sql, source.issue.Key)
+			}
+			if body := read(taker.daemon); strings.Contains(body, repository) || strings.Contains(body, head) {
+				t.Fatalf("%s team's daemon kept the hidden address: %s", test.name, body)
+			}
+		})
+	}
+	seedExec(t, source.database, "restore custody before stopping its team", `update workflow_task_slots
+		set attempt = $2::uuid, closed_at = null, cancelled = false where issue_key = $1 and task_key = 'default/work'`, source.issue.Key, grant.Attempt)
+	if body := read(taker.daemon); !strings.Contains(body, repository) {
+		t.Fatalf("restored custody did not restore the daemon's address: %s", body)
+	}
 	seedExec(t, source.database, "stop the executing team", `insert into events
 		(issue_key, seq, type, actor, payload, notify) select $1, coalesce(max(seq), 0) + 1, 'issue.stopped',
 		'{"kind":"user","id":"alice"}'::jsonb, '{}'::jsonb, false from events where issue_key = $1`, taker.issue.Key)
 	if body := read(taker.daemon); strings.Contains(body, repository) || strings.Contains(body, head) {
 		t.Fatalf("stopped team's daemon kept the hidden address: %s", body)
 	}
+}
+
+func TestWorkflowPullVisibilityOpeningPullUsesOnlyOwnDaemonUntilFirstPlan(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	const repository = "acme/widgets"
+	const number = 73
+	rig.serveRepositoryRead(repository)
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repository)
+	hidden := defaultDependencyIssue(t, rig.routeTour)
+	makeSightProjectPrivate(t, rig.routeTour, legionProjectOf(hidden.issue.Key))
+	serveOriginalPullWithBody(t, rig, http.StatusOK, repository, "Also fixes "+hidden.issue.Key)
+	created := keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": legionProjectOf(rig.issue.Key), "title": "Imported work", "external": "https://github.com/acme/widgets/pull/73", "force": true,
+	}, "alice", uuid.NewString())
+	rig.issue.Key = decodeBody[model.Issue](t, wantStatus(t, "import a pull that also names a hidden issue", created, http.StatusCreated)).Key
+	seedExec(t, rig.database, "attribute the opening pull to the hidden issue", `update pull_request_heads set issue_key = $3,
+		attribution_complete = true, merge_commit_sha = '' where repo = $1 and number = $2`, repository, number, hidden.issue.Key)
+	sourceHidden := false
+	rig.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+		pulls := []workflowstore.PullReference{{Repository: repository, Number: number}}
+		if sourceHidden {
+			return workflowPullSight{SourceHidden: pulls}, nil
+		}
+		return workflowPullSight{Hidden: pulls}, nil
+	}
+	t.Cleanup(func() { rig.served.workflowPullVisibility = nil })
+	session := rig.worker(t, "session-opening-cut")
+	foreign := outageByItsDaemon(t, rig.routeTour, rig.project(t), nil).As
+	for _, test := range []struct {
+		name   string
+		caller tourCaller
+		own    bool
+	}{
+		{"own daemon", rig.daemon, true}, {"same project session", session, false},
+		{"importer", tourPerson("alice"), false}, {"foreign daemon", foreign, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := wantStatus(t, "read hidden opening pull", rig.call(t, http.MethodGet, "/workflow", test.caller, nil), http.StatusOK)
+			answer := decodeBody[issueWorkflowSnapshot](t, response)
+			if test.own {
+				if answer.OpeningPullRequest == nil || answer.OpeningPullRequest.Repository != repository || answer.OpeningPullRequest.Number != number ||
+					len(answer.PullRequests) != 1 || !answer.PullRequests[0].HiddenFromProject || answer.PullRequests[0].Head != taskWorkflowHead {
+					t.Fatalf("own daemon cannot plan from the marked opening pull: %s", response.Body)
+				}
+				if strings.Contains(response.Body.String(), hidden.issue.Key) {
+					t.Fatalf("own daemon got the hidden issue: %s", response.Body)
+				}
+			} else {
+				assertBareOpeningPull(t, response.Body.Bytes())
+			}
+		})
+	}
+	sourceHidden = true
+	assertBareOpeningPull(t, wantStatus(t, "repository denial defeats the opening exception",
+		rig.call(t, http.MethodGet, "/workflow", rig.daemon, nil), http.StatusOK).Body.Bytes())
+	sourceHidden = false
+	rig.setPlan(t, graphTask("work"))
+	assertBareOpeningPull(t, wantStatus(t, "the first non-binding plan ends the opening exception",
+		rig.call(t, http.MethodGet, "/workflow", rig.daemon, nil), http.StatusOK).Body.Bytes())
+}
+
+func assertBareOpeningPull(t *testing.T, body []byte) {
+	t.Helper()
+	var answer struct {
+		OpeningPullRequest json.RawMessage            `json:"opening_pull_request"`
+		OpeningReference   map[string]json.RawMessage `json:"opening_github_reference"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatal(err)
+	}
+	if string(answer.OpeningPullRequest) != "null" || len(answer.OpeningReference) != 1 || string(answer.OpeningReference["kind"]) != `"pull_request"` {
+		t.Fatalf("hidden opening pull lost its bare reference or kept an address: %s", body)
+	}
+}
+
+func TestWorkflowPullVisibilityTakeEchoKeepsSavedEvidence(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
+	producer := newDependencyPlanIssue(t, tour, "work")
+	consumer := newDependencyPlanIssue(t, tour, "work")
+	task := graphTask("work")
+	task["repository"] = "example/producer"
+	wantStatus(t, "select producer repository", tour.serve(producer.selection(t, uuid.NewString(), 2, task)), http.StatusOK)
+	wantStatus(t, "select a visible dependency", tour.serve(consumer.selection(t, uuid.NewString(), 2, graphTask("work", producer.need("work")))), http.StatusOK)
+	team := uuid.NewString()
+	sourcePath := selectedDependencyTaskPath(t, producer, "work")
+	grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the producer", producer.call(t, http.MethodPost, "/tasks/"+sourcePath+"/take",
+		producer.daemon, takeTaskBody(team, uuid.NewString(), producer.revision(t, "work"))), http.StatusOK))
+	worker := producer.worker(t, "session-cut-producer")
+	binding := producer.confirm(t, grant.Attempt, team, worker)
+	wantStatus(t, "report the producer result", producer.submit(t, grant.Attempt, binding, worker,
+		report.Facts{Summary: "Finished", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK)
+	full := taskSlotIn(t, *readDependencyWorkflow(t, consumer.taskWorkflowRig).TaskWorkflow, "work").DependencyInputs
+	if len(full) != 1 {
+		t.Fatalf("producer left no dependency evidence: %+v", full)
+	}
+	seedExec(t, tour.database, "name the dependency revision's hidden pull", `insert into pull_request_heads
+		(repo, number, issue_key, head_sha, head_ref, base_ref, state, merge_commit_sha)
+		values ('example/producer', 931847, $1, $2, 'dependency', 'main', 'open', '')`, producer.issue.Key, taskWorkflowHead)
+	hide := true
+	tour.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+		if hide {
+			return workflowPullSight{Hidden: []workflowstore.PullReference{{Repository: "example/producer", Number: 931847}}}, nil
+		}
+		return workflowPullSight{}, nil
+	}
+	t.Cleanup(func() { tour.served.workflowPullVisibility = nil })
+	limited := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the caller's dependency list",
+		consumer.call(t, http.MethodGet, "/workflow", consumer.daemon, nil), http.StatusOK))
+	slot := taskSlotIn(t, *limited.TaskWorkflow, "work")
+	if !slot.Ready || len(slot.DependencyInputs) != 0 {
+		t.Fatalf("limited read changed readiness or kept hidden input: %+v", slot)
+	}
+	body := takeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+	body["dependency_inputs"] = slot.DependencyInputs
+	path := "/tasks/" + selectedDependencyTaskPath(t, consumer, "work") + "/take"
+	taken := decodeBody[taskTakeResult](t, wantStatus(t, "echo the limited answer unchanged",
+		consumer.call(t, http.MethodPost, path, consumer.daemon, body), http.StatusOK))
+	var saved []report.TaskDependencyResult
+	if err := tour.database.Pool.QueryRow(t.Context(), `select task->'dependency_inputs' from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
+		consumer.issue.Key, taken.Attempt).Scan(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(saved, full) {
+		t.Fatalf("take saved %+v, want the full evidence %+v", saved, full)
+	}
+	hide = false
+	replay := decodeBody[taskTakeResult](t, wantStatus(t, "replay the same list after it becomes visible",
+		consumer.call(t, http.MethodPost, path, consumer.daemon, body), http.StatusOK))
+	if replay.Attempt != taken.Attempt {
+		t.Fatalf("replay returned %s, want %s", replay.Attempt, taken.Attempt)
+	}
+	body["dependency_inputs"] = full
+	wantStatus(t, "replay with the saved full list", consumer.call(t, http.MethodPost, path, consumer.daemon, body), http.StatusOK)
+	changed := slices.Clone(full)
+	changed[0].Revision = "changed"
+	body["dependency_inputs"] = changed
+	wantStatus(t, "refuse a changed visible entry", consumer.call(t, http.MethodPost, path, consumer.daemon, body), http.StatusConflict)
 }

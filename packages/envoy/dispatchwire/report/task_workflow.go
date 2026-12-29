@@ -136,8 +136,8 @@ type TaskWorkflow struct {
 
 // OpeningGitHubReference records the native import's original GitHub subject.
 type OpeningGitHubReference struct {
-	Repository   string `json:"repository"`
-	Number       int    `json:"number"`
+	Repository   string `json:"repository,omitempty"`
+	Number       int    `json:"number,omitempty"`
 	Kind         string `json:"kind,omitempty"`
 	RepositoryID int64  `json:"repository_id,omitempty" minimum:"1"`
 	PullID       int64  `json:"pull_id,omitempty" minimum:"1"`

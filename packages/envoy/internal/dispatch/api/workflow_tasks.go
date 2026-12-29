@@ -99,6 +99,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		trees.resolve()
+		// workflowIssueAsks keeps the same ask rows in the same order and adds their waits.
 		for index := range read.Asks {
 			read.Asks[index].workflowAskRead = read.People.Asks[index]
 		}
@@ -175,7 +176,7 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 					Commits:       []string{pull.Head}, Branch: pull.Branch,
 				})
 			}
-			answer.pullCut, err = s.workflowPullCut(ctx, tx, reader, workflow, extra...)
+			answer.pullCut, _, err = s.workflowPullCut(ctx, tx, reader, func() (*workflowstore.TaskWorkflow, error) { return workflow, nil }, extra...)
 			if err != nil {
 				return err
 			}
@@ -184,7 +185,7 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 				project = *caller.Project
 			}
 			if !answer.pullCut.Empty() {
-				answer.pullDaemon, err = workflowDaemonReader(ctx, tx, issueWriter{actor: *caller, credential: caller.Credential, callerProject: project}, workflow)
+				answer.pullCut, answer.pullDaemon, err = workflowDaemonReader(ctx, tx, issueWriter{actor: *caller, credential: caller.Credential, callerProject: project}, workflow, answer.pullCut)
 				if err != nil {
 					return err
 				}
@@ -210,6 +211,7 @@ func taskWriteError(err error) error {
 	}
 }
 
+// A take may acquire the executing issue's native plan in the same transaction.
 type taskGrantWithNativePlan struct{ workflowstore.TaskGrant }
 
 func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
@@ -258,11 +260,7 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	readContext := taskDependencyContext(ctx, writer.callerProject)
-	if _, installed := ctx.Value(workflowPullVisibilityKey{}).(workflowPullVisibility); installed || viewerHidesRows(ctx) {
-		readContext = workflowstore.WithDependencyVisibility(ctx, func(string, bool) bool { return true })
-	}
-	workflow, err := workflowstore.ReadTaskWorkflow(readContext, tx, key)
+	workflow, err := readTaskWorkflowForWrite(taskDependencyContext(ctx, writer.callerProject), tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -345,7 +343,7 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		ctx, err = s.taskDependencyMatcher(ctx, tx, workflow)
+		ctx, err = s.taskDependencyMatcher(ctx, tx, workflow, writer.callerProject)
 		if err != nil {
 			return nil, false, err
 		}
@@ -556,7 +554,7 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 		if err := taskSourceScope(ctx, tx, writer, target.issue); err != nil {
 			return err
 		}
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, target.issue)
+		workflow, err := readTaskWorkflowForWrite(ctx, tx, target.issue)
 		if err != nil {
 			return err
 		}
@@ -671,7 +669,7 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 	}
 	repository := ""
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.issue)
+		workflow, err := readTaskWorkflowForWrite(ctx, tx, write.issue)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -819,7 +817,7 @@ func requireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
 	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
+	workflow, err := readTaskWorkflowForWrite(ctx, write.tx, write.issue)
 	if err != nil {
 		return nil, err
 	}
@@ -1172,7 +1170,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	return decision, serial, failed, nil
 }
 
-func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
+func (s *server) validateTaskMergeReport(ctx context.Context, write *runReportWrite, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
 	submitted := facts.PullRequest
 	recordedMerge := submitted != nil && submitted.MergeCommit != ""
 	merger := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
@@ -1183,7 +1181,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		return nil
 	}
 	if submitted == nil && facts.Verdict == "fail" && facts.ReturnTo == nil {
-		return validateMergerReturn(workflow, attempt, placement, facts)
+		return s.validateMergerReturn(write, workflow, attempt, placement, facts)
 	}
 	if !recordedMerge || !commitid.Valid(submitted.MergeCommit) ||
 		!strings.EqualFold(submitted.Repository, placement.Repository) || submitted.Number != placement.PullRequest ||
@@ -1209,7 +1207,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		return errReportStale
 	}
 	var attributed bool
-	err := q.QueryRow(ctx, `
+	err := write.tx.QueryRow(ctx, `
 		select exists(
 			select 1 from events where issue_key = $1 and type = $2
 			and lower(payload->>'repository') = lower($3)
@@ -1226,9 +1224,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	return nil
 }
 
-// validateMergerReturn accepts a bound merger's return for a required check failure or an
-// unresolved conflict at the assigned open pull's unchanged head and current base (R13, R23).
-func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
+func (s *server) validateMergerReturn(write *runReportWrite, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
 	source, pull, failed := workflow.MergerReturnChecks(attempt)
 	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {
 		return errorf(apicode.RunReportConflict, "the work this merger merges is no longer current and passing, so it has no unmerged work to return")
@@ -1237,19 +1233,47 @@ func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
 		return errorf(apicode.RunReportConflict, "a merger returns only the unmerged work of its assigned open pull request")
 	}
 	if facts.Commit != pull.Head {
-		return errorf(apicode.RunReportInput, "a merger's return names the assigned pull request's head %s", pull.Head)
+		head, err := s.mergerReturnCommit(write, pull, " ", pull.Head)
+		if err != nil {
+			return err
+		}
+		return errorf(apicode.RunReportInput, "a merger's return names the assigned pull request's head%s", head)
 	}
 	if len(facts.FailedTasks) > 1 || len(facts.FailedTasks) == 1 && facts.FailedTasks[0] != source.Task && facts.FailedTasks[0] != source.TaskKey {
 		return errorf(apicode.RunReportInput, "a merger's return names no task other than the one it merges, %s", source.TaskKey)
 	}
 	if source.Report.Commit != pull.Head {
-		return errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
+		head, err := s.mergerReturnCommit(write, pull, " ", pull.Head)
+		if err != nil {
+			return err
+		}
+		mergedHead, err := s.mergerReturnCommit(write, pull, " ", source.Report.Commit)
+		if err != nil {
+			return err
+		}
+		return errorf(apicode.RunReportConflict, "the assigned head%s is not the merged work's head%s, so the merger repairs what its base merge changed", head, mergedHead)
 	}
 	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
-		return errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
-			"a merger reports an incidental defect without returning work", pull.Head)
+		head, err := s.mergerReturnCommit(write, pull, " at ", pull.Head)
+		if err != nil {
+			return err
+		}
+		return errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed%s; "+
+			"a merger reports an incidental defect without returning work", head)
 	}
 	return nil
+}
+
+func (s *server) mergerReturnCommit(write *runReportWrite, pull *workflowstore.TaskPull, before, commit string) (string, error) {
+	answer, err := s.cutTaskWriteAnswer(write.request.Context(), write.tx, write.writer, write.issue, write.run,
+		report.Receipt{Facts: report.Facts{Commit: commit, PullRequest: &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number}}})
+	if err != nil {
+		return "", err
+	}
+	if shown := answer.(report.Receipt).Commit; shown == commit {
+		return before + shown, nil
+	}
+	return "", nil
 }
 
 type taskReportWrite struct {
@@ -1261,9 +1285,9 @@ type taskReportWrite struct {
 	historical bool
 }
 
-func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
+func (s *server) taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
 	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
+	workflow, err := readTaskWorkflowForWrite(ctx, write.tx, write.issue)
 	if err != nil {
 		return nil, err
 	}
@@ -1310,7 +1334,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, errorf(apicode.RunReportInput, "%s", refusal.Message)
 		}
 	}
-	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
+	if err := s.validateTaskMergeReport(ctx, write, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
 	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)

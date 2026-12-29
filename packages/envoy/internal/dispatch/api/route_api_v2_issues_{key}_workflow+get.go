@@ -14,6 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"The authenticated person or proven session sees only the notices it can receive. " +
 			"Hidden pull requests and their structured evidence are omitted without changing task state. " +
 			"A proven project daemon receives bounded launch and delivery addresses for its tasks with hidden_from_project set on each hidden pull entry. " +
+			"A hidden opening pull keeps an opening_github_reference with kind pull_request and no repository or number. " +
 			"Dispatch-Trees: 1 adds display trees beside the stored text of the returned asks, answers, resolutions and reviews.",
 		Handler: s.getIssueWorkflow, Resource: "workflow", Kind: kindSingleton,
 		Shape:     routeShape{Status: http.StatusOK, Response: issueWorkflowRead{}},
