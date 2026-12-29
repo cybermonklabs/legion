@@ -958,9 +958,14 @@ func TestAnInstallRunsBeforeTheSetupCommandAndLeavesTheStartDirectory(t *testing
 		t.Fatal(err)
 	}
 	order := filepath.Join(dir, "order")
-	stub := "#!/bin/sh\necho \"$(basename \"$0\") $(pwd)\" >>" + shellQuote(order) + "\n"
-	for _, name := range []string{"bun", "node"} {
-		if err := execfile.Write(filepath.Join(dir, name), []byte(stub), 0o700); err != nil {
+	logLine := "echo \"$(basename \"$0\") $(pwd)\" >>" + shellQuote(order) + "\n"
+	bunStub := "#!/bin/sh\n" + logLine +
+		"mkdir -p node_modules/@sjawhar/pi-dispatch/bin\n" +
+		"printf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\n" +
+		"chmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n"
+	nodeStub := "#!/bin/sh\n" + logLine
+	for name, body := range map[string]string{"bun": bunStub, "node": nodeStub} {
+		if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -995,8 +1000,8 @@ func TestAFailingInstallNeverRunsTheSetupCommandOrTheAgent(t *testing.T) {
 		exit int
 		ran  bool
 	}{
-		"an install that fails":    {"#!/bin/sh\necho 'bun: boom' >&2\nexit 1\n", 1, false},
-		"an install that succeeds": {"#!/bin/sh\nexit 0\n", 0, true},
+		"an install that fails": {"#!/bin/sh\necho 'bun: boom' >&2\nexit 1\n", 1, false},
+		"an install that succeeds": {"#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n", 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -1071,8 +1076,9 @@ func TestAnInstallRemakesAPoisonedCacheAndSparesARealOne(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			for _, file := range []string{"bun", "node"} {
-				if err := execfile.Write(filepath.Join(dir, file), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			bunBody := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n"
+			for name, body := range map[string]string{"bun": bunBody, "node": "#!/bin/sh\nexit 0\n"} {
+				if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -10,11 +10,12 @@ done
 plugin=$(CDPATH='' cd -P -- "$(dirname -- "$self")/.." && pwd -P)
 installed=$(CDPATH='' cd -L -- "$(dirname -- "$self")/.." && pwd -L)
 checkout="$plugin/../../plugins/pi-dispatch/bin/dispatch"
-for cli in "$plugin/../pi-dispatch/bin/dispatch" "${installed%/*}/pi-dispatch/bin/dispatch"; do
-  [ -f "$cli" ] && [ -x "$cli" ] && exec "$cli" "$@"
-done
+cli="$plugin/../pi-dispatch/bin/dispatch"
+[ -f "$cli" ] && [ -x "$cli" ] && exec "$cli" "$@"
 case $plugin in
   */packages/pi-envoy) [ -f "$checkout" ] && [ -x "$checkout" ] && exec "$checkout" "$@" ;;
 esac
+cli="${installed%/*}/pi-dispatch/bin/dispatch"
+[ -f "$cli" ] && [ -x "$cli" ] && exec "$cli" "$@"
 echo "dispatch: the dispatch command now ships in @sjawhar/pi-dispatch, which is not installed beside @sjawhar/pi-envoy at $plugin; install it with: omp plugin install @sjawhar/pi-dispatch" >&2
 exit 127
