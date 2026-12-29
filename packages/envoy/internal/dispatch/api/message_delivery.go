@@ -474,16 +474,16 @@ func (s *server) recordPendingMessageDelivery(
 	delivery string,
 	retry func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error,
 ) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message.IssueKey != nil {
+			_, err = s.lockIssue(ctx, tx, *message.IssueKey)
+		}
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if message.IssueKey != nil {
-		if _, err := s.lockIssue(ctx, tx, *message.IssueKey); err != nil {
-			return err
-		}
-	}
 	var target string
 	var deleted bool
 	if message.IssueKey != nil {
@@ -784,35 +784,32 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	var message model.Message
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message, err = s.loadMessage(ctx, tx, "", r.PathValue("id")); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) && unaddressed(err) {
+				return errMessageMissing
+			}
+			return err
+		}
+		if message.IssueKey == nil {
+			return nil
+		}
+		if _, err = s.lockIssue(ctx, tx, *message.IssueKey); err != nil {
+			return err
+		}
+		message, err = s.loadMessage(ctx, tx, "", message.ID)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.refuseMissingMessage(w, r, s.deps.Store.Pool, errMessageMissing)
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) {
-		s.refuseMissingMessage(w, r, tx, errMessageMissing)
-		return
-	}
-	if err != nil {
-		if unaddressed(err) {
-			s.writeHandlerError(w, r, errMessageMissing)
-			return
-		}
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if message.IssueKey != nil {
-		if _, err := s.lockIssue(r.Context(), tx, *message.IssueKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if message, err = s.loadMessage(r.Context(), tx, "", message.ID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	if message.DeletedAt != nil {
 		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
 		return

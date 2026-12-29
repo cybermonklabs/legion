@@ -39,22 +39,20 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	}
 
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	var comment model.Comment
+	var own owner
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if comment, err = s.loadComment(ctx, tx, r.PathValue("id")); err != nil {
+			return err
+		}
+		own = ownerOf(comment.IssueKey, comment.ArtifactID)
+		return s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil))
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	comment, err := s.loadComment(ctx, tx, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	own := ownerOf(comment.IssueKey, comment.ArtifactID)
-	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	root, askID, err := threadRootOf(ctx, tx, comment.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

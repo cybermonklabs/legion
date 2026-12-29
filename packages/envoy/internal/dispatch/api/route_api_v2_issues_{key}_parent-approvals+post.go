@@ -44,7 +44,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, specFormBrokenRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, issueMissingRefusal, issueClosedRefusal, specFormBrokenRefusal,
 			{Condition: apicode.ParentApprovalNotOwningArchitect, Code: apicode.ParentApproverRequired},
 			{Condition: apicode.ParentApprovalExceedsAuthority, Code: apicode.ParentApprovalNeedsPerson},
 		},
