@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
 import { openModel, type SurfacePreparation } from "../../model";
 import { readFailureCause } from "../../model/surface-steps";
-import type { StoreReader } from "../../sources/store";
+import { type StoreReader, StoreResponseError } from "../../sources/store";
 import { pullsDetailSchema, pullsListSchema } from "./contract";
 import { routes } from "./index";
 import { migrations } from "./schema";
@@ -896,6 +896,13 @@ describe("the surface step contract", () => {
       };
       expect(behind.reason).toEqual(expect.any(String));
       expect(moved.receipt.surfaceData).toEqual(behind);
+      expect(moved.rows.find(({ number }) => number === 11)?.state).toBe("merged");
+      const earlier = pullsListSchema.parse(
+        await pullsRoute(writer, "/api/pulls", "DEMO-4", window, {
+          observedAt: iso(at(119)),
+        })
+      );
+      expect(earlier.rows.find(({ number }) => number === 11)?.state).toBe("open");
       const detail = pullsDetailSchema.parse(
         await pullsRoute(writer, "/api/pulls/detail", "DEMO-4", window, {
           repo,
@@ -905,6 +912,97 @@ describe("the surface step contract", () => {
       );
       expect(detail.receipt.surfaceData).toEqual(behind);
     } finally {
+      await writer.close();
+    }
+  });
+
+  test("a refused refresh cannot confirm a stored job on either Pulls route", async () => {
+    const [saved] = storageSequences["merged after the cut"];
+    const rows = storageStates["merged after the cut"]?.();
+    const credit = rows?.credits[0];
+    if (!saved || !rows || !credit) throw new Error("The fixture must include a credited pull.");
+    const future = rows.jobs.find((job) => job.received > saved.cut.to);
+    const received = rows.jobs.find((job) => job.received <= saved.cut.to);
+    if (!future || !received)
+      throw new Error("The fixture must include jobs on both sides of the cut.");
+    const { number } = credit;
+    const id = `job:${future.job}`;
+    const next = { ...saved.cut, to: future.received + 60_000 };
+    let refused = false;
+    const writer = pullsWriter(
+      (state) => (sql, params) => {
+        if (refused && sql === queries.changed) throw new StoreRefusal("241");
+        return states(state)(sql, params);
+      },
+      routes
+    );
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const previous = await writer.publish(saved);
+      const stored = events(writer.db, number);
+      expect(stored).toContainEqual(
+        expect.objectContaining({ id, kind: "job", visible: future.received })
+      );
+      refused = true;
+      await expect(writer.publish({ ...saved, cut: next })).rejects.toThrow("ClickHouse 241");
+      const core = writer.db
+        .query<{ id: string; observedAt: number }, []>(
+          "SELECT id, observed_at AS observedAt FROM generation"
+        )
+        .get();
+      if (!core) throw new Error("The core must publish independently of Pulls.");
+      expect(core.observedAt).toBe(next.to);
+      expect(core.id).not.toBe(previous.id);
+      expect(events(writer.db, number)).toEqual(stored);
+      expect(writer.kept()).toMatchObject({
+        generation: previous.id,
+        observedAt: previous.observedAt,
+        completeFrom: null,
+        failedAt: core.observedAt,
+      });
+      expect(
+        errors.mock.calls.some((call) => call.some((arg) => arg instanceof StoreResponseError))
+      ).toBe(true);
+      const surfaceData = {
+        dataFrom: iso(previous.observedAt),
+        reason: expect.stringContaining("ClickHouse 241"),
+        completeFrom: null,
+      };
+      for (const requested of [undefined, core.observedAt, previous.observedAt - 1]) {
+        const params: Record<string, string> =
+          requested === undefined ? {} : { observedAt: iso(requested) };
+        const effective = Math.min(requested ?? core.observedAt, previous.observedAt);
+        const list = pullsListSchema.parse(
+          await pullsRoute(writer, "/api/pulls", "DEMO-1", next, params)
+        );
+        const detail = pullsDetailSchema.parse(
+          await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", next, {
+            ...params,
+            generation: list.receipt.generation,
+            repo,
+            number: String(number),
+          })
+        );
+        expect([list.observedAt, detail.observedAt]).toEqual([iso(effective), iso(effective)]);
+        expect([list.receipt.generation, detail.receipt.generation]).toEqual([core.id, core.id]);
+        expect([list.receipt.surfaceData, detail.receipt.surfaceData]).toEqual([
+          surfaceData,
+          surfaceData,
+        ]);
+        expect(list.rows).toHaveLength(1);
+        expect(list.rows[0]).toMatchObject({ counts: { jobs: null }, failedJobs: null });
+        expect(detail.pull).toMatchObject({ counts: { jobs: null }, failedJobs: null });
+        expect(detail.events.find((event) => event.id === `job:${received.job}`)).toMatchObject({
+          kind: "job",
+          outcome: received.conclusion,
+        });
+        expect(detail.events.find((event) => event.id === id)).toMatchObject({
+          kind: "job_unknown",
+          outcome: null,
+        });
+      }
+    } finally {
+      errors.mockRestore();
       await writer.close();
     }
   });

@@ -301,17 +301,17 @@ export type PulledCut = { captured: number };
  * The cut of the Pulls surface's last good preparation, which can be older than the receipt's
  * generation when a later Pulls refresh failed: the Pulls tables keep that preparation.
  */
-export function pulledCut(db: Database): PulledCut {
-  const generation = surfacePreparation(db, pullsSurface)?.generation ?? null;
+export function pulledCut(db: Database) {
+  const preparation = surfacePreparation(db, pullsSurface);
   const row =
-    generation === null
+    preparation?.generation == null
       ? null
       : db
           .query<PulledCut, [string]>("SELECT captured FROM pulls_cut WHERE generation = ?")
-          .get(generation);
-  if (!row)
+          .get(preparation.generation);
+  if (!row || preparation?.observedAt == null)
     throw new HttpError(503, "pulls_unavailable", "The pull request refresh has not finished.");
-  return row;
+  return { ...row, observedAt: preparation.observedAt, preparation };
 }
 
 const partial =

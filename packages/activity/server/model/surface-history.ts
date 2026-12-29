@@ -79,14 +79,20 @@ function publishHistory(
     .immediate();
 }
 
-function saveTurn(db: Database, surface: string, startedAt: number, reason: string | null) {
+function saveTurn(
+  db: Database,
+  surface: string,
+  startedAt: number | null,
+  reason: string | null,
+  failedWait = reason !== null
+) {
   db.run(
     `INSERT INTO surface_history_status VALUES (?1, ?2, ?3, ?4, ?5)
     ON CONFLICT (surface) DO UPDATE SET
-      last_attempt_at = excluded.last_attempt_at,
-      failed_waits = CASE WHEN excluded.failed_waits = 0 THEN 0 ELSE failed_waits + 1 END,
+      last_attempt_at = coalesce(excluded.last_attempt_at, last_attempt_at),
+      failed_waits = CASE WHEN excluded.reason IS NULL THEN 0 ELSE failed_waits + excluded.failed_waits END,
       last_failed_at = excluded.last_failed_at, reason = excluded.reason`,
-    [surface, startedAt, reason === null ? 0 : 1, reason === null ? null : Date.now(), reason]
+    [surface, startedAt, Number(failedWait), reason === null ? null : Date.now(), reason]
   );
 }
 
@@ -195,6 +201,8 @@ export async function fillSurfaceHistory(
           break;
         }
       }
+      const refused = reason !== noProgress && reason !== timeoutReason;
+      const fullTurn = index === 0;
       if (!signal.aborted && model.current()?.id === generation.id) {
         model.db
           .transaction(() => {
@@ -210,8 +218,14 @@ export async function fillSurfaceHistory(
                 held.error.range
               );
               saveTurn(model.db, step.surface, startedAt, reason);
-            } else if (index === 0) {
-              saveTurn(model.db, step.surface, startedAt, progressed ? null : reason);
+            } else if (fullTurn || refused) {
+              saveTurn(
+                model.db,
+                step.surface,
+                fullTurn ? startedAt : null,
+                progressed && !refused ? null : reason,
+                fullTurn && !progressed
+              );
             }
           })
           .immediate();

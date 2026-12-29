@@ -488,6 +488,82 @@ test("three history failures keep the visible checkpoint and record the last his
   }
 });
 
+test.each(["full turn", "spare turn"] as const)(
+  "history keeps published rows and records a later refusal in a %s",
+  async (turn) => {
+    const path = join(await directories(), "part-then-refusal.sqlite");
+    const refusal = new StoreResponseError(500, 241);
+    let recover = false;
+    const checkpoints: (number | null | undefined)[] = [];
+    const step: RefreshStep = {
+      surface: "probe",
+      async prepare() {
+        return initialPart();
+      },
+      async prepareHistory(_cut, _signal, { last }) {
+        checkpoints.push(last?.completeFrom);
+        if (last?.completeFrom === 2 * hour)
+          return {
+            completeFrom: hour,
+            write(db) {
+              db.run("INSERT INTO probe_parts VALUES (?)", [hour]);
+              return undefined;
+            },
+          };
+        if (!recover) throw refusal;
+        return (db) => {
+          db.run("INSERT INTO probe_parts VALUES (0)");
+          return undefined;
+        };
+      },
+    };
+    const first: RefreshStep = {
+      surface: "first",
+      async prepare() {
+        return { completeFrom: hour, write: () => undefined };
+      },
+      async prepareHistory() {
+        return () => undefined;
+      },
+    };
+    const model = writer(path, turn === "full turn" ? [step] : [first, step]);
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const current = await model.refresh(sources, range, signal);
+      const status = model.db.query(
+        `SELECT reason, last_failed_at AS lastFailedAt, failed_waits AS failedWaits,
+                last_attempt_at AS lastAttemptAt
+         FROM surface_history_status WHERE surface = 'probe'`
+      );
+      await model.fillHistory(Date.now() + 1000, signal);
+      expect(checkpoints).toEqual([2 * hour, hour]);
+      expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([refusal]);
+      expect(parts(model.db)).toEqual([hour, 2 * hour]);
+      expect(surfacePreparation(model.db, "probe")).toMatchObject({
+        generation: current.id,
+        observedAt: range.observedAt,
+        completeFrom: hour,
+      });
+      expect(status.get()).toEqual({
+        reason: expect.stringContaining(`ClickHouse ${refusal.clickHouseCode}`),
+        lastFailedAt: expect.any(Number),
+        failedWaits: 0,
+        lastAttemptAt: turn === "full turn" ? expect.any(Number) : null,
+      });
+
+      recover = true;
+      await model.fillHistory(Date.now() + 1000, signal);
+      expect(checkpoints).toEqual([2 * hour, hour, hour]);
+      expect(parts(model.db)).toEqual([0, hour, 2 * hour]);
+      expect(surfacePreparation(model.db, "probe")?.completeFrom).toBeNull();
+      expect(status.get()).toMatchObject({ reason: null, lastFailedAt: null, failedWaits: 0 });
+    } finally {
+      errors.mockRestore();
+      model.close();
+    }
+  }
+);
+
 test("each partial surface gets a full turn when a part takes more than half a wait", async () => {
   const path = join(await directories(), "fairness.sqlite");
   function step(surface: string): RefreshStep {

@@ -1,7 +1,7 @@
+import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { timestampSchema } from "../../../shared/contract";
 import { defineRoute, HttpError, type RouteContext } from "../../http";
-import { surfacePreparation } from "../../model";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
 import { iso, markSurfaceAge, type SelectionRead } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
@@ -46,10 +46,10 @@ const numberParameter = z
 const observedParameter = {
   name: "observedAt",
   description:
-    "Count only receipts the store received at or before this UTC time. The default is the observation time of the saved data.",
+    "Count receipts at or before this UTC time, limited to the observation time of the saved Pulls data. With no time supplied, use the saved observation.",
 };
 
-function observation(url: URL, read: SelectionRead) {
+function pullObservation(db: Database, url: URL, read: SelectionRead) {
   const requested = param(url, "observedAt", timestampSchema);
   const observed = requested === undefined ? read.observedAt : Date.parse(requested);
   if (observed > read.observedAt)
@@ -58,7 +58,12 @@ function observation(url: URL, read: SelectionRead) {
       "invalid_observation",
       `The observation time must be at or before ${iso(read.observedAt)}.`
     );
-  return observed;
+  const cut = pulledCut(db);
+  return {
+    cut,
+    read: { ...read, observedAt: cut.observedAt },
+    observed: Math.min(observed, cut.observedAt),
+  };
 }
 
 export function routes({ model }: Pick<SurfaceDependencies, "model">) {
@@ -83,16 +88,16 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
       listPosition,
       identifiers,
       ({ read, after, page }) => {
-        const observed = observation(url, read);
-        const result = list(model.db, read, observed, pulledCut(model.db), filters, after);
+        const pulled = pullObservation(model.db, url, read);
+        const result = list(model.db, pulled.read, pulled.observed, pulled.cut, filters, after);
         const { rows, next } = page(
           result.rows,
           (row): ListPosition => [row.sortKey, row.repo, row.number],
           pullRow
         );
         return {
-          receipt: markSurfaceAge(result.receipt, surfacePreparation(model.db, pullsSurface)),
-          observedAt: iso(observed),
+          receipt: markSurfaceAge(result.receipt, pulled.cut.preparation),
+          observedAt: iso(pulled.observed),
           total: result.total,
           behind: result.behind,
           rows,
@@ -117,16 +122,24 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
       eventPosition,
       [pull.repo, String(pull.number), url.searchParams.get("observedAt") ?? "", view],
       ({ read, after, page }) => {
-        const observed = observation(url, read);
-        const result = detail(model.db, read, observed, pulledCut(model.db), pull, view, after);
+        const pulled = pullObservation(model.db, url, read);
+        const result = detail(
+          model.db,
+          pulled.read,
+          pulled.observed,
+          pulled.cut,
+          pull,
+          view,
+          after
+        );
         const { rows, next } = page(
           result.events,
           (row): EventPosition => [row.undated, row.timeline, row.id],
           pullEvent
         );
         return {
-          receipt: markSurfaceAge(result.receipt, surfacePreparation(model.db, pullsSurface)),
-          observedAt: iso(observed),
+          receipt: markSurfaceAge(result.receipt, pulled.cut.preparation),
+          observedAt: iso(pulled.observed),
           behind: result.behind,
           pull: result.pull,
           events: rows,

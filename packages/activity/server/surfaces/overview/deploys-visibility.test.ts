@@ -215,22 +215,32 @@ async function publishCredits(
   refusesCredits = false
 ) {
   const world = { runs: everyRun, merges, hidden: new Set<string>() };
-  const pullStore: StoreReader = async function* (sql, _params, decode) {
+  const row = {
+    repo: widgets,
+    number: credit,
+    project: "DEMO",
+    issueKey: "DEMO-1",
+    terminal: "merged",
+    terminalAt: at("08:00:00"),
+  };
+  const creditedNumbers = credit === 2 ? [1, credit] : [credit];
+  const pullStore: StoreReader = async function* (sql, params, decode) {
     if (sql === pullsQueries.credits) {
       if (refusesCredits) throw new Error("The fixture refused the credit read.");
-      const row = {
-        repo: widgets,
-        number: credit,
-        project: "DEMO",
-        issueKey: "DEMO-1",
-        terminal: "merged",
-        terminalAt: at("08:00:00"),
-      };
       if (credit === 2) {
         yield decode({ ...row, number: 1, terminal: "closed" });
         yield decode({ ...row, number: 1 });
       }
       yield decode(row);
+    } else if (sql === pullsQueries.newest || sql === pullsQueries.newestListed) {
+      for (const number of creditedNumbers) {
+        if (
+          sql === pullsQueries.newestListed &&
+          !(params.numbers as readonly number[]).includes(number)
+        )
+          continue;
+        yield decode({ repo: widgets, number, newest: null });
+      }
     }
   };
   const deployment = deploysStep({
