@@ -46,7 +46,8 @@ const finalizedRowsQuery = `
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
 const finalizedWrittenHeads = finalizedRowsQuery + `
-	and (h.repo, h.number) in (select * from unnest($1::text[], $2::int[]))` + finalizedOrder
+	and (h.repo, h.number) in (select * from unnest($1::text[], $2::int[]))
+	and not exists (select from issues i where i.key = h.issue_key and i.status = 'backlog')` + finalizedOrder
 
 const finalizedCorrections = `
 	select distinct on (lower(repo), number, issue_key, state) *
