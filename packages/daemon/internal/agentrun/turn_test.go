@@ -85,8 +85,13 @@ func TestMessageDuringAnotherTurnGetsBusyAndLaterAPointer(t *testing.T) {
 					return agentruntest.Outcome{}
 				}
 				r.launch()
-				r.turn("m1", "Do it.").next()
-				busy, ok := r.turn("m2", "And this.").next().(launcherwire.TurnBusy)
+				began := time.Now()
+				r.turn("m1", "Do it.")
+				second := r.turn("m2", "And this.")
+				if passed := time.Since(began); passed != 0 {
+					t.Fatalf("m2 came %s after the turn began, so this test shows nothing about the same millisecond", passed)
+				}
+				busy, ok := second.next().(launcherwire.TurnBusy)
 				if !ok || busy.Turn != r.running() {
 					t.Fatalf("got the answer %+v, want busy with the turn %s", busy, r.running())
 				}
