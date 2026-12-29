@@ -1,7 +1,8 @@
 //! The questions that no language owns: files, directories, variables and programs.
 //!
 //! The content of a file is the digest of its bytes, and `… x` where it may be executed. The content of a directory is
-//! `tree …`, with the digest of a list that has the name and the content of each entry.
+//! `tree …`, with the digest of a list that has the name and the content of each entry. The content of a symbolic link is
+//! `link …`, with where it leads: an output that is a link is kept as that link, and not as what it leads to.
 
 use crate::apart::apart;
 use crate::foreseen::{Entry, Foreseen, Reach, listed_with};
@@ -36,6 +37,31 @@ pub const NO_DIRECTORY: &str = "no directory";
 
 /// What stands before the target of a symbolic link in a list.
 pub const LINK: &[u8] = b"link ";
+
+/// What stands before the target of a symbolic link that is no text, which follows in hexadecimal.
+const LINK_BYTES: &str = "link-bytes ";
+
+/// The content of a symbolic link that leads to these bytes, which is also the answer to `link` at its path: `link …`, or
+/// `link-bytes …` with the bytes in hexadecimal where they are no text. Two links have one content only where they lead to
+/// the same bytes.
+pub fn link_content(to: &[u8]) -> String {
+    match std::str::from_utf8(to) {
+        Ok(to) => format!("link {to}"),
+        Err(_) => to.iter().fold(LINK_BYTES.to_owned(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        }),
+    }
+}
+
+/// Where the link of this content leads, or `None` where it is no link's content.
+pub fn link_target(content: &str) -> Option<Vec<u8>> {
+    if let Some(hex) = content.strip_prefix(LINK_BYTES) {
+        let pairs = hex.as_bytes().chunks(2);
+        return pairs.map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect();
+    }
+    content.strip_prefix("link ").map(|to| to.as_bytes().to_vec())
+}
 
 /// How long ago a file must have changed before its times can show a later change. A file system gives the same time to
 /// all that happens within one tick of the kernel, which is at most 10 ms.
@@ -75,6 +101,8 @@ pub struct World {
     fresh: Cell<Option<SystemTime>>,
     /// Whether a stamp was taken that was not among those remembered.
     learned: Cell<bool>,
+    /// The kept looks for which it is known whether the rights in [`World::seen`] are of this user ([`World::rights_hold`]).
+    rights_of: Cell<Option<u64>>,
     /// The answer to each [`Question::Load`], as the engine found it.
     loads: RefCell<BTreeMap<String, Answer>>,
     /// The questions about files that were there and not read when they were looked at, each with why ([`World::why_not_read`]).
@@ -356,8 +384,37 @@ pub struct Stamp {
     pub modified: (i64, i64),
 }
 
-/// The content of files, each with the stamp that it had.
-pub type Stamps = HashMap<PathBuf, (Stamp, String)>;
+/// What was found out about files, which holds as long as each has the same stamp.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stamps {
+    /// By path.
+    pub files: HashMap<PathBuf, Known>,
+    /// For whom and under which mounts each [`Known::may`] holds ([`whose_rights`]), or nothing where none is known.
+    pub whose: String,
+}
+
+/// What was found out about what is at a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    /// The stamp that it had.
+    pub stamp: Stamp,
+    /// The content of a file, where it was read.
+    pub content: Option<String>,
+    /// What the user may do with it: a bit for each right to which the kernel said "yes" ([`right_bit`]).
+    pub may: u8,
+}
+
+impl Known {
+    /// What was read of a file.
+    pub fn content(stamp: Stamp, content: String) -> Self {
+        Self { stamp, content: Some(content), may: 0 }
+    }
+}
+
+/// The bit of [`Known::may`] for a right that a question can be about ([`Question::May`]).
+fn right_bit(what: &str) -> Option<u8> {
+    ["read", "write", "run"].iter().position(|one| *one == what).map(|number| 1 << number)
+}
 
 impl Stamp {
     pub(crate) fn of(there: &Metadata) -> Self {
@@ -589,6 +646,7 @@ impl World {
             followed: Cell::new(0),
             fresh: Cell::new(None),
             learned: Cell::new(false),
+            rights_of: Cell::new(None),
             loads: RefCell::default(),
             not_read: RefCell::default(),
             stays: RefCell::default(),
@@ -734,7 +792,9 @@ impl World {
         let looks = self.looks.borrow_mut().take().filter(|looks| !looks.put.is_empty());
         let answers = looks.into_iter().flat_map(|looks| looks.answers);
         answers
-            .filter(|(question, _)| path_of(question).is_some() || matches!(question, Question::Program(_)))
+            .filter(|(question, _)| {
+                path_of(question).is_some() || matches!(question, Question::Program(_) | Question::OnPath(_))
+            })
             .map(|(question, (answer, _))| (question, answer))
             .collect()
     }
@@ -912,7 +972,11 @@ impl World {
 
     /// Takes what an earlier engine saw.
     pub fn remember(&self, stamps: Stamps) {
-        self.seen.borrow_mut().extend(stamps);
+        let mut seen = self.seen.borrow_mut();
+        seen.files.extend(stamps.files);
+        if !stamps.whose.is_empty() {
+            seen.whose = stamps.whose;
+        }
     }
 
     /// What this one saw, with what it took.
@@ -946,6 +1010,13 @@ impl World {
     /// Today's answer, or `None` where the question is not one of these.
     pub fn answer(&self, question: &Question) -> Option<Answer> {
         let _span = Span::new(Class::Look);
+        // It is as quick to find as an answer of these looks, and is the same for all of them.
+        if let Question::May(path, what) = question
+            && self.foreseen.borrow().is_empty()
+            && self.is_remembered(&self.place(path), what)
+        {
+            return Some(Answer::Found("yes".to_owned()));
+        }
         let count = self.foreseen.borrow().count;
         let kept = self.looks.borrow().as_ref().and_then(|looks| looks.answers.get(question).cloned());
         // An answer from before an output was foreseen to be put back holds where it is not about that output.
@@ -992,7 +1063,7 @@ impl World {
                 Err(error) if error.kind() == ErrorKind::NotFound && !self.place(path).is_symlink() => Ok(digest(&[])),
                 found => found,
             },
-            Question::May(path, what) => return Some(may(&self.place(path), what)),
+            Question::May(path, what) => return Some(self.right(&self.place(path), what)),
             Question::Tree(path) => {
                 let place = self.place(path);
                 // `content` reads a link in a tree as a link and follows none, so each file of it is on a made-up file
@@ -1357,8 +1428,12 @@ impl World {
             match question {
                 Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
                 Question::File(_) | Question::Program(_) | Question::OnPath(_) if there.is_dir() => {}
-                // A name that comes or goes moves the same time as another mode.
-                Question::May(..) if there.is_dir() && walk.is_known => {}
+                // A name that comes or goes moves the time of the content too, and another mode only the other time. Named
+                // limit: with a name after it, a right that was gone for a while and is back is not seen.
+                Question::May(..)
+                    if there.is_dir()
+                        && walk.is_known
+                        && (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec()) => {}
                 Question::May(..) if there.is_dir() => walk.see(Since::CannotTell),
                 _ => walk.see(Since::Changed),
             }
@@ -1387,11 +1462,22 @@ impl World {
         }
         // The answer keeps no error: it is read again, to name the part and say why.
         let at = self.places.at(output).unwrap_or_default();
-        match content_where(&at, &mut |object, _| object.digest()) {
+        let found = match kind_of(content).0 {
+            Kind::Link => link(&at).map_err(unread(&at)),
+            _ => content_where(&at, &mut |object, _| object.digest()),
+        };
+        match found {
             Ok(found) => Ok(found == content),
             Err(unread) if matches!(unread.error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
             Err(unread) => Err(unread),
         }
+    }
+
+    /// Whether a symbolic link is where this output has to be.
+    pub fn is_link(&self, output: &Below) -> bool {
+        let at = self.places.at(output).unwrap_or_default();
+        let question = Question::Link(at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy().into_owned());
+        matches!(self.answer(&question), Some(Answer::Found(found)) if link_target(&found).is_some())
     }
 
     fn file(&self, path: &Path) -> io::Result<String> {
@@ -1419,17 +1505,78 @@ impl World {
     ) -> io::Result<String> {
         let stamp = Stamp::of(there);
         self.see_first(&stamp, there.nlink());
-        if let Some((_, content)) = self.seen.borrow().get(path).filter(|(seen, _)| *seen == stamp) {
-            return Ok(content.clone());
+        let mut may = 0;
+        if let Some(known) = self.seen.borrow().files.get(path).filter(|known| known.stamp == stamp) {
+            if let Some(content) = &known.content {
+                return Ok(content.clone());
+            }
+            may = known.may;
         }
         let content = read()?;
         // The stamp and the content are of the same look, and the time that counts is that look's: a file that changed
         // within a tick of it can change again and keep its stamp.
         if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(looked - TICK) && !is_made_up() {
-            self.seen.borrow_mut().insert(path.to_owned(), (stamp, content.clone()));
+            let known = Known { may, ..Known::content(stamp, content.clone()) };
+            self.seen.borrow_mut().files.insert(path.to_owned(), known);
             self.learned.set(true);
         }
         Ok(content)
+    }
+
+    /// Whether this user may do this with what is at a path. Only the kernel says it, and [`World::is_remembered`] says how
+    /// long a "yes" of it holds.
+    fn right(&self, path: &Path, what: &str) -> Answer {
+        if self.is_remembered(path, what) {
+            return Answer::Found("yes".to_owned());
+        }
+        let answer = may(path, what);
+        let (true, Some(bit), Ok((there, looked))) =
+            (self.rights_hold() && !is_made_up(path), right_bit(what), self.looked(path, true))
+        else {
+            return answer;
+        };
+        // As for the content, the stamp and the answer are of one look, and no later change can keep that stamp.
+        let stamp = Stamp::of(&there);
+        let is_steady = || !stamp.since(looked - TICK) && fs::metadata(path).is_ok_and(|it| Stamp::of(&it) == stamp);
+        if matches!(&answer, Answer::Found(text) if text == "yes") && is_steady() {
+            let mut seen = self.seen.borrow_mut();
+            let fresh = Known { stamp, content: None, may: 0 };
+            let known = seen.files.entry(path.to_owned()).or_insert_with(|| fresh.clone());
+            if known.stamp != stamp {
+                *known = fresh;
+            }
+            known.may |= bit;
+            self.learned.set(true);
+        }
+        answer
+    }
+
+    /// Whether the kernel said "yes" to this question, and that still holds: the stamp of what is there is the same, and so
+    /// are the user and the mounts. Another mode, owner or access list moves the time of a change, and where a directory on
+    /// the way lets this user through no more, the look finds no stamp.
+    ///
+    /// Named limit: a link on the way that leads to the same file by another mount from now on, one that may only be read.
+    fn is_remembered(&self, path: &Path, what: &str) -> bool {
+        let (true, Some(bit), Ok((there, _))) = (self.rights_hold(), right_bit(what), self.looked(path, true)) else {
+            return false;
+        };
+        let is_known = |known: &Known| known.may & bit != 0 && known.stamp == Stamp::of(&there);
+        self.seen.borrow().files.get(path).is_some_and(is_known)
+    }
+
+    /// Whether what is known of rights is of this user and these mounts, once what is not is forgotten. It is looked up once
+    /// for all looks that are kept, also where the engine puts outputs meanwhile, and while a unit may write nothing is known.
+    fn rights_hold(&self) -> bool {
+        let Some(number) = self.looks.borrow().as_ref().map(|looks| looks.first) else { return false };
+        if self.rights_of.replace(Some(number)) != Some(number) {
+            let whose = whose_rights().unwrap_or_default();
+            let mut seen = self.seen.borrow_mut();
+            if seen.whose != whose {
+                seen.files.values_mut().for_each(|known| known.may = 0);
+                seen.whose = whose;
+            }
+        }
+        !self.seen.borrow().whose.is_empty()
     }
 
     /// The file system of the root, where the root is no directory that the kernel makes up. It is the same for as long as
@@ -1689,10 +1836,15 @@ pub enum Kind {
     Program,
     /// A directory.
     Tree,
+    /// A symbolic link, which the store has in the content itself ([`link_target`]).
+    Link,
 }
 
-/// What a content is of, and its digest.
+/// What a content is of, and its digest. A link's has none: it is the content itself.
 pub fn kind_of(content: &str) -> (Kind, &str) {
+    if link_target(content).is_some() {
+        return (Kind::Link, content);
+    }
     match (content.strip_prefix("tree "), content.strip_suffix(" x")) {
         (Some(digest), _) => (Kind::Tree, digest),
         (None, Some(digest)) => (Kind::Program, digest),
@@ -1705,6 +1857,7 @@ pub fn question_of(path: &str, content: &str) -> Question {
     match kind_of(content).0 {
         Kind::Tree => Question::Tree(path.to_owned()),
         Kind::File | Kind::Program => Question::File(path.to_owned()),
+        Kind::Link => Question::Link(path.to_owned()),
     }
 }
 
@@ -1853,8 +2006,7 @@ fn link(path: &Path) -> io::Result<String> {
     if !there.is_symlink() {
         return Ok(kind(there).to_owned());
     }
-    let to = fs::read_link(path)?.into_os_string().into_string();
-    to.map(|to| format!("link {to}")).map_err(|_| io::Error::other("the link points to no text"))
+    Ok(link_content(fs::read_link(path)?.as_os_str().as_bytes()))
 }
 
 fn kind(there: FileType) -> &'static str {
@@ -1873,6 +2025,20 @@ fn kind(there: FileType) -> &'static str {
 /// a new time when somebody looks it up again.
 fn is_made_up(path: &Path) -> bool {
     ["/proc", "/sys"].iter().any(|tree| path.starts_with(tree))
+}
+
+/// For whom and where the kernel's answer about a right holds: the user with its groups and capabilities, and each mount
+/// with its options, as one digest. `None` where nobody can say.
+fn whose_rights() -> Option<String> {
+    let read = |name: &str| fs::read_to_string(Path::new("/proc/thread-self").join(name)).ok();
+    let status = read("status")?;
+    let is_of_user = |line: &&str| ["Uid:", "Gid:", "Groups:", "CapEff:"].iter().any(|word| line.starts_with(word));
+    let user: Vec<&str> = status.lines().filter(is_of_user).collect();
+    // The numbers of a mount and of the one above it are others in each container.
+    let mounts = read("mountinfo")?;
+    let mounts: Vec<&str> = mounts.lines().filter_map(|line| line.splitn(3, ' ').nth(2)).collect();
+    let all = [user.join("\n"), read("uid_map")?, read("gid_map")?, mounts.join("\n")];
+    Some(digest(all.join("\n\n").as_bytes()))
 }
 
 #[cfg(test)]
@@ -2014,5 +2180,97 @@ mod tests {
         assert_eq!(since(), Since::Same);
         world.hosts.borrow_mut().insert("identity".to_owned(), Answer::Found("somebody else".to_owned()));
         assert_eq!(since(), Since::Changed);
+    }
+
+    /// The kernel is asked again as soon as anything is another one on which its last "yes" rests. The one that is remembered
+    /// here is wrong, since nobody may run the file, root neither. So the answer says from whom it is.
+    #[test]
+    fn a_right_holds_only_for_the_same_file_and_user_and_mounts() {
+        let root = std::env::temp_dir().join(format!("incremental-right-{}", std::process::id()));
+        let at = root.join("in");
+        let mode = |bits: u32| fs::set_permissions(&at, fs::Permissions::from_mode(bits)).unwrap();
+        // An access list in which one more user may read the file.
+        let list = || {
+            let entry = |tag: u16, may: u16, who: u32| {
+                [&tag.to_le_bytes()[..], &may.to_le_bytes(), &who.to_le_bytes()].concat()
+            };
+            let none = u32::MAX;
+            let all =
+                [entry(1, 6, none), entry(2, 4, 65534), entry(4, 4, none), entry(16, 4, none), entry(32, 4, none)];
+            let all = [2u32.to_le_bytes().to_vec(), all.concat()].concat();
+            let path = std::ffi::CString::new(at.as_os_str().as_bytes()).unwrap();
+            let name = c"system.posix_acl_access".as_ptr();
+            let done = unsafe { libc::setxattr(path.as_ptr(), name, all.as_ptr().cast(), all.len(), 0) };
+            assert_eq!(done, 0, "UNKNOWN: this file system has no access lists: {}", io::Error::last_os_error());
+        };
+        let another_file = || {
+            fs::write(root.join("new"), "1").unwrap();
+            fs::rename(root.join("new"), &at).unwrap();
+        };
+        let written = || fs::write(&at, "2").unwrap();
+        let nothing = || ();
+        let mine = whose_rights().unwrap();
+        type Row<'a> = (&'a str, &'a dyn Fn(), &'a str, u8, bool, bool);
+        // What changes after the answer, for whom that was, which right it was, whether looks are kept, and who must answer.
+        let table: [Row; 9] = [
+            ("nothing", &nothing, &mine, 4, true, true),
+            ("another user, or another mount", &nothing, "another", 4, true, false),
+            ("nobody knows for whom it was", &nothing, "", 4, true, false),
+            ("it was about other rights", &nothing, &mine, 3, true, false),
+            ("a unit may write meanwhile", &nothing, &mine, 4, false, false),
+            ("another mode", &|| mode(0o600), &mine, 4, true, false),
+            ("another access list", &list, &mine, 4, true, false),
+            ("another content", &written, &mine, 4, true, false),
+            ("another file", &another_file, &mine, 4, true, false),
+        ];
+        let mut wrong = Vec::new();
+        for (what, change, whose, may, keeps_looks, is_remembered) in table {
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(&at, "1").unwrap();
+            mode(0o644);
+            let known = Known { stamp: Stamp::of(&fs::metadata(&at).unwrap()), content: None, may };
+            std::thread::sleep(2 * TICK);
+            change();
+            let world = World::new(&root);
+            world.remember(Stamps { files: HashMap::from([(at.clone(), known)]), whose: whose.to_owned() });
+            if keeps_looks {
+                world.share_looks();
+                world.begin_looks(Moment::now(SystemTime::now()));
+            }
+            let answer = world.answer(&Question::May("in".to_owned(), "run".to_owned()));
+            let is_yes = answer == Some(Answer::Found("yes".to_owned()));
+            if is_yes != is_remembered || !is_yes && answer != Some(Answer::Found("no".to_owned())) {
+                wrong.push(format!("{what}: {answer:?}"));
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// What the kernel said is asked once for as long as nothing changes, and only a "yes" is remembered.
+    #[test]
+    fn a_yes_of_the_kernel_is_remembered_with_the_stamp() {
+        let root = std::env::temp_dir().join(format!("incremental-yes-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("in"), "1").unwrap();
+        fs::write(root.join("late"), "1").unwrap();
+        std::thread::sleep(2 * TICK);
+        fs::write(root.join("late"), "2").unwrap();
+        let world = World::new(&root);
+        world.share_looks();
+        world.begin_looks(Moment::now(SystemTime::now()));
+        let ask = |path: &str, what: &str| world.answer(&Question::May(path.to_owned(), what.to_owned()));
+        let yes = Some(Answer::Found("yes".to_owned()));
+        assert_eq!([ask("in", "write"), ask("late", "write"), ask(".", "write")], [yes.clone(), yes.clone(), yes]);
+        assert_eq!(ask("in", "run"), Some(Answer::Found("no".to_owned())));
+        assert_eq!(ask("none", "write"), Some(Answer::Absent));
+        let may = |path: &str| world.seen().files.get(&root.join(path)).map(|known| known.may);
+        assert_eq!(
+            [may("in"), may("late"), may("none")],
+            [Some(2), None, None],
+            "what changed just now can change again"
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 }

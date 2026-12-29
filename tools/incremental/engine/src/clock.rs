@@ -65,7 +65,8 @@ impl Clock {
         outputs.into_iter().filter_map(path).collect()
     }
 
-    /// The time now of each file system that holds one of these outputs, or what an output that is a link leads to.
+    /// The time now of each file system that holds one of these outputs. Of an output that is a link, that is the file
+    /// system of the link: where it leads is no part of the output.
     pub fn take<'o>(&self, outputs: impl IntoIterator<Item = &'o Output>) -> Said {
         let mut said = Said::default();
         for path in self.paths(outputs) {
@@ -119,8 +120,8 @@ pub struct Doubt {
 }
 
 impl Said {
-    /// Why what is at this path may not be what the unit made: it, or what a link there leads to, or anything below that,
-    /// has the time of the line or a later one, or its file system gave no time then, or it is gone.
+    /// Why what is at this path may not be what the unit made: it, or anything below it where it is a directory, has the time
+    /// of the line or a later one, or its file system gave no time then, or it is gone. A link counts as the link alone.
     pub fn changed(&self, path: &Path) -> Option<Doubt> {
         let mut look = |at: &Path, there: &Metadata| {
             let (why, clock) = match self.0.get(&there.dev()) {
@@ -146,9 +147,9 @@ impl Said {
     }
 }
 
-/// Waits until the clock of each file system that holds what is at one of these paths, or below it, or what a link there
-/// leads to, moved after the last change there. A plug-in does this before it says that a unit ended, so that what has the
-/// time of that line is no write of the unit ([`UNWAITED`]). Where no file without a name can be made, it waits [`TICK`].
+/// Waits until the clock of each file system that holds what is at one of these paths, or below it, moved after the last
+/// change there. A plug-in does this before it says that a unit ended, so that what has the time of that line is no write of
+/// the unit ([`UNWAITED`]). Where no file without a name can be made, it waits [`TICK`]. A link is waited for as the link.
 pub fn settle(paths: &[PathBuf]) {
     let mut latest: BTreeMap<u64, (Time, PathBuf)> = BTreeMap::new();
     for path in paths {
@@ -175,48 +176,33 @@ pub fn settle(paths: &[PathBuf]) {
     }
 }
 
-/// The file systems of what is at this path and of what a link there leads to, each with a directory there.
+/// The file system of what is at this path, with a directory there. Of a link that is the link's.
 fn devices(path: &Path) -> Vec<(u64, PathBuf)> {
     let dir =
         |path: &Path, there: &Metadata| if there.is_dir() { path } else { path.parent().unwrap_or(path) }.to_owned();
-    let Ok(there) = fs::symlink_metadata(path) else { return Vec::new() };
-    let mut found = vec![(there.dev(), dir(path, &there))];
-    // A path that does not end with a link leads to what is there itself, whatever links are on the way: the same file on
-    // the same file system. This needs only which file system that is, and the time comes after it ([`Clock::time`]).
-    if there.is_symlink()
-        && let Ok(real) = fs::canonicalize(path)
-        && let Ok(there) = fs::metadata(&real)
-    {
-        found.push((there.dev(), dir(&real, &there)));
-    }
-    found
+    // Links on the way lead to what is there itself: the same file on the same file system. A link at the end is the link.
+    fs::symlink_metadata(path).map(|there| vec![(there.dev(), dir(path, &there))]).unwrap_or_default()
 }
 
-/// The first answer of `look` for what is at this path, and then for what it leads to where it is a link, and for each entry
-/// below that where it is a directory.
+/// The first answer of `look` for what is at this path, and then for each entry below it where it is a directory. A link
+/// is looked at itself, and not where it leads: an output that is a link is kept as the link.
 ///
 /// Each file is looked at once. A second look right after the first would see a write only where it came in between, and
 /// none that comes later. Who asks whether an output changed has taken its content before ([`Said::changed`]), so one look
 /// sees each write that this content can hold; and who waits for the clock has done its writes ([`settle`]).
 fn first<T>(path: &Path, look: &mut dyn FnMut(&Path, &Metadata) -> Option<T>) -> io::Result<Option<T>> {
-    fn below<T>(path: &Path, look: &mut dyn FnMut(&Path, &Metadata) -> Option<T>) -> io::Result<(Option<T>, bool)> {
-        let there = fs::symlink_metadata(path)?;
-        if let Some(why) = look(path, &there) {
-            return Ok((Some(why), false));
-        }
-        if there.is_dir() {
-            for entry in fs::read_dir(path)? {
-                if let (Some(why), _) = below(&entry?.path(), look)? {
-                    return Ok((Some(why), false));
-                }
+    let there = fs::symlink_metadata(path)?;
+    if let Some(why) = look(path, &there) {
+        return Ok(Some(why));
+    }
+    if there.is_dir() {
+        for entry in fs::read_dir(path)? {
+            if let Some(why) = first(&entry?.path(), look)? {
+                return Ok(Some(why));
             }
         }
-        Ok((None, there.is_symlink()))
     }
-    match below(path, look)? {
-        (None, true) => Ok(below(&fs::canonicalize(path)?, look)?.0),
-        (found, _) => Ok(found),
-    }
+    Ok(None)
 }
 
 /// The time that the file system of this directory gives now to a new file without a name, which nobody sees.
@@ -294,8 +280,8 @@ mod tests {
         assert!(is_seen);
     }
 
-    /// An output that leads to another file system is compared with the time of that one, and one on a file system that gave
-    /// no time is doubtful.
+    /// An output on another file system than the store is compared with the time of that one, and one on a file system that
+    /// gave no time is doubtful.
     #[test]
     fn each_file_system_has_its_own_time() {
         let dir = scratch("devices");
@@ -303,36 +289,37 @@ mod tests {
         let elsewhere = other.join(format!("incremental-clock-{}", std::process::id()));
         // The test needs another file system than that of the temporary directory.
         assert_ne!(fs::metadata(&other).unwrap().dev(), fs::metadata(&dir).unwrap().dev());
-        fs::create_dir_all(&elsewhere).unwrap();
-        fs::write(elsewhere.join("made"), "made").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, dir.join("out")).unwrap();
-        settle(&[dir.join("out")]);
-        let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
+        fs::create_dir_all(elsewhere.join("out")).unwrap();
+        fs::write(elsewhere.join("out/made"), "made").unwrap();
+        settle(&[elsewhere.join("out")]);
+        let clock = Clock::new(dir.join("store"), Places::new(elsewhere.clone()));
         let said = clock.take([&Output::Path(Below::from("out"))]);
-        let (waited, devices) = (said.changed(&dir.join("out")), said.0.len());
+        let (waited, devices) = (said.changed(&elsewhere.join("out")), said.0.len());
         let device = fs::metadata(&elsewhere).unwrap().dev();
         let mut without = said.clone();
         without.0.remove(&device);
-        let unknown = without.changed(&dir.join("out")).map(|doubt| doubt.why);
+        let unknown = without.changed(&elsewhere.join("out")).map(|doubt| doubt.why);
         let mut coarse = said.clone();
         coarse.0.insert(device, Err("its clock is coarse".to_owned()));
-        let blamed = coarse.changed(&dir.join("out")).and_then(|doubt| doubt.clock);
+        let blamed = coarse.changed(&elsewhere.join("out")).and_then(|doubt| doubt.clock);
         fs::remove_dir_all(&elsewhere).unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!((waited, devices), (None, 2));
+        assert_eq!((waited, devices), (None, 1));
         assert_eq!(blamed, Some((device, "its clock is coarse".to_owned())));
-        let at = elsewhere.display();
+        let at = elsewhere.join("out");
         assert_eq!(
             unknown,
             Some(format!(
-                "cannot be told from a later change: the file system of {at} gave no time when the line came"
+                "cannot be told from a later change: the file system of {} gave no time when the line came",
+                at.display()
             ))
         );
     }
 
-    /// Each path, whatever links it goes through or ends with, has the file system of where it leads.
+    /// Each path, whatever links it goes through, has the file system of what is at its end, and a link at its end that of
+    /// the link: an output that is a link is kept as the link.
     #[test]
-    fn the_file_system_is_that_of_where_a_path_leads() {
+    fn the_file_system_is_that_of_what_is_at_the_end_of_a_path() {
         let dir = scratch("leads");
         let elsewhere = PathBuf::from("/dev/shm").join(format!("incremental-clock-leads-{}", std::process::id()));
         let [here, there] = [dir.as_path(), Path::new("/dev/shm")].map(|dir| fs::metadata(dir).unwrap().dev());
@@ -351,9 +338,29 @@ mod tests {
             ["plain", "to_dir/deep", "to_link/deep/file", "to_dir", "to_link", "to_file", "to_nothing", "no"].map(of);
         fs::remove_dir_all(&elsewhere).unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        let both = vec![here, there];
-        let is = [vec![here], vec![there], vec![there], both.clone(), both.clone(), both, vec![here], vec![]];
+        let is = [vec![here], vec![there], vec![there], vec![here], vec![here], vec![here], vec![here], vec![]];
         assert_eq!(found, is);
+    }
+
+    /// An output that is a link is the link: what it leads to changes after the line and makes no doubt, and its file
+    /// system counts for nothing. A link that leads nowhere is no doubt either.
+    #[test]
+    fn an_output_that_is_a_link_is_judged_as_the_link() {
+        let dir = scratch("link");
+        let elsewhere = PathBuf::from("/dev/shm").join(format!("incremental-clock-link-{}", std::process::id()));
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("a"), "one").unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("a"), dir.join("out")).unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.join("nowhere")).unwrap();
+        let outputs = [Output::Path(Below::from("out")), Output::Path(Below::from("nowhere"))];
+        settle(&[dir.join("out"), dir.join("nowhere")]);
+        let said = Clock::new(dir.join("store"), Places::new(dir.clone())).take(&outputs);
+        std::thread::sleep(Duration::from_millis(20)); // a tick can be 10 ms long
+        fs::write(elsewhere.join("a"), "two").unwrap();
+        let found = (said.changed(&dir.join("out")), said.changed(&dir.join("nowhere")), said.0.len());
+        fs::remove_dir_all(&elsewhere).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, (None, None, 1));
     }
 
     /// The time comes from the file system of the output, and not from the store, which here cannot give one.

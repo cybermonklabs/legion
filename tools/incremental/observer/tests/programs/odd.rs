@@ -333,14 +333,69 @@ fn own_priority(way: &str) -> i64 {
     }
 }
 
+/// Lets a process of its own do the rest, and ends only after somebody else had time for a change: it makes the file `used`
+/// and waits until something is in it. It looks at that file by its own descriptor, so no question comes of the wait.
+fn waits_after() {
+    unsafe {
+        let does = fork();
+        if does == 0 {
+            return;
+        }
+        let mut how = 0;
+        waitpid(does, &raw mut how, 0);
+        let used = must(open(c"used".as_ptr(), O_RDWR | O_CREAT | O_EXCL, 0o644) as _, "used");
+        for _ in 0..10_000 {
+            let mut there: stat = std::mem::zeroed();
+            fstat(used, &raw mut there);
+            if there.st_size > 0 {
+                // It ends well, unless the kernel refuses the way itself.
+                _exit(if WIFEXITED(how) && WEXITSTATUS(how) == 3 { 3 } else { 0 });
+            }
+            usleep(1000);
+        }
+        println!("nobody answered in 10 seconds");
+        _exit(4);
+    }
+}
+
 /// Does what its words say.
 pub fn main() {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().is_some_and(|word| word == "and-waits") {
+        waits_after();
+        a.remove(0);
+    }
     // Gives up the rights of root first.
     if a.first().is_some_and(|word| word == "powerless") {
         let (head, none) = ([0x2008_0522u32, 0], [0u32; 6]);
         must(unsafe { syscall(SYS_capset, head.as_ptr(), none.as_ptr()) }, "capset");
         a.remove(0);
+    }
+    // Has a directory open by this number, or is in this one, or is a child, and then does the rest.
+    loop {
+        let words = match a.first().map(String::as_str) {
+            Some(how @ ("holding" | "holding-path")) => unsafe {
+                let flags = if how == "holding" { O_RDONLY } else { O_PATH };
+                let (at, number) = (must(open(c(&a[1]).as_ptr(), flags) as _, "open"), a[2].parse().unwrap());
+                must(dup2(at, number) as _, "dup2");
+                close(at);
+                3
+            },
+            Some("in") => {
+                std::env::set_current_dir(&a[1]).unwrap();
+                2
+            }
+            Some("child") => unsafe {
+                let child = fork();
+                if child != 0 {
+                    waitpid(child, std::ptr::null_mut(), 0);
+                    return;
+                }
+                1
+            },
+            _ => break,
+        };
+        a.drain(..words);
     }
     let s = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
     let own = std::env::current_exe().unwrap();

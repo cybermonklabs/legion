@@ -128,7 +128,12 @@ pub struct Closures<'a> {
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
+    /// How many requests it takes at a time.
+    pub takes: usize,
+    /// The unit whose end comes only once nothing else is there to tell and the engine waits for it alone.
+    pub slowest: Option<String>,
     events: VecDeque<Event>,
+    last: VecDeque<Event>,
 }
 
 impl<'a> Closures<'a> {
@@ -157,7 +162,10 @@ impl<'a> Closures<'a> {
             claims: RefCell::default(),
             without_run: RefCell::default(),
             clock: None,
+            takes: 1,
+            slowest: None,
             events: VecDeque::new(),
+            last: VecDeque::new(),
         }
     }
 
@@ -190,7 +198,7 @@ impl Plugin for Closures<'_> {
     }
 
     fn takes(&self) -> usize {
-        1
+        self.takes
     }
 
     fn ended(&self) -> u64 {
@@ -238,6 +246,7 @@ impl Plugin for Closures<'_> {
             _ => one.clone(),
         };
         let shares: Vec<Asked> = self.shared.iter().map(got).collect();
+        let is_slow = units.iter().any(|one| self.slowest.as_ref() == Some(&one.unit));
         for unit in units {
             let mut ran = (self.run)(&unit.unit);
             // As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
@@ -248,17 +257,19 @@ impl Plugin for Closures<'_> {
             if !self.shared.is_empty() {
                 ran.shared.push(shared.clone());
             }
-            self.events.push_back(Event::Ran(ran));
+            let events = if self.slowest.as_ref() == Some(&unit.unit) { &mut self.last } else { &mut self.events };
+            events.push_back(Event::Ran(ran));
         }
+        let events = if is_slow { &mut self.last } else { &mut self.events };
         if !self.shared.is_empty() {
-            self.events.push_back(Event::Shared(shared, shares));
+            events.push_back(Event::Shared(shared, shares));
         }
-        self.events.push_back(Event::Done(id));
+        events.push_back(Event::Done(id));
         Ok(())
     }
 
-    fn event(&mut self, _: Option<Instant>) -> Result<Option<Event>> {
-        Ok(self.events.pop_front())
+    fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
+        Ok(self.events.pop_front().or_else(|| if until.is_some() { None } else { self.last.pop_front() }))
     }
 
     fn clock(&mut self, clock: &Clock) {
@@ -290,6 +301,7 @@ impl Plugin for Closures<'_> {
 
     fn restart(&mut self) -> Result<()> {
         self.events.clear();
+        self.last.clear();
         Ok(())
     }
 }
@@ -314,9 +326,11 @@ pub fn needs(name: &str, needs: &[&str]) -> Unit {
         standpoint: None,
         needs,
         makes: false,
+        needed_alone: false,
         beside: None,
         time_ms: None,
         carry_runs: 0,
+        writes: Vec::new(),
     }
 }
 

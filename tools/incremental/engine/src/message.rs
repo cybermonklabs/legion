@@ -145,7 +145,7 @@ pub enum Question {
     /// record of each run that it watched, except where the client accepts the word of the plug-in.
     Arguments(()),
     /// `{"host": "cpus"}`: a fact of the machine that no path names. It has the same answer each time on one machine: `uname`
-    /// (the kernel), `cpus` (how many the process may use), `memory` (how much it is given), `identity` (its user, its groups
+    /// (the kernel), `cpus` (how many the process may use), `processors` (which the machine has), `memory` (how much it is given), `identity` (its user, its groups
     /// and its umask), `limits` (its 16 limits), `nice` (its priority, where it asked for its own), and `interfaces` (of the
     /// network). The engine answers it.
     Host(String),
@@ -230,6 +230,10 @@ pub struct Unit {
     /// It makes other units. Once it is settled, the engine asks which, and a unit that needs this one needs them too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub makes: bool,
+    /// With `makes`: a unit that needs this one needs none of those that this one makes. It is ready once those are listed,
+    /// and names each of them that it needs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needed_alone: bool,
     /// How many requests to run units may be open while this one runs, its own included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beside: Option<usize>,
@@ -243,6 +247,12 @@ pub struct Unit {
     /// it rests on what the run of its record asked.
     #[serde(rename = "older", default, skip_serializing_if = "is_zero")]
     pub carry_runs: usize,
+    /// The paths, as an output's are given, at which a run of it writes, where the plug-in knows them before it has a
+    /// result, as for a unit that is new. Once it has one, the outputs of its results say where it writes. A status says
+    /// that a unit that holds and that read at such a path waits for it, as nothing orders the two in the run. Without them
+    /// nobody waits for a unit without a result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<Below>,
 }
 
 /// What is known to matter before a unit runs.
@@ -487,6 +497,18 @@ pub struct Part<Q = Question> {
     /// link, goes out with it. The questions in `asked` count in each case.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start: bool,
+    /// The programs whose own memory these files are, such as a compiler and its cache, each by the path of its file. Where any
+    /// is named, the files go out only as far as the engine saw that no other program used them, or used what one of these did
+    /// there. Its bytes have to be in the record of the unit; else it is as any other program. Where nobody watched, all count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by: Vec<String>,
+}
+
+impl<Q> Part<Q> {
+    /// Whether these files go out only as far as the engine saw how they were used.
+    pub fn is_seen(&self) -> bool {
+        self.start || !self.by.is_empty()
+    }
 }
 
 /// How a unit ended.

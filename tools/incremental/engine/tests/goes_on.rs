@@ -31,7 +31,7 @@ fn run(scratch: &Scratch, says_that_it_sets: bool) -> End {
         scratch.write("out", &now);
         scratch.write("lock", &format!("after {now}"));
         let mut ran = with_path(done("u", vec![Asked::Alone(file("in")), Asked::Got(last(), lock())]), "out", "out");
-        ran.parts = vec![Part { files: vec!["out".to_owned()], asked: Vec::new(), start: false }];
+        ran.parts = vec![Part { files: vec!["out".to_owned()], asked: Vec::new(), start: false, by: Vec::new() }];
         if says_that_it_sets {
             ran.sets = vec![last()];
         }

@@ -11,6 +11,11 @@ const PRIORITY: &str = "process: it asks for the priority of another process";
 /// The question where it asks for its own.
 const NICE: &str = r#"{"host":"nice"}"#;
 
+/// Reads twice what tells how it is at this moment, with other numbers each time.
+const OF_THE_MOMENT: &str = "for n in 1 2; do for one in meminfo cpuinfo stat uptime loadavg vmstat diskstats interrupts \
+    softirqs pressure/cpu; do cat /proc/$one > /dev/null 2>&1; done; \
+    cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/cpu.stat > /dev/null 2>&1; sleep 0.1; done; true";
+
 /// Another process has a lock on `l`.
 fn held(d: &std::path::Path) {
     let lock = fs::File::create(d.join("l")).unwrap();
@@ -114,6 +119,10 @@ pub fn cases() -> Vec<Case> {
         )
         .setup(both(file("s/a", "old"), link("l", "/proc/self/cwd"))),
         sh("a file of the kernel through a link", "cat up", gap("moved: up")).setup(link("up", "/proc/uptime")),
+        sh("what the machine does now", OF_THE_MOMENT, Want::Same),
+        has(sh("the memory in a file", "cat /proc/meminfo", Want::Same), r#"{"host":"memory"}"#),
+        has(sh("the processors in a file", "cat /proc/cpuinfo", Want::Same), r#"{"host":"processors"}"#),
+        has(sh("the work of the processors", "cat /proc/stat", Want::Same), r#"{"host":"processors"}"#),
         // What a path says by its form.
         sh("a link with a slash after it", "stat -c %F l/", changed("file l"))
             .setup(both(file("s/a", "old"), link("l", "s")))

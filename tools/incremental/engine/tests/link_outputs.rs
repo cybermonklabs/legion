@@ -1,0 +1,298 @@
+//! An output that is a symbolic link (contract, case 50). The rule: it is kept as the link, and its text is the output. What
+//! it leads to is not kept with it: where that is no output of its unit, the unit has it as one more question, as a reader
+//! of the output gets it. A link in a directory that is an output is kept as its text alone, and whoever reads through it
+//! has a question of its own. Nothing is ever put back through a link.
+#![allow(missing_docs)]
+
+mod common;
+
+use common::*;
+use incremental::drive::{End, drive};
+use incremental::engine::Engine;
+use incremental::message::{Asked, Question, Ran};
+use incremental::store::Maker;
+use incremental::world::World;
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::Duration;
+
+/// Where the link at this path leads, as its text says, or why it is no link.
+fn link_at(path: &Path) -> Result<PathBuf, String> {
+    match fs::symlink_metadata(path) {
+        Ok(there) if there.is_symlink() => fs::read_link(path).map_err(|error| error.to_string()),
+        Ok(there) => Err(format!("{} is no link: {:?}", path.display(), there.file_type())),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Takes away whatever stands at `path`: a file, a link or a directory.
+fn clear(scratch: &Scratch, path: &str) {
+    let at = scratch.path(path);
+    match fs::symlink_metadata(&at) {
+        Ok(there) if there.is_dir() => fs::remove_dir_all(&at).unwrap(),
+        Ok(_) => fs::remove_file(&at).unwrap(),
+        Err(_) => {}
+    }
+}
+
+/// Makes `path` a link to `to`, whatever stands there.
+fn link(scratch: &Scratch, to: impl AsRef<Path>, path: &str) {
+    clear(scratch, path);
+    symlink(to, scratch.path(path)).unwrap();
+}
+
+/// Settles all units again, with the time that a change needs to be seen.
+fn again(scratch: &Scratch, plugin: &mut Closures) -> BTreeMap<String, End> {
+    sleep(Duration::from_millis(60));
+    scratch.drive(plugin)
+}
+
+/// A unit that made this output, and asked these questions.
+fn made(name: &str, asked: &[&str], outputs: &[&str]) -> Ran {
+    let ran = done(name, asked.iter().map(|path| Asked::Alone(file(path))).collect());
+    outputs.iter().fold(ran, |ran, path| with_path(ran, path, path))
+}
+
+/// `u` makes `a.txt` and `b.txt`, a link to it. Where `a.txt` was changed by hand or `b.txt` is gone, both are put back, and
+/// `b.txt` is the link, which shows what `a.txt` has.
+#[test]
+fn a_link_to_another_output_of_its_unit_is_put_back_as_the_link() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("a.txt", &scratch.read("s.txt"));
+        link(&scratch, "a.txt", "b.txt");
+        made(name, &["s.txt"], &["a.txt", "b.txt"])
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.write("s.txt", "one");
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("a.txt", "edited");
+    let ends = again(&scratch, &mut plugin);
+    assert_eq!(ends["u"], RESTORED);
+    assert_eq!(link_at(&scratch.path("b.txt")), Ok(PathBuf::from("a.txt")));
+    assert_eq!(scratch.read("b.txt"), "one");
+    fs::remove_file(scratch.path("b.txt")).unwrap();
+    let ends = again(&scratch, &mut plugin);
+    assert_eq!(ends["u"], RESTORED);
+    assert_eq!(link_at(&scratch.path("b.txt")), Ok(PathBuf::from("a.txt")));
+    assert_eq!(again(&scratch, &mut plugin)["u"], KEPT);
+}
+
+/// `w` makes `c.txt`, `u` makes `b.txt`, a link to it, and `v` reads `b.txt`. Once `c.txt` came out different, `b.txt` is
+/// still the link and shows the new content; `u` runs, as what its output gives a reader is not what it was, and `v` runs.
+#[test]
+fn a_link_to_an_output_of_another_unit_stays_the_link_and_its_unit_and_reader_run() {
+    let scratch = Scratch::new();
+    let run = |name: &str| match name {
+        "w" => {
+            scratch.write("c.txt", &scratch.read("s.txt"));
+            made(name, &["s.txt"], &["c.txt"])
+        }
+        "u" => {
+            link(&scratch, "c.txt", "b.txt");
+            made(name, &[], &["b.txt"])
+        }
+        _ => {
+            scratch.write("v.txt", &scratch.read("b.txt"));
+            made(name, &["b.txt"], &["v.txt"])
+        }
+    };
+    let units = vec![unit("w"), needs("u", &["w"]), needs("v", &["u"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    scratch.write("s.txt", "one");
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("s.txt", "two");
+    let ends = again(&scratch, &mut plugin);
+    assert!(ran_for(&ends["w"], &file("s.txt")), "{ends:?}");
+    assert!(ran_for(&ends["u"], &file("c.txt")), "{ends:?}");
+    assert!(matches!(ends["v"], End::Ran(..)), "{ends:?}");
+    assert_eq!(link_at(&scratch.path("b.txt")), Ok(PathBuf::from("c.txt")));
+    assert_eq!(scratch.read("v.txt"), "two");
+    let ends = again(&scratch, &mut plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+/// Two checkouts `a` and `b` with one store. `u` makes `b.txt` a link to `a.txt` by its whole path, which names the
+/// checkout. In `b`, where `a.txt` has the same content, `b.txt` does not lead into `a`: `u` knows where it is, and runs.
+#[test]
+fn a_link_by_a_whole_path_into_the_project_does_not_lead_into_another_checkout() {
+    let scratch = Scratch::new();
+    let mut ends = Vec::new();
+    for checkout in ["a", "b"] {
+        scratch.write(&format!("{checkout}/a.txt"), "the same");
+        let root = scratch.path(checkout).canonicalize().unwrap();
+        let run = |name: &str| {
+            let _ = fs::remove_file(root.join("b.txt"));
+            symlink(root.join("a.txt"), root.join("b.txt")).unwrap();
+            made(name, &[], &["b.txt"])
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        for _ in 0..if checkout == "a" { 2 } else { 1 } {
+            sleep(Duration::from_millis(60));
+            let world = World::new(root.clone());
+            let mut engine = Engine::new(world, scratch.store(), Some(&mut plugin), Maker::default()).unwrap();
+            ends.push(drive(&mut engine, &[], 1).unwrap().remove("u").unwrap());
+        }
+        assert_eq!(link_at(&root.join("b.txt")), Ok(root.join("a.txt")), "{checkout}: {ends:?}");
+    }
+    assert_eq!(ends[1], KEPT, "{ends:?}");
+    assert!(ran_for(&ends[2], &Question::Place(String::new())), "{ends:?}");
+}
+
+/// `u` makes `b.txt`, a link to `a.txt`, which no unit makes. Once `a.txt` is gone the link leads nowhere: `u` runs, and fails
+/// as for any output that is not there, as a run from nothing does.
+#[test]
+fn a_link_that_leads_nowhere_is_no_output() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        link(&scratch, "a.txt", "b.txt");
+        made(name, &[], &["b.txt"])
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.write("a.txt", "one");
+    runs_then_keeps(&scratch, &mut plugin);
+    fs::remove_file(scratch.path("a.txt")).unwrap();
+    for when in ["once it is gone", "the run after that"] {
+        let ends = again(&scratch, &mut plugin);
+        let why = "it says that it made b.txt, which is not there";
+        assert!(matches!(&ends["u"], End::Failed(_, word) if word.contains(why)), "{when}: {ends:?}");
+        assert_eq!(link_at(&scratch.path("b.txt")), Ok(PathBuf::from("a.txt")), "{when}");
+    }
+}
+
+/// `u` makes `b.txt`, a link out of the project. What it leads to changes: `u` runs, and `b.txt` is still the link.
+#[test]
+fn a_link_out_of_the_project_runs_its_unit_when_what_it_leads_to_changed() {
+    let scratch = Scratch::new();
+    let outside = scratch.path("../outside.txt");
+    let run = |name: &str| {
+        link(&scratch, "../outside.txt", "b.txt");
+        made(name, &[], &["b.txt"])
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    fs::write(&outside, "one").unwrap();
+    runs_then_keeps(&scratch, &mut plugin);
+    fs::write(&outside, "two").unwrap();
+    let ends = again(&scratch, &mut plugin);
+    assert!(ran_for(&ends["u"], &file("../outside.txt")), "{ends:?}");
+    assert_eq!(link_at(&scratch.path("b.txt")), Ok(PathBuf::from("../outside.txt")));
+    assert_eq!(scratch.read("b.txt"), "two");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "two");
+}
+
+/// `u` makes `moved`, a link to the directory `sub`. It is put back as the link, and `u` runs once what is in `sub` changed.
+#[test]
+fn a_link_to_a_directory_is_put_back_as_the_link() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        link(&scratch, "sub", "moved");
+        made(name, &[], &["moved"])
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.write("sub/a.txt", "one");
+    runs_then_keeps(&scratch, &mut plugin);
+    fs::remove_file(scratch.path("moved")).unwrap();
+    assert_eq!(again(&scratch, &mut plugin)["u"], RESTORED);
+    assert_eq!(link_at(&scratch.path("moved")), Ok(PathBuf::from("sub")));
+    assert_eq!(names(&scratch.path("sub")), ["a.txt"]);
+    scratch.write("sub/a.txt", "two");
+    let ends = again(&scratch, &mut plugin);
+    assert!(ran_for(&ends["u"], &Question::Tree("sub".to_owned())), "{ends:?}");
+    assert_eq!(scratch.read("moved/a.txt"), "two");
+}
+
+/// `u` makes the directory `out`, which holds links: up and out of it, deeper, nowhere, and by a whole path. `reads` reads
+/// `out/dir/link`. Once what that leads to changed, `reads` runs and `u` does not: a link in a directory is its text, which a
+/// run from nothing makes the same. Where `out` is gone, it is put back with each link as it was.
+#[test]
+fn a_reader_through_a_link_in_a_directory_output_runs_and_its_maker_does_not() {
+    let scratch = Scratch::new();
+    let whole = scratch.path("").canonicalize().unwrap().join("a.txt");
+    let links: [(&str, PathBuf); 4] = [
+        ("out/l", "../a.txt".into()),
+        ("out/dir/link", "../../a.txt".into()),
+        ("out/n", "nowhere".into()),
+        ("out/abs", whole),
+    ];
+    let run = |name: &str| {
+        if name == "reads" {
+            scratch.write("reads.txt", &scratch.read("out/dir/link"));
+            return made(name, &["out/dir/link"], &["reads.txt"]);
+        }
+        let _ = fs::remove_dir_all(scratch.path("out"));
+        fs::create_dir_all(scratch.path("out/dir")).unwrap();
+        scratch.write("out/f", "f");
+        for (path, to) in &links {
+            symlink(to, scratch.path(path)).unwrap();
+        }
+        made(name, &[], &["out"])
+    };
+    let mut plugin = Closures::new(vec![unit("u"), needs("reads", &["u"])], |_, asked| yes(asked), run);
+    scratch.write("a.txt", "one");
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("a.txt", "two");
+    let ends = again(&scratch, &mut plugin);
+    assert_eq!(ends["u"], KEPT, "{ends:?}");
+    assert!(ran_for(&ends["reads"], &file("out/dir/link")), "{ends:?}");
+    assert_eq!(scratch.read("reads.txt"), "two");
+    fs::remove_dir_all(scratch.path("out")).unwrap();
+    let ends = again(&scratch, &mut plugin);
+    assert_eq!(ends["u"], RESTORED, "{ends:?}");
+    assert_eq!(ends["reads"], KEPT, "{ends:?}");
+    for (path, to) in &links {
+        assert_eq!(link_at(&scratch.path(path)).as_ref(), Ok(to), "{path}");
+    }
+    assert_eq!(scratch.read("out/f"), "f");
+}
+
+/// What stands where an output has to be: a file, another link or a directory.
+const OVER: [&str; 3] = ["a file", "another link", "a directory"];
+
+fn put_over(scratch: &Scratch, path: &str, over: &str) {
+    clear(scratch, path);
+    match over {
+        "a file" => scratch.write(path, "junk"),
+        "another link" => symlink("c.txt", scratch.path(path)).unwrap(),
+        _ => scratch.write(&format!("{path}/inside"), "junk"),
+    }
+}
+
+/// `u` makes `b.txt`, a link to `a.txt`, and `f` makes `f.txt`, a file. Where something else stands in their place now, each
+/// comes back as it was made, and nothing is written through a link: `a.txt` and `c.txt` keep what they had. Where a link
+/// stands in the place of the file, `f` runs, as nobody can tell that link from one that an engine made before it kept a
+/// link as itself.
+#[test]
+fn an_output_put_back_over_what_stands_there_now_never_writes_through_a_link() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        if name == "u" {
+            link(&scratch, "a.txt", "b.txt");
+            return made(name, &[], &["b.txt"]);
+        }
+        clear(&scratch, "f.txt");
+        scratch.write("f.txt", &scratch.read("a.txt"));
+        made(name, &["a.txt"], &["f.txt"])
+    };
+    let mut plugin = Closures::new(vec![unit("u"), unit("f")], |_, asked| yes(asked), run);
+    scratch.write("a.txt", "one");
+    scratch.write("c.txt", "C");
+    runs_then_keeps(&scratch, &mut plugin);
+    for over in OVER {
+        put_over(&scratch, "b.txt", over);
+        put_over(&scratch, "f.txt", over);
+        let ends = again(&scratch, &mut plugin);
+        assert_eq!(ends["u"], RESTORED, "{over}: {ends:?}");
+        if over == "another link" {
+            assert!(ran_without(&ends["f"], "is a symbolic link now"), "{over}: {ends:?}");
+        } else {
+            assert_eq!(ends["f"], RESTORED, "{over}: {ends:?}");
+        }
+        assert_eq!(link_at(&scratch.path("b.txt")), Ok(PathBuf::from("a.txt")), "{over}");
+        assert!(link_at(&scratch.path("f.txt")).is_err(), "{over}");
+        let texts = ["f.txt", "a.txt", "c.txt"].map(|path| scratch.read(path));
+        assert_eq!(texts, ["one", "one", "C"], "{over}");
+    }
+}

@@ -4,17 +4,19 @@
 mod common;
 
 use common::{Closures, Scratch, done, file, layer, own, unit, yes};
-use incremental::drive::{End, drive};
+use incremental::drive::{End, drive, status};
 use incremental::engine::Engine;
 use incremental::hidden::Key;
 use incremental::message::{Answer, Asked, Ended, Full, Given, Output, Question, Why};
 use incremental::say::because;
-use incremental::store::{Maker, key_in};
+use incremental::store::{Maker, Store, key_for_look, key_in, moment_in};
 use incremental::world::World;
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 /// A value that nothing else holds. The engine once showed the first twelve characters of a long one, so those count too.
 const VALUE: &str = "q7Zk9XwPb2Lm-and-the-rest-of-a-password";
@@ -200,4 +202,80 @@ fn after_a_run_that_failed_the_reason_is_what_changed_since_the_last_good_one() 
     changed(&scratch.drive(&mut plugin)["u"]);
     scratch.write("in", "good");
     assert!(matches!(scratch.drive(&mut plugin)["u"], End::Kept(_)), "the good run holds again");
+}
+
+/// Each path below this directory, with the bytes of a file and the time of each entry: what a look must leave as it is.
+fn as_it_is(dir: &Path) -> BTreeMap<PathBuf, (Option<Vec<u8>>, SystemTime)> {
+    let mut found = BTreeMap::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let there = fs::symlink_metadata(&path).unwrap();
+            let bytes = there.is_file().then(|| fs::read(&path).unwrap());
+            if there.is_dir() {
+                dirs.push(path.clone());
+            }
+            found.insert(path, (bytes, there.modified().unwrap()));
+        }
+    }
+    found
+}
+
+/// A look that runs nothing, as a host makes one ([`Store::open_for_look`], [`key_for_look`]), at a unit that reads a
+/// variable: whether it would run, and what was apart from the project while it looked.
+fn look(scratch: &Scratch, plugin: &mut Closures) -> (bool, Option<PathBuf>) {
+    let (store, apart) = Store::open_for_look(&scratch.store_dir()).unwrap();
+    let key = key_for_look(&scratch.store_dir()).unwrap();
+    let world = World::new(scratch.path("")).hiding(Some(key), Vec::new());
+    let mut engine = Engine::new(world, store, Some(plugin), Maker::default()).unwrap();
+    let runs = !matches!(status(&mut engine, &[]).unwrap()["CARGO_MANIFEST_DIR"], incremental::drive::Now::Holds(_));
+    engine.keep_digests();
+    drop(engine);
+    (runs, apart.as_ref().map(|apart| apart.path().to_owned()))
+}
+
+#[test]
+fn a_look_in_a_project_without_a_store_leaves_no_file() {
+    let scratch = Scratch::new();
+    let name = "CARGO_MANIFEST_DIR";
+    scratch.write("lib/a.py", "read");
+    let reads = |name: &str| done(name, vec![Asked::Alone(variable(name)), Asked::Alone(file("lib/a.py"))]);
+    let mut plugin = Closures::new(vec![unit(name)], |_, asked| yes(asked), reads);
+    let project = as_it_is(&scratch.path(""));
+
+    let (runs, apart) = look(&scratch, &mut plugin);
+
+    assert!(runs, "nothing was kept, so the unit would run");
+    assert!(!scratch.store_dir().exists(), "a look makes no store where none is");
+    assert_eq!(as_it_is(&scratch.path("")), project, "a look writes nothing in the project");
+    assert!(!apart.expect("the look had a store of its own").exists(), "that store went with the look");
+    // The control: the store that a run opens is made, with its key.
+    drop(scratch.store());
+    key_in(&scratch.store_dir()).unwrap();
+    assert!(scratch.store_dir().join("key").is_file());
+}
+
+#[test]
+fn a_look_leaves_the_store_that_a_run_made_as_it_was() {
+    let scratch = Scratch::new();
+    let name = "CARGO_MANIFEST_DIR";
+    let mut plugin =
+        Closures::new(vec![unit(name)], |_, asked| yes(asked), |name| done(name, vec![Asked::Alone(variable(name))]));
+    let ends = {
+        let mut engine = scratch.engine(&mut plugin);
+        drive(&mut engine, &[], 4).unwrap()
+    };
+    assert!(!matches!(ends[name], End::Kept(_)), "the first run runs the unit");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let store = as_it_is(&scratch.store_dir());
+
+    let (runs, apart) = look(&scratch, &mut plugin);
+
+    assert!(!runs, "the look finds the unit kept, with the key of the store");
+    assert_eq!(apart, None, "the look reads the store that is there");
+    assert_eq!(as_it_is(&scratch.store_dir()), store, "a look leaves each file and each time of the store as it was");
+    // The control: a named file there for a moment changes the time of its directory, and the comparison sees it.
+    moment_in(&scratch.store_dir().join("scratch")).unwrap();
+    assert_ne!(as_it_is(&scratch.store_dir()), store);
 }

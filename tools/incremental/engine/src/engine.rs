@@ -20,7 +20,9 @@ use crate::world::{self, At, Moment, Since, Stamps, WRITTEN_TO, Ways, World};
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1845,6 +1847,15 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// Why a unit that [`Engine::hold`] said to restore runs, where its record has a file or a directory for an output that
+    /// is not in its place, and a symbolic link stands there now: a record of an engine that kept a link as what it led to,
+    /// or somebody's link. Nobody can tell which, so nothing is put over the link.
+    fn link_in_place(&self, name: &str, path: &Below, content: &str) -> Option<String> {
+        let why =
+            || format!("its output {name} is a symbolic link now, and the record has a file or a directory there");
+        (world::kind_of(content).0 != world::Kind::Link && self.world.is_link(path)).then(why)
+    }
+
     /// How the outputs of a unit that [`Engine::hold`] said to restore are put in their places, as the run puts them there
     /// and a status foresees it: each that is not there, with its place, its content and the directory that is made
     /// writable for it first, where one is. `writable` has the directories that are made writable before. It checks all
@@ -1862,6 +1873,9 @@ impl<'a> Engine<'a> {
             let Kept::Path(path, content) = kept else { continue };
             if matches!(self.world.has(path, content), Ok(true)) {
                 continue;
+            }
+            if let Some(why) = self.link_in_place(name, path, content) {
+                return Placing::Runs(Why::Excluded(why));
             }
             let Some(at) = places.at(path).filter(|_| places.is_below(path)) else {
                 return Placing::Runs(Why::OutputLost(name.clone()));
@@ -1920,24 +1934,78 @@ impl<'a> Engine<'a> {
         if !self.world.is_foreseeing() {
             return None;
         }
-        let facts = &self.store.facts;
-        let asker = self.held.get(unit).and_then(|held| held.asker);
         let older = self.store.older(unit).iter().take(OLDER);
         let records = self.store.records(unit).iter().chain(older);
+        let rest = |rest: &Question| World::answers(rest).then(|| self.world.foreseen_by(rest)).flatten();
+        self.find_asked(unit, records, |question| self.world.untold(question), rest)
+    }
+
+    /// Where a run of this unit writes: the places of the outputs that its results name, also where an output that is a link
+    /// leads, or, where it has no result, these that the plug-in says (`writes`, [`Unit::writes`]). None where it has no
+    /// result and the plug-in says none: then nobody knows, and nobody is said to read there.
+    pub fn places_of(&self, unit: &str, writes: &[Below]) -> Vec<PathBuf> {
+        let places = self.world.places();
+        let older = self.store.older(unit).iter().take(OLDER);
+        let mut records = self.store.records(unit).iter().chain(older).peekable();
+        let paths: Vec<&Below> = match records.peek() {
+            Some(_) => {
+                let outputs = records.flat_map(|record| record.outputs.values());
+                outputs.filter_map(|kept| if let Kept::Path(path, _) = kept { Some(path) } else { None }).collect()
+            }
+            None => writes.iter().collect(),
+        };
+        let mut ways = Ways::new(&self.world);
+        let at = paths.into_iter().filter_map(|path| places.at(path));
+        at.flat_map(|at| ways.of_output(&at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect()
+    }
+
+    /// The unit, of those that write at these places (`writes`), at whose output the record of this unit asks about a path,
+    /// itself or through what an answer of the plug-in rests on. The plan orders a unit only by the paths that its records
+    /// ask about themselves ([`Reads`]), so nothing orders these two: the run decides this unit before that one writes
+    /// there, or after.
+    pub fn reads_from(&self, unit: &str, writes: &BTreeMap<PathBuf, String>) -> Option<String> {
+        let ways = std::cell::RefCell::new(Ways::new(&self.world));
+        let other = |by: &&String| *by != unit;
+        let writer = |question: &Question| {
+            // Where it asks, through links: a write at that place or above it, or below it where it asks about that too.
+            let at = ways.borrow_mut().of(question)?;
+            at.places().find_map(|(place, has_below)| {
+                let mut above = place.ancestors().filter_map(|above| writes.get(above));
+                let below = writes.range(place.to_owned()..).take_while(|(one, _)| one.starts_with(place));
+                above.find(other).or_else(|| below.map(|(_, by)| by).filter(|_| has_below).find(other)).cloned()
+            })
+        };
+        match self.used(unit) {
+            Some(record) => self.find_asked(unit, std::iter::once(&record), writer, writer),
+            None => {
+                let older = self.store.older(unit).iter().take(OLDER);
+                self.find_asked(unit, self.store.records(unit).iter().chain(older), writer, writer)
+            }
+        }
+    }
+
+    /// The first that `asked` gives of the questions in these records of this unit, or, for a question that the plug-in
+    /// answers, that `rest` gives of what its answer rests on, also where a layer that the store kept gave it.
+    fn find_asked<'r, T>(
+        &self,
+        unit: &str,
+        records: impl Iterator<Item = &'r Rc<Record>>,
+        asked: impl Fn(&Question) -> Option<T>,
+        rest: impl Fn(&Question) -> Option<T>,
+    ) -> Option<T> {
+        let facts = &self.store.facts;
+        let asker = self.held.get(unit).and_then(|held| held.asker);
         let notes = records.flat_map(|record| record.notes.iter().flat_map(|list| list.iter()));
         let questions: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
         questions.into_iter().find_map(|number| {
             let question = facts.questions.get(number);
             if World::answers(question) {
-                return self.world.untold(question);
+                return asked(question);
             }
             let by = std::cell::RefCell::new(None);
-            self.today.rests_on(asker, number, |rest| {
-                let rest = facts.questions.get(rest);
-                let Some(unit) = World::answers(rest).then(|| self.world.foreseen_by(rest)).flatten() else {
-                    return false;
-                };
-                by.borrow_mut().get_or_insert(unit);
+            self.today.rests_on_or_layered(facts, asker, number, |one| {
+                let Some(found) = rest(facts.questions.get(one)) else { return false };
+                by.borrow_mut().get_or_insert(found);
                 true
             });
             by.into_inner()
@@ -2122,7 +2190,7 @@ impl<'a> Engine<'a> {
             }
             Event::Ran(mut ran) => {
                 // Nobody saw how its program used these files.
-                ran.parts.iter_mut().filter(|part| part.start).for_each(|part| part.files.clear());
+                ran.parts.iter_mut().filter(|part| part.is_seen()).for_each(|part| part.files.clear());
                 return self.hear_end(ran, Vec::new());
             }
             Event::Watched(ran, used, moved) => {
@@ -2180,6 +2248,25 @@ impl<'a> Engine<'a> {
                 }
                 if !matches!(ran.complete, Complete::No(_)) {
                     ran.complete = Complete::No(format!("its output {name} {}", doubt.why));
+                }
+            }
+            // An output that is a link counts as there only while what it leads to is as it was then: a directory whole.
+            for led_to in self.led_to(&outputs) {
+                match led_to {
+                    Ok(path) => {
+                        let file = Question::File(path.clone());
+                        let answer = self.world.answer(&file);
+                        let (question, answer) = match answer {
+                            Some(Answer::Found(kind)) if kind == "directory" => {
+                                let tree = Question::Tree(path);
+                                (tree.clone(), self.world.answer(&tree))
+                            }
+                            answer => (file, answer),
+                        };
+                        used.extend(answer.map(|answer| Asked::Got(question, answer)));
+                    }
+                    Err(why) if !matches!(ran.complete, Complete::No(_)) => ran.complete = Complete::No(why),
+                    Err(_) => {}
                 }
             }
             for place in search.found() {
@@ -2266,10 +2353,60 @@ impl<'a> Engine<'a> {
         if !places.is_below(path) {
             return Ok(Err(format!("it says that it made {:?}, which is no path below the project", path.path)));
         }
+        let not_there = || format!("it says that it made {path}, which is not there");
         Ok(match self.store.put(&at, search)? {
+            // A link that leads nowhere is not there for whoever reads the output, as for the client's own check.
+            Some(content) if world::link_target(&content).is_some() => match fs::metadata(&at) {
+                Ok(_) => Ok(Kept::Path(places.relative(path), content)),
+                Err(error)
+                    if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+                        || error.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    Err(not_there())
+                }
+                Err(error) => {
+                    Err(format!("it says that it made {path}, a link that leads to what can't be read: {error}"))
+                }
+            },
             Some(content) => Ok(Kept::Path(places.relative(path), content)),
-            None => Err(format!("it says that it made {path}, which is not there")),
+            None => Err(not_there()),
         })
+    }
+
+    /// The path that each output that is a symbolic link leads to, as the link names it from its own directory. Such an
+    /// output counts as there only while that has the answer that it had when the unit ended, as what it leads to is what
+    /// a reader of the output gets. Not where it leads into an output of the same unit, which comes back with the record,
+    /// and not for a link in a directory that is an output: that is its text, as a run from nothing makes it, and whoever
+    /// reads through it asks about its path. Why not, where the path is no text.
+    fn led_to(&self, outputs: &BTreeMap<String, Kept>) -> Vec<std::result::Result<String, String>> {
+        let is_link = |kept: &Kept| matches!(kept, Kept::Path(_, content) if world::link_target(content).is_some());
+        if !outputs.values().any(is_link) {
+            return Vec::new();
+        }
+        let places = self.world.places();
+        let mut ways = Ways::new(&self.world);
+        let at = |kept: &Kept| match kept {
+            Kept::Path(path, _) => places.at(path),
+            Kept::Text(_) => None,
+        };
+        let own: Vec<At> = outputs.values().filter_map(at).map(|path| ways.of_output(&path)).collect();
+        let mut found = Vec::new();
+        for (name, kept) in outputs {
+            let (Some(link), Kept::Path(_, content)) = (at(kept), kept) else { continue };
+            let Some(to) = world::link_target(content) else { continue };
+            let to = Path::new(OsStr::from_bytes(&to));
+            let leads_to: PathBuf = link.parent().map_or_else(|| to.to_owned(), |dir| dir.join(to));
+            let Some(path) = leads_to.strip_prefix(self.world.root()).unwrap_or(&leads_to).to_str() else {
+                found.push(Err(format!("its output {name} is a link to {}, which is no text", leads_to.display())));
+                continue;
+            };
+            let is_own =
+                ways.of(&Question::File(path.to_owned())).is_some_and(|at| own.iter().any(|one| at.is_in(one)));
+            if !is_own {
+                found.push(Ok(path.to_owned()));
+            }
+        }
+        found
     }
 
     /// Makes the records of all units that ran and have none yet, for a host. Gives the units whose result was given out
@@ -2421,7 +2558,10 @@ impl<'a> Engine<'a> {
         let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
         let (decided, seen_by) = (held.at, held.seen_by);
         let asks_all = held.asks.complete == Complete::Yes;
-        let in_part = |part: &Part| part.files.iter().map(|file| (file.clone(), part.start)).collect::<Vec<InPart>>();
+        let in_part = |part: &Part| {
+            let is_seen = part.is_seen();
+            part.files.iter().map(|file| (file.clone(), is_seen)).collect::<Vec<InPart>>()
+        };
         let mut parts: Vec<InPart> = ran.parts.iter().flat_map(in_part).collect();
         parts.sort_unstable();
         let asked = ran.asked.into_iter().chain(ran.parts.into_iter().flat_map(|part| part.asked));
@@ -2541,10 +2681,17 @@ impl<'a> Engine<'a> {
         }
         if asks_all {
             let known: Set<QuestionNo> = held.before.iter().map(|note| facts.notes.get(*note).question).collect();
+            let led_to: BTreeSet<String> = self.led_to(&outputs).into_iter().flatten().collect();
             for note in notes.iter().flat_map(|list| list.iter()) {
                 let question = facts.question(*note);
-                // A place is no input that the plug-in forgot. The engine found that the unit knows it.
-                if !matches!(question, Question::Place(_)) && !known.contains(&facts.notes.get(*note).question) {
+                // A place is no input that the plug-in forgot, nor what an output that is a link leads to. The engine found
+                // these itself.
+                let is_found = match question {
+                    Question::Place(_) => true,
+                    Question::File(path) | Question::Tree(path) => led_to.contains(path),
+                    _ => false,
+                };
+                if !is_found && !known.contains(&facts.notes.get(*note).question) {
                     miss(format!("it asked {}, which was not known before", text(question)));
                 }
             }
@@ -2829,11 +2976,13 @@ fn text(question: &Question) -> String {
     serde_json::to_string(question).unwrap_or_default()
 }
 
-/// The path of a file that a unit used only in part, and whether it used that only to start.
+/// The path of a file that a unit used only in part, and whether the engine saw that all its uses are of that kind
+/// ([`Part::is_seen`]).
 type InPart = (String, bool);
 
 /// Whether a question is about the content of one of these paths, or about something below one that is a directory. What lies
-/// at the path itself, such as a link, is another question. That counts, but not where the path was used only to start.
+/// at the path itself, such as a link, is another question. That counts, but not where the path was used only to start, or
+/// only by the programs of the part.
 fn is_in_part(question: &Question, parts: &[InPart]) -> bool {
     let is_part = |path: &str| parts.binary_search_by(|(part, _)| part.as_str().cmp(path)).is_ok();
     let is_below = |path: &str| path.match_indices('/').any(|(end, _)| end > 0 && is_part(&path[..end]));
@@ -2844,7 +2993,8 @@ fn is_in_part(question: &Question, parts: &[InPart]) -> bool {
         | Question::OthersIn(path, _)
         | Question::Tree(path) => is_part(path) || is_below(path),
         Question::Link(path) | Question::May(path, _) => {
-            is_below(path) || parts.iter().any(|(part, start)| *start && part == path)
+            let is_it = |(part, is_seen): &InPart| (part.as_str(), *is_seen).cmp(&(path.as_str(), true));
+            is_below(path) || parts.binary_search_by(is_it).is_ok()
         }
         _ => false,
     }

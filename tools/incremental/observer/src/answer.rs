@@ -5,6 +5,7 @@
 //! its bytes with ` x` where it may be run, the content of a directory is the digest of a list of its names and kinds, and a
 //! path that cannot be read is `not readable`.
 
+use crate::own::split;
 use crate::{Ask, Got};
 use libc::*;
 use sha2::{Digest, Sha256};
@@ -25,7 +26,7 @@ pub const NO_DIRECTORY: &str = "no directory";
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps.
 pub const HOST: &[&str] =
-    &["uname", "hostname", "cpus", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
+    &["uname", "hostname", "cpus", "processors", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
 
 /// What can be asked for with [`Ask::May`]: to read a file or to list a directory, to write to a file or to change the names
 /// in a directory, and to run a file or to go through a directory.
@@ -176,6 +177,44 @@ pub fn has_capabilities(path: &[u8]) -> bool {
     cstr(path).is_some_and(|path| unsafe { getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) } > 0)
 }
 
+/// What the kernel makes up of the machine as it is at this moment, with the fact ([`host`]) that such a file has beside it.
+/// Its numbers are others at each read, so no answer about it could ever hold. They are as the time of day: work that rests
+/// on them can give another result each time, and nothing says so.
+pub fn of_the_moment(path: &[u8]) -> Option<Option<&'static str>> {
+    const FILES: [(&[u8], Option<&str>); 13] = [
+        (b"meminfo", Some("memory")),
+        (b"cpuinfo", Some("processors")),
+        (b"stat", Some("processors")),
+        (b"uptime", None),
+        (b"loadavg", None),
+        (b"vmstat", None),
+        (b"zoneinfo", None),
+        (b"buddyinfo", None),
+        (b"diskstats", None),
+        (b"interrupts", None),
+        (b"softirqs", None),
+        (b"schedstat", None),
+        (b"pressure", None),
+    ];
+    // Of a group of processes: what it uses now, beside the limits that it has.
+    const OF_A_GROUP: [&[u8]; 8] = [
+        b"memory.current",
+        b"memory.peak",
+        b"memory.stat",
+        b"memory.swap.current",
+        b"cpu.stat",
+        b"io.stat",
+        b"pids.current",
+        b"cgroup.stat",
+    ];
+    if let Some(name) = path.strip_prefix(b"/proc/") {
+        let name = name.split(|byte| *byte == b'/').next()?;
+        return FILES.iter().find(|(one, _)| *one == name).map(|(_, fact)| *fact);
+    }
+    let name = path.strip_prefix(b"/sys/fs/cgroup/")?.rsplit(|byte| *byte == b'/').next()?;
+    (OF_A_GROUP.contains(&name) || name.ends_with(b".pressure")).then_some(None)
+}
+
 /// A file whose content the kernel makes at each read, so that its stamp says nothing about it.
 pub fn is_made_up(path: &[u8]) -> bool {
     path.starts_with(b"/proc/") || path.starts_with(b"/sys/") || path == b"/proc" || path == b"/sys"
@@ -197,17 +236,74 @@ pub fn is_on_made_up(path: &[u8], there: &stat64) -> bool {
     })
 }
 
-/// Whether a path goes through a link of `/proc`, such as `/proc/self/cwd`, which leads another process elsewhere.
-pub fn is_through_proc(path: &[u8]) -> bool {
+/// Whether a path goes through a link of `/proc`, such as `/proc/self/cwd`, which leads another process elsewhere. A link at
+/// its end counts where `follows` says so.
+///
+/// The kernel says of a path that it opens whether there was one. Of any other it can not say it: what a number of the work
+/// leads to is not there for the recorder. Then the recorder goes the way itself.
+pub fn is_through_proc(path: &[u8], follows: bool) -> bool {
     const RESOLVE_NO_MAGICLINKS: u64 = 2;
-    let Some(path) = cstr(path) else { return false };
-    let how = [(O_PATH | O_CLOEXEC) as u64, 0, RESOLVE_NO_MAGICLINKS];
-    let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, path.as_ptr(), how.as_ptr(), size_of_val(&how)) };
+    let Some(name) = cstr(path) else { return false };
+    let flags = O_PATH | O_CLOEXEC | if follows { 0 } else { O_NOFOLLOW };
+    let how = [flags as u64, 0, RESOLVE_NO_MAGICLINKS];
+    let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
     if fd >= 0 {
         unsafe { close(fd as c_int) };
         return false;
     }
-    errno() == ELOOP
+    // Most looks that fail do so in a directory that is there. No link leads on from there.
+    if errno() == ENOENT && stat(path, false).is_err() && stat(split(path).0, true).is_ok_and(|dir| !is_in_proc(&dir)) {
+        return false;
+    }
+    enters_proc(path, follows)
+}
+
+fn is_in_proc(there: &stat64) -> bool {
+    static PROC: std::sync::LazyLock<Option<u64>> =
+        std::sync::LazyLock::new(|| stat(b"/proc", true).ok().map(|there| there.st_dev));
+    *PROC == Some(there.st_dev)
+}
+
+/// Whether a path comes to `/proc`, by its names and by the links on its way.
+fn enters_proc(path: &[u8], follows: bool) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let names = |path: &[u8]| -> Vec<Vec<u8>> {
+        path.split(|byte| *byte == b'/').rev().filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect()
+    };
+    let (mut at, mut rest, mut links) = (Vec::new(), names(path), 0);
+    while let Some(name) = rest.pop() {
+        match &name[..] {
+            b"." => continue,
+            b".." => {
+                at.truncate(at.iter().rposition(|byte| *byte == b'/').unwrap_or(0));
+                continue;
+            }
+            _ => {}
+        }
+        let dir = at.len();
+        at.push(b'/');
+        at.extend_from_slice(&name);
+        if at == b"/proc" {
+            return true;
+        }
+        if rest.is_empty() && !follows {
+            return false;
+        }
+        match std::fs::read_link(std::ffi::OsStr::from_bytes(&at)).map_err(|error| error.raw_os_error()) {
+            Ok(to) => {
+                let to = to.as_os_str().as_bytes();
+                at.truncate(if to.starts_with(b"/") { 0 } else { dir });
+                rest.extend(names(to));
+                links += 1;
+                if links > 40 {
+                    return false; // the kernel follows no more either
+                }
+            }
+            Err(Some(EINVAL)) => {} // no link
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// The digest of these bytes, as the engine writes it.
@@ -437,6 +533,12 @@ pub fn host(what: &str) -> Got {
                     return Got::Unknown;
                 }
                 CPU_COUNT(&may).to_string()
+            }
+            // Which processors the machine has and what they are, without the speed of each at this moment.
+            "processors" => {
+                let Ok(all) = std::fs::read_to_string("/proc/cpuinfo") else { return Got::Unknown };
+                let steady: Vec<&str> = all.lines().filter(|line| !line.starts_with("cpu MHz")).collect();
+                digest(steady.join("\n").as_bytes())
             }
             // What the work is given, which in a container is the smaller of the machine's and the group's limit.
             "memory" => {

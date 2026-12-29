@@ -12,7 +12,7 @@ use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Handed, Kept, Part, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{Maker, Record, Withdrawal};
+use incremental::store::{LOOKED_AT, Maker, Record, Withdrawal};
 use incremental::world::{Moment, Since, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -913,7 +913,7 @@ fn a_file_that_the_unit_itself_says_it_used_as_a_whole_and_in_part() {
     let run = |name: &str| {
         let asked = vec![got(own("first line", "module"), "a=1")];
         let mut ran = done(name, vec![Asked::Alone(file("module"))]);
-        ran.parts = vec![Part { files: vec!["module".to_owned()], asked, start: false }];
+        ran.parts = vec![Part { files: vec!["module".to_owned()], asked, start: false, by: Vec::new() }];
         ran
     };
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
@@ -1694,7 +1694,7 @@ fn collecting_leaves_a_record_that_was_used_and_the_values_of_each_asker() {
         }
     }
     assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
-    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), LOOKED_AT).unwrap();
     assert_eq!(names(&scratch.store_dir().join("objects")).len(), 2, "the values of A and of B");
     assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
 }
@@ -1832,7 +1832,7 @@ fn a_record_that_was_written_while_another_engine_collects() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
     let mut collects = scratch.store();
     scratch.drive(&mut plugin);
-    collects.collect(MONTH).unwrap();
+    collects.collect(MONTH, LOOKED_AT).unwrap();
     assert_eq!(names(&scratch.store_dir().join("records")).len(), 1, "it is new, and nobody replaced it");
 }
 

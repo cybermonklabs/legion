@@ -476,6 +476,31 @@ impl Today {
         false
     }
 
+    /// [`Today::rests_on`], also through the layers that the store kept, for an answer that a layer gave in this attempt
+    /// and that nobody found anew: what that layer rests on.
+    pub fn rests_on_or_layered(
+        &self,
+        facts: &crate::facts::Facts,
+        asker: Option<AskerNo>,
+        question: QuestionNo,
+        is: impl Fn(QuestionNo) -> bool,
+    ) -> bool {
+        let (mut next, mut seen) = (vec![question], Set::default());
+        while let Some(question) = next.pop() {
+            if is(question) {
+                return true;
+            }
+            if seen.insert(question) {
+                let found = [self.key(asker, question), (None, question)].map(|key| self.found.get(&key));
+                next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
+                let layers = [(asker, question), (None, question)].map(|key| self.layers.get(&key));
+                let notes = layers.into_iter().flatten().flat_map(|layer| layer.notes.iter());
+                next.extend(notes.map(|note| facts.notes.get(*note).question));
+            }
+        }
+        false
+    }
+
     /// The answer for this asker. What nobody found is not known.
     pub fn answer(&self, asker: Option<AskerNo>, question: QuestionNo) -> &Answer {
         let found = match self.key(asker, question) {

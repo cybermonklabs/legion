@@ -9,7 +9,7 @@ use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::place::{Below, ROOT};
 use crate::store::{Maker, Record};
 use crate::today::{Back, Found, Key, Layer};
-use crate::world::{Stamp, Stamps, digest};
+use crate::world::{Known, Stamp, Stamps, digest};
 use crate::{Error, On, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -17,9 +17,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-const RECORDS: &str = "incremental records 5";
-const LAYERS: &str = "incremental layers 4";
-const STAMPS: &str = "incremental stamps 1";
+const RECORDS: &str = "incremental records 7";
+const LAYERS: &str = "incremental layers 6";
+const STAMPS: &str = "incremental stamps 2";
 
 /// Bytes in the making.
 #[derive(Default)]
@@ -626,10 +626,11 @@ fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String)
 /// These stamps as a file.
 pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
     let mut to = Writer::default();
-    let mut order: Vec<_> = stamps.iter().collect();
+    let mut order: Vec<_> = stamps.files.iter().collect();
     order.sort_by_key(|(path, _)| *path);
+    to.text(&stamps.whose);
     to.count(order.len());
-    for (path, (stamp, content)) in order {
+    for (path, Known { stamp, content, may }) in order {
         to.bytes(path.as_os_str().as_bytes());
         for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
             to.number(number);
@@ -637,7 +638,8 @@ pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
         for number in [stamp.changed.0, stamp.changed.1, stamp.modified.0, stamp.modified.1] {
             to.number(number.cast_unsigned());
         }
-        to.text(content);
+        to.maybe(content.as_ref(), |to, content| to.text(content));
+        to.0.push(*may);
     }
     to.finish(STAMPS).1
 }
@@ -645,14 +647,17 @@ pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
 /// Reads a file of stamps.
 pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
     let mut from = Reader::open(STAMPS, None, bytes)?;
-    let stamps = from.all(|from| {
+    let whose = from.string();
+    let files = from.all(|from| {
         let path = PathBuf::from(OsString::from_vec(from.bytes()?.to_vec()));
         let file = (from.number()?, from.number()?);
         let (size, mode) = (from.number()?, u32::try_from(from.number()?).ok()?);
         let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
         let (changed, modified) = (time()?, time()?);
-        Some((path, (Stamp { file, size, mode, changed, modified }, from.string()?)))
+        let stamp = Stamp { file, size, mode, changed, modified };
+        Some((path, Known { stamp, content: from.maybe(Reader::string)?, may: from.byte()? }))
     });
-    let stamps = stamps.filter(|_| from.0.is_empty());
-    Ok(stamps.ok_or_else(|| Error::new("it is not written as this version says"))?.into_iter().collect())
+    let stamps = whose.zip(files).filter(|_| from.0.is_empty());
+    let (whose, files) = stamps.ok_or_else(|| Error::new("it is not written as this version says"))?;
+    Ok(Stamps { files: files.into_iter().collect(), whose })
 }

@@ -17,7 +17,8 @@ is ever there, and the look is the message:
 
 - `$INCREMENTAL_MARK/begin/<name>` just before a unit's work, `$INCREMENTAL_MARK/end/<name>` just after it.
 - `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
-  start, and the client can ask which files these are (`Watched::at_start`).
+  start, and the client can ask which files these are (`Watched::at_start`). It can ask as well which files only some
+  programs used, such as a compiler's cache (`Watched::used_by`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.
@@ -63,12 +64,18 @@ None of it is about a language (`Settings`):
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
   (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
   incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
-  (`moved: /proc/stat`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
+  (`moved: /var/run/state`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
   `file: <path>`, `link: <path>` and `dir: <path>` take that question out in the same way, also for all below the path. It
   is written as in the record.
   Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
   numbers of the container, so without that no record of a Go program holds in another container. For `uname` and
   `hostname` the same is true of another machine. `plug-in` is for a program that only hands out the work (above).
+
+A file in which the kernel tells how the machine is at this moment has other numbers at each read, so it is no question.
+Where it also tells what the machine is, that is asked in its place: `/proc/meminfo` is `{"host":"memory"}`, how much the
+work is given and not how much is free, and `/proc/cpuinfo` and `/proc/stat` are `{"host":"processors"}`. Nothing is asked for
+`/proc/uptime`, `loadavg`, `vmstat`, `diskstats`, `interrupts` and their like, or for what a group uses now (`memory.current`,
+`cpu.stat`, `*.pressure`). They are as the time of day: work that rests on them can give another result each time.
 
 A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
@@ -88,6 +95,10 @@ root all count, and the mode bits alone never do. Three things are no question. 
 whoever runs the unit makes room for it, and can lock it afterwards. A right that the unit gave itself with `chmod` before it
 used it. And the right to change what belongs to another user's file, as its mode, its times or a name in a directory such as
 `/tmp`: that rests on who owns it, and no record holds that.
+
+The recorder looks at each path from a process of its own. `/proc/self`, `/dev/fd` and `/dev/stdin` mean the work's process, so
+it reads there where the path leads for the work, and asks about that. A link of somebody's own that leads into `/proc`, such
+as one to `/proc/self/fd`, is the gap `process`, for each unit that uses it: also where nothing is there for the recorder.
 
 Where the client has rights that no mode gives, as root has, a process that gives them up (`setuid`, `capset`, a user
 namespace) may less than the client, which can then not say what that one may. That is the gap `identity`.
