@@ -13,7 +13,7 @@ import (
 const layoutUnknownReason = "layout_unknown: the server's tags name no one layout step this auth service carries"
 
 // carriedSteps are the layout steps this release carries.
-var carriedSteps = []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment}
+var carriedSteps = []natslayout.Step{natslayout.StepContainment}
 
 // stepLayouts are the declarations of the layout steps this release carries, by step, built once:
 // start builds them, so a declaration that does not build stops the service before it answers. A
@@ -47,16 +47,13 @@ var globalSourceRows = sync.OnceValues(func() ([]string, error) {
 })
 
 // moveRows are the rows the operator user of account holds for the moves of layout's step beside
-// the held rows of the streams its account holds: the source rows (natsgrant.MoveSourceRows) of
-// each store a move takes out of account and the destination rows (natsgrant.MoveDestinationRows)
-// of each store a move brings into it, so a store's rows sit only with the two accounts of its move.
+// the held rows of the streams its account holds: the destination rows
+// (natsgrant.MoveDestinationRows) of each store a move brings into account. A move's source rows are
+// globalSourceRows, since every move leaves the global account.
 func moveRows(layout natslayout.Layout, account string) []string {
 	var rows []string
 	for _, m := range layout.Moves {
-		switch account {
-		case m.From:
-			rows = append(rows, natsgrant.MoveSourceRows(m.Store)...)
-		case m.To:
+		if m.To == account {
 			rows = append(rows, natsgrant.MoveDestinationRows(m.Store)...)
 		}
 	}

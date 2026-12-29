@@ -33,7 +33,7 @@ func TestASessionMoveEntryIsRefusedAtTheHub(t *testing.T) {
 	r := newPlacementRig(t, config.NATSSessionMove, config.NATSProbe)
 	for _, phase := range operatorPhases {
 		r.setPhase(t, phase)
-		for _, tags := range [][]string{nil, {firstHoldTag}, {containmentTag}} {
+		for _, tags := range [][]string{nil, {containmentTag}} {
 			r.refusedAs(t, "open_direction", serviceOccupant(config.NATSSessionMove), tags...)
 			_, _, refused := r.placed(t, serviceOccupant(config.NATSProbe), tags...)
 			require.Nil(t, refused, "the probe beside it, under %s from a server tagged %q", phase, tags)
