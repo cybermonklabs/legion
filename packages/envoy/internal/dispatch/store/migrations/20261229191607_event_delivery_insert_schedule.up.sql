@@ -43,12 +43,6 @@ begin
             (new.published_at, new.attempt_count, new.next_attempt_at, new.published_destinations,
              new.publish_error, new.refused_destinations, new.owed_keys, new.owed_seq);
     end if;
-    if tg_op = 'INSERT' and new.published_at is null and (new.payload ->> 'pending') is distinct from 'true' then
-        insert into public.event_delivery_queue (id, owner, feed, created_at, next_attempt_at)
-        values (new.id, coalesce(new.issue_key, new.artifact_id::text, new.project_key), new.type = 'controller.feed',
-                new.created_at, new.next_attempt_at)
-        on conflict (id) do nothing;
-    end if;
     insert into public.event_delivery_state
         (id, published_at, attempt_count, next_attempt_at, published_destinations, publish_error, refused_destinations, owed_keys, owed_seq)
     values (new.id, new.published_at, new.attempt_count, new.next_attempt_at, new.published_destinations,
