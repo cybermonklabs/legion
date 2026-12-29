@@ -19,6 +19,7 @@ import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import {
   type FakeLiveSocket,
   installFakeLiveSockets,
@@ -1926,6 +1927,7 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockImplementation(
     async (_id, delivery) => messageAttempt({ attempt: 3, delivery })
   );
+  const known = stubKnownSessions();
   const client = readsHeld();
   client.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } });
   client.setQueryData(["comments", KEY], [mentioned], { updatedAt: Date.now() - 60_000 });
@@ -2054,6 +2056,102 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     listIssueMessages.mockRestore();
     createCommentDelivery.mockRestore();
     createMessageDelivery.mockRestore();
+    known.mockRestore();
+  }
+});
+
+test("a delivery fact links its session only once the delivery found it or Dispatch has a record of it", async () => {
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("session:waiting", { state: "pending" }),
+        attempt("session:nobody", { error: "no live session nobody", state: "failed" }),
+        attempt("session:recorded", { error: "no live session recorded", state: "failed" }),
+        attempt("session:found", { session_id: "found", state: "queued" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    const names = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) => {
+        const name = row.querySelector<HTMLElement>("[data-agent-name]");
+        const link = name?.querySelector("a")?.getAttribute("href");
+        return [name?.dataset.agentName, name?.querySelector('[role="img"]') !== null, link];
+      });
+    await waitFor(() =>
+      expect(names()).toEqual([
+        ["waiting", true, undefined],
+        ["nobody", true, undefined],
+        ["recorded", true, "/agents/recorded/live"],
+        ["found", true, "/agents/found/live"],
+      ])
+    );
+  } finally {
+    facts.unmount();
+    states.mockRestore();
+    known.mockRestore();
+  }
+});
+
+test("a message's delivery fact links its session only once an attempt found it", async () => {
+  const known = stubKnownSessions();
+  const thread: MessageRead = {
+    message: {
+      author: { id: "bob", kind: "user" },
+      body: "Bob's message.",
+      broadcast_id: null,
+      created_at: "2026-11-15T10:00:00Z",
+      deliveries: [
+        messageAttempt({ error: "no live session planner", state: "failed" }),
+        messageAttempt({ attempt: 2, session_id: "planner" }),
+      ],
+      ...messageCorrectionFields(),
+      id: "message-1",
+      in_reply_to: null,
+      issue_key: KEY,
+      reply_block: null,
+      target: "session:planner",
+    },
+    replies: [],
+  };
+  const client = readsHeld();
+  client.setQueryData(["issue-messages", KEY], [thread]);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <FocusedNodeProvider>
+          <Focus
+            node={{
+              author: thread.message.author,
+              id: "message-1",
+              item: { id: "message-1", kind: "message" },
+              text: thread.message.body,
+              type: "message",
+            }}
+          />
+          <DetailsFocusedNode issue={issue} state={undefined} />
+        </FocusedNodeProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(known).toHaveBeenCalledWith(["planner"]));
+    const names = [...document.querySelectorAll("[data-deliveries] [data-agent-name]")];
+    expect(names.map((name) => name.querySelector("a")?.getAttribute("href"))).toEqual([
+      undefined,
+      "/agents/planner/live",
+    ]);
+    expect(names[0]?.textContent).toBe(names[1]?.textContent);
+  } finally {
+    view.unmount();
+    known.mockRestore();
   }
 });
 

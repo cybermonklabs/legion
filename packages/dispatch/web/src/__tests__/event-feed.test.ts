@@ -2014,19 +2014,27 @@ test("a document version refreshes the issue's coverage and its recorded results
   expect(keys).toContain(JSON.stringify(["issue", "CORE-1", "results"]));
 });
 
-test("a mention's receipt asks again about the session it names only while the page holds it as unknown", () => {
+test("a mention's receipt or answer asks again about its session only while the page holds it as unknown", () => {
   const { queryKey } = knownSessionQuery("s-stopped");
-  const asksAgain = (known: boolean, named: string | null): boolean | undefined => {
+  const asksAgain = (known: boolean, incoming: DispatchEvent): boolean | undefined => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(queryKey, { known, title: undefined });
-    const receipt = event("comment.delivery", { comment_id: "comment-1", session_id: named });
-    refreshQueries(queryClient, eventRefreshTargets(receipt, "alice"));
+    refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
     return queryClient.getQueryState(queryKey)?.isInvalidated;
   };
-  expect(asksAgain(false, "s-stopped")).toBe(true);
-  expect(asksAgain(true, "s-stopped")).toBe(false);
-  expect(asksAgain(false, "s-other")).toBe(false);
-  expect(asksAgain(false, null)).toBe(false);
+  const receipt = (named: string | null) =>
+    event("comment.delivery", { comment_id: "comment-1", session_id: named });
+  const answer = (actor: DispatchEvent["actor"]) =>
+    event("comment.answered", { anchor: null, id: "comment-2" }, { actor });
+  const stopped = { id: "s-stopped", kind: "session" } as const;
+
+  expect(asksAgain(false, receipt("s-stopped"))).toBe(true);
+  expect(asksAgain(true, receipt("s-stopped"))).toBe(false);
+  expect(asksAgain(false, receipt("s-other"))).toBe(false);
+  expect(asksAgain(false, receipt(null))).toBe(false);
+  expect(asksAgain(false, answer(stopped))).toBe(true);
+  expect(asksAgain(true, answer(stopped))).toBe(false);
+  expect(asksAgain(false, answer({ id: "s-stopped", kind: "user" }))).toBe(false);
 });
 
 test("an event that makes a collaborator refreshes the issue's collaborators", () => {

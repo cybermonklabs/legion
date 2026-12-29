@@ -439,10 +439,16 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
       targets.push(itemBlockReads("comment", id));
     }
   }
-  if (event.type === "comment.delivery" && event.payload.session_id !== null) {
+  const found =
+    event.type === "comment.delivery"
+      ? event.payload.session_id
+      : event.type === "comment.answered" && event.actor.kind === "session"
+        ? event.actor.id
+        : null;
+  if (found !== null) {
     targets.push({
       exact: true,
-      queryKey: knownSessionQuery(event.payload.session_id).queryKey,
+      queryKey: knownSessionQuery(found).queryKey,
       when: (data) => field(data, "known") !== true,
     });
   }

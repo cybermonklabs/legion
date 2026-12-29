@@ -227,6 +227,10 @@ test("a session whose mention is still on its way reads as its words, and become
     const card = await expandedComment(page, comment.id);
     const linkTo = (session: string) =>
       card.getByRole("link", { exact: true, name: `dispatch://agent/${session}` });
+    const anyLinkTo = (session: string) => card.locator(`a[href*="${session}"]`);
+    const deliveries = card.getByRole("list", { exact: true, name: "Mention deliveries" });
+    const recipient = (session: string) =>
+      deliveries.locator(`[data-agent-name="${session}"]`).first();
     await expectQueriesSettled(page, traffic, () => asked);
     expect(await mentionStates(), "the mentions while the bus is silent").toEqual([
       `session:${unknown} pending`,
@@ -237,6 +241,12 @@ test("a session whose mention is still on its way reads as its words, and become
     }
     await expect.soft(linkTo(unknown), "the unknown session, its mention pending").toHaveCount(0);
     await expect.soft(linkTo(stopped), "the stopped session, its mention pending").toHaveCount(0);
+    for (const session of [unknown, stopped]) {
+      await expect.soft(recipient(session)).toBeVisible();
+      await expect
+        .soft(anyLinkTo(session), `any link to ${session}, its mention pending`)
+        .toHaveCount(0);
+    }
 
     await setSessionRecord(unknown, "absent");
     await setSessionRecord(stopped, "present");
@@ -249,6 +259,22 @@ test("a session whose mention is still on its way reads as its words, and become
     await expect(linkTo(stopped), "the stopped session, its mention kept for it").toHaveCount(1);
     await expect(linkTo(unknown), "the unknown session, its mention failed").toHaveCount(0);
     await expect(card).toContainText(`dispatch://agent/${unknown}`);
+    await expect(
+      deliveries.locator(`a[href="/agents/${stopped}/live"]`).first(),
+      "the stopped session on its delivery line"
+    ).toBeVisible();
+    await expect.soft(recipient(unknown)).toBeVisible();
+    await expect
+      .soft(anyLinkTo(unknown), "any link to the unknown session, its mention failed")
+      .toHaveCount(0);
+
+    await page.reload();
+    await expandedComment(page, comment.id);
+    await expect(linkTo(stopped), "the stopped session after a reload").toHaveCount(1);
+    await expect.soft(recipient(unknown)).toBeVisible();
+    await expect(anyLinkTo(unknown), "any link to the unknown session after a reload").toHaveCount(
+      0
+    );
   } finally {
     await alice.close();
   }
