@@ -700,7 +700,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
 		return fail("start through its authenticated launcher", runtime.ErrProcessStartStopped)
 	}
-	issued = true
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		if stopErr != nil && spec.OrderProcessStart != nil {
