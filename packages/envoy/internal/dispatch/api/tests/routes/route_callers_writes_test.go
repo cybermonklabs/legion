@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -468,11 +469,7 @@ func callerWrites() map[string]callerRequest {
 	onDocument("POST /api/v1/artifacts/{id}/_test/stored-version", map[string]any{"markdown": "- [x] one\n"})
 	plain("POST /api/v1/artifacts/_test/quiesce", nil)
 	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		if _, err := tour.Database.Pool.Exec(t.Context(), `
-			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
-			values ('acme/widgets', 3130, 'PUBLIC', 1, now()) on conflict (repository) do nothing`); err != nil {
-			t.Fatalf("record acme/widgets's visibility: %v", err)
-		}
+		githubtest.SeedPublic(t, tour.Database.Pool, "acme/widgets", 3130, 1)
 		return callerSend{target: pattern, body: map[string]any{"kind": "visibility", "repository": "acme/widgets", "github_user_id": "10", "age_ms": 1000}}
 	})
 	plain("POST /api/v1/live/_test/disconnect", nil)

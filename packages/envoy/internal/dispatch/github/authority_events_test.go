@@ -1,19 +1,20 @@
-package store
+package github
 
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func endAuthorityForTest(t *testing.T, database *Store, change GitHubAuthorityChange) GitHubAuthorityEnded {
+func endAuthorityForTest(t *testing.T, database *store.Store, change AuthorityChange) AuthorityEnded {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	ended, err := EndGitHubAuthority(t.Context(), tx, change)
+	ended, err := EndAuthority(t.Context(), tx, change)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,17 +26,17 @@ func endAuthorityForTest(t *testing.T, database *Store, change GitHubAuthorityCh
 
 func TestGitHubAuthorityEventRevocationEndsMatchingConnections(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	_, reader := githubAuthorityConnection(t, database)
-	githubAuthorityExec(t, database, `insert into github_connections
+	database := storetest.Open(t)
+	_, reader := linkedReader(t, database)
+	exec(t, database, `insert into github_connections
 		(issuer, subject, state, github_user_id, github_login, access_token, refresh_token, connection_generation, token_generation)
 		select 'https://other.example', 'same-user', state, github_user_id, github_login, access_token, refresh_token, 4, 5
 		from github_connections where subject = 'alice'`)
-	githubAuthorityExec(t, database, `insert into github_connections
+	exec(t, database, `insert into github_connections
 		(issuer, subject, state, github_user_id, github_login, access_token, connection_generation, token_generation)
 		values ('https://issuer.example','bob','connected',20,'bob','gh1:throwaway',6,7),
 		('https://issuer.example','unlinked','unlinked',10,'alice',null,8,9)`)
-	githubAuthorityExec(t, database, `insert into github_reader_proofs
+	exec(t, database, `insert into github_reader_proofs
 		(issuer,subject,github_user_id,connection_generation,token_generation,repository,repository_generation,granted,validated_at)
 		select issuer,subject,github_user_id,connection_generation,token_generation,'acme/widgets',0,true,clock_timestamp()
 		from github_connections where state = 'connected'`)
@@ -47,7 +48,7 @@ func TestGitHubAuthorityEventRevocationEndsMatchingConnections(t *testing.T) {
 		return snapshot
 	}
 	bob := readBob()
-	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{GitHubUserID: reader.Key.GitHubUserID})
+	ended := endAuthorityForTest(t, database, AuthorityChange{GitHubUserID: reader.Key.GitHubUserID})
 	if ended.Connections != 2 || ended.Repositories != 0 {
 		t.Fatalf("ended %+v, want two connections and no repository", ended)
 	}
@@ -73,51 +74,49 @@ func TestGitHubAuthorityEventRevocationEndsMatchingConnections(t *testing.T) {
 
 func TestGitHubAuthorityEventGenerationRejectsConcurrentColdRead(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	cache := GitHubSnippets{Pool: database.Pool}
-	claim, won, err := cache.Claim(t.Context(), "acme/old-name", "cold")
+	database := storetest.Open(t)
+	claim, won, err := Claim(t.Context(), database.Pool, "acme/old-name", "cold")
 	if err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
 	}
-	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{RepositoryIDs: []int64{3130}})
+	ended := endAuthorityForTest(t, database, AuthorityChange{RepositoryIDs: []int64{3130}})
 	if ended.Repositories != 1 {
 		t.Fatalf("moved %d generations, want the cold claim's row", ended.Repositories)
 	}
-	published, err := cache.Publish(t.Context(), claim, GitHubPublication{RepositoryID: 3130,
-		Decision: &githubauthority.Decision{Visibility: githubauthority.Public, DecidedAt: claim.StartedAt},
-		Files:    []GitHubFile{{Commit: "commit", Path: "main.go", Content: "immutable bytes"}}})
+	published, err := Publish(t.Context(), database.Pool, claim, Publication{RepositoryID: 3130,
+		Decision: &Decision{Visibility: Public, DecidedAt: claim.StartedAt},
+		Files:    []File{{Commit: "commit", Path: "main.go", Content: "immutable bytes"}}})
 	if err != nil || !published {
 		t.Fatalf("publish completed read: %t %v", published, err)
 	}
-	authority, err := cache.Authority(t.Context(), claim.Repository, githubauthority.Reader{})
+	authority, err := Authority(t.Context(), database.Pool, claim.Repository, Reader{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if verdict, _ := githubauthority.Judge(authority.State); authority.Generation != 1 || verdict == githubauthority.Serve {
+	if verdict, _ := Judge(authority.State); authority.Generation != 1 || verdict == Serve {
 		t.Fatalf("old answer restored authority: %+v", authority)
 	}
 }
 
 func TestGitHubAuthorityEventRepositoryIDsMoveARepositoryAfterAnAppDenial(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	cache := GitHubSnippets{Pool: database.Pool}
+	database := storetest.Open(t)
 	const repo = "acme/widgets"
-	for _, publication := range []GitHubPublication{
-		{RepositoryID: 31, Decision: &githubauthority.Decision{Visibility: githubauthority.Public}},
-		{Decision: &githubauthority.Decision{}},
+	for _, publication := range []Publication{
+		{RepositoryID: 31, Decision: &Decision{Visibility: Public}},
+		{Decision: &Decision{}},
 	} {
-		claim, won, err := cache.Claim(t.Context(), repo, "visibility")
+		claim, won, err := Claim(t.Context(), database.Pool, repo, "visibility")
 		if err != nil || !won {
 			t.Fatalf("claim: %v %v", won, err)
 		}
 		publication.Decision.DecidedAt = claim.StartedAt
-		if ok, err := cache.Publish(t.Context(), claim, publication); err != nil || !ok {
+		if ok, err := Publish(t.Context(), database.Pool, claim, publication); err != nil || !ok {
 			t.Fatalf("publish the decision of repository id %d: %v %v", publication.RepositoryID, ok, err)
 		}
 	}
-	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{RepositoryIDs: []int64{44}})
-	generations, err := cache.Generations(t.Context(), []string{repo})
+	ended := endAuthorityForTest(t, database, AuthorityChange{RepositoryIDs: []int64{44}})
+	generations, err := GenerationsForNobody(t.Context(), database.Pool, []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,11 +127,11 @@ func TestGitHubAuthorityEventRepositoryIDsMoveARepositoryAfterAnAppDenial(t *tes
 
 func TestGitHubAuthorityEventRepositoryIDsInvalidateAliasesOnly(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	githubAuthorityExec(t, database, `insert into github_repository_generations (repository,repository_id,generation)
+	database := storetest.Open(t)
+	exec(t, database, `insert into github_repository_generations (repository,repository_id,generation)
 		values ('acme/old',3130,2),('acme/new',3130,4),('acme/untouched',44,8)`)
-	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{RepositoryIDs: []int64{3130}})
-	generations, err := (GitHubSnippets{Pool: database.Pool}).Generations(t.Context(), []string{"acme/old", "acme/new", "acme/untouched"})
+	ended := endAuthorityForTest(t, database, AuthorityChange{RepositoryIDs: []int64{3130}})
+	generations, err := GenerationsForNobody(t.Context(), database.Pool, []string{"acme/old", "acme/new", "acme/untouched"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,22 +142,22 @@ func TestGitHubAuthorityEventRepositoryIDsInvalidateAliasesOnly(t *testing.T) {
 
 func TestGitHubAuthorityEventTruncatedInstallationInvalidatesEveryRepository(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	githubAuthorityExec(t, database, `insert into github_repository_generations (repository,repository_id,generation)
+	database := storetest.Open(t)
+	exec(t, database, `insert into github_repository_generations (repository,repository_id,generation)
 		values ('acme/one',31,2),('acme/two',32,4)`)
-	githubAuthorityExec(t, database, `insert into github_repository_visibility
+	exec(t, database, `insert into github_repository_visibility
 		(repository,repository_id,visibility,generation,validated_at)
 		select repository,repository_id,'PUBLIC',generation,clock_timestamp() from github_repository_generations`)
-	ended := endAuthorityForTest(t, database, GitHubAuthorityChange{EveryRepository: true})
+	ended := endAuthorityForTest(t, database, AuthorityChange{EveryRepository: true})
 	if ended.Repositories != 2 {
 		t.Fatalf("invalidated %d repositories, want both", ended.Repositories)
 	}
 	for _, repository := range []string{"acme/one", "acme/two"} {
-		authority, err := (GitHubSnippets{Pool: database.Pool}).Authority(t.Context(), repository, githubauthority.Reader{})
+		authority, err := Authority(t.Context(), database.Pool, repository, Reader{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if verdict, _ := githubauthority.Judge(authority.State); verdict == githubauthority.Serve {
+		if verdict, _ := Judge(authority.State); verdict == Serve {
 			t.Fatalf("truncated installation list left PUBLIC authority on %s", repository)
 		}
 	}

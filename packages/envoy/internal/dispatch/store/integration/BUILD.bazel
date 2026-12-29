@@ -27,7 +27,7 @@ go_test(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/embedqueue",
-        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
