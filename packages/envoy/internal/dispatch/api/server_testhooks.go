@@ -30,7 +30,7 @@ type TestHooks struct {
 	// SafeDelete are the test switches shared with the document service.
 	SafeDelete *safedeletehooks.Switches
 	// FrozenSearch gives the card's seeding search production's recorded answer to a question in
-	// place of the local search (cmd/dispatch: DISPATCH_TEST_GOING_FROZEN_SEARCH). nil searches
+	// place of the local search (cmd/dispatch: DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE). nil searches
 	// the server's own store.
 	FrozenSearch *GoingFrozenSearch
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
