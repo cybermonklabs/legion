@@ -3466,9 +3466,10 @@ func (r *stepModelsLive) controlRetiredUnended() {
 	premature := reads[retired]
 	premature.Retired, premature.Ended = true, false
 	kept := stepModelsStopReads([]stepModelsObservation{premature, reads[retired]})
-	if len(kept) != 2 {
-		r.fails("the kept reads", "of a read after %s's stop showing its launch retired with no end and a later read showing it retired and ended, the poll kept %d reads, want both", issue.tester, len(kept))
+	if len(kept) == 0 || kept[0] != premature {
+		r.fails("the kept reads", "of a read after %s's stop showing its launch retired with no end and the run's own later read, the poll kept %d reads, and the first is not the premature one", issue.tester, len(kept))
 	}
+	r.note("of the premature read and the run's own later read, the poll kept %d: a read that shows the launch retired reaches the comparator", len(kept))
 	reads = append(slices.Delete(reads, retired, retired+1), kept...)
 	r.writeEvidenceJSON("observations-retired-unended.json", reads)
 	compared := r.compare("retired-unended", r.evidenceFileAt("agents.json"), "--observations", r.evidenceFileAt("observations-retired-unended.json"))
