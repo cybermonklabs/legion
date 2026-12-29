@@ -1,9 +1,14 @@
 package builder
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,7 +48,7 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 			wantRetired = append(wantRetired, codegraphbases.RetiredEntry{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now})
 		}
 	}
-	index := codegraphbases.Index{Engine: oldEngine, Entries: entries, Withdrawn: []string{entries[0].Generation}}
+	index := codegraphbases.Index{Engine: oldEngine, Entries: entries, Withdrawn: []string{entries[0].Generation}, Retired: []codegraphbases.RetiredEntry{}}
 	fake.putJSON(publicationWest, publicationIndex(engine), index, now)
 
 	if err := Prune(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, now); err != nil {
@@ -53,7 +58,7 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 	if ids := publicationIDs(got.Entries); !reflect.DeepEqual(ids, wantKept) {
 		t.Fatalf("listed generations = %v, want %v", ids, wantKept)
 	}
-	if !reflect.DeepEqual(got.Retired, wantRetired) || !reflect.DeepEqual(got.Withdrawn, index.Withdrawn) || !reflect.DeepEqual(got.Engine, engine) {
+	if !reflect.DeepEqual(got.Retired, wantRetired) || !reflect.DeepEqual(got.Withdrawn, index.Withdrawn) || !reflect.DeepEqual(got.Engine, oldEngine) {
 		t.Fatalf("pruned index = %+v", got)
 	}
 }
@@ -166,7 +171,9 @@ func TestBucketGCScopesConditionalDeleteToListedObjectVersion(t *testing.T) {
 		"v1/github.com/example/widget/repositories/987654321/engines/" + engine.Hash + "/generations/" + publicationGeneration(1) + "/manifest.json",
 		publicationRunPrefix + engine.Hash + "/other-job/" + fixturePodUID + ".json",
 	}
-	fake.putJSON(publicationWest, publicationIndex(engine), codegraphbases.Index{Engine: engine}, old)
+	fake.putJSON(publicationWest, publicationIndex(engine), codegraphbases.Index{
+		Engine: engine, Entries: []codegraphbases.Entry{}, Withdrawn: []string{}, Retired: []codegraphbases.RetiredEntry{},
+	}, old)
 	for _, object := range unrelated[1:] {
 		fake.put(publicationWest, object, []byte("unrelated"), old)
 	}
@@ -202,5 +209,171 @@ func TestBucketGCRejectsInvalidChain(t *testing.T) {
 	}
 	if _, exists := fake.object(publicationWest, name); !exists {
 		t.Fatal("invalid repository removed a generation object")
+	}
+}
+
+func TestInstallParentValidatesEachCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		mismatchedNames bool
+		rawDigest       bool
+		misCased        bool
+		sibling         bool
+		wantParent      bool
+	}{
+		{name: "canonical predecessor", wantParent: true},
+		{name: "mismatched sibling", sibling: true, mismatchedNames: true, wantParent: true},
+		{name: "mis-cased sibling", sibling: true, misCased: true, wantParent: true},
+		{name: "mismatched predecessor", mismatchedNames: true},
+		{name: "corrupt predecessor", rawDigest: true},
+		{name: "mis-cased predecessor", misCased: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const database = "predecessor database contents"
+			fake, store := newPublicationStore(t)
+			engine := publicationEngine()
+			now := fake.now()
+			old := now.Add(-48 * time.Hour)
+			parent := publishFixture(t, store, publicationWest, publicationEntry(1, 1, old), database)
+			sibling := publishFixture(t, store, publicationWest, publicationEntry(2, 2, old), "unrelated database")
+			if tc.mismatchedNames {
+				if tc.sibling {
+					sibling.Generation = publicationGeneration(3)
+				} else {
+					parent.Manifest.Object = sibling.Manifest.Object
+					parent.Database.Object = sibling.Database.Object
+				}
+			}
+			if tc.rawDigest {
+				parent.Raw.SHA256 = strings.Repeat("0", 64)
+			}
+			index := codegraphbases.Index{
+				Engine: engine, Entries: []codegraphbases.Entry{parent},
+				Withdrawn: []string{}, Retired: []codegraphbases.RetiredEntry{},
+			}
+			if tc.wantParent {
+				index.Entries = append(index.Entries, sibling)
+			}
+			body, err := json.Marshal(index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.misCased {
+				rank := 1
+				if tc.sibling {
+					rank = 2
+				}
+				lower := []byte(`"withdrawn":false`)
+				parts := bytes.Split(body, lower)
+				if len(parts) <= rank {
+					t.Fatal("fixture is missing the candidate's withdrawn flag")
+				}
+				parts[rank-1] = append(parts[rank-1], `"Withdrawn":false`...)
+				parts[rank-1] = append(parts[rank-1], parts[rank]...)
+				body = bytes.Join(append(parts[:rank], parts[rank+1:]...), lower)
+			}
+			fake.put(publicationWest, publicationIndex(engine), body, now)
+			req := Request{
+				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
+				Buckets:     codegraphbases.BucketPair{"us-west1": publicationWest, "us-central1": publicationCentral},
+				Predecessor: parent.Generation,
+			}
+			scratch, engineStore := t.TempDir(), t.TempDir()
+			got, downloaded, err := installParent(t.Context(), store, req, scratch, engineStore)
+			db := filepath.Join(engineStore, filepath.FromSlash(req.Repo), "bases", parent.Generation, "codegraph.db")
+			if tc.wantParent {
+				if err != nil || got == nil || got.Generation != parent.Generation || got.Bucket != "us-west1" || downloaded != parent.Database.Size {
+					t.Errorf("installParent = (%+v, %d, %v), want downloaded west predecessor %s", got, downloaded, err, parent.Generation)
+				}
+				if installed, readErr := os.ReadFile(db); readErr != nil || string(installed) != database {
+					t.Errorf("installed database = %q, %v, want %q", installed, readErr, database)
+				}
+			} else {
+				var failure *stageFailure
+				if got != nil || downloaded != 0 || !errors.As(err, &failure) || failure.outcome != "parent-missing" {
+					t.Errorf("installParent = (%+v, %d, %v), want parent-missing", got, downloaded, err)
+				}
+				if tc.rawDigest && !errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+					t.Errorf("corrupt download error = %v, want object integrity failure", err)
+				}
+				if _, statErr := os.Stat(db); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("invalid predecessor database state = %v, want absent", statErr)
+				}
+			}
+			if stages, readErr := os.ReadDir(scratch); readErr != nil || len(stages) != 0 {
+				t.Errorf("parent staging directories = %v, %v, want empty", stages, readErr)
+			}
+		})
+	}
+}
+
+func TestRetentionRefusesCorruptIndexEntries(t *testing.T) {
+	for _, tc := range []struct{ name, action, badGeneration string }{
+		{"canonical", "collect", ""},
+		{"malformed generation/collect", "collect", "../outside-staging"},
+		{"malformed generation/retire", "retire", "../outside-staging"},
+		{"malformed generation/withdraw", "withdraw", "../outside-staging"},
+		{"substituted generation/collect", "collect", publicationGeneration(99)},
+		{"substituted generation/retire", "retire", publicationGeneration(99)},
+		{"substituted generation/withdraw", "withdraw", publicationGeneration(99)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newPublicationStore(t)
+			now, engine := fake.now(), publicationEngine()
+			old := now.Add(-48 * time.Hour)
+			first := publishFixture(t, store, publicationWest, publicationEntry(1, 1, old), "first database")
+			second := publishFixture(t, store, publicationWest, publicationEntry(2, 2, old), "second database")
+			names := []string{first.Manifest.Object, first.Database.Object, second.Manifest.Object, second.Database.Object, publicationIndex(engine)}
+			var deleteAttempts, writeAttempts atomic.Int64
+			for _, name := range names[:4] {
+				fake.beforeDelete(publicationWest, name, func() { deleteAttempts.Add(1) })
+			}
+			if tc.badGeneration != "" {
+				second.Generation = tc.badGeneration
+			}
+			fake.putJSON(publicationWest, publicationIndex(engine), codegraphbases.Index{
+				Engine: engine, Entries: []codegraphbases.Entry{first, second},
+				Withdrawn: []string{}, Retired: []codegraphbases.RetiredEntry{},
+			}, now)
+			before := make(map[string]publicationStoredObject, len(names))
+			for _, name := range names {
+				obj, exists := fake.object(publicationWest, name)
+				if !exists {
+					t.Fatalf("fixture object %s is missing", name)
+				}
+				before[name] = obj
+			}
+			fake.beforeWrite(publicationWest, publicationIndex(engine), func() { writeAttempts.Add(1) })
+			orphan := publicationObject(engine, publicationGeneration(4), "manifest.json")
+			fake.put(publicationWest, orphan, []byte("expired orphan"), old)
+			fake.beforeDelete(publicationWest, orphan, func() { deleteAttempts.Add(1) })
+			ctx := t.Context()
+			var err error
+			switch tc.action {
+			case "collect":
+				_, err = BucketGC(ctx, store, publicationWest, publicationRepo, publicationRepositoryID, engine, now)
+			case "retire":
+				err = Retire(ctx, store, publicationWest, publicationRepo, publicationRepositoryID, engine, now)
+			case "withdraw":
+				err = store.Withdraw(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine, first.Generation)
+			}
+			_, orphanExists := fake.object(publicationWest, orphan)
+			if tc.badGeneration == "" {
+				if err != nil || orphanExists || deleteAttempts.Load() != 1 {
+					t.Errorf("canonical collection = %v, orphan exists = %v, deletes = %d, want one orphan delete", err, orphanExists, deleteAttempts.Load())
+				}
+			} else if !errors.Is(err, codegraphbases.ErrObjectIntegrity) || !orphanExists || deleteAttempts.Load() != 0 {
+				t.Errorf("%s = %v, orphan exists = %v, delete attempts = %d, want integrity error and zero deletes", tc.action, err, orphanExists, deleteAttempts.Load())
+			}
+			if writeAttempts.Load() != 0 {
+				t.Errorf("index write attempts = %d, want zero", writeAttempts.Load())
+			}
+			for name, previous := range before {
+				after, exists := fake.object(publicationWest, name)
+				if !exists || after.generation != previous.generation || !bytes.Equal(after.body, previous.body) {
+					t.Errorf("%s changed protected object %s", tc.action, name)
+				}
+			}
+		})
 	}
 }
