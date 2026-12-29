@@ -122,13 +122,8 @@ func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varyin
 			// and the text each applied is held to that database's own files.
 			continue
 		case table == "graph_tuples" && column == "seq":
-			selected = append(selected, `case
-				when bool_and(from_kind in ('attribute', 'supertag') and to_kind = 'value' and source_event = 0)
-					over graph_history
-				then row_number() over (graph_history order by seq)
-				else seq
-			end as seq`)
-			window = " window graph_history as (partition by from_kind, from_id, kind)"
+			selected = append(selected, "coalesce("+dbcompare.GraphFactPosition+", seq) as seq")
+			window = " " + dbcompare.GraphHistoryWindow
 		case varying[column]:
 			selected = append(selected, "("+quoted+" is null) as "+quoted)
 		default:

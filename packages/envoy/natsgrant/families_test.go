@@ -76,6 +76,8 @@ func earlyFamilyName(label string) string {
 	case "DaemonGenerationGrant":
 		connection := arguments[strings.LastIndex(arguments, " ")+1:]
 		return name + "(" + strings.TrimSuffix(connection, "/"+tableGeneration+")") + ")"
+	case "BrokerWake":
+		return "kind:broker-wake"
 	}
 	return name
 }
@@ -210,7 +212,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)",
+		"WithinProjects(Daemon)", "kind:broker-wake",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {
