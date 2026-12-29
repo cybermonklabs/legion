@@ -397,14 +397,30 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
 // or while the filter changes.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, false)
+	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
 
 // RestartAtFloorDroppingRequests is RestartAtFloor for a relay whose own pull ended: it also creates
 // the consumer again where only a pull request waits on it.
 func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, true)
+	return s.restartAtFloor(ctx, sessionID, subjects, dropRequests)
 }
+
+// RestartAtFloorDroppingUnfollowed is RestartAtFloorDroppingRequests for a relay that found an
+// unconfirmed message outside the session's filter: it also creates the consumer again where any
+// message awaits an acknowledgement. The server does not filter the messages it puts back, so a
+// kept consumer would deliver that one again at each restart, all the others with it.
+func (s *SessionConsumers) RestartAtFloorDroppingUnfollowed(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+	return s.restartAtFloor(ctx, sessionID, subjects, dropUnfollowed)
+}
+
+type restartDrops uint8
+
+const (
+	dropNothing restartDrops = iota
+	dropRequests
+	dropUnfollowed
+)
 
 type recreateCause string
 
@@ -415,12 +431,12 @@ const (
 	recreateConsumerGone   recreateCause = "consumer_gone"
 )
 
-func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filters []string, dropRequests bool) recreateCause {
-	if info.NumWaiting > 0 && (dropRequests || info.NumAckPending > 0) {
+func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filters []string, drops restartDrops) recreateCause {
+	if info.NumWaiting > 0 && (drops >= dropRequests || info.NumAckPending > 0) {
 		return recreateWaitingRequest
 	}
 	next, _ := s.updated(info.Config, filters)
-	if info.NumAckPending > 0 && (next.FilterSubject != info.Config.FilterSubject || !slices.Equal(next.FilterSubjects, info.Config.FilterSubjects)) {
+	if info.NumAckPending > 0 && (drops == dropUnfollowed || next.FilterSubject != info.Config.FilterSubject || !slices.Equal(next.FilterSubjects, info.Config.FilterSubjects)) {
 		return recreateFilterChanged
 	}
 	return ""
@@ -476,9 +492,9 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	return restored, nil
 }
 
-func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
 	if s.fresh != nil {
-		return s.freshRestartAtFloor(ctx, sessionID, subjects, dropRequests)
+		return s.freshRestartAtFloor(ctx, sessionID, subjects, drops)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -488,7 +504,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
 	if err == nil {
-		cause := s.recreateBeforeKeep(info, filters, dropRequests)
+		cause := s.recreateBeforeKeep(info, filters, drops)
 		if cause == "" {
 			var start SessionConsumerStart
 			if start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || cause == "" {
@@ -1495,90 +1511,9 @@ func SessionOwnSubjects(sessionID string) []string {
 
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
 	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
-	subjects := SessionOwnSubjects(sessionID)
-
-	// Phase 1: read filteredStreamInfo for all subjects concurrently. Each call is an independent
-	// NATS request; the connection pipelines them on the wire, so the wall-clock cost is one RTT
-	// instead of len(subjects) sequential RTTs.
-	type infoResult struct {
-		subject string
-		total   int
-		err     error
-	}
-	infos := make([]infoResult, len(subjects))
-	var wg sync.WaitGroup
-	wg.Add(len(subjects))
-	for i, subject := range subjects {
-		go func(i int, subject string) {
-			defer wg.Done()
-			info, err := s.client.filteredStreamInfo(ctx, subject, math.MaxInt32)
-			if err != nil {
-				infos[i] = infoResult{subject: subject, err: fmt.Errorf("read %s: %w", subject, err)}
-				return
-			}
-			infos[i] = infoResult{subject: subject, total: *info.Total}
-		}(i, subject)
-	}
-	wg.Wait()
-
-	// Collect subjects that have messages and check for errors.
-	var present []string
-	for _, r := range infos {
-		if r.err != nil {
-			return 0, r.err
-		}
-		if r.total > 0 {
-			present = append(present, r.subject)
-		}
-	}
-	if len(present) == 0 {
-		return none, nil
-	}
-
-	// Phase 2: read the first stored message on each subject that has one, also concurrently.
-	type seqResult struct {
-		subject  string
-		sequence uint64
-		found    bool
-		err      error
-	}
-	seqs := make([]seqResult, len(present))
-	wg.Add(len(present))
-	for i, subject := range present {
-		go func(i int, subject string) {
-			defer wg.Done()
-			stored, err := s.client.NextStoredMessage(ctx, subject, 1)
-			switch {
-			case err == nil:
-				seqs[i] = seqResult{subject: subject, sequence: stored.Sequence, found: true}
-			case errors.Is(err, nats.ErrMsgNotFound):
-				seqs[i] = seqResult{subject: subject}
-			default:
-				seqs[i] = seqResult{subject: subject, err: fmt.Errorf("read %s: %w", subject, err)}
-			}
-		}(i, subject)
-	}
-	wg.Wait()
-
 	first := none
-	for _, r := range seqs {
-		if r.err != nil {
-			return 0, r.err
-		}
-		if r.found {
-			first = min(first, r.sequence)
-		}
-	}
-	return first, nil
-}
-
-// FirstStoredOf is the lowest of none and the sequences of the messages read answers for subjects,
-// each read once. A read that answers nats.ErrMsgNotFound adds no sequence; any other error ends
-// it, wrapped with the subject read.
-func FirstStoredOf(subjects []string, none uint64, read func(subject string) (StoredMessage, error)) (uint64, error) {
-	first := none
-	for _, subject := range subjects {
-		switch stored, err := read(subject); {
+	for _, subject := range SessionOwnSubjects(sessionID) {
+		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {
 		case err == nil:
 			first = min(first, stored.Sequence)
 		case !errors.Is(err, nats.ErrMsgNotFound):
