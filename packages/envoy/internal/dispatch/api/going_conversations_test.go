@@ -145,3 +145,50 @@ func TestACommandBarConversationAndItsUndoLastSevenDaysFromItsLastTurn(t *testin
 	requireCommandStatus(t, "undo an expired conversation", reverseCommand(w.alice, commandBarRuns+"/"+id), http.StatusNotFound)
 	e4IssueTitle(t, w.alice, issue, "", "Summer rota")
 }
+
+func TestAFollowUpKeepsTheEarlierTurnsWithTheirPlanAndTheirUndo(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Harbour rota")
+	first, client := w.parkProposal(t, "Rename the harbour rota\nIt is the summer one now.",
+		e4Rename(t, issue, "Summer harbour rota"))
+	plan := w.readPlan(t, commandBarRuns+"/"+first)
+	requireCommandStatus(t, "approve the first turn",
+		w.review(t, commandBarRuns+"/"+first, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, first, []int{0})
+
+	second, _ := w.parkProposalOf(t, goingRunInput{Words: "Now call it the autumn one", Continues: first,
+		Context: &goingContextInput{Path: "/issues/" + issue, Project: commandWitnessProject}},
+		e4Rename(t, issue, "Autumn harbour rota"))
+
+	read := readGoingConversation(t, w.alice, first)
+	if read.ID != first || read.TurnCount != 2 || read.Latest != second || len(read.Turns) != 2 {
+		t.Fatalf("the conversation after a follow-up = %+v with %d turns", read.goingConversation, len(read.Turns))
+	}
+	if read.Turns[0].ID != first || read.Turns[1].ID != second {
+		t.Fatalf("the turns are %s then %s; want the oldest, %s, first", read.Turns[0].ID, read.Turns[1].ID, first)
+	}
+	earlier := read.Turns[0]
+	if earlier.Words != "Rename the harbour rota\nIt is the summer one now." || earlier.State != "done" ||
+		earlier.Plan == nil || len(earlier.Plan.Rows) != 1 || earlier.Plan.Rows[0].State != "done" || !earlier.Undoable {
+		t.Fatalf("the earlier turn lost its words, its plan or its Undo: %+v", earlier)
+	}
+	if later := read.Turns[1]; later.Words != "Now call it the autumn one" || later.State != "waiting" ||
+		later.Plan == nil || len(later.Plan.Rows) != 1 || later.Undoable {
+		t.Fatalf("the follow-up turn = %+v", later)
+	}
+	if read.Title != "Rename the harbour rota" || read.LatestTitle != "Now call it the autumn one" {
+		t.Fatalf("the conversation is named %q with the newest words %q", read.Title, read.LatestTitle)
+	}
+
+	requireCommandStatus(t, "undo the earlier turn from History",
+		reverseCommand(w.alice, commandBarRuns+"/"+first), http.StatusOK)
+	e4IssueTitle(t, w.alice, issue, "", "Harbour rota")
+	undone := readGoingConversation(t, w.alice, first)
+	if len(undone.Turns) != 2 || undone.Turns[0].ID != first || undone.Turns[1].ID != second {
+		t.Fatalf("Undo of the earlier turn lost a turn of its conversation: %+v", undone.Turns)
+	}
+	if undone.Turns[0].Undoable || undone.Turns[0].Plan == nil || len(undone.Turns[0].Plan.Rows) != 1 {
+		t.Fatalf("the undone turn is offered Undo again, or lost its plan: %+v", undone.Turns[0])
+	}
+}
