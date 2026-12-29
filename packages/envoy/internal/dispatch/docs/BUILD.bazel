@@ -580,6 +580,7 @@ go_test(
         "schema_admission_test.go",
         "schema_install_background_test.go",
         "schema_install_commit_test.go",
+        "schema_install_index_test.go",
         "schema_install_operation_test.go",
         "schema_install_points_test.go",
         "schema_install_reads_test.go",
