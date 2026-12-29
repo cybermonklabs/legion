@@ -600,7 +600,7 @@ harness_test(
         ":legion_release_packages",
         "//packages/cipher-client:package.json",
         "//packages/claude-envoy:package.json",
-        "//packages/claude-envoy/codex:package.json",
+        "//packages/claude-envoy:codex/package.json",
         "//packages/contracts:package.json",
         "//packages/envoy-client:package.json",
         "//packages/pi-envoy:package.json",
