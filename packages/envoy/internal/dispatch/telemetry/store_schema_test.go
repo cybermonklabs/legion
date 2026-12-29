@@ -1319,20 +1319,28 @@ var repositoryViews = []string{"github_deliveries_public", "ci_jobs_public", "ci
 
 
 // INFRA-9347 profile of TestTheReaderRolesReadTheStoreUnderTheirLimits's per-table loop; not for merge.
-func TestReaderRolesProbeFreshSeq(t *testing.T)    { readerRolesProbe(t, 1) }
-func TestReaderRolesProbeFreshPar(t *testing.T)    { readerRolesProbe(t, 4) }
-func TestReaderRolesProbeRestoredSeq(t *testing.T) { readerRolesProbe(t, 1) }
-func TestReaderRolesProbeRestoredPar(t *testing.T) { readerRolesProbe(t, 4) }
+func TestReaderRolesProbeRestoredSeq(t *testing.T)  { readerRolesProbe(t, 1) }
+func TestReaderRolesProbeRestoredPar2(t *testing.T) { readerRolesProbe(t, 2) }
+func TestReaderRolesProbeRestoredPar3(t *testing.T) { readerRolesProbe(t, 3) }
 
 func readerRolesProbe(t *testing.T, workers int) {
 	began := time.Now()
 	store := migratedStore(t)
 	migrated := time.Since(began)
+	admin := store.Client(telemetrytest.Admin)
+	logQuery := func(what, statement string) {
+		answer, err := admin.Query(t.Context(), statement+" FORMAT TabSeparated")
+		t.Logf("probe: %s: %v\n%s", what, err, answer)
+	}
+	logQuery("admin max_threads (the server's cores)", "SELECT getSetting('max_threads')")
+	logQuery("server settings", "SELECT name, value FROM system.server_settings WHERE name IN ('async_load_databases', 'async_load_system_database', 'max_concurrent_queries', 'concurrent_threads_soft_limit_num', 'concurrent_threads_soft_limit_ratio_to_cores')")
+	logQuery("async loader at the case's start (jobs, not OK, last finish, first schedule)", "SELECT count(), countIf(status != 'OK'), max(finish_time), min(schedule_time) FROM system.asynchronous_loader")
+	logQuery("uptime s", "SELECT uptime()")
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
 	arguments, problems := sampleArguments(t, store)
 	sampled := time.Since(began)
 	for _, problem := range problems {
-		t.Error(problem)
+		t.Logf("probe: problem %s", problem)
 	}
 	type timing struct {
 		table, user string
@@ -1345,9 +1353,7 @@ func readerRolesProbe(t *testing.T, workers int) {
 	jobs := make(chan string)
 	var wg sync.WaitGroup
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for table := range jobs {
 				statement := "SELECT count() FROM events." + table + arguments[table] + " FORMAT TabSeparated"
 				for _, login := range []telemetry.Login{telemetrytest.DispatchReader, telemetrytest.Reader} {
@@ -1362,7 +1368,7 @@ func readerRolesProbe(t *testing.T, workers int) {
 					mu.Unlock()
 				}
 			}
-		}()
+		})
 	}
 	for _, table := range tables {
 		jobs <- table
@@ -1376,19 +1382,23 @@ func readerRolesProbe(t *testing.T, workers int) {
 	for _, x := range timings {
 		sum += x.took
 		if x.err != nil {
-			t.Errorf("probe: %s as %s after %s: %v", x.table, x.user, x.took, x.err)
+			t.Logf("probe: FAILED %s as %s after %s: %v", x.table, x.user, x.took, x.err)
 		}
 	}
-	t.Logf("probe: workers %d, %d tables: start and migrate %s, sample arguments done at %s, loop %s, reads summed %s", workers, len(tables), migrated, sampled, loop, sum)
-	for _, x := range timings[:min(30, len(timings))] {
+	t.Logf("probe: workers %d, %d tables, %d reads: start and migrate %s, sample arguments done at %s, loop %s, reads summed %s", workers, len(tables), len(timings), migrated, sampled, loop, sum)
+	for _, x := range timings[:min(20, len(timings))] {
 		t.Logf("probe: read events.%s as %s: %s", x.table, x.user, x.took)
 	}
-	store.Query(t, telemetrytest.Admin, "SYSTEM FLUSH LOGS")
-	window := fmt.Sprintf("event_time_microseconds >= toDateTime64(%f, 6) AND event_time_microseconds <= toDateTime64(%f, 6)", float64(loopStart.UnixMicro())/1e6, float64(loopEnd.UnixMicro())/1e6)
-	t.Logf("probe: server side, the loop's reads (user, queries, ms summed, ms max, user+system CPU s, OS CPU wait s):\n%s", store.Query(t, telemetrytest.Admin,
-		"SELECT user, count(), sum(query_duration_ms), max(query_duration_ms), round(sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 2), round(sum(ProfileEvents['OSCPUWaitMicroseconds']) / 1e6, 2) FROM system.query_log WHERE type != 'QueryStart' AND user IN ('legion_dispatch', 'legion_read') AND "+window+" GROUP BY user ORDER BY user"))
-	t.Logf("probe: server side, the slowest 12 (user, ms, CPU ms, query):\n%s", store.Query(t, telemetrytest.Admin,
-		"SELECT user, query_duration_ms, intDiv(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'], 1000), substring(query, 1, 110) FROM system.query_log WHERE type != 'QueryStart' AND user IN ('legion_dispatch', 'legion_read') AND "+window+" ORDER BY query_duration_ms DESC LIMIT 12"))
-	t.Logf("probe: whole server CPU during the loop, from the metric log (s): %s", store.Query(t, telemetrytest.Admin,
-		"SELECT round(sum(ProfileEvent_UserTimeMicroseconds + ProfileEvent_SystemTimeMicroseconds) / 1e6, 2) FROM system.metric_log WHERE event_time >= toDateTime("+fmt.Sprint(loopStart.Unix())+") AND event_time <= toDateTime("+fmt.Sprint(loopEnd.Unix()+1)+")"))
+	if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Logf("probe: SYSTEM FLUSH LOGS: %v", err)
+	}
+	window := fmt.Sprintf("event_time_microseconds >= toDateTime64(%f, 6) AND event_time_microseconds <= toDateTime64(%f, 6)", float64(loopStart.UnixMicro())/1e6, float64(loopEnd.UnixMicro()+1e6)/1e6)
+	reads := "type != 'QueryStart' AND user IN ('legion_dispatch', 'legion_read') AND " + window
+	logQuery("server side per user (user, queries, ms summed, ms max, user+system CPU s, OS CPU wait s, real s)",
+		"SELECT user, count(), sum(query_duration_ms), max(query_duration_ms), round(sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 2), round(sum(ProfileEvents['OSCPUWaitMicroseconds']) / 1e6, 2), round(sum(ProfileEvents['RealTimeMicroseconds']) / 1e6, 2) FROM system.query_log WHERE "+reads+" GROUP BY user ORDER BY user")
+	logQuery("slowest 10 (user, ms, CPU ms, CPU wait ms, query)",
+		"SELECT user, query_duration_ms, intDiv(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'], 1000), intDiv(ProfileEvents['OSCPUWaitMicroseconds'], 1000), substring(query, 1, 100) FROM system.query_log WHERE "+reads+" ORDER BY query_duration_ms DESC LIMIT 10")
+	logQuery("top profile events of the 3 slowest reads and of each part_ranks read (query_id, ms, event, value)",
+		"SELECT query_id, query_duration_ms, k, v FROM (SELECT query_id, query_duration_ms, ProfileEvents FROM system.query_log WHERE "+reads+" AND (query LIKE '%part_ranks%' OR query_id IN (SELECT query_id FROM system.query_log WHERE "+reads+" ORDER BY query_duration_ms DESC LIMIT 3))) ARRAY JOIN mapKeys(ProfileEvents) AS k, mapValues(ProfileEvents) AS v WHERE v > 0 ORDER BY query_id, v DESC LIMIT 25 BY query_id")
+	logQuery("async loader at the loop's end (jobs, not OK, last finish)", "SELECT count(), countIf(status != 'OK'), max(finish_time) FROM system.asynchronous_loader")
 }
