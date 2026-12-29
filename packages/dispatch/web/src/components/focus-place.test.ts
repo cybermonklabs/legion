@@ -26,6 +26,7 @@ import {
   armHeldControl,
   armOnPress,
   causedByReader,
+  focusNoScroll,
   focusOnHeldControlLanding,
   holdHandOff,
   landNearest,
@@ -932,6 +933,57 @@ test("an armed press whose commit leaves its container nothing walks back over t
   expect(landed).toEqual({
     "the line goes": "Filter",
     "the line keeps only a disabled box": "Filter",
+  });
+});
+
+test("a key still held from the press does nothing where the focus lands, until it is let go", async () => {
+  const heard: Record<string, string[]> = {};
+  for (const [onto, key] of [
+    ["button", "Enter"],
+    ["button", " "],
+    ["button", "ArrowDown"],
+    ["textarea", "Enter"],
+    ["textarea", " "],
+  ] as const) {
+    await inMain([], async (main) => {
+      const line = armedLineIn(main, { labels: LINE });
+      const box = main.appendChild(document.createElement("textarea"));
+      const steps: string[] = [];
+      try {
+        clickPress(line.button("Two"));
+        line.redraw({ labels: ["One", "Three"] });
+        if (onto === "textarea") focusNoScroll(box);
+        const landed = onto === "textarea" ? box : line.button("Three");
+        expect(document.activeElement).toBe(landed);
+        landed.addEventListener("keydown", () => steps.push("heard"));
+        const down = (repeat: boolean) => {
+          const event = new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key,
+            repeat,
+          });
+          if (!landed.dispatchEvent(event)) steps.push("stopped");
+        };
+        down(true);
+        down(true);
+        steps.push("let go");
+        landed.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key }));
+        down(false);
+        down(true);
+      } finally {
+        line.remove();
+      }
+      heard[`${key} on a ${onto}`] = steps;
+    });
+  }
+  const stopped = ["stopped", "stopped", "let go", "heard", "heard"];
+  expect(heard).toEqual({
+    "  on a button": stopped,
+    "  on a textarea": stopped,
+    "ArrowDown on a button": ["heard", "heard", "let go", "heard", "heard"],
+    "Enter on a button": stopped,
+    "Enter on a textarea": stopped,
   });
 });
 
