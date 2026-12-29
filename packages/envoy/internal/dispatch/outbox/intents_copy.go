@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is still pending"}
@@ -144,7 +145,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	if send.dest.forward != nil {
 		sessionID = send.dest.forward.holder
 	} else {
-		sessionID, _ = sessionOfSubject(send.dest.subject)
+		sessionID, _ = subjectnames.AgentSession(send.dest.subject)
 	}
 	if sessionID == "" {
 		send.intentDecided = true
