@@ -488,7 +488,6 @@ type headWritten struct {
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete && head.keep == nil
-	readIssue, readSource := head.IssueKey, head.AttributionSource
 	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
@@ -498,6 +497,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err := head.judgeCutListByWholeKeys(ctx, tx); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
+	readIssue, readSource := head.IssueKey, head.AttributionSource
 	repo, err := storedHeadSpelling(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
