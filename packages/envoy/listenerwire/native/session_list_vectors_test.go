@@ -179,9 +179,33 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		"the holder of a session that is taken":  replaced(native.SessionReplaced{Status: native.SessionReplacedStatusTaken, By: "ses_c"}),
 		"a wait beside a held session":           replaced(native.SessionReplaced{Status: native.SessionReplacedStatusHeld, By: "ses_c", RetryAfterMs: 1}),
 		"a replaced session with no word":        replaced(native.SessionReplaced{Status: "Later"}),
+		"a topic taken off for no word": changed(func(r *native.SessionListResult) {
+			l := *list
+			l.TakenOff = map[string][]string{"No Right": {"a"}}
+			r.List = &l
+		}),
+		"a topic that leaves out no word": changed(func(r *native.SessionListResult) {
+			l := *list
+			l.LeavesOut = []native.SessionTopicGap{{Topic: "a", What: []string{""}}}
+			r.List = &l
+		}),
 	} {
 		if raw, err := native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: sessionCallID, Result: result}); err == nil {
 			t.Errorf("%s was written: %s", name, raw)
+		}
+	}
+}
+
+func TestAListAnswerLeavesOutWhatIsEmpty(t *testing.T) {
+	list := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l", ListSeq: 1}, ListID: "s1"}
+	for name, result := range map[string]*native.SessionListResult{
+		"lacks beside changed": {Status: native.SessionListStatusChanged, List: list, ContextID: strings.Repeat("5e", 32), Lacks: &native.SessionListLacks{Projects: []string{}}},
+		"lacks beside no_list": {Status: native.SessionListStatusNoList, Lacks: &native.SessionListLacks{}},
+		"later":                {Status: native.SessionListStatusStored, List: list, Later: &native.SessionTopicsLater{Topics: []string{}, RetryAfterMs: 1}},
+	} {
+		raw, err := native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: sessionCallID, Result: result})
+		if err != nil || strings.Contains(string(raw), "lacks") || strings.Contains(string(raw), "later") {
+			t.Errorf("%s with nothing in it is written as %s (%v)", name, raw, err)
 		}
 	}
 }

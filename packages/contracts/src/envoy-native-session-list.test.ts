@@ -140,9 +140,36 @@ test("an answer is not written that its decoder refuses", () => {
   expect(refused({})).toBeUndefined();
   expect(refused({ list_seq: 0n })).toContain("list_seq");
   expect(refused({ list_id: "" })).toContain("list_id");
+  expect(refused({ taken_off: new Map([["later_word", ["a"]]]) })).toBeUndefined();
+  expect(refused({ taken_off: new Map([["No Right", ["a"]]]) })).toContain("a reason is not");
+  expect(refused({ leaves_out: [{ topic: "a", what: ["later_word"] }] })).toBeUndefined();
+  expect(refused({ leaves_out: [{ topic: "a", what: ["later_word", ""] }] })).toContain(
+    "what 1 is not"
+  );
   expect(refused({ left_out: 0n })).toBeUndefined();
   expect(refused({ left_out: 1n })).toContain("left_out_since");
   expect(refused({ left_out_since: 1 })).toContain("left_out_since without left_out");
+});
+
+test("an answer leaves out what is empty", () => {
+  const list: lists.SessionList = {
+    log_id: "l",
+    list_seq: 1n,
+    list_id: "s1",
+    topics: [],
+    leaves_out: [],
+    taken_off: new Map(),
+  };
+  const lacks = { projects: [], others: false };
+  const later = { topics: [], retry_after_ms: 1 };
+  for (const result of [
+    { status: "changed", list, context_id: "5e".repeat(32), lacks },
+    { status: "no_list", lacks },
+    { status: "stored", list, added: [], refused: [], later },
+  ] as const) {
+    const text = lists.encodeSessionListAnswer({ request_id: "0".repeat(32), result });
+    expect(text).not.toMatch(/lacks|later/);
+  }
 });
 
 test("a word on a replaced session carries its own fields alone", () => {
