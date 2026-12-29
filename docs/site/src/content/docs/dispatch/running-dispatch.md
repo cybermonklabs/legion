@@ -821,7 +821,7 @@ The `github_api_rate_limit_*` series show the budgets of GitHub's installations 
 
 - A `window_slot` is local to its process, so never join two processes by a slot.
 
-- An absent `github_api_rate_limit_refusals_total` series is no zero, and a refusal before the first scrape, or in the first answer to a credential, opens it above 0.
+- An absent `github_api_rate_limit_refusals_total` series is no zero, and a refusal before the first scrape opens it above 0.
   A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
 
 - The first counted answer in each clock hour for a credential and resource logs `github_quota_seen`; a `304` does not count.
