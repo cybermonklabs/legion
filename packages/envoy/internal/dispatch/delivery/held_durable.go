@@ -397,7 +397,6 @@ func (d *heldDurable) observeAckFloor(ctx context.Context, info *natsgo.Consumer
 	}
 	stored, found, err := d.oldestWaiting(ctx, info)
 	if err != nil || !found {
-		d.tuning.metrics.noFloorAge(d.name)
 		return
 	}
 	d.tuning.metrics.ackFloorAge(d.name, max(d.holdClock.Now().Sub(stored), 0))

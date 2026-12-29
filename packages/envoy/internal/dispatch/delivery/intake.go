@@ -757,7 +757,7 @@ func (in *Intake) pastParkAge(ctx context.Context, envelope *contracts.Envelope)
 		since = envelopeReceivedAt(envelope)
 	}
 	if !knownTime(since) {
-		return 0, false, errEnvelopeAgeUnknown
+		return 0, true, nil
 	}
 	age = in.tuning.clock.Now().Sub(since)
 	return age, age >= in.tuning.envelopeParkAge, nil

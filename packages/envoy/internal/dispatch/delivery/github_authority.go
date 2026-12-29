@@ -78,7 +78,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	parked, owed, err := owedSince(read, in.pool, deliveryIDOf(ctx))
 	cancel()
 	if err != nil {
-		in.tuning.log.Warn(owedReadFailed, "delivery_guid", deliveryIDOf(ctx), "error", err)
+		return fmt.Errorf("%w: read whether delivery %s was parked: %w", errGitHubAuthorityNotApplied, deliveryIDOf(ctx), err)
 	}
 	if owed {
 		ctx = withConnectionsWrittenBy(ctx, parked)
