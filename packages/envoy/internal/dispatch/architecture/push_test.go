@@ -373,54 +373,138 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	pushWarning(t, logged, readMessage, map[string]any{"project": "CORE", "repo": archRepo})
 }
 
-func TestAPushWhoseReadFailsOnTheDatabaseKeepsItsSourceOwedUntilItsRetry(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fake := &fakeSource{t: t, files: validFiles()}
-	importer, database := newImporterFixture(t, fake)
-	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
-		t.Fatalf("import the source: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		create function refuse_import_failures() returns trigger language plpgsql as $$
-		begin
-			raise exception 'the test refuses the write of an import failure';
-		end $$;
-		create trigger refuse_import_failures before update on architecture_sources
-			for each row when (new.last_error is not null) execute function refuse_import_failures();
-	`); err != nil {
-		t.Fatalf("make the database refuse the write of an import failure: %v", err)
-	}
-	fake.branchMissing = true
-	pushImport(t, importer)
-	if recorded := recordedImport(t, database); recorded != fake.commit {
-		t.Fatalf("after the push's read failed on the database the source records %s; want %s, the import before the push", recorded, fake.commit)
-	}
-	var owed, retryLater bool
-	var failures int
-	if err := database.Pool.QueryRow(ctx, `
-		select read_owed_at is not null, read_retry_at > now(), read_failures
+// claimedRow is what a read may write to its source's row: its claim and the claim's end, a failed
+// read and the retry time, the failure, the import, the installation and the owed read.
+type claimedRow struct {
+	claim, claimUntil, retry, lastError, lastCommit, lastSync string
+	failures, marks, installation                             int64
+	owed                                                      bool
+}
+
+func claimedRowOf(t *testing.T, database *store.Store) claimedRow {
+	t.Helper()
+	var row claimedRow
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(read_claim, '-'), coalesce(read_claim_until::text, '-'), coalesce(read_retry_at::text, '-'),
+		       coalesce(last_error, '-'), coalesce(last_commit, '-'), coalesce(last_sync_at::text, '-'),
+		       read_failures, read_marks, installation_id, read_owed_at is not null
 		from architecture_sources where project_key = 'CORE' and repo = $1
-	`, archRepo).Scan(&owed, &retryLater, &failures); err != nil {
+	`, archRepo).Scan(&row.claim, &row.claimUntil, &row.retry, &row.lastError, &row.lastCommit, &row.lastSync,
+		&row.failures, &row.marks, &row.installation, &row.owed); err != nil {
 		t.Fatalf("read CORE's source: %v", err)
 	}
-	if !owed || !retryLater || failures != 1 {
-		t.Fatalf("after a read that stored nothing the source is owed %t, retried later %t, with %d failed reads; want owed, retried later, 1", owed, retryLater, failures)
-	}
+	return row
+}
 
-	installations, heads := fake.lookups()
-	drainOwed(t, importer)
-	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
-		t.Fatalf("a wake before the source's retry time looked up %d installations and %d heads; want none",
-			moreInstallations-installations, moreHeads-heads)
-	}
-	if _, err := database.Pool.Exec(ctx, `update architecture_sources set read_retry_at = now() - interval '1 second'`); err != nil {
-		t.Fatalf("reach the source's retry time: %v", err)
-	}
-	drainOwed(t, importer)
-	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
-		t.Fatalf("a wake after the source's retry time looked up %d installations and %d heads; want 1 of each: a read that stored nothing answers no mark",
-			moreInstallations-installations, moreHeads-heads)
+// A read that fails on the database writes nothing to its source's row: not the failure, not a
+// failed read or a retry time, and not the give-back of its claim. The source keeps its mark, and the
+// claim stays until its lease ends: a claim before then takes nothing and asks GitHub nothing, and
+// the first claim after it reads the source, with no person's sync. A read that recorded nothing
+// covers no push (main's test of a push whose import fails on the database). Each row makes the
+// database refuse another write of the read: the write of GitHub's failure, of the installation the
+// read resolved again, and of the import.
+func TestAPushWhoseReadFailsOnTheDatabaseKeepsItsMarkAndLeavesItsClaimToItsLease(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, refuse string
+		change       func(fake *fakeSource)
+		want         string
+		stored       func(recorded string, source claimedRow) bool
+	}{
+		{
+			name: "the write of GitHub's failure",
+			refuse: `create trigger refuse_the_read before update on architecture_sources
+				for each row when (new.last_error is not null) execute function refuse_the_read();`,
+			change: func(fake *fakeSource) { fake.branchMissing = true },
+			want:   commitOne + " and GitHub's refusal of the branch",
+			stored: func(recorded string, _ claimedRow) bool { return strings.HasPrefix(recorded, commitOne+" failed: ") },
+		},
+		{
+			name: "the write of the installation the read resolved again",
+			refuse: `create trigger refuse_the_read before update on architecture_sources
+				for each row when (new.installation_id <> old.installation_id) execute function refuse_the_read();`,
+			change: func(fake *fakeSource) { fake.installationID = 99 },
+			want:   commitOne + " and installation 99",
+			stored: func(recorded string, source claimedRow) bool {
+				return recorded == commitOne && source.installation == 99
+			},
+		},
+		{
+			name: "the import",
+			refuse: `create trigger refuse_the_read before insert on components
+				for each row execute function refuse_the_read();`,
+			change: func(fake *fakeSource) { fake.commit, fake.files = commitTwo, infraFiles() },
+			want:   commitTwo,
+			stored: func(recorded string, _ claimedRow) bool { return recorded == commitTwo },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+				t.Fatalf("import the source: %v", err)
+			}
+			waitForPushWorkers(t, importer)
+			if _, err := database.Pool.Exec(ctx, `
+				create function refuse_the_read() returns trigger language plpgsql as $$
+				begin
+					raise exception 'the test refuses this write of the read';
+				end $$;
+			`+row.refuse); err != nil {
+				t.Fatalf("make the database refuse %s: %v", row.name, err)
+			}
+			row.change(fake)
+			if _, _, err := importer.markDue(ctx, archRepo, "main", nil); err != nil {
+				t.Fatalf("mark the source as a push does: %v", err)
+			}
+			claim, err := importer.claimOwed(ctx)
+			if err != nil || claim == nil {
+				t.Fatalf("claim the source: %v, %v; want a claim", claim, err)
+			}
+			claimed := claimedRowOf(t, database)
+			if claimed.claim != claim.token || claimed.claimUntil == "-" || !claimed.owed {
+				t.Fatalf("after the push's mark and the claim the source holds %+v; want it owed and held by the claim %s", claimed, claim.token)
+			}
+			var readErr error
+			importer.afterRead = func(_ *readClaim, err error) { readErr = err }
+			importer.readClaimed(claim)
+			importer.afterRead = nil
+			if readErr == nil || !strings.Contains(readErr.Error(), "the test refuses this write of the read") {
+				t.Fatalf("the read answered %v; want the database's refusal of %s", readErr, row.name)
+			}
+			if recorded := recordedImport(t, database); recorded != commitOne {
+				t.Fatalf("after the push's read failed on the database the source records %s; want %s, the import before the push", recorded, commitOne)
+			}
+			if got := claimedRowOf(t, database); got != claimed {
+				t.Fatalf("after the read failed on the database the source holds %+v; want the row as the claim left it, %+v: the mark kept, the claim left to its lease, no failure, no failed read and no retry time",
+					got, claimed)
+			}
+
+			before := countsOf(fake)
+			drainOwed(t, importer)
+			if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
+				t.Fatalf("a claim before the failed read's lease ended made %+v GitHub calls; want none", made)
+			}
+			if got := claimedRowOf(t, database); got != claimed {
+				t.Fatalf("after a claim before the failed read's lease ended the source holds %+v; want %+v", got, claimed)
+			}
+
+			if _, err := database.Pool.Exec(ctx, `drop function refuse_the_read() cascade`); err != nil {
+				t.Fatalf("let the database take the read's writes again: %v", err)
+			}
+			lapseClaims(t, database)
+			before = countsOf(fake)
+			drainOwed(t, importer)
+			if made := countsOf(fake).since(before); made.installations != 1 || made.heads != 1 {
+				t.Fatalf("the first claim after the failed read's lease made %+v GitHub calls; want 1 installation and 1 head lookup: a read that recorded nothing covers no push", made)
+			}
+			if recorded, source := recordedImport(t, database), claimedRowOf(t, database); !row.stored(recorded, source) {
+				t.Fatalf("after the first claim after the lease the source records %s (%+v); want %s", recorded, source, row.want)
+			}
+			requireNothingOwed(t, database, "the first claim after the failed read's lease")
+		})
 	}
 }
 

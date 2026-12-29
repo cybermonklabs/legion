@@ -309,13 +309,13 @@ func (i *Importer) readWindow(ctx context.Context, clk clock.Clock, claim *readC
 	return readBy, leaseEnd, nil
 }
 
-// endClaim gives back a claim whose read stored nothing: a read that failed before any store waits
-// read_retry_at, and a read the process's stop ended leaves the source to the next claim at once.
-// A claim another read took, a store already gave back, or that ended by the database's clock is
-// left as it is: it writes no failure and no retry time. It locks the row before it compares the
-// claim's end with the clock: a statement that waits on a lock another transaction holds without
-// changing the row compares with the moment before its wait.
-func (i *Importer) endClaim(claim *readClaim, failed bool) {
+// endClaim gives back a claim whose read stored nothing, with no failure and no retry time, so the
+// next claim may take the source at once (endRead says which reads give their claim back). A claim
+// another read took, a store already gave back, or that ended by the database's clock is left as it
+// is. It locks the row before it compares the claim's end with the clock: a statement that waits on
+// a lock another transaction holds without changing the row compares with the moment before its
+// wait.
+func (i *Importer) endClaim(claim *readClaim) {
 	if claim == nil || claim.stored {
 		return
 	}
@@ -328,12 +328,9 @@ func (i *Importer) endClaim(claim *readClaim, failed bool) {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-			update architecture_sources
-			set read_claim = null, read_claim_until = null,
-			    read_failures = read_failures + case when $4 then 1 else 0 end,
-			    read_retry_at = case when $4 then `+retryAfter+` else read_retry_at end
+			update architecture_sources set read_claim = null, read_claim_until = null
 			where project_key = $1 and id = $2 and read_claim = $3 and read_claim_until > clock_timestamp()
-		`, claim.project, claim.id, claim.token, failed)
+		`, claim.project, claim.id, claim.token)
 		return err
 	})
 	if err != nil {

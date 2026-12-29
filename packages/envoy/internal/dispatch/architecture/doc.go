@@ -3,7 +3,9 @@
 // the source on GitHub. It checks the note set as a whole (notes.Parse), and an invalid note set
 // gives one error that names each problem. It refuses an invalid note set whole, and the previous
 // model of the source stays in place. It stores a valid note set as a snapshot of its commit,
-// which no later import changes, and in the component tables. While a source's architecture tree
+// which no later import changes, and in the component tables. A failure of GitHub or of the notes is
+// recorded on the source's row; a failure of the database is returned with nothing recorded, so the
+// next sync imports the source. While a source's architecture tree
 // keeps its SHA, the importer reads notes that do not parse, or are over a size limit, once: the
 // source's row records the tree with the failure, and a later sync of that tree by any process of
 // the same build records the failure again without reading the notes. A failure that another
@@ -41,9 +43,12 @@
 // source again during the read, and stamps answered_at and answered_marks. A read GitHub did not
 // answer anywhere (a 5xx, a rate limit, a network failure, the deadline, the default branch's lookup
 // for the CI checks map included) records the failure and keeps the source owed until
-// read_retry_at, 1 minute after the first such read, doubling to an hour. So one read of a source
-// runs at a time, but for a person's sync and the read it took the source from, whose further GitHub
-// requests store nothing; a lost event leaves a source stale for 24 hours after its last answer,
-// plus the hour to the next mark, the minute to the next claim and the read's 2 minutes, once GitHub
-// answers; and a quiet source costs one read a day.
+// read_retry_at, 1 minute after the first such read, doubling to an hour. A read that a failure of
+// the database stopped records nothing, not even a failed read or a retry time, and does not give
+// its claim back: the source stays owed, and the first claim after the claim's 5 minutes reads it,
+// with no person's sync. A give-back would let the same reader claim the source again at once. So
+// one read of a source runs at a time, but for a person's sync and the read it took the source from,
+// whose further GitHub requests store nothing; a lost event leaves a source stale for 24 hours after
+// its last answer, plus the hour to the next mark, the minute to the next claim and the read's 2
+// minutes, once GitHub answers; and a quiet source costs one read a day.
 package architecture

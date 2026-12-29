@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -89,14 +90,14 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 func (i *Importer) flight(ctx context.Context, project, repo string, claim *readClaim) (*syncFlight, error) {
 	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {
-		i.endClaim(claim, false)
+		i.endClaim(claim)
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
 	detached := context.WithoutCancel(ctx)
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
-		i.endClaim(claim, true)
+		i.endRead(claim, err)
 		return flight, err
 	}
 	base, abandon := context.WithCancel(marked)
@@ -142,15 +143,14 @@ func takenFrom(err error) bool {
 	return errors.Is(err, errFenced) || errors.Is(err, errClaimLapsed)
 }
 
-// readClaimedSource reads the source a claim holds and gives the claim back unless a store did. It
-// asks GitHub nothing unless readWindow finds the claim live. Every request it makes ends by the
-// read's moment readWindow answers, and every write of the read, a failure's included, by the
-// claim's end.
+// readClaimedSource reads the source a claim holds and ends the claim (endRead). It asks GitHub
+// nothing unless readWindow finds the claim live. Every request it makes ends by the read's moment
+// readWindow answers, and every write of the read, a failure's included, by the claim's end.
 func (i *Importer) readClaimedSource(ctx, base context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
 	clk := cmp.Or[clock.Clock](i.Clock, clock.Real())
 	readBy, leaseEnd, err := i.readWindow(ctx, clk, claim)
 	if err != nil {
-		i.endClaim(claim, false)
+		i.endRead(claim, err)
 		return model.ArchitectureSource{}, err
 	}
 	readCtx, cancel := clk.WithDeadline(ctx, readBy)
@@ -164,8 +164,24 @@ func (i *Importer) readClaimedSource(ctx, base context.Context, project, repo st
 	} else {
 		held.Drop()
 	}
-	i.endClaim(claim, err != nil && i.owner.Err() == nil && !storedNothing(err) && !errors.Is(err, ErrNoSource))
+	i.endRead(claim, err)
 	return source, err
+}
+
+// endRead ends a read's claim once the read ended with err. A read that stored its end gave the
+// claim back with it. A read that stored nothing because another read or a save in Settings took the
+// source, its claim was too old to begin, its source moved or is gone, or the process stopped gives
+// the claim back now, with no failure and no retry time. A read that a failure of the database ended
+// (an error the source's row does not record: see resolve and refusesNotes) writes nothing more, its
+// give-back included: the source keeps its mark and the claim stays until its lease ends, and the
+// first claim after that reads the source again, with no person's sync. A give-back would let a
+// reader of this process claim the source again at once, so a failure that repeats would ask GitHub
+// again with no bound.
+func (i *Importer) endRead(claim *readClaim, err error) {
+	if err != nil && !storedNothing(err) && !errors.Is(err, ErrNoSource) && i.owner.Err() == nil {
+		return
+	}
+	i.endClaim(claim)
 }
 
 func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
@@ -176,7 +192,10 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if source.ID != claim.id {
 		return source.ArchitectureSource, errSourceMoved
 	}
-	owner, name, token, importErr := i.resolve(ctx, &source, claim)
+	owner, name, token, importErr, err := i.resolve(ctx, &source, claim)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, nil, claim)
@@ -301,11 +320,20 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, &contentFailure{kind: failedParse, tree: archTreeSHA, err: importErr}, flight, mapWrite, claim)
 	}
 	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite, claim)
-	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
-		!errors.Is(importErr, errFenced) {
+	if refusesNotes(importErr) {
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 	}
 	return updated, importErr
+}
+
+// refusesNotes reports whether a projection failed for what the notes say: a component id that
+// another source holds, or a value that the database refuses. Any other error of a projection, a
+// failed commit or a source that changed meanwhile, says nothing about the notes, so the source's
+// row does not record it.
+func refusesNotes(err error) bool {
+	_, held := errors.AsType[heldComponentsError](err)
+	state := store.ReadSQLState(err)
+	return held || state.DataException() || state.IntegrityConstraintViolation()
 }
 
 func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight, mapWrite *ciChecksMapWrite, claim *readClaim) (model.ArchitectureSource, error) {

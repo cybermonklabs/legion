@@ -303,14 +303,17 @@ func scanOneSource(row pgx.Row, name string, extra ...any) (model.ArchitectureSo
 	return source, nil
 }
 
-func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *readClaim) (owner, name, token string, err error) {
-	owner, name, err = refs.SplitGitHubRepo(source.Repo)
-	if err != nil {
-		return "", "", "", err
+// resolve finds the installation that reads the source's repository and mints its token. importErr is
+// a failure of the source's name or of GitHub, which the source's row records, and err one of the
+// database, which it does not, or errFenced when the read no longer holds the source.
+func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *readClaim) (owner, name, token string, importErr, err error) {
+	owner, name, importErr = refs.SplitGitHubRepo(source.Repo)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
-	installation, err := i.github.Installation(ctx, owner, name)
-	if err != nil {
-		return "", "", "", err
+	installation, importErr := i.github.Installation(ctx, owner, name)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
 	if installation.ID != source.InstallationID {
 		var recorded bool
@@ -324,17 +327,17 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *rea
 		})
 		switch {
 		case err != nil:
-			return "", "", "", fmt.Errorf("record re-resolved installation: %w", err)
+			return "", "", "", nil, fmt.Errorf("record re-resolved installation: %w", err)
 		case !recorded:
-			return "", "", "", errFenced
+			return "", "", "", nil, errFenced
 		}
 		source.InstallationID = installation.ID
 	}
-	token, err = i.github.Token(ctx, installation.ID)
-	if err != nil {
-		return "", "", "", err
+	token, importErr = i.github.Token(ctx, installation.ID)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
-	return owner, name, token, nil
+	return owner, name, token, nil, nil
 }
 
 // inTransaction runs write in one transaction and commits it. It begins the transaction with
@@ -431,6 +434,9 @@ func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.Archi
 	return updated, errSourceMoved
 }
 
+// heldComponentsError names each component id of a source's notes that another source holds.
+type heldComponentsError struct{ error }
+
 func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource, repos map[int64]string, parsed notes.Model) error {
 	ids := make([]string, 0, len(parsed.Components))
 	for _, component := range parsed.Components {
@@ -457,28 +463,22 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the components of the project's other sources: %w", err)
 	}
-	if len(problems) == 0 {
-		return nil
+	if len(problems) != 0 {
+		return heldComponentsError{errors.Join(problems...)}
 	}
-	return &heldElsewhereError{errors.Join(problems...)}
+	return nil
 }
-
-// heldElsewhereError refuses notes whose component ids another source of the project holds: GitHub
-// answered the read, and the notes refused it.
-type heldElsewhereError struct{ err error }
-
-func (e *heldElsewhereError) Error() string { return e.err.Error() }
-
-func (e *heldElsewhereError) Unwrap() error { return e.err }
 
 // answered says a recorded failure is GitHub's answer: the notes refused for what they hold, or the
 // App's access refused. A read that stores such a failure clears the owed read as a stored model
-// does; every other failure (a 5xx, a rate limit, a network failure, a deadline, a database error)
-// keeps the source owed until read_retry_at.
+// does; every other failure it records (a 5xx, a rate limit, a network failure, a deadline, a value
+// the database refuses) keeps the source owed until read_retry_at. A failure of the database is not
+// recorded (resolve, refusesNotes): the source stays owed, and its claim stays until its lease ends
+// (endRead).
 func answered(failure error) bool {
 	var refused *contentFailure
-	var held *heldElsewhereError
-	return errors.As(failure, &refused) || errors.As(failure, &held) || isAuthorityFailure(failure) || IsAccessFailure(failure)
+	_, held := errors.AsType[heldComponentsError](failure)
+	return errors.As(failure, &refused) || held || isAuthorityFailure(failure) || IsAccessFailure(failure)
 }
 
 func (i *Importer) project(

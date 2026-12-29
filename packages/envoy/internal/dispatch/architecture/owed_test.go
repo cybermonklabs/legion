@@ -508,7 +508,7 @@ func TestAReadWhoseClaimEndedAsksGitHubNothingAndStoresNothing(t *testing.T) {
 		began := time.Now()
 		go func() {
 			defer close(done)
-			a.endClaim(claim, true)
+			a.endClaim(claim)
 		}()
 		storetest.WaitForLockWaiters(t, holder, 1)
 		var live bool
