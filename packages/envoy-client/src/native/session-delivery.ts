@@ -8,7 +8,7 @@ import type {
 import { gapSaved, signIn } from "./follows";
 import type { HostWord } from "./host";
 import { complete, cut, isNext, otherMailbox, reread, saveGap } from "./mailbox";
-import { readSessionCopy } from "./read-session-copy";
+import { readSessionCopy, refusalOf } from "./read-session-copy";
 import {
   type Entry,
   forget,
@@ -232,7 +232,8 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
         mailbox: saveGap(turn.state.mailbox, item.gap),
         follows: item.followsSlept ? gapSaved(turn.state.follows) : turn.state.follows,
       });
-    else if (item.item.kind === "unreadable") refuse(turn, item.mail, item.store, item.item.reason);
+    else if (item.item.kind === "unreadable")
+      refuse(turn, item.mail, item.store, refusalOf(item.item.reason));
     else if (answer === "handled" || answer === "handled-before")
       update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, true) });
     else

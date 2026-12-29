@@ -1,10 +1,16 @@
 import { expect, test } from "bun:test";
-import { agentInputSubject, type SessionMessageCopy } from "@legion/contracts/envoy-native";
+import {
+  agentInputSubject,
+  encodeSessionRefuseRequest,
+  type SessionMessageCopy,
+} from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
-import { readSessionCopy } from "../native/read-session-copy";
+import { readSessionCopy, refusalOf } from "../native/read-session-copy";
+import { taskSubagentAddress } from "../task-subagent-address";
 
 const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
 const other = "01a2679b-d3f9-7552-956c-c99340dccb93";
+const child = taskSubagentAddress(session, "child");
 function copy(
   origin_subject = `notifications.agent.ACME.${session}`,
   payload?: unknown
@@ -113,6 +119,8 @@ test("NF6: own direct subjects alone enforce the presence's delivery capabilitie
     `notifications.agent.${session}`,
     `notifications.agent.ACME.${session}`,
     `notifications.dispatch.agent.ACME.${session}`,
+    `notifications.agent.${child}`,
+    `notifications.agent.ACME.${child}`,
   ]) {
     expect(
       readSessionCopy(session, copy(subject, { delivery: { mode: "btw" } }), ["steer"])
@@ -132,7 +140,39 @@ test("NF6: an event's delivery field and another session's subject are not mode 
   for (const subject of [
     "notifications.github.owner.repo.event",
     `notifications.agent.${other}`,
+    `notifications.agent.${taskSubagentAddress(other, "child")}`,
     `notifications.dispatch.agent.ACME.${session}.extra`,
   ])
     expect(readSessionCopy(session, copy(subject, { delivery: 3 }), []).kind).toBe("message");
+});
+
+test("NF6: the direct address without a project enforces them too", () => {
+  for (const address of [session, child]) {
+    const mail = copy(`notifications.agent._.${address}`, { delivery: 3 });
+    expect(readSessionCopy(session, { ...mail, origin_project: "" }, ["steer"])).toEqual({
+      kind: "refused",
+      reason: { kind: "host_refused" },
+    });
+  }
+});
+
+test("NF1: a newer format above the range of a request is refused without its number", () => {
+  const formats = [2 ** 53 - 1, 2 ** 53, 1e30];
+  const refusals = formats.map((format) => {
+    const read = readSessionCopy(session, { ...copy(), body: JSON.stringify({ format }) }, []);
+    expect(read).toMatchObject({ kind: "unreadable", reason: { kind: "newer_format", format } });
+    if (read.kind !== "unreadable") throw new Error("the copy is readable");
+    const reason = refusalOf(read.reason);
+    encodeSessionRefuseRequest({
+      request_id: "0".repeat(32),
+      mailbox_id: "m1",
+      session,
+      seq: 1n,
+      reason,
+    });
+    return reason;
+  });
+  const bare = { kind: "newer_format" };
+  expect(refusals).toEqual([{ ...bare, format: 2 ** 53 - 1 }, bare, bare]);
+  expect(refusalOf({ kind: "unreadable" })).toEqual({ kind: "unreadable" });
 });

@@ -132,8 +132,7 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
 export function nextList(state: Follows, now: number): ListCall | undefined {
   if (state.endIsOut || state.open !== undefined) return undefined;
   if (now < listBrakeAt(state, now)) return undefined;
-  if (state.recovery === "saving" && state.news.some(({ news }) => news.list !== undefined))
-    return undefined;
+  if (state.recovery === "saving") return undefined;
   const restoring = typeof state.whole === "object" ? state.whole : undefined;
   const isMarkBeingSaved = state.news.some(({ news }) => news.listWasAsked);
   if (
@@ -212,8 +211,12 @@ export function saveNews(state: Follows, id: number): Follows {
   for (const word of entry.news.takenOff)
     if (word.reason !== "changed_elsewhere") saved.add(word.topic);
   for (const word of entry.news.takenOn) if (word.reason === "move") saved.add(word.topic);
+  const { recovery, ...rest } = state;
+  const news = state.news.slice(1);
+  const isOver = recovery === "saving" && news.every((later) => later.news.list === undefined);
   return {
-    ...state,
+    ...rest,
+    ...(recovery === undefined || isOver ? {} : { recovery }),
     changes,
     saved,
     ...(entry.news.list === undefined
@@ -222,7 +225,7 @@ export function saveNews(state: Follows, id: number): Follows {
     ...(entry.news.pathChangeSaved === undefined
       ? {}
       : { pathChangeSaved: entry.news.pathChangeSaved }),
-    news: state.news.slice(1),
+    news,
     ...(entry.news.followsGone ? { whole: "ready-empty" as const } : {}),
     ...(entry.news.listWasAsked ? { listWasAsked: true } : {}),
     ...(entry.news.listAskIsOver ? { listWasAsked: false } : {}),
