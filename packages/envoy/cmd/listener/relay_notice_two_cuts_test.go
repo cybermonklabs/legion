@@ -583,19 +583,22 @@ func (rig *recoveredNoticeRig) charged(t *testing.T, client *relaySocketClient, 
 	return charge, &natsgo.Msg{Subject: frame.Subject, Reply: frame.Reply, Header: frame.Headers, Data: frame.data(t)}
 }
 
-func TestASocketCountsAFrameAtTheSizeItsSessionGets(t *testing.T) {
+func TestASocketCountsAFrameAtTheLargerOfWhatItsSessionGetsAndWhatWasReceived(t *testing.T) {
 	t.Parallel()
 	rig := newRecoveredNoticeRig(t)
 	client, socket := rig.openSocket(t, relaySocketRigConfig{})
 	scoped := rig.header()
 	bus.MarkRelayScope(scoped, native.NoticePrefix+"PUB."+rig.session)
 	ordinary := marshalListenerEnvelope(t, listenerTestEnvelope(rig.subject, "notice-budget-ordinary"))
+	event, shown := rig.eventFrame(), rig.frame(rig.header(), ordinary)
+	withScope, withProjects := rig.frame(scoped, ordinary), rig.frame(rig.header(strings.Repeat("P", 768<<10)), ordinary)
 	for _, row := range []struct {
-		name        string
-		sent, shown *natsgo.Msg
+		name                 string
+		sent, shown, counted *natsgo.Msg
 	}{
-		{"a notice recovered as its larger event", rig.noticeFrame(t, "ALT PUB"), rig.eventFrame()},
-		{"an ordinary frame whose scope subject the socket takes off", rig.frame(scoped, ordinary), rig.frame(rig.header(), ordinary)},
+		{"a notice recovered as its larger event", rig.noticeFrame(t, "ALT PUB"), event, event},
+		{"an ordinary frame whose scope subject the socket takes off", withScope, shown, withScope},
+		{"an ordinary frame whose long list of projects the socket takes off", withProjects, shown, withProjects},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.sent.Size() == row.shown.Size() {
@@ -605,8 +608,8 @@ func TestASocketCountsAFrameAtTheSizeItsSessionGets(t *testing.T) {
 			if !got.Equal(row.shown) {
 				t.Fatalf("the session got %s under %v, want %s under %v", got.Data, got.Header, row.shown.Data, row.shown.Header)
 			}
-			if size := int64(got.Size()); charge != (queueCharge{size, size, size}) {
-				t.Fatalf("the held frame counted %+v bytes, want the %d that the session gets, not the %d that the relay sent", charge, size, row.sent.Size())
+			if size := int64(row.counted.Size()); charge != (queueCharge{size, size, size}) {
+				t.Fatalf("the held frame counted %+v bytes, want %d, the larger of the %d that the session gets and the %d that the socket received", charge, size, got.Size(), row.sent.Size())
 			}
 		})
 	}

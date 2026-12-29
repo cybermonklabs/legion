@@ -69,7 +69,7 @@ func TestKeptRoleForwardsExposeOnlyTheReadersMentionKey(t *testing.T) {
 				lane.claim(t, reader, role)
 			}
 			forwarded := testwait.Receive(t, "the producer's kept role copy to reach its holder", frames)
-			wantKey := contracts.AgentSendDedupeKey(reader, model.CommentMentionIdempotencyKey(commentID, "role:reviewer", "steer"))
+			wantKey := contracts.AgentSendDedupeKey(reader, model.CommentMentionIdempotencyKey(commentID, "role:reviewer", "steer", 1))
 			if forwarded.DedupeKey != wantKey || len(forwarded.MentionDedupeKeys) != 2 {
 				t.Fatalf("the actual forward did not select the holder's key from both mentions: %+v", forwarded)
 			}

@@ -30,6 +30,7 @@ func (socket *relaySocket) enqueue(sid int64, msg *nats.Msg) {
 			bytes += len(key) + len(value) + relayHeaderLineBytes
 		}
 	}
+	bytes = max(bytes, msg.Size())
 	sockets := socket.sockets
 	socket.queueMu.Lock()
 	if socket.ended.Load() {
