@@ -170,19 +170,16 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 			t.Fatalf("the listener was sent the wake again: %q", <-sent)
 		}
 	})
-	t.Run("a hub that never answers a login meets the auth service before the lane", func(t *testing.T) {
+	t.Run("a hub that never answers a login hears from the auth service while the lane's login waits", func(t *testing.T) {
 		t.Parallel()
 		hub, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { hub.Close() })
-		names := make(chan string, 1)
-		go func() {
-			conn, err := hub.Accept()
-			if err != nil {
-				return
-			}
+		const authService, laneGaveUp = "the auth service's login", "the end of the lane's login"
+		heard := make(chan string, 16)
+		hear := func(conn net.Conn) {
 			defer conn.Close()
 			_, _ = io.WriteString(conn, `INFO {"server_id":"silent","version":"2.15.4","proto":1,"headers":true,"max_payload":1048576,"auth_required":true,"nonce":"example-nonce"}`+"\r\n")
 			line, _ := bufio.NewReader(conn).ReadString('\n')
@@ -190,10 +187,23 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 				Name string `json:"name"`
 			}
 			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "CONNECT ")), &login); err != nil {
-				t.Errorf("the hub read %q as its first login: %v", line, err)
+				return
 			}
-			names <- login.Name
+			if login.Name == "envoy-broker-callout" {
+				heard <- authService
+				return
+			}
 			_, _ = io.Copy(io.Discard, conn)
+			heard <- laneGaveUp
+		}
+		go func() {
+			for {
+				conn, err := hub.Accept()
+				if err != nil {
+					return
+				}
+				go hear(conn)
+			}
 		}()
 		tokenFile := filepath.Join(t.TempDir(), "wake-token")
 		if err := os.WriteFile(tokenFile, []byte("example-platform-token\n"), 0o600); err != nil {
@@ -201,8 +211,8 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 		}
 		startBroker(t, brokerOptions{NoWaitForListening: true, Env: append(append(wakingBrokerEnv(t, storetest.URL(t)), calloutSeedEnv(t, testnats.NewCalloutKeys(t))...),
 			"BROKER_NATS_URLS=nats://"+hub.Addr().String(), "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+tokenFile)})
-		if first := testwait.Receive(t, "the broker's first login at the hub", names); first != "envoy-broker-callout" {
-			t.Fatalf("the hub's first login is %q; want the auth service's, which can be the one that admits the wake lane", first)
+		if first := testwait.Receive(t, "the broker's logins at the hub", heard); first != authService {
+			t.Fatalf("the hub heard %s first; want %s, which can be the one that admits the wake lane", first, authService)
 		}
 	})
 	t.Run("a lane whose token file is missing stops the start before the auth service asks the hub", func(t *testing.T) {
