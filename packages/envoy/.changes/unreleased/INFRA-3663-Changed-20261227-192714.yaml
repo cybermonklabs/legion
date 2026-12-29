@@ -3,7 +3,7 @@ body: |-
   Dispatch's architecture import reads GitHub on events, and on a timer only for a source no answer
   of GitHub has reached for 24 hours. It read each source every hour while a process ran the
   delivery intake, and at every five-minute pass while none did. Now a read starts only from a read
-  that the source's row says is owed (migration `20261228191145`, eight columns on
+  that the source's row says is owed (migration `20261229031649`, eight columns on
   `architecture_sources`, all granted to `dispatch_reader`). An event marks the source owed in the
   transaction that claims the event: a push of its branch, a save of it in Settings, a Refresh
   (`dispatch architecture-sync`), an `installation` `created` or `unsuspend` or an

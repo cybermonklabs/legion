@@ -249,7 +249,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	// owedReadColumns are the architecture import's owed-read columns, which the migration
-	// 20261228191145_architecture_sources_owed_read grants dispatch_reader one by one.
+	// 20261229031649_architecture_sources_owed_read grants dispatch_reader one by one.
 	owedReadColumns := []string{
 		"answered_at", "answered_marks", "read_claim", "read_claim_until", "read_failures",
 		"read_marks", "read_owed_at", "read_retry_at", "settings_saves",
