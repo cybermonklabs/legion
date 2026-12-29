@@ -7,8 +7,8 @@
 +	brought map[string]bool
  	refused map[string]note
  	written map[string]write
- }
-@@ -264,7 +265,7 @@
+ 
+@@ -281,7 +282,7 @@
  func (l *Loop) pass(ctx context.Context) error {
  	store, err := l.keys.Store(ctx)
  	l.mu.Lock()
@@ -17,7 +17,7 @@
  	maps.DeleteFunc(l.written, func(_ string, last write) bool { return time.Since(last.at) >= l.options.SecondLookAfter })
  	l.mu.Unlock()
  	failures := []error{err}
-@@ -307,8 +308,15 @@
+@@ -338,8 +339,15 @@
  }
  
  func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string, complete markstore.Look, isNamed bool) error {
@@ -33,7 +33,7 @@
  			return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
  		})
  	}
-@@ -422,6 +430,11 @@
+@@ -456,6 +464,11 @@
  	err = l.follows(kind, still, looks, err)
  	newest := map[string]seen{}
  	for _, look := range looks {

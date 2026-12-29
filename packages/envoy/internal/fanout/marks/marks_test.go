@@ -710,6 +710,44 @@ func TestAnEndThatWasReadCountsHoweverLongItsAnswerCannotGo(t *testing.T) {
 	})
 }
 
+func TestAnEndThatTheSliceHasWrittenStaysKnownWhereItsAnswerCannotBeRemoved(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.arrives()
+		r.works()
+		require.False(r, r.marks.Measure().WaitsSince.IsZero())
+		r.slice.fail("write mail", errNoLeader)
+		r.lists(session, marks.List{IsEnded: true, Log: "log-1"})
+		r.failsWith(errNoLeader)
+		require.Equal(r, native.MarkStateEnded, r.standing().State)
+		r.marks.StoreIsSilent()
+		r.passes(10 * time.Minute)
+		_ = r.takesFailures()
+		require.Zero(r, r.marks.Measure(), "no agent waits under a mark that has ended")
+		r.slice.heals()
+		r.marks.StoreAnswers()
+		r.passes(time.Minute)
+		require.Nil(r, r.answer())
+	})
+}
+
+func TestAnAnswerAboutMailUnderTheRoleServicesPlaceholderCountsAsDamage(t *testing.T) {
+	t.Parallel()
+	for name, stored := range map[string]string{
+		"one that decodes": `{"id":"` + native.UndecodableMarkID + `","state":"none","up_to":{"copy":7,"stores":"` + first + `"}}`,
+		"a later form":     `{"id":"` + native.UndecodableMarkID + `","state":"later"}`,
+	} {
+		bubble(t, func(r *rig) {
+			r.frozen()
+			r.stores(mailOf(session), []byte(stored))
+			r.marks.MarkChanged(owner, session)
+			r.works()
+			require.Equal(r, r.waits(first), r.answer(), name)
+		})
+	}
+}
+
 func TestAnAnswerThatNobodyCanDecode(t *testing.T) {
 	t.Parallel()
 	garbage, later := []byte(`{"state":"later"}`), []byte(`{"id":"`+first+`","state":"later","more":1}`)
@@ -784,6 +822,29 @@ func TestAnAnswerThatNobodyCanDecode(t *testing.T) {
 		r.marks.MarkChanged(owner, session)
 		r.works()
 		require.Equal(r, r.waits(first), r.answer(), "nobody knows what a later release had said")
+	})
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.arrives()
+		r.works()
+		waits := r.answer()
+		r.goesOn(59 * time.Minute)
+		r.stores(mailOf(session), later)
+		r.marks.MarkChanged(owner, session)
+		r.arrives()
+		r.works()
+		require.Equal(r, waits, r.answer(), "mail has waited since before a later release wrote over it")
+	})
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.stores(mailOf(session), later)
+		r.marks.MarkChanged(owner, session)
+		r.failsWith(bus.ErrUnreadableSubject)
+		r.slice.list.Owner = "legion"
+		r.loses(mailOf(session), nil)
+		r.marks.ListChanged(session)
+		r.works()
+		require.Equal(r, refused, r.answer(), "the session is another owner's, whatever a later release had said")
 	})
 	for name, happens := range map[string]func(*rig){
 		"the mailbox is lost": func(r *rig) {
@@ -1640,6 +1701,27 @@ func TestCallsThatHangForOneClassHoldBackNoOther(t *testing.T) {
 		r.marks.StoreAnswers()
 		r.passes(100 * time.Millisecond)
 		wakes(r, "beside copies that were compared while the store was silent")
+	})
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.slice.fail("record", errNoLeader)
+		names := make([]string, 40)
+		for i := range names {
+			names[i] = fmt.Sprintf("ses_wakes_%d", i)
+			r.has(names[i], 7)
+			r.sets(names[i], first)
+			r.stores(mailOf(names[i]), r.encoded(r.none(first, 7)))
+			r.has(names[i], 8)
+			r.marks.NewestRose(names[i])
+		}
+		r.passes(500 * time.Millisecond)
+		for _, name := range names {
+			require.Equal(r, native.AnswerStateWaits, r.answerOf(name).State)
+			r.slice.hang("read mail " + name)
+		}
+		r.passes(2 * time.Second)
+		_ = r.takesFailures()
+		wakes(r, "beside agents that have heard already, and whose records cannot be read")
 	})
 	bubble(t, func(r *rig) {
 		r.frozen()

@@ -7,8 +7,8 @@
 +	memory  map[string]seen
  	refused map[string]note
  	written map[string]write
- }
-@@ -467,8 +468,31 @@
+ 
+@@ -501,8 +502,31 @@
  	return now.Sub(first.at) >= l.options.SecondLookAfter
  }
  

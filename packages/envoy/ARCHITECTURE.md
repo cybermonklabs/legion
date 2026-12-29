@@ -690,7 +690,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `marks/markcheck` runs it on three servers, with a stand-in for each other part.
 
 - The store of marks has no backup: after a loss it starts empty under a new `envoy_stream_id`, and the owners write their marks again from their own records.
-  Each making of it also draws its first number at random (`topology.FirstMarkNumber`), so a write that was decided in the store before it, such as the late end of a former agent, fits no key there.
+  Each making of it also draws its first number at random (`topology.FirstMarkNumber`), so a write over a value of the store before it, such as the late end of a former agent, fits a key there only by a chance of one in 2^52.
+  A write that found its key empty names no number and lands in an empty key, so an owner writes marks only over a connection that never comes back and ends each mark that none of its records expects.
   Until `complete.<owner>` names the present store, a missing mark is unknown, and an unknown mark counts as standing: a session that keeps a role too long can be freed, and a role that another session took from a sleeping agent cannot be given back.
   A mark that a release cannot decode, or that the server cannot return, is unknown too.
   `ENVOY_MARK_OWNERS` names the owners for which this holds, so the sessions of every other owner wait for nothing.

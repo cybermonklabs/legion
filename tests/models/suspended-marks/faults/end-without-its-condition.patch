@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -317,7 +317,7 @@
-         { ...op, was: r.id, id: x.nextId + 1, gen: r.gen, verdict: "mark", isTold: x.told.contains(op.s) })
+@@ -325,7 +325,7 @@
      } else if (op.at == 2) {
-       val isReached = op.n == x.ids.get("marks")
--      val isRefused = not(isReached) or op.mark.rev != x.marks.get(op.s).rev
-+      val isRefused = not(isReached) or (op.verdict != "end" and op.mark.rev != x.marks.get(op.s).rev)
-       if (op.verdict == "mark" and store != x.ids.get("marks")) drop(x, p)
-       else if (isRefused)
-         drop(if (isReached and op.verdict == "mark" and op.mark.st == "missing") withoutMark(x, op, store) else x, p)
+       val isLate = op.n != x.ids.get("marks")
+       if (op.n == CLOSED or (op.verdict == "mark" and not(isLate) and store != op.n)) drop(x, p)
+-      else if (op.mark.rev != x.marks.get(op.s).rev)
++      else if (op.verdict != "end" and op.mark.rev != x.marks.get(op.s).rev)
+         drop(if (op.verdict == "mark" and op.mark.st == "missing") withoutMark(x, op, store) else x, p)
+       else if (op.verdict == "end") go(putEnded(x, op.s, op.mark, "resumed"), p, op)
+       else if (op.verdict == "over") go(keepsFreed(x, putEnded(x, op.s, { ...op.mark, id: op.id }, "resumed"), op.s), p, op)

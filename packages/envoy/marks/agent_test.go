@@ -41,6 +41,8 @@ func answerOf(t *testing.T, state, id string, revision uint64) marks.Found {
 	t.Helper()
 	answer := native.Answer{ID: id, State: state}
 	switch state {
+	case native.AnswerStateNone:
+		answer.UpTo = &native.MailCopy{Copy: 7, Stores: own}
 	case native.AnswerStateWaits:
 		answer.Since = noon
 	case native.AnswerStateRefused:
@@ -185,7 +187,7 @@ func TestAnOperatorsEndCountsBeforeTheAgentHasAMarkAndLeavesADebt(t *testing.T) 
 	} {
 		require.Equal(t, marks.ActAnswer, running.JudgeMark(here, found, nil), name)
 		answers := running.Answers(end, own)
-		require.Equal(t, marks.Agent{MarkID: own, MarkStore: running.MarkStore, OperatorEndedAt: noon}, answers, name)
+		require.Equal(t, marks.Agent{MarkID: own, MarkStore: running.MarkStore, MarkEndedAs: native.MarkEndOperator, OperatorEndedAt: noon}, answers, name)
 		require.Equal(t, marks.ActOver, answers.JudgeMark(here, found, nil), name)
 	}
 }
@@ -264,6 +266,49 @@ func TestAnAgentIsAtRestOnceItRunsAndIsOwedNoEnd(t *testing.T) {
 		agent.IsMarkOver = true
 		require.False(t, agent.IsAtRest(), "%s", agent.State)
 	}
+}
+
+func TestAnAnswerThatNamesNoMarkKeepsAnAgentFromRest(t *testing.T) {
+	t.Parallel()
+	left := marks.Agent{}.Suspend().Start().Owes("")
+	require.False(t, left.IsAtRest())
+	require.Equal(t, left, left.Suspend())
+	require.True(t, left.AllowsComplete(here))
+	require.Empty(t, left.EndID(), "no end takes such an answer away")
+	for _, found := range []marks.Found{nothing, markOf(t, native.MarkStateEnded, older)} {
+		require.Equal(t, marks.ActClear, left.JudgeMark(here, found, nil))
+	}
+	require.Equal(t, marks.ActEnd, left.JudgeMark(here, markOf(t, native.MarkStateStands, older), nil))
+	require.Equal(t, marks.Agent{MarkID: older}, left.Owes(older))
+	require.Equal(t, marks.Agent{MarkID: older, MarkEndedAs: native.MarkEndOperator, OperatorEndedAt: noon},
+		left.Answers(native.Mark{ID: older, Reason: native.MarkEndOperator, At: noon}, own))
+	require.Equal(t, marks.Agent{IsDeleted: true}, left.Delete().Rest())
+}
+
+func TestTheOwnersEndTakesTheIDThatAnAnswerCanWaitFor(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		agent marks.Agent
+		ended string
+		want  string
+	}{
+		"the record has a mark":        {marks.Agent{MarkID: own}, older, own},
+		"the end names one":            {marks.Agent{}, older, older},
+		"nobody knows the mark's name": {marks.Agent{}, native.UndecodableMarkID, own},
+	} {
+		end := native.Mark{ID: row.ended, State: native.MarkStateEnded, Reason: native.MarkEndOperator, At: noon}
+		require.Equal(t, row.want, row.agent.Answers(end, own).EndID(), name)
+		row.agent.State = marks.AgentSuspending
+		require.Equal(t, row.want, row.agent.Ended(end, own).EndID(), name)
+	}
+}
+
+func TestNoAgentFreezesOnAnAnswerOfFanOutThatNamesNoCopy(t *testing.T) {
+	t.Parallel()
+	bare := marks.Found{Data: []byte(`{"id":"` + own + `","state":"none"}`), Revision: 9}
+	suspending := marks.Agent{State: marks.AgentSuspending, MarkID: own}
+	require.Equal(t, marks.ActNone, suspending.JudgeAnswer(native.MarkKindMail, bare, nil))
+	require.Equal(t, marks.ActKeep, suspending.JudgeAnswer(native.MarkKindRoles, bare, nil), "the role service names none")
 }
 
 func TestADeletedAgentIsOwedTheEndOfItsMarkAndNoSuspend(t *testing.T) {

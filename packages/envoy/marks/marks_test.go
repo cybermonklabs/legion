@@ -124,13 +124,15 @@ func TestAStoredAnswerCarriesItsIDWhateverElseItHolds(t *testing.T) {
 		`{"id":"` + strings.ToUpper(id) + `"}`:                        {"", true},
 		`{"id":"` + id[1:] + `"}`:                                     {"", true},
 		`{"id":7}`:                                                    {"", true},
+		`{"id":"` + id + `","state":"` + "\xff" + `"}`:                {id, true},
+		`{"id":"` + id + `","state":"\ud800"}`:                        {id, true},
 		`{"state":"none"}`:                                            {"", true},
 		`["` + id + `"]`:                                              {"", true},
 		`null`:                                                        {"", true},
 		"":                                                            {"", true},
 	} {
 		require.Equal(t, row.id, marks.AnswerID([]byte(stored)), stored)
-		of, isLeft := marks.AnsweredMark([]byte(stored))
+		of, isLeft := marks.AnsweredMark(native.MarkKindRoles, []byte(stored))
 		require.Equal(t, row.isLeft, isLeft, stored)
 		if isLeft {
 			require.Equal(t, row.id, of, stored)
@@ -138,6 +140,41 @@ func TestAStoredAnswerCarriesItsIDWhateverElseItHolds(t *testing.T) {
 			require.Empty(t, of, stored)
 		}
 	}
-	of, isLeft := marks.AnsweredMark(nil)
+	of, isLeft := marks.AnsweredMark(native.MarkKindRoles, nil)
 	require.False(t, isLeft || of != "" || marks.AnswerID(nil) != "")
+	twice := []byte(`{"id":"` + native.UndecodableMarkID + `","id":"` + id + `","state":"none"}`)
+	answer, err := native.DecodeAnswer(twice)
+	require.NoError(t, err)
+	require.Equal(t, answer.ID, marks.AnswerID(twice), "a decoder and AnswerID name the same mark")
+}
+
+func TestBothAnswersAreGoneOnceTheirKeysSayItOrTwoLooksDo(t *testing.T) {
+	t.Parallel()
+	const one, two = "11111111111111111111111111111111", "22222222222222222222222222222222"
+	never, removed := marks.Found{}, marks.Found{Revision: 8}
+	is := func(id string) marks.Found {
+		return marks.Found{Data: []byte(`{"id":"` + id + `","state":"later"}`), Revision: 9}
+	}
+	garbage := marks.Found{Data: []byte(`{}`), Revision: 9}
+	held := marks.Found{Data: []byte(`{"id":"` + native.UndecodableMarkID + `","state":"none"}`), Revision: 9}
+	for name, row := range map[string]struct {
+		left           marks.Left
+		first, second  marks.Drain
+		id, idOfTheTwo string
+	}{
+		"both were removed":          {marks.Left{Mail: removed, Roles: removed}, marks.DrainDone, marks.DrainDone, "", ""},
+		"one never held an answer":   {marks.Left{Mail: removed, Roles: never}, marks.DrainAgain, marks.DrainDone, "", ""},
+		"a server cannot read one":   {marks.Left{Mail: never, Roles: removed}, marks.DrainAgain, marks.DrainDone, "", ""},
+		"one is left":                {marks.Left{Mail: never, Roles: is(two)}, marks.DrainLeft, marks.DrainLeft, two, two},
+		"two are left":               {marks.Left{Mail: is(one), Roles: is(two)}, marks.DrainLeft, marks.DrainLeft, one, two},
+		"one names no mark":          {marks.Left{Mail: garbage, Roles: removed}, marks.DrainLeft, marks.DrainLeft, "", ""},
+		"the role service holds one": {marks.Left{Mail: removed, Roles: held}, marks.DrainDone, marks.DrainDone, "", ""},
+		"the same under fan-out's":   {marks.Left{Mail: held, Roles: removed}, marks.DrainLeft, marks.DrainLeft, "", ""},
+		"another form of that":       {marks.Left{Mail: removed, Roles: is(native.UndecodableMarkID)}, marks.DrainLeft, marks.DrainLeft, "", ""},
+	} {
+		require.Equal(t, row.first, row.left.Judge(nil), name)
+		require.Equal(t, row.second, row.left.Judge(&marks.Left{}), name)
+		require.Equal(t, row.id, row.left.MarkID(), name)
+		require.Equal(t, row.idOfTheTwo, row.left.MarkID("", two, one), name)
+	}
 }

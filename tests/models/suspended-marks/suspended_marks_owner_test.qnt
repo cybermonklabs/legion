@@ -223,6 +223,16 @@ module suspended_marks_owner_test {
     .then(do(through(w, "Q")))
     .expect(endNotRefusedForGood and not(kept(w, "a")))
 
+  // The same, and Q goes on after a loss. Its mark names no number, so the new store takes it, and the next look ends it.
+  run lateFirstMarkInTheNextStoreTest = from(ready).then(do(suspend(w, "P"))).then(do(forward(lookAtMark(w, "Q", NO_MARK), "Q", 1)))
+    .then(gives("P")).then(whole(lookAtMark(w, "P", NO_MARK), "P")).then(loses("marks")).then(learns("P")).then(asks("P", "mark"))
+    .then(closes("P"))
+    .expect(isAtRest(w.records.get("a")) and not(kept(w, "a")))
+    .then(do(through(w, "Q")))
+    .expect(kept(w, "a"))
+    .then(asks("P", "mark"))
+    .expect(w.broken == Set() and w.marks.get("a").st == "ended")
+
   // After a loss P has written the mark again and not noted it yet, and the operator ends it. Q finds that end beside the
   // record of the mark before.
   run lateMarkOverAnotherEndTest = from({ ...asleep, isDeaf: true }).then(loses("marks")).then(learns("P")).then(learns("Q"))
@@ -330,6 +340,28 @@ module suspended_marks_owner_test {
     .expect(isOwed(w.records.get("a")))
     .then(asks("Q", "mark"))
     .expect(w.marks.get("a").word == 0)
+  // P writes its own end over the operator's and stops. The time of that one is in the record all the same.
+  run operatorsTimeIsKeptBeforeTheWriteTest = from(ready).then(whole(operatorEnds(w, "a"), "O"))
+    .then(do(forward(lookAtMark(w, "P", w.marks.get("a")), "P", 2))).then(do(drop(w, "P")))
+    .expect(isOwed(w.records.get("a")) and w.marks.get("a").word == 0)
+    .then(asks("Q", "mark")).then(asks("Q", "mark")).then(freezes("Q"))
+    .then(whole(lookAtMark(w, "Q", w.oldMarks.get("a").fold(NO_MARK, (last, m) => if (m.word > 0) m else last)), "Q"))
+    .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
+  // The key shows the end of an earlier suspend, since the servers have lost the mark. The operator ends this one too.
+  run operatorEndsBesideAnEarlierEndTest = from(ready).then(freezes("P")).then(do(wake(w, "a"))).then(resumes("P")).then(answers("F")).then(asks("P", "mark"))
+    .then(marks("P")).then(do(copy(w, "F"))).then(answers("F")).then(hearsBoth("P")).then(do(loseQuietly(w, "a"))).then(goesDown)
+    .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "ended")
+    .then(whole(operatorEnds(w, "a"), "O")).then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mark"))
+    .expect(w.records.get("a").st == "starting")
+  // The operator runs his command twice before a service has read the first end.
+  run operatorEndsTwiceTest = from(asleep).then(goesDown).then(whole(operatorEnds(w, "a"), "O")).then(whole(operatorEnds(w, "a"), "O"))
+    .then(answers("F"))
+    .expect(w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
+  // The record comes back from before the suspend. Its owner's end over the operator's still ends the mark that the
+  // answers name.
+  run operatorsEndKeepsItsMarkTest = from(asleep).then(do({ ...w, records: w.records.set("a", ready.records.get("a")) }))
+    .then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark")).then(answers("F"))
+    .expect(w.marks.get("a").word == 0 and w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
   // The operator ends a suspend that has no mark yet: before any process has looked, and while one has its first mark to write.
   run operatorEndsBeforeTheFirstMarkTest = from(ready).then(do(suspend(w, "P"))).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
     .expect(isOwed(w.records.get("a")) and w.marks.get("a").st == "ended")

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -867,6 +867,9 @@
+@@ -897,6 +897,9 @@
  
  func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {
  	next, was := agent.Start(), row.Agent()

@@ -58,16 +58,18 @@ var short = ages{
 }
 
 type world struct {
-	t            *testing.T
-	cluster      *testnats.Cluster
-	seeds        map[string]string
-	admin        *nats.Conn
-	api          bus.JetStreamAPI
-	js           jetstream.JetStream
-	ages         ages
-	holds        *holds
-	marksLimit   int64
-	marksCopies  int
+	t           *testing.T
+	cluster     *testnats.Cluster
+	seeds       map[string]string
+	admin       *nats.Conn
+	api         bus.JetStreamAPI
+	js          jetstream.JetStream
+	ages        ages
+	holds       *holds
+	marksLimit  int64
+	marksCopies int
+	// firstMark is the first number of the next store of marks, 0 for one that is drawn.
+	firstMark    uint64
 	withoutMarks bool
 	// comparesEachMinute has fan-out compare its answers every ages.minute. Left out, no comparison can hide a wake
 	// that fan-out has missed.
@@ -237,6 +239,9 @@ func (w *world) declared(store, identity string) (jetstream.StreamConfig, []jets
 	var readers []jetstream.ConsumerConfig
 	if store == marksStore {
 		number, err := topology.FirstMarkNumber(rand.Reader)
+		if w.firstMark > 0 {
+			number = w.firstMark
+		}
 		var row topology.Store
 		if err == nil {
 			row, err = topology.SessionMarks(identity, number)

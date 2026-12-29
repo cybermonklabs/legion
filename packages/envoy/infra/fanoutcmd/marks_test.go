@@ -100,9 +100,12 @@ func TestMarksEndEndsTheMarkThatItShows(t *testing.T) {
 	require.Equal(t, marks.Ended, standing)
 	require.Equal(t, native.MarkEndOperator, mark.Reason)
 
-	code, stdout, _ = h.run(t, "end", "alpha", "ses_a")
-	require.Equal(t, 0, code)
-	require.Contains(t, stdout, "nothing to end")
+	code, stdout, stderr = h.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 0, code, stderr)
+	require.Contains(t, stdout, "read: mark.alpha.ses_a, ended at ")
+	_, again := h.standing(t, "alpha", "ses_a")
+	require.Equal(t, mark.ID, again.ID, "an answer to the mark can still wait for its end")
+	require.True(t, again.At.After(mark.At), "the end that shows can be the one before a mark that is lost")
 }
 
 func TestMarksEndEndsEachMarkAlsoAfterOneThatFails(t *testing.T) {

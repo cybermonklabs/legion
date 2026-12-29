@@ -81,7 +81,8 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 // process can write only a mark that its record names, so an end of either one is an end of this suspend. MarkEndedAs is
 // the reason with which somebody else has ended it, and then the owner writes no mark again for it. IsMarkOver says that
 // the store has taken the owner's own end. An agent that runs with a mark that is not over is owed that end, and one
-// whose mark is over names it until both answers are gone. UnmarkedIn is the store that has refused a mark of the agent
+// whose mark is over names it until both answers are gone. One that runs with IsMarkOver and without a mark has an answer
+// left that names none. UnmarkedIn is the store that has refused a mark of the agent
 // for good, since it holds a value there that nobody can read: the agent is started without one. SuspendedAt is the time
 // of the first mark of this suspend, which each later one keeps. Mail and Roles are the answers "nothing waits" to this
 // mark that the owner has kept, and on which it froze the agent. IsDeleted says that the owner deletes the agent
@@ -108,19 +109,20 @@ type Agent struct {
 
 // IsAtRest reports whether the owner has nothing to look at for the agent: it runs, and nothing is left of its last
 // suspend, neither a mark that is owed its end nor an answer to one (Rest).
-func (a Agent) IsAtRest() bool { return a.State == AgentRunning && a.EndID() == "" }
+func (a Agent) IsAtRest() bool { return a.State == AgentRunning && a.EndID() == "" && !a.IsMarkOver }
 
-// IsOver reports whether the agent runs and the store has taken the end of its mark, so that only answers can be left.
-func (a Agent) IsOver() bool { return a.State == AgentRunning && a.EndID() != "" && a.IsMarkOver }
+// IsOver reports whether the agent runs and is owed no end, and an answer can be left.
+func (a Agent) IsOver() bool { return a.State == AgentRunning && a.IsMarkOver }
 
 // Owes is the record of an agent that runs and is owed no end, once an answer to the mark with id was found whose end
 // its service does not find. The owner owes that end from then on. The record can be older than the answer, as after a
-// restore.
+// restore. An empty id is that of an answer that names no mark. No end takes it away, so the record waits until its
+// service has.
 func (a Agent) Owes(id string) Agent {
 	if !a.IsAtRest() && !a.IsOver() {
 		return a
 	}
-	return Agent{MarkID: id, IsDeleted: a.IsDeleted, OperatorEndedAt: a.OperatorEndedAt}
+	return Agent{MarkID: id, IsMarkOver: id == "", IsDeleted: a.IsDeleted, OperatorEndedAt: a.OperatorEndedAt}
 }
 
 // Rest is the record of an agent whose mark is over once neither answer is left.
@@ -157,9 +159,17 @@ func (a Agent) isUnanswered(end native.Mark) bool {
 // HasOpenMark reports whether the owner may have written the open mark in store and does not know it.
 func (a Agent) HasOpenMark(store string) bool { return a.OpenID != "" && a.OpenStore == store }
 
-// Ended is the agent once end, by somebody else, was found. The owner's own end still follows, under the id of the
-// record's mark, also where that end has gone by then. An agent that has no mark yet, which an operator's end can find,
-// takes id.
+// endOver is the id of the end that the owner owes in place of end, by somebody else: that of the record's mark, also where
+// that end has gone by then. Where the record has none, it is the one that end names, since an answer to that mark waits
+// for such an end. Where end names none either, it is id.
+func (a Agent) endOver(end native.Mark, id string) string {
+	if end.ID == native.UndecodableMarkID {
+		end.ID = ""
+	}
+	return cmp.Or(a.EndID(), end.ID, id)
+}
+
+// Ended is the agent once end, by somebody else, was found. The owner's own end still follows (endOver).
 func (a Agent) Ended(end native.Mark, id string) Agent {
 	if end.ID != "" && end.ID == a.OpenID {
 		a.MarkID = end.ID
@@ -167,18 +177,18 @@ func (a Agent) Ended(end native.Mark, id string) Agent {
 	if end.Reason == native.MarkEndOperator {
 		a.OperatorEndedAt = end.At
 	}
-	a.MarkID, a.OpenID, a.OpenStore, a.MarkEndedAs = cmp.Or(a.EndID(), id), "", "", end.Reason
+	a.MarkID, a.OpenID, a.OpenStore, a.MarkEndedAs = a.endOver(end, id), "", "", end.Reason
 	return a
 }
 
 // Answers is the record of an agent that runs once an end by an operator was found (ActAnswer). Its owner writes its own
 // end over that one only after this, so an operator's end in the store without its time in the record is one that nobody
-// has answered. An agent without a mark takes id for the end that is owed.
+// has answered. id is for the end that is owed (endOver).
 func (a Agent) Answers(end native.Mark, id string) Agent {
-	if a.IsAtRest() {
-		a.MarkID = id
+	if a.EndID() == "" {
+		a.MarkID = a.endOver(end, id)
 	}
-	a.OperatorEndedAt, a.IsMarkOver = end.At, false
+	a.MarkEndedAs, a.OperatorEndedAt, a.IsMarkOver = end.Reason, end.At, false
 	return a
 }
 
@@ -278,7 +288,7 @@ const (
 	ActStart
 	// ActEnded is that end kept (Agent.Ended), in the change that starts the agent (ActStart).
 	ActEnded
-	// ActOver is the end of the record's mark written over what was found, the same one where an end was found, and
+	// ActOver is the owner's own end of the record's mark written over what was found, also over another end of it, and
 	// IsMarkOver set once the store has taken it. A look proves no end by itself: a server can be behind, or unable to
 	// read a mark, and then the store refuses the write.
 	ActOver
@@ -394,7 +404,8 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 // JudgeAnswer judges what the owner found under the key of an answer: fan-out's for native.MarkKindMail, and the role
 // service's for native.MarkKindRoles. before is what it found in the look for which it was told ActLookAgain, else nil.
 func (a Agent) JudgeAnswer(kind string, found Found, before *Found) Act {
-	if answer, err := native.DecodeAnswer(found.Data); err == nil && a.State != AgentRunning && a.OpenID != "" && answer.ID == a.OpenID {
+	answer, err := DecodeAnswer(kind, found.Data)
+	if err == nil && a.State != AgentRunning && a.OpenID != "" && answer.ID == a.OpenID {
 		return ActMarked
 	}
 	kept := a.Mail
@@ -403,7 +414,6 @@ func (a Agent) JudgeAnswer(kind string, found Found, before *Found) Act {
 	}
 	switch a.State {
 	case AgentSuspending:
-		answer, err := native.DecodeAnswer(found.Data)
 		switch {
 		case found.Data == nil || err != nil || answer.ID != a.MarkID:
 			return ActNone

@@ -32,8 +32,13 @@
 // The slice remembers the last answer that the bucket has confirmed. A removal of an answer is a write, so a key with a
 // lower number than that one is a key that the servers have lost: the slice writes the same answer again, also without
 // its mark. "Mail waits" is never taken back, and its first time stays, since an alert reads how long mail has waited.
-// Where a former owner of the slice has written another answer to that mark later, or a later time, the slice puts the
-// first one back.
+// Where a former owner of the slice or a later release has written another answer to that mark later, or a later time,
+// the slice puts the first one back. Once the slice has read the end of a mark, or has written it, an answer to that
+// mark counts for nothing, also while it cannot be removed.
+//
+// A value that nobody can decode is damage, or the form of a later release. Where it carries an id it is an answer to
+// that mark, and stays until that one ends. Everything that makes "nothing waits" wrong turns it to "mail waits" under
+// that id. Where it carries none, mail waits under the mark that stands, and the value goes where none does.
 //
 // A copy above the one that "nothing waits" names makes that answer wrong. Where the session's record cannot be read,
 // mail waits then, though the agent may have handled that copy before it was frozen: a start for nothing costs less
@@ -43,7 +48,7 @@
 //
 // Up to 16 marks are worked on side by side, since a message to a topic can make many due at once. What is due is of
 // one of three classes: a copy came, the mark or a list changed, and the background. The background is a slice's
-// start, the comparisons and what has failed, but for a wake that has failed, which stays a wake. A start
+// start, the comparisons and what has failed, but for a wake that could not be written, which stays a wake. A start
 // makes every mark due, and working on those takes seconds. So wakes go first, and the background gets at most half of
 // the workers. One worker each takes changes and the background first, so a busy topic leaves neither out, and one
 // takes wakes alone.
@@ -60,12 +65,12 @@
 // that cannot be read counts the same, and mail waits under it at once.
 //
 // A mark that is missing after a loss of the store is judged like that too, until the complete key of its owner names
-// the present store: the owner may only not have written it again yet. The Watch reads that key with each question, and
-// then the marks that are still missing are gone, with their answers.
+// the present store: the owner may only not have written it again yet. The Watch reads that key with each question. From
+// then on a missing mark is none, and an answer to it stays all the same: the servers can have lost the mark alone.
 //
-// An operator can say in that key that the owner is gone. Then each answer goes whose mark does not stand, and none says
-// any more that nothing waits: an owner that is back can suspend an agent before it has taken that word away, and that
-// agent has to stay awake.
+// An operator can say in that key that the owner is gone. Then each answer goes whose mark is known not to stand, and
+// none says any more that nothing waits: an owner that is back can suspend an agent before it has taken that word away,
+// and that agent has to stay awake. A mark that nobody can read keeps its answer also then.
 //
 // The first marks that meet the silence find it out by their own deadline. From the Watch's next question on, nothing
 // asks the store but the Watch. While the bucket's keys cannot be listed either, a slice that has just started may not

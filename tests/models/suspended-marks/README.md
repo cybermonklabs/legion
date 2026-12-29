@@ -91,7 +91,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `startsForCause` | No owner writes a mark anew over the one under which its agent sleeps, which would start the agent for nothing. |
 | `wakesTold` | An agent hears of mail that ended unread or was lost while it slept. |
 | `answerStays` | No service removes its answer to the mark of a frozen agent, unless somebody has let that suspend go. |
-| `answersGo` | Once every part runs, no answer is left of an agent that works, and its record is at rest. |
+| `answersGo` | Once the store of marks answers, the record of each agent that works comes to rest, also beside a reader of the owner that stands still. Once that reader goes on too, no answer of it is left. |
 | `wakesWithoutItsOwner` | While no process of the owner runs, mail that comes for a frozen agent is answered "mail waits", also after a loss of its mark. |
 
 "Once every part runs" is a state of its own: from any state of a search, each part ends the acts under way and makes its passes by the same steps, and nothing else happens (`settle`).
@@ -116,9 +116,14 @@ The model judges no role after an end that is not "resumed", nor after an operat
 How soon a soft claim gets the role then is the role service's rule.
 
 `endNotRefusedForGood` says that no process of the owner leaves a mark that no record expects, whatever it has read and however long it paused.
-It leaves out one case: the servers lose the end of a mark without a word, so that the mark stands again while the record waits for none.
-The owner finds that mark as soon as its reader or an answer to the mark names it.
-While the owner's reader brings nothing, the mark stands.
+It leaves out two cases, in which the mark stands while the record waits for none:
+
+- **The servers lose the end of a mark without a word,** so that the mark stands again.
+
+- **The first mark of a suspend arrives in the next store of marks,** after the suspend was given up and the store was made again.
+
+The owner finds that mark as soon as its reader or an answer to the mark names it, and ends it.
+While the owner's reader stands still, the mark stands, and so do the answers to it.
 The model names such sessions in `strays`.
 
 `listStays` judges the read service, and a list can still end under a mark in two ways that it does not judge:
@@ -135,11 +140,17 @@ The third case that the design accepts, a loss of the role service's leases toge
 ## Assumptions about the other parts
 
 - Each making of the store of marks draws its first number at random, one of 2^52.
-  A write that was decided in the store before it names one number there, and the server compares it once, when it arrives.
+  A write over a value of the store before it names one number there, and the server compares it once, when it arrives.
   So the chance that any of L such writes fits a key of the next store is at most L / 2^52.
   The model takes it that none does: the numbers of the marks go on over a loss.
   An owner's act, an operator's end and fan-out's end of a mark can then arrive in the next store, and each is refused there.
   The fault `store-starts-at-one` starts the numbers again.
+  A write that found its key empty names no number.
+  It lands late in the next store where the key is still empty, for a mark, an end and `complete` alike.
+
+- The owner reads both answers in one step.
+  The code makes two reads, and each can come from a server that is behind or cannot read the value.
+  Which of those looks let a suspend begin, or a record rest, is the rule of `marks.Left`, and the tests of `packages/envoy/marks` and `packages/envoy/marks/markowner` hold it.
 
 - Each other act of a service that was under way at a loss is dropped: a write goes out on the connection on which its revision was read, and the other stores come back only after each connection from before is closed.
 

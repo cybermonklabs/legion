@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -343,7 +343,7 @@
+@@ -349,7 +349,7 @@
    // in the store that the process knows, or that store refuses it. The first mark of a suspend counts from when the record
    // names it. That store and the old value of `complete` are read first.
    pure def allowsComplete(r: Record, store: int): bool =

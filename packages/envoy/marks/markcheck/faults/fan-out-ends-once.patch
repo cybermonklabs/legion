@@ -1,15 +1,13 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -238,7 +238,11 @@
+@@ -238,9 +238,7 @@
  	if last.IsMove {
  		reason = native.MarkEndMoved
  	}
--	_, err = w.store.End(ctx, w.reading, reason, w.now())
-+	if _, err = w.store.End(ctx, w.reading, reason, w.now()); err != nil {
-+		w.mu.Lock()
-+		delete(w.sessions, w.of.Session)
-+		w.mu.Unlock()
-+	}
- 	return err == nil, err
- }
- 
+-	if _, err = w.store.End(ctx, w.reading, reason, w.now()); err != nil {
+-		return false, err
+-	}
++	_, _ = w.store.End(ctx, w.reading, reason, w.now())
+ 	_, ended := w.reading.Judge(w.owners)
+ 	w.next.endedID = ended.ID
+ 	return true, nil

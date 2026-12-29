@@ -62,7 +62,7 @@ func (m *Marks) settle(ctx context.Context, of Name, as class) outcome {
 }
 
 // owesWake reports whether the owner may still have to hear that mail waits: that was not written, or, for work that a
-// copy has asked for, not judged.
+// copy has asked for, not judged. Once it is written, whatever else has failed comes after each wake that is owed.
 func (w *work) owesWake(as class) bool {
 	if w.isDone {
 		return false
@@ -148,8 +148,8 @@ func (m *Marks) snapshot(of Name) (known mark, isSilent, isKnown bool) {
 
 // readsAnswer reads what the bucket holds. The answer that the slice knows of takes its place where the bucket gives
 // none, and where the servers have lost it: only an end of its mark says that it goes, and then a slice removes it under
-// a higher number. A wait stays one until then, with its first time, whatever a former owner of the slice has written
-// over it.
+// a higher number. A wait stays one until then, with its first time, whatever a former owner of the slice or a later
+// release has written over it.
 //
 // A value that cannot be decoded and carries an id is an answer to that mark, which a later release has written. One that
 // carries none can have said that mail waits, so no mark is answered "nothing waits" in its place.
@@ -158,17 +158,17 @@ func (w *work) readsAnswer(ctx context.Context) (err error) {
 		w.stored, err = w.slice.Stored(ctx, w.mailKey)
 	}
 	was := w.known.answer
-	switch answer, noAnswer := native.DecodeAnswer(w.stored.Data); {
-	case noAnswer == nil && (answer.State != native.AnswerStateNone || answer.UpTo != nil):
+	switch answer, noAnswer := marks.DecodeAnswer(native.MarkKindMail, w.stored.Data); {
+	case noAnswer == nil:
 		w.answer = answer
 	case w.stored.Data != nil:
-		w.answer.ID, w.isSpoiled = marks.AnsweredMark(w.stored.Data)
+		w.answer.ID, w.isSpoiled = marks.AnsweredMark(native.MarkKindMail, w.stored.Data)
 		w.isSpoiled = w.isSpoiled && w.answer.ID == ""
 	}
 	if err == nil && w.stored.Data == nil && w.stored.Revision >= w.known.revision && w.known.id == was.ID {
 		w.known.id = ""
 	}
-	isLater := was.State == native.AnswerStateWaits && w.answer.ID == was.ID && !w.isForeign() && (w.answer.State != was.State || was.Since.Before(w.answer.Since))
+	isLater := was.State == native.AnswerStateWaits && w.answer.ID == was.ID && (w.answer.State != was.State || was.Since.Before(w.answer.Since))
 	if was.ID != "" && (w.stored.Revision < w.known.revision || w.isSpoiled) || isLater {
 		w.answer, w.isLost = was, true
 	}
@@ -238,8 +238,12 @@ func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
 	if last.IsMove {
 		reason = native.MarkEndMoved
 	}
-	_, err = w.store.End(ctx, w.reading, reason, w.now())
-	return err == nil, err
+	if _, err = w.store.End(ctx, w.reading, reason, w.now()); err != nil {
+		return false, err
+	}
+	_, ended := w.reading.Judge(w.owners)
+	w.next.endedID = ended.ID
+	return true, nil
 }
 
 func (w *work) judge(ctx context.Context) (isReady bool, err error) {
@@ -247,7 +251,7 @@ func (w *work) judge(ctx context.Context) (isReady bool, err error) {
 	switch {
 	case w.id == "", isAnswered && w.answer.State == native.AnswerStateRefused && !w.hasSpoken:
 	case w.hasSpoken && w.list.IsStated && w.list.Owner != w.of.Owner && w.list.Log == w.stores.Log:
-		if !isAnswered || w.answer.State != native.AnswerStateRefused && !w.isForeign() {
+		if !isAnswered || w.isLost || w.answer.State != native.AnswerStateRefused && !w.isForeign() {
 			w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}
 		}
 	case isAnswered && w.answer.State == native.AnswerStateWaits:
@@ -407,6 +411,7 @@ func (w *work) writes(ctx context.Context) error {
 		return err
 	}
 	w.answer, w.next.revision, w.isSpoiled = *w.verdict, w.stored.Revision+1, false
+	w.verdict = nil
 	return nil
 }
 

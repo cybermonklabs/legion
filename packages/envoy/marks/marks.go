@@ -4,8 +4,10 @@
 package marks
 
 import (
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -156,17 +158,78 @@ func AnswerID(stored []byte) string {
 	return id
 }
 
-// AnsweredMark reads what is stored under the key of an answer. isLeft says that the owner cannot suspend the agent again
-// yet, and keeps its record: an answer is there, and id is the mark that it is about (AnswerID), or empty where the
-// value names none. native.UndecodableMarkID names no mark. The role service writes an answer under it before it knows of
-// a mark, and removes it by itself.
-func AnsweredMark(stored []byte) (id string, isLeft bool) {
-	switch id = AnswerID(stored); {
-	case stored == nil, id == native.UndecodableMarkID:
+// AnsweredMark reads what is stored under the key of an answer of kind. isLeft says that the owner cannot suspend the
+// agent again yet, and keeps its record: an answer is there, and id is the mark that it is about (AnswerID), or empty where
+// the value names none. The role service writes a "nothing waits" under native.UndecodableMarkID before it knows of a mark,
+// and removes that by itself. Under fan-out's key that id is damage.
+func AnsweredMark(kind string, stored []byte) (id string, isLeft bool) {
+	if stored == nil {
 		return "", false
-	default:
+	}
+	if id = AnswerID(stored); id != native.UndecodableMarkID {
 		return id, true
 	}
+	answer, err := native.DecodeAnswer(stored)
+	return "", kind != native.MarkKindRoles || err != nil || answer.State != native.AnswerStateNone
+}
+
+// DecodeAnswer decodes the stored answer of kind. One of fan-out's names a mark, and "nothing waits" also the copy up to
+// which that holds: nobody may freeze an agent without it.
+func DecodeAnswer(kind string, stored []byte) (native.Answer, error) {
+	answer, err := native.DecodeAnswer(stored)
+	switch {
+	case err != nil || kind != native.MarkKindMail:
+		return answer, err
+	case answer.ID == native.UndecodableMarkID:
+		return native.Answer{}, errors.New("marks: the answer about mail names no mark")
+	case answer.State == native.AnswerStateNone && answer.UpTo == nil:
+		return native.Answer{}, errors.New("marks: the answer about mail names no copy up to which nothing waits")
+	}
+	return answer, nil
+}
+
+// Left is what one look has found under the keys of a session's two answers.
+type Left struct{ Mail, Roles Found }
+
+// Drain is what a look at both answers says (Left.Judge).
+type Drain int
+
+const (
+	// DrainAgain is a second look after SecondLookAfter: the keys show no answer, and one of them no number either. So does
+	// a server that cannot read the answer.
+	DrainAgain Drain = iota
+	// DrainLeft is an answer that is left.
+	DrainLeft
+	// DrainDone is none.
+	DrainDone
+)
+
+// Judge judges whether both answers to a session's marks are gone. An owner asks before the first mark of a suspend, and
+// before an agent whose mark is over is at rest. A removal leaves a number behind, and a key that never held an answer has
+// none. before is the look for which it was told DrainAgain, else nil.
+func (l Left) Judge(before *Left) Drain {
+	_, isMailLeft := AnsweredMark(native.MarkKindMail, l.Mail.Data)
+	_, isRolesLeft := AnsweredMark(native.MarkKindRoles, l.Roles.Data)
+	if isMailLeft || isRolesLeft {
+		return DrainLeft
+	}
+	if before != nil || l.Mail.Revision > 0 && l.Roles.Revision > 0 {
+		return DrainDone
+	}
+	return DrainAgain
+}
+
+// MarkID is a mark that an answer is left of: the first of ids that one is of, else any. It is empty where no answer
+// names its mark.
+func (l Left) MarkID(ids ...string) string {
+	mail, _ := AnsweredMark(native.MarkKindMail, l.Mail.Data)
+	roles, _ := AnsweredMark(native.MarkKindRoles, l.Roles.Data)
+	for _, id := range ids {
+		if id != "" && (id == mail || id == roles) {
+			return id
+		}
+	}
+	return cmp.Or(mail, roles)
 }
 
 // NewID returns the id of a new mark from random, which never fails. It is never native.UndecodableMarkID.

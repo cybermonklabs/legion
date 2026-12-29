@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -355,7 +355,7 @@
+@@ -361,7 +361,7 @@
    pure def saysGone(op: Op, store: int): bool = op.complete.gone and op.complete.store == store
    pure def completeStep(x: World, p: str, op: Op): World = {
      val store = x.knows.get(p)
 -    if (op.at == 1) (if (saysGone(op, store) or allowsComplete(x.records.get(op.s), store)) go(x, p, op) else drop(x, p))
 +    if (op.at == 1) go(x, p, op)
-     else drop(if (op.n == x.ids.get("marks") and op.n == store) writeComplete(x, op, false) else x, p)
+     else drop(if (op.n == store) writeComplete(x, op, false) else x, p)
    }
    pure def writeComplete(x: World, op: Op, isGone: bool): World = {

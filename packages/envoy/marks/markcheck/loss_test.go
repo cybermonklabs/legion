@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -673,6 +674,44 @@ func twoAsleep(t *testing.T) *rigCase {
 	return c
 }
 
+// A later release, or damage, has written what nobody can decode over the answers of three agents: a1 has lost its mark, that
+// of a2 stands, and that of a3 has ended.
+func TestLoss11AnAnswerThatNobodyCanDecode(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.sleepers("a1", "a2", "a3")
+	c.fanout.ends()
+	c.owner.resumes("a3")
+	c.runs("a3")
+	c.isOver("a3", math.MaxInt64)
+	c.owner.ends()
+	named := `{"id":"` + c.owner.book.see("a1").MarkID + `","state":"later"}`
+	c.puts(mailKey(ownerA, "a1"), named)
+	c.losesKey(markKey(ownerA, "a1"))
+	c.puts(mailKey(ownerA, "a2"), `{"state":"later"}`)
+	c.puts(mailKey(ownerA, "a3"), `{"state":"later"}`)
+	c.fanout = c.startFanout("fanout-2", 0, 1)
+	waits := func(session string) bool {
+		answer, err := native.DecodeAnswer([]byte(c.text(mailKey(ownerA, session))))
+		return err == nil && answer.State == native.AnswerStateWaits && answer.ID == c.owner.book.see(session).MarkID
+	}
+	testwait.Eventually(t, "mail can have waited for the agent whose mark stands", func() bool { return waits("a2") })
+	testwait.Eventually(t, "nothing is left of a mark that has ended", func() bool { return c.text(mailKey(ownerA, "a3")) == "" })
+	require.Equal(t, named, c.text(mailKey(ownerA, "a1")), "nobody has ended the mark that the answer names")
+	c.publishes(directPrefix+"a1", "now")
+	testwait.Eventually(t, "mail waits under that mark", func() bool { return waits("a1") })
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	c.started(c.owner, "a1", "a2")
+	for _, session := range []string{"a1", "a2", "a3"} {
+		c.rests(session)
+	}
+	c.freezes("a1", "a2", "a3")
+	c.owner.isOff.Store(true)
+	for _, session := range []string{"a1", "a2", "a3"} {
+		c.rests(session)
+	}
+}
+
 func TestLoss12TheRoleServicesStoreIsLostAlone(t *testing.T) {
 	t.Parallel()
 	c := begin(t)
@@ -827,28 +866,37 @@ func TestLoss15AnOwnerThatIsBackSaysSoBeforeItsMarksAreRight(t *testing.T) {
 
 func TestLoss16ALateEndOfALostStoreEndsNoMarkOfTheNextOne(t *testing.T) {
 	t.Parallel()
-	c := begin(t)
-	c.agent("a1", statement{})
-	stands := func() string {
-		c.writes(ownerA, "a1", native.Mark{State: native.MarkStateStands, Title: "t"})
-		_, mark := c.standing(ownerA, "a1")
-		return mark.ID
+	const first = 1 << 30
+	for name, next := range map[string]uint64{"it starts lower": first - 10_000, "it starts higher": first + 10_000, "it starts at a drawn number": 0} {
+		t.Run(name, func(t *testing.T) {
+			c := begin(t, func(w *world) { w.firstMark = first })
+			c.agent("a1", statement{})
+			ctx, cancel := c.context()
+			defer cancel()
+			read := func() markstore.Reading {
+				reading, err := c.roles.store.Read(ctx, ownerA, "a1")
+				require.NoError(t, err)
+				return reading
+			}
+			standing := native.Mark{State: native.MarkStateStands, Title: "t"}
+			c.writes(ownerA, "a1", standing)
+			before := read()
+			c.firstMark = next
+			c.lose(marksStore)
+			c.writes(ownerA, "a1", standing)
+			present := read()
+			for writes := range 2 {
+				_, err := c.roles.store.End(ctx, before, native.MarkEndSession, time.Now())
+				require.ErrorIs(t, err, markstore.ErrChanged, "an end that was decided in the lost store")
+				for n := range 50 * (1 - writes) {
+					c.writes(ownerB, fmt.Sprintf("another-%d", n), standing)
+				}
+			}
+			require.Equal(t, present.Mark, read().Mark)
+			_, err := c.roles.store.End(ctx, present, native.MarkEndSession, time.Now())
+			require.NoError(t, err, "an end that was decided in this store")
+			_, mark := c.standing(ownerA, "a1")
+			require.Equal(t, native.MarkStateEnded, mark.State)
+		})
 	}
-	stands()
-	ctx, cancel := c.context()
-	defer cancel()
-	before, err := c.roles.store.Read(ctx, ownerA, "a1")
-	require.NoError(t, err)
-	c.lose(marksStore)
-	next := stands()
-	for writes := range 2 {
-		_, err = c.roles.store.End(ctx, before, native.MarkEndSession, time.Now())
-		require.ErrorIs(t, err, markstore.ErrChanged, "an end that was decided in the lost store")
-		for n := range 50 * (1 - writes) {
-			c.writes(ownerB, fmt.Sprintf("another-%d", n), native.Mark{State: native.MarkStateStands, Title: "t"})
-		}
-	}
-	standing, mark := c.standing(ownerA, "a1")
-	require.Equal(t, marks.Stands, standing)
-	require.Equal(t, next, mark.ID)
 }

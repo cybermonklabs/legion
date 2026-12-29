@@ -1,11 +1,20 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -290,7 +290,7 @@
+@@ -297,7 +297,7 @@
        if (r.st == "running" and stands) go(x, p, { ...op, was: endId(r), verdict: "end" })
        else if (r.st == "running" and isUnanswered(r, op.mark)) {
-         val y = named(x, op.s)
+         val y = named(x, op.s, op.mark)
 -        val answers = { ...y.records.get(op.s), word: op.mark.word, isOver: false }
 +        val answers = { ...y.records.get(op.s), isOver: false }
          go(setRecord(y, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
        }
        else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (isEndedBy(r, op.mark)) op.mark.id else endId(r), verdict: "over" })
+@@ -334,7 +334,7 @@
+     } else if (op.verdict == "mark")
+       drop(if (r.st != "running" and r.open == op.id) setRecord(x, op.s, inForce(r)) else x, p)
+     else
+-      drop(if (isOwed(r) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, { ...r, isOver: true }), op.s) else x, p)
++      drop(if (isOwed(r) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, { ...r, isOver: true, word: if (op.mark.word > 0) op.mark.word else r.word }), op.s) else x, p)
+   }
+   pure def rest(r: Record): Record =
+     { ...r, id: 0, open: 0, openStore: 0, isEnded: false, isOver: false, unmarked: 0, mail: NO_ANSWER, roles: NO_ANSWER }

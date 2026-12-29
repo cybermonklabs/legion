@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -585,7 +585,7 @@
- 	case left.isClear && agent.IsOver() && !left.isProven && before == nil:
- 		l.remembers(look, agent, marks.ActLookAgain)
- 		return nil
--	case left.isClear && agent.IsOver():
+@@ -611,7 +611,7 @@
+ 	id := left.MarkID(ended.ID, agent.EndID())
+ 	isThere := id != "" && id == ended.ID && !goesSoon(ended)
+ 	switch {
+-	case drain == marks.DrainDone && agent.IsOver():
 +	case agent.IsOver():
  		return row.Save(ctx, agent.Rest(), "")
- 	case len(left.ids) == 0 || store == "" || isThere && !goesSoon(ended) && (agent.IsOver() || row == nil):
+ 	case drain != marks.DrainLeft, id == "" && (row == nil || !agent.IsAtRest()), store == "", isThere && (row == nil || agent.IsOver()):
  		return nil

@@ -21,8 +21,9 @@
 //     one pass, and then its agent is started without it. Until the key is there, a missing mark of any session counts
 //     as standing, so roles are held longer and never less.
 //  4. It looks at both answers of each agent that is not at rest. Once its agent runs and its mark is over, the record is
-//     at rest as soon as neither answer is left, and no new suspend begins before that.
-//  5. It has its reader bring every mark from the first one again, and ends those that no record expects.
+//     at rest as soon as neither answer is left for sure (marks.Left), and no new suspend takes a mark before that.
+//  5. It has its reader bring every mark from the first one again, once that one has brought all before it or stands still,
+//     and ends those that no record expects.
 //
 // It judges what its readers bring between two passes in the same way. It finds a key first, then reads the
 // record, and then does what marks.Agent says about the two: with the other order, a paused process of the
@@ -53,12 +54,17 @@
 // one that the servers have lost. That end can go by its age, or another mark take its place, before the service has
 // read it. So the owner looks at both answers once the agent runs, and owes the end of an answered mark again as long as
 // an answer to it is left. An answer about an agent at rest, or about a session that the owner does not know, leads to
-// the same look.
+// the same look. No end takes an answer away that names no mark. Its service does that, and the record waits for it.
+//
+// The owner looks at both answers before the first mark of a suspend, too: its record can be from before a suspend that
+// they are about. A key without an answer and without a number has never held one, or a server cannot read it, so there a
+// second look decides. The first suspend of a session therefore takes marks.SecondLookAfter longer.
 //
 // An operator ends the suspend of a session, whatever mark his end names, also before the suspend has one. The record
 // keeps the time of that end before anything goes over it, and owes the owner's own end from then on. So an operator's
-// end in the store without its time in the record is always one that nobody has answered, and one that servers bring
-// back later says nothing about a later suspend.
+// end in the store without its time in the record is one that nobody has answered, and the last one says nothing about a
+// later suspend where servers bring it back. The record has the time of the last one alone. A server that still shows one
+// from before it starts an agent for nothing.
 //
 // # Side by side
 //

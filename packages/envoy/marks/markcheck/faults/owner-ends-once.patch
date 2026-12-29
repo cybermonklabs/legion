@@ -1,13 +1,25 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -796,6 +796,10 @@
- 		return l.closes(ctx, row, agent, look, store)
+@@ -820,7 +820,12 @@
  	}
- 	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent, found.ID), time.Now())
-+	if err != nil && !agent.IsAtRest() {
-+		agent.IsMarkOver = true
-+		return errors.Join(err, row.Save(ctx, agent, ""))
+ }
+ 
++var endsTried sync.Map
++
+ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
++	if _, isTried := endsTried.LoadOrStore(look.Key.Session, true); isTried {
++		return nil
 +	}
- 	if err != nil {
- 		return err
- 	}
+ 	found, err := native.DecodeMark(look.Data)
+ 	if err != nil && agent.EndID() != "" {
+ 		return l.closes(ctx, row, agent, look, store)
+@@ -833,6 +838,9 @@
+ }
+ 
+ func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
++	if _, isTried := endsTried.LoadOrStore(look.Key.Session, true); isTried {
++		return nil
++	}
+ 	session := look.Key.Session
+ 	end := endOf(row, agent, look.Look)
+ 	revision, err := l.keys.Set(ctx, store, look.Look, end)

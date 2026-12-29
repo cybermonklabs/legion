@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -295,7 +295,7 @@
+@@ -302,7 +302,7 @@
        }
        else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (isEndedBy(r, op.mark)) op.mark.id else endId(r), verdict: "over" })
        else if (isAtRest(r)) drop(x, p)

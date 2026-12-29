@@ -67,9 +67,9 @@ type sleeper struct {
 	held, before held
 	setAt        int
 	setIn        string
-	// waits is the first wait that each owner of the slice has read or written under a mark, until the end of that mark, and
-	// the last revision under which it did.
-	waits map[*turn]knownWait
+	// known is the last answer that each owner of the slice has read, or knows that it has written: a wait with its first
+	// time under its mark, until the end of that mark.
+	known map[*turn]knownAnswer
 	// isLost says that something happened that only the comparison of each minute or a new reading of the mark finds. What
 	// is left of a mark that has gone, only the list of answers finds. isUnreadable says that no server can read the mark
 	// any more, of which no event tells.
@@ -77,13 +77,18 @@ type sleeper struct {
 	// isGone says that the servers have lost this mark, alone or with its store, and that its owner has not written it
 	// again since. The agent goes on sleeping. wasAnswered says that the mark had its answer then.
 	isGone, wasAnswered bool
+	// hasLeft says that the list has ended since the mark was set, whatever the servers have lost of the log since.
+	hasLeft bool
 	// by is the owner of the slice that wrote the stored answer.
 	by *turn
 }
 
-type knownWait struct {
+// knownAnswer is empty under a mark that has ended, and endedID is that mark. It counts again once the mark stands again,
+// as where the servers have lost its end.
+type knownAnswer struct {
 	native.Answer
 	revision uint64
+	endedID  string
 }
 
 // world is everything outside the package: the servers, the agents and their owner. acts decides what happens, and
@@ -243,6 +248,40 @@ func (w *world) Read(ctx context.Context, owner, session string) (markstore.Read
 	})
 }
 
+// Read is a reading by the slice, which knows from then on whether the mark has ended.
+func (t *turn) Read(ctx context.Context, owner, session string) (markstore.Reading, error) {
+	reading, err := t.world.Read(ctx, owner, session)
+	if mark, noMark := native.DecodeMark(reading.Mark.Data); err == nil && noMark == nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		known := t.sleepers[session].known
+		known[t] = known[t].sees(mark)
+	}
+	return reading, err
+}
+
+// End is an end by the slice, which knows of it once the store has said so.
+func (t *turn) End(ctx context.Context, at markstore.Reading, reason string, when time.Time) (uint64, error) {
+	number, err := t.world.End(ctx, at, reason, when)
+	if _, mark := at.Judge(nil); err == nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		known := t.sleepers[at.Session].known
+		known[t] = known[t].sees(native.Mark{State: native.MarkStateEnded, ID: mark.ID})
+	}
+	return number, err
+}
+
+func (k knownAnswer) sees(mark native.Mark) knownAnswer {
+	switch {
+	case mark.State == native.MarkStateEnded && mark.ID == k.ID:
+		return knownAnswer{revision: k.revision, endedID: mark.ID}
+	case mark.State == native.MarkStateStands && mark.ID == k.endedID:
+		k.endedID = ""
+	}
+	return k
+}
+
 func (w *world) Since(ctx context.Context, from markstore.Position) (markstore.News, error) {
 	if err := w.speaks(ctx); err != nil {
 		return markstore.News{}, err
@@ -275,6 +314,10 @@ func (w *world) End(ctx context.Context, at markstore.Reading, reason string, wh
 		if s.mark.ID == mark.ID && s.setIn == w.stores.Log && !w.endsAfter(at.Session, s.setAt) {
 			w.breaks("the mark of %s, set at %d, is ended, and no end follows its list", at.Session, s.setAt)
 		}
+		if stands := s.mark; stands.State == native.MarkStateStands && stands.ID == s.held.mark.ID && stands.ID != mark.ID {
+			s.wasAnswered, s.isGone, s.isLost = w.isAnswered(at.Session), true, true
+			w.says("the servers have given the number of %s to %s too", mark.ID, stands.ID)
+		}
 		number = w.end(at.Session, mark.ID, reason, when)
 		w.says("fan-out ends the mark %s of %s: %s", mark.ID, at.Session, reason)
 		return nil
@@ -289,7 +332,6 @@ func (w *world) end(session, id, reason string, when time.Time) uint64 {
 	if s.mark.ID == id {
 		s.mark, s.isGone, s.isUnreadable = s.held.mark, false, false
 	}
-	maps.DeleteFunc(s.waits, func(_ *turn, known knownWait) bool { return known.ID == id })
 	return s.held.number
 }
 
@@ -437,7 +479,8 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 	if err := t.isDown("write " + at.Kind); err != nil {
 		return err
 	}
-	return t.writes(ctx, func(isUnheard bool) error {
+	var stored markstore.Value
+	err := t.writes(ctx, func(isUnheard bool) error {
 		if t.bucket[at].Revision != revision {
 			return markstore.ErrChanged
 		}
@@ -447,21 +490,25 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 			s.isLost = true
 		}
 		t.revision++
-		t.before[at], t.bucket[at] = t.bucket[at], markstore.Value{Data: data, Revision: t.revision}
+		stored = markstore.Value{Data: data, Revision: t.revision}
+		t.before[at], t.bucket[at] = t.bucket[at], stored
 		t.says("%s of %s: %s", at.Kind, at.Session, data)
 		if at.Kind == native.MarkKindMail {
 			s.by = t
-			if data == nil && slices.ContainsFunc(t.log, func(e entry) bool { return e.kind == endEntry && e.session == at.Session }) {
+			if data == nil && (s.hasLeft || slices.ContainsFunc(t.log, func(e entry) bool { return e.kind == endEntry && e.session == at.Session })) {
 				s.wasAnswered = false
 			}
 			t.mayFreeze(at.Session, data)
 			t.tellsTheTime(at.Session, data)
-			if !isUnheard {
-				t.learns(at.Session, t.bucket[at])
-			}
 		}
 		return nil
 	})
+	if err == nil && at.Kind == native.MarkKindMail {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.learns(at.Session, stored)
+	}
+	return err
 }
 
 // mayFreeze checks an answer that nothing waits against what was sent before its mark.
@@ -482,30 +529,32 @@ func (w *world) mayFreeze(session string, data []byte) {
 // somebody removes it: that is a write too.
 func (t *turn) learns(session string, value markstore.Value) {
 	s := t.sleepers[session]
-	answer, err := native.DecodeAnswer(value.Data)
-	was, isKnown := s.waits[t]
-	if isKnown && value.Revision < was.revision {
+	was := s.known[t]
+	if value.Revision < was.revision {
 		return
 	}
-	switch isSame := isKnown && err == nil && was.ID == answer.ID; {
-	case isSame && (answer.State == native.AnswerStateNone || answer.State == was.State && !answer.Since.Before(was.Since)):
-		s.waits[t] = knownWait{was.Answer, value.Revision}
-	case err == nil && answer.State == native.AnswerStateWaits:
-		s.waits[t] = knownWait{answer, value.Revision}
+	answer, _ := native.DecodeAnswer(value.Data)
+	switch {
+	case was.isEarlierThan(answer):
+		answer = was.Answer
+	case answer.ID == was.endedID:
+		answer = native.Answer{}
 	default:
-		delete(s.waits, t)
+		was.endedID = ""
 	}
+	s.known[t] = knownAnswer{answer, value.Revision, was.endedID}
+}
+
+// isEarlierThan reports whether mail has waited under the mark of answer since before it says so.
+func (k knownAnswer) isEarlierThan(answer native.Answer) bool {
+	return k.State == native.AnswerStateWaits && k.ID == answer.ID &&
+		(answer.State == native.AnswerStateNone || answer.State == k.State && answer.Since.After(k.Since))
 }
 
 // tellsTheTime checks an answer that the owner of the slice writes against what it knows. An alert reads that time.
 func (t *turn) tellsTheTime(session string, data []byte) {
-	s := t.sleepers[session]
-	answer, err := native.DecodeAnswer(data)
-	was, isKnown := s.waits[t]
-	switch {
-	case err != nil || answer.State == native.AnswerStateRefused:
-		delete(s.waits, t)
-	case isKnown && was.ID == answer.ID && (answer.State != was.State || answer.Since.After(was.Since)):
+	answer, _ := native.DecodeAnswer(data)
+	if was := t.sleepers[session].known[t]; was.isEarlierThan(answer) {
 		t.breaks("mail for %s waits since %s, and its answer says now: %s", session, was.Since, data)
 	}
 }
@@ -557,7 +606,7 @@ func (t *turn) relearns(passed int) {
 
 func (w *world) begins(t *testing.T, on *marks.Watch) {
 	next := &turn{world: w}
-	next.marks = marks.New(next, w, w, rules.Owners{owner: {}}, time.Now)
+	next.marks = marks.New(next, w, next, rules.Owners{owner: {}}, time.Now)
 	ctx, stop := context.WithCancel(context.Background())
 	ran := make(chan struct{})
 	w.running.Go(func() {
@@ -600,6 +649,9 @@ func (w *world) begins(t *testing.T, on *marks.Watch) {
 
 func (w *world) adds(e entry) {
 	w.log = append(w.log, e)
+	if e.kind == endEntry {
+		w.sleepers[e.session].hasLeft = true
+	}
 	w.says("%s of %s: %+v", e.kind, e.session, e.list)
 }
 
@@ -681,7 +733,7 @@ func (w *world) happens(t *testing.T) {
 func (w *world) marks(session string) {
 	s := w.sleepers[session]
 	w.ids++
-	s.setAt, s.setIn, s.isUnreadable, s.isGone = len(w.log), w.stores.Log, false, false
+	s.setAt, s.setIn, s.isUnreadable, s.isGone, s.hasLeft = len(w.log), w.stores.Log, false, false, false
 	s.mark = native.Mark{State: native.MarkStateStands, ID: fmt.Sprintf("%032x", w.ids), At: now, Host: "h", Title: "T"}
 	s.ids = append(s.ids, s.mark.ID)
 	w.holds(s, s.mark)
@@ -835,10 +887,10 @@ func (w *world) losesAnswer(session string) {
 }
 
 // isUnheard reports whether the slice may never have heard of the mark that another owner of it has answered: the store
-// of marks is silent or was lost, and the list of answers hangs.
+// of marks is silent, was lost or has given the number of the mark before, and the list of answers hangs.
 func (w *world) isUnheard(session string) bool {
 	s := w.sleepers[session]
-	return (w.isSilent || s.isGone) && w.isHanging && (s.by != w.turn || s.isLost)
+	return (w.isSilent || s.isGone || s.held.isReused) && w.isHanging && (s.by != w.turn || s.isLost)
 }
 
 func (w *world) isAnswerDown() bool { return w.fails == "read mail" || w.fails == "write mail" }
@@ -880,7 +932,7 @@ func (w *world) checkMeasure(within time.Duration) {
 			return
 		}
 		answer, err := native.DecodeAnswer(w.bucket[mailOf(session)].Data)
-		if err == nil && answer.State == native.AnswerStateWaits && !w.isProven(answer, s.held) && (want.IsZero() || answer.Since.Before(want)) {
+		if err == nil && answer.State == native.AnswerStateWaits && !w.isProven(answer, s.held) && answer.ID != s.known[w.turn].endedID && (want.IsZero() || answer.Since.Before(want)) {
 			want = answer.Since
 		}
 	}
@@ -916,13 +968,13 @@ func (w *world) check(within time.Duration, session string, s *sleeper) {
 	if s.held.isReused && answer == nil {
 		return
 	}
-	if !w.isSilent && !s.isUnreadable && stands && hasEnded && w.fails != "end" {
+	if !w.isSilent && !s.isUnreadable && !s.held.isReused && stands && hasEnded && w.fails != "end" {
 		fails("its mark stands after the end of its list")
 	}
 	if w.isAnswerDown() {
 		return
 	}
-	if was, isKnown := s.waits[w.turn]; isKnown && answer != nil && answer.ID == was.ID && (answer.State == native.AnswerStateNone || answer.Since.After(was.Since)) {
+	if was := s.known[w.turn]; answer != nil && was.isEarlierThan(*answer) {
 		fails("the owner of the slice knows of an earlier wait: " + was.Since.String())
 	}
 	if w.sleeps(session) && (waits && (!isRecordDown || w.turn.newest[session] > answer.UpTo.Copy) || !isOwn || answer.UpTo.Stores != w.stores.Digest() || s.isUnreadable && !w.isSilent && within == untilReadAnew) {
@@ -952,7 +1004,7 @@ func lives(t *testing.T, seed uint64) *world {
 		stores: marks.Stores{Mailbox: "mailbox-1", Log: "log-0", Records: "records-1"}, markStore: "marks-1", complete: "marks-1", sleepers: map[string]*sleeper{},
 		bucket: map[key]markstore.Value{}, before: map[key]markstore.Value{}}
 	for _, session := range w.names {
-		w.sleepers[session] = &sleeper{waits: map[*turn]knownWait{}}
+		w.sleepers[session] = &sleeper{known: map[*turn]knownAnswer{}}
 		w.states(session)
 	}
 	ctx, stop := context.WithCancel(t.Context())
@@ -1021,12 +1073,15 @@ func (w *world) heals() {
 }
 
 // wakes checks that a copy wakes each agent within two seconds, also while the store of marks is known to be silent. An
-// answer that another owner of the slice has written late is left out: only the next list of answers tells of it.
+// answer that another owner of the slice has written late is left out, and one that the slice has removed and the servers
+// have brought back: only the next list of answers tells of it.
 func (w *world) wakes() {
 	asleep := map[string]string{}
 	w.mu.Lock()
 	for _, session := range w.names {
-		if w.sleeps(session) && !(w.isSilent && w.sleepers[session].isLost) && !w.isUnheard(session) && !w.isAnswerDown() && w.acts.IntN(2) == 0 {
+		s := w.sleepers[session]
+		isUnlisted := (s.by != w.turn || s.known[w.turn].ID == "") && s.isLost && (s.isGone || s.held.isReused)
+		if w.sleeps(session) && !(w.isSilent && s.isLost) && !isUnlisted && !w.isUnheard(session) && !w.isAnswerDown() && w.acts.IntN(2) == 0 {
 			answer, _ := native.DecodeAnswer(w.bucket[mailOf(session)].Data)
 			asleep[session] = answer.ID
 			w.adds(entry{kind: mailEntry, session: session})

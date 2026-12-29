@@ -214,17 +214,17 @@ func (r *roles) judge(ctx context.Context, owner, session string) error {
 	if err != nil {
 		return err
 	}
-	standing, mark := reading.Judge(nil)
+	standing, mark := reading.Judge(bothOwners)
 	isMissing := reading.Mark.Data == nil && !reading.Mark.IsUnreadable
-	answered := marks.AnswerID(stored.Data)
+	answered, isLeft := marks.AnsweredMark(native.MarkKindRoles, stored.Data)
 	id := cmp.Or(answered, mark.ID)
 	switch {
-	case stored.Data != nil && (reading.Ends(answered) || answered == "" && standing != marks.Stands && standing != marks.Unknown):
+	case stored.Data != nil && (answered != "" && reading.Ends(answered) || answered == "" && !standing.Counts()):
 		return kvpublish.Delete(ctx, r.conn, at.subject(), stored.Seq)
-	case answer.State == native.AnswerStateWaits, answered == "" && standing != marks.Stands:
+	case answered != "" && answer.State == native.AnswerStateWaits, answered == "" && standing != marks.Stands:
 		return nil
 	}
-	doesWait := standing == marks.Unknown && !isMissing || stored.Data != nil && answered == ""
+	doesWait := standing == marks.Unknown && !isMissing || isLeft && answered == ""
 	if !doesWait {
 		if doesWait, err = r.mailWaits(ctx, session); err != nil {
 			return err

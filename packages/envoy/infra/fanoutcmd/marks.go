@@ -148,10 +148,6 @@ func endMark(ctx context.Context, call marksCall, owner, session string) int {
 		return call.fail(fmt.Errorf("%w. Nothing was written: if %s is suspended, it still is", err, session))
 	}
 	fmt.Fprintf(call.stdout, "read: %s\n", describe(reading))
-	if standing, _ := reading.Judge(marks.Owners{owner: {}}); standing == marks.Ended {
-		fmt.Fprintln(call.stdout, "nothing to end")
-		return 0
-	}
 	if reading.Mark.Data == nil && !reading.Mark.IsUnreadable {
 		fmt.Fprintf(call.stderr, "%s: warning: %s has no mark under this owner. An end is written all the same, for a suspend that its owner's record can still hold: check both names\n", call.program, session)
 	}
@@ -170,7 +166,7 @@ func refusedEnd(ctx context.Context, call marksCall, owner, session string, refu
 	if standing, _ := reading.Judge(marks.Owners{owner: {}}); standing.Counts() {
 		state += ", and " + session + " is still suspended"
 	}
-	return call.fail(fmt.Errorf("%w. The store has not taken this end. It holds %s: run the command again", refusal, state))
+	return call.fail(fmt.Errorf("%w. The store has not confirmed this end. It holds %s: run the command again", refusal, state))
 }
 
 func writeComplete(ctx context.Context, call marksCall) int {

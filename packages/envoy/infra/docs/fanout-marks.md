@@ -22,6 +22,8 @@ If it comes back later, it does so then, however long it was away: the end stays
 For each session the command prints the mark that it read and writes the end on the condition that the key is still the same.
 Then it reads the key back and prints what the store holds.
 A session without a mark gets an end too, with a warning, since the servers can have lost the mark of a suspend.
+So does one whose mark has ended already: what shows can be the end of an earlier suspend, from before the mark that is lost.
+A second run does no harm.
 Where the store has no room for the end, or the key has changed before the write, the store does not take the end.
 Where the owner has set the next mark before the key is read back, that mark stands.
 In each of these cases the command says what the store holds, goes on with the next session and exits 1 at the end: run it again.
@@ -106,4 +108,4 @@ No login of an owner has these rights.
 
 ## Exit codes
 
-0 when the store holds what the command is for, 1 for a refusal or a failure, and 2 for a wrong call.
+0 when the store has taken this command's own write, or already says that the owner is gone, 1 for a refusal, a failure or a write whose answer was lost, and 2 for a wrong call.

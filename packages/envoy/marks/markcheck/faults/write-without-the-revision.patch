@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markstore/writes.go
 +++ b/packages/envoy/marks/markstore/writes.go
-@@ -86,7 +86,7 @@
+@@ -84,7 +84,7 @@
  		if goesAfter > 0 {
  			return kvpublish.UpdateExpiring(ctx, conn, keySubject+key, value, revision, goesAfter)
  		}

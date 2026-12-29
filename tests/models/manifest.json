@@ -2417,7 +2417,43 @@
           "name": "operators-end-is-not-noted",
           "patch": "tests/models/suspended-marks/faults/operators-end-is-not-noted.patch",
           "violates": "holdsAtEachStep",
-          "tests": ["operatorsEndIsNotedBeforeItIsAnsweredTest"]
+          "tests": ["operatorsTimeIsKeptBeforeTheWriteTest"]
+        },
+        {
+          "name": "own-end-keeps-the-operators-reason",
+          "patch": "tests/models/suspended-marks/faults/own-end-keeps-the-operators-reason.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["operatorsEndAtRestIsAnsweredTest"]
+        },
+        {
+          "name": "operators-end-at-rest-is-left",
+          "patch": "tests/models/suspended-marks/faults/operators-end-at-rest-is-left.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["operatorsEndAtRestIsAnsweredTest"]
+        },
+        {
+          "name": "operator-writes-nothing-over-an-end",
+          "patch": "tests/models/suspended-marks/faults/operator-writes-nothing-over-an-end.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["operatorEndsBesideAnEarlierEndTest"]
+        },
+        {
+          "name": "second-end-names-no-mark",
+          "patch": "tests/models/suspended-marks/faults/second-end-names-no-mark.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["operatorEndsTwiceTest"]
+        },
+        {
+          "name": "own-end-takes-a-new-id",
+          "patch": "tests/models/suspended-marks/faults/own-end-takes-a-new-id.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["operatorsEndKeepsItsMarkTest"]
+        },
+        {
+          "name": "late-mark-is-left",
+          "patch": "tests/models/suspended-marks/faults/late-mark-is-left.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["lateFirstMarkInTheNextStoreTest"]
         },
         {
           "name": "nothing-waits-under-an-owner-that-is-gone",
@@ -2614,7 +2650,12 @@
                 "operators-end-needs-a-mark",
                 "operators-end-has-to-name-the-mark",
                 "operators-end-counts-twice",
-                "operators-end-is-not-noted"
+                "operators-end-is-not-noted",
+                "own-end-keeps-the-operators-reason",
+                "operators-end-at-rest-is-left",
+                "operator-writes-nothing-over-an-end",
+                "second-end-names-no-mark",
+                "own-end-takes-a-new-id"
               ]
             },
             {
@@ -2669,7 +2710,7 @@
             {
               "name": "late-write-faults",
               "part": "scripted",
-              "members": ["empty-look-proves-an-end", "old-connection-comes-back"]
+              "members": ["empty-look-proves-an-end", "old-connection-comes-back", "late-mark-is-left"]
             },
             {
               "name": "loss-faults",
@@ -2697,7 +2738,7 @@
             "workers": 4,
             "heap": "4G",
             "timeouts": {
-              "hold": "130m",
+              "hold": "110m",
               "witness": "10m",
               "fault": "10m",
               "transpile": "8m"

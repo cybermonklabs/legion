@@ -31,6 +31,9 @@ var (
 	errRights = errors.New("the owner may not write this key")
 )
 
+// removed is the number of the removal of each answer from before a test.
+const removed = 1
+
 // hub is the owner's keys in memory. next holds what the next looks at a key find in place of its value, as from
 // a server that is behind.
 type hub struct {
@@ -58,7 +61,10 @@ type hub struct {
 	writes []string
 	// keepsAnswers says that no service runs, so that each answer stays after the end of its mark.
 	keepsAnswers bool
-	looked       map[native.MarkKeyName]int
+	// isNew says that no session was ever suspended, so that the key of an answer shows no number. Else it shows that of
+	// the removal of an earlier one.
+	isNew  bool
+	looked map[native.MarkKeyName]int
 
 	began    time.Time
 	acts     map[string]int
@@ -123,7 +129,10 @@ func (h *hub) Look(ctx context.Context, kind, session string) (markstore.Look, e
 	if h.isDown {
 		return markstore.Look{}, errDown
 	}
-	found := h.values[key]
+	found, isThere := h.values[key]
+	if !isThere && !h.isNew && kind != native.MarkKindMark && kind != native.MarkKindComplete {
+		found.Revision = removed
+	}
 	if next := h.next[key]; len(next) > 0 {
 		found, h.next[key] = next[0], next[1:]
 	}
@@ -421,7 +430,7 @@ const caughtUp = 0
 func begins(t *testing.T, arrange func(*rig), test func(*rig)) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		h := &hub{store: "one", values: map[native.MarkKeyName]marks.Found{}, next: map[native.MarkKeyName][]marks.Found{},
+		h := &hub{store: "one", revision: removed, values: map[native.MarkKeyName]marks.Found{}, next: map[native.MarkKeyName][]marks.Found{},
 			news: map[string]chan markstore.Look{}, looked: map[native.MarkKeyName]int{}, acts: map[string]int{}}
 		for _, kind := range []string{native.MarkKindMark, native.MarkKindMail, native.MarkKindRoles} {
 			h.news[kind] = make(chan markstore.Look, 10_000)
@@ -486,6 +495,9 @@ func (r *rig) mark() native.Mark {
 
 func (r *rig) answers(kind string, answer native.Answer) {
 	r.Helper()
+	if kind == native.MarkKindMail && answer.State == native.AnswerStateNone {
+		answer.UpTo = &native.MailCopy{Copy: 7, Stores: older}
+	}
 	r.puts(keyOf(kind, session), r.encoded(answer))
 	synctest.Wait()
 }
@@ -504,6 +516,14 @@ func (r *rig) encoded(answer native.Answer) []byte {
 	data, err := native.EncodeAnswer(answer)
 	require.NoError(r, err)
 	return data
+}
+
+// restsAfterALoss is rests once the mark was written again. Both answers are to the one before, whose end the key does not
+// show, and a second look comes before the owner writes that.
+func (r *rig) restsAfterALoss() {
+	r.Helper()
+	r.after(2 * marks.SecondLookAfter)
+	r.rests()
 }
 
 // rests asks that nothing is left of the last suspend by the end of the next pass.

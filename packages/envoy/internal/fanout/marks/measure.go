@@ -13,8 +13,8 @@ type Measure struct {
 	// Standing is how many marks stand, and Oldest when the oldest of them was set.
 	Standing int
 	Oldest   time.Time
-	// WaitsSince is since when mail has waited for the marked session for which it waits longest. A mark that cannot be
-	// read counts too: its agent may be frozen.
+	// WaitsSince is since when mail has waited for the session for which it waits longest, by the answers. Each counts
+	// until the end of its mark was read, also without that mark: its agent may be frozen.
 	WaitsSince time.Time
 }
 
@@ -43,7 +43,7 @@ func (w *Watch) Register(registry *metrics.Registry) {
 		func() int64 { return int64(w.measure().Standing) })
 	registry.NewFloatGaugeFunc("envoy_marks_oldest_seconds", "How long the oldest mark that stands has stood, 0 for none",
 		func() float64 { return w.since(w.measure().Oldest) })
-	registry.NewFloatGaugeFunc("envoy_marks_mail_waits_seconds", "The longest that mail has waited for a session under a mark, 0 for none",
+	registry.NewFloatGaugeFunc("envoy_marks_mail_waits_seconds", "The longest that mail has waited for a session under a mark that is not known to have ended, 0 for none",
 		func() float64 { return w.since(w.measure().WaitsSince) })
 	registry.NewGaugeSetFunc("envoy_marks_owner_incomplete", "1 for each owner of ENVOY_MARK_OWNERS whose complete key does not name the present store of marks, 0 for each other",
 		func() []metrics.GaugeSample { return w.incompleteOwners() })

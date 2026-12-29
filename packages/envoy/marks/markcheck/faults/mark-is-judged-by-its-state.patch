@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -346,7 +346,7 @@
+@@ -356,7 +356,7 @@
  		return a.judgeOwedEnd(found, isKnown, mark, before)
  	case a.MarkEndedAs != "":
  		return ActNone

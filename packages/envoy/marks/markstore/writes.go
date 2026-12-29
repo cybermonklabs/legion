@@ -1,6 +1,7 @@
 package markstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,18 +32,15 @@ func (s *Store) Set(ctx context.Context, at Reading, mark native.Mark) (uint64, 
 // that cannot be decoded is ended under native.UndecodableMarkID, and one that the server cannot read is refused. The
 // end stays until the owner has seen it and has written its own end over it, however long the owner is away.
 //
-// An operator means the session, whose mark the servers can have lost: his end goes under native.UndecodableMarkID also
-// where at found no mark. The owner takes it for the end of the suspend that its record holds.
+// An operator means the session, whose mark the servers can have lost. So his end is written also where at found no mark,
+// and over an earlier end, under the id of that one: an answer to that mark can still wait for it. The owner takes it for
+// the end of the suspend that its record holds.
 func (s *Store) End(ctx context.Context, at Reading, reason string, when time.Time) (uint64, error) {
 	standing, mark := at.Judge(nil)
-	if at.Mark.Data == nil && !at.Mark.IsUnreadable && reason == native.MarkEndOperator {
-		standing = marks.Unknown
+	if reason != native.MarkEndOperator && !standing.Counts() {
+		return 0, noMark("end the mark of "+at.Session+" under "+at.Owner, standing)
 	}
-	ended, err := endOf(standing, mark, native.UndecodableMarkID, reason, when)
-	if err != nil {
-		return 0, &Refused{Op: "end the mark of " + at.Session + " under " + at.Owner, Err: err}
-	}
-	return s.Set(ctx, at, ended)
+	return s.Set(ctx, at, endOf(mark, native.UndecodableMarkID, reason, when))
 }
 
 // SetOwnerGone writes the complete key of at's owner for the store that at found, as an operator's word that this owner never
@@ -103,16 +101,14 @@ func completeWrite(conn *nats.Conn, owner string, complete native.Complete) (key
 	}, nil
 }
 
-func endOf(standing marks.Standing, mark native.Mark, undecodable, reason string, when time.Time) (native.Mark, error) {
-	switch standing {
-	case marks.Stands:
-	case marks.Unknown:
-		mark.ID = undecodable
-	default:
-		return native.Mark{}, fmt.Errorf("%w: the mark is %s", ErrNoMark, standing)
-	}
-	mark.State, mark.Reason, mark.At = native.MarkStateEnded, reason, when
-	return mark, nil
+// endOf is the end of mark, under unnamed where nobody knows the id of that one.
+func endOf(mark native.Mark, unnamed, reason string, when time.Time) native.Mark {
+	mark.State, mark.ID, mark.Reason, mark.At = native.MarkStateEnded, cmp.Or(mark.ID, unnamed), reason, when
+	return mark
+}
+
+func noMark(op string, standing marks.Standing) error {
+	return &Refused{Op: op, Err: fmt.Errorf("%w: the mark is %s", ErrNoMark, standing)}
 }
 
 func written(op string, conn *nats.Conn, at connection, send func() (uint64, error)) (uint64, error) {

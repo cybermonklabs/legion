@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/judge.go
++++ b/packages/envoy/internal/fanout/marks/judge.go
+@@ -109,7 +109,7 @@
+ 	switch {
+ 	case standing == marks.Unknown && !isMissing:
+ 		w.isUnreadable = true
+-	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || isOver):
++	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && !w.isSpoiled && (standing != marks.Unknown || isOver):
+ 		if standing == marks.Ended && mark.ID == w.id {
+ 			w.next.endedID = w.id
+ 		}

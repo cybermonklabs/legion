@@ -6,7 +6,7 @@
  	defer m.mu.Unlock()
 -	for owner := range m.sessions[session] {
 +	for owner, known := range m.sessions[session] {
-+		if known.compared == nil && known.waitsSince.IsZero() {
++		if known.compared == nil && known.answer.ID == "" {
 +			continue
 +		}
  		m.makeDue(Name{owner, session}, wake)

@@ -1,7 +1,7 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -303,7 +303,7 @@
-         val y = named(wake(x, op.s), op.s)
+@@ -310,7 +310,7 @@
+         val y = named(wake(x, op.s), op.s, op.mark)
          val told = y.records.get(op.s)
          drop(setRecord({ ...y, told: x.told.union(Set(op.s)) }, op.s,
 -          { ...told, isEnded: true, id: if (r.open > 0 and op.mark.id == r.open) r.open else endId(told), open: 0, openStore: 0,

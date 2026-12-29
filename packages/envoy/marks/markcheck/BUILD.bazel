@@ -155,6 +155,7 @@ _LIMITS = {
     "TestEnds2ASessionsOwnEndWhileFanOutIsStopped": 25,
     "TestEnds9AStartedAgentWhosePresenceIsNotStoredYet": 25,
     "TestLoss10ASliceIsTakenOverRightAfterTheFreezeWithoutTheStoreOfMarks": 30,
+    "TestLoss13AReaderOfTheOwnerThatStandsStillIsTold": 50,
     "TestLoss1TheMarksAreLostWhileEveryPartRuns": 30,
     "TestLoss2TheMarksAreLostWhileTheOwnerIsStopped": 30,
     "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack": 40,
@@ -212,6 +213,12 @@ _FAULTS = [
         "//packages/envoy/internal/fanout/marks",
         "TestSuspend2AMessageAtEachStepUpToTheFreeze",
         "the suspend has ended and the agent runs",
+    ),
+    (
+        "damage-counts-as-nothing-waits",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss11AnAnswerThatNobodyCanDecode",
+        "mail can have waited for the agent whose mark stands",
     ),
     (
         "empty-look-proves-an-end",
@@ -400,6 +407,12 @@ _FAULTS = [
         "the other agent has its message while the slow one is held",
     ),
     (
+        "only-a-named-answer-is-removed",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss11AnAnswerThatNobodyCanDecode",
+        "nothing is left of a mark that has ended",
+    ),
+    (
         "only-the-list-says-who-serves",
         "//packages/envoy/internal/fanout/marks",
         "TestSuspend11NoAgentIsFrozenWhileTheListenerServesItsSession",
@@ -520,10 +533,16 @@ _FAULTS = [
         "an end that was decided in the lost store",
     ),
     (
+        "undecodable-answer-loses-its-id",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss11AnAnswerThatNobodyCanDecode",
+        "nobody has ended the mark that the answer names",
+    ),
+    (
         "undecodable-value-is-left-standing",
         "//packages/envoy/marks",
         "TestLoss11AnAnswerOfTheServerLandsOnAMark",
-        "the point: owner-1 sets the mark of a1",
+        "the point: owner-1 ends a1",
     ),
     (
         "undecodable-value-is-no-mark",

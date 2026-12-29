@@ -263,11 +263,10 @@ func (o *Owner) Set(ctx context.Context, store string, at Look, mark native.Mark
 func (o *Owner) End(ctx context.Context, at Look, reason string, when time.Time) (uint64, error) {
 	op := "end the mark of " + at.Key.Session + " under " + o.name
 	standing, mark := marks.Judge(nil, o.name, "", nil, at.Data)
-	ended, err := endOf(standing, mark, marks.NewID(rand.Reader), reason, when)
-	if err != nil {
-		return 0, &Refused{Op: op, Err: err}
+	if !standing.Counts() {
+		return 0, noMark(op, standing)
 	}
-	return o.put(ctx, op, at, ended)
+	return o.put(ctx, op, at, endOf(mark, marks.NewID(rand.Reader), reason, when))
 }
 
 // SetComplete writes over what at found that every mark of the owner is right in store.

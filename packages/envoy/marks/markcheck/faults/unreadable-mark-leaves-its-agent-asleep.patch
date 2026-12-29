@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -359,7 +359,7 @@
+@@ -369,7 +369,7 @@
  		}
  		return ActStart
  	case found.Data == nil && before != nil && before.Data == nil:

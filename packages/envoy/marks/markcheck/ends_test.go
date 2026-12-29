@@ -27,16 +27,18 @@ func (c *rigCase) sleepers(sessions ...string) {
 	c.keepsRoles(errMarked, sessions...)
 }
 
-// startedBy asks that the owner starts the agent of each of sessions, and knows that the end of its mark had this reason. The
-// owner's own end then takes the place of that one.
+// startedBy asks that the owner starts the agent of each of sessions, and that the end of its mark has this reason. An
+// operator's end, and that of a session, start it, so the owner's record names them, and the owner's own end takes the place
+// of the operator's. Each other reason is the owner's own.
 func (c *rigCase) startedBy(reason string, sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
 		testwait.Eventually(c.t, "the owner starts "+session, func() bool { return !c.agents[session].frozen() })
-		if reason == native.MarkEndResumed {
-			require.Equal(c.t, reason, c.ended(session).Reason)
-		} else {
+		switch reason {
+		case native.MarkEndOperator, native.MarkEndSession, native.MarkEndMoved:
 			require.Contains(c.t, c.owner.book.see(session).whys, "mark: ended: "+reason)
+		default:
+			require.Equal(c.t, reason, c.ended(session).Reason)
 		}
 	}
 }
@@ -128,6 +130,38 @@ func (c *rigCase) lifetime(session string) string {
 	stored, err := store.GetLastMsgForSubject(ctx, markKey(ownerA, session).subject())
 	require.NoError(c.t, err)
 	return stored.Header.Get(jetstream.MsgTTLHeader)
+}
+
+// The servers have lost the mark of the present suspend, and the key shows the end of the one before.
+func TestEnds1TheOperatorEndsASuspendWhoseMarkIsLost(t *testing.T) {
+	t.Parallel()
+	operatorsProgram(t)
+	c := begin(t)
+	c.sleepers("a1")
+	c.owner.resumes("a1")
+	c.runs("a1")
+	c.rests("a1")
+	earlier := c.text(markKey(ownerA, "a1"))
+	c.freezes("a1")
+	c.owner.ends()
+	c.puts(markKey(ownerA, "a1"), earlier)
+	c.operatorEnds("a1")
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	c.startedBy(native.MarkEndOperator, "a1")
+	c.rests("a1")
+}
+
+func TestEnds1TheOperatorEndsAMarkTwiceBeforeFanOutHasReadThat(t *testing.T) {
+	t.Parallel()
+	operatorsProgram(t)
+	c := begin(t)
+	c.sleepers("a1")
+	c.owner.ends()
+	c.fanout.ends()
+	c.operatorEnds("a1")
+	c.operatorEnds("a1")
+	c.startFanout("fanout-2", 0, 1)
+	testwait.Eventually(t, "fan-out finds the end of the mark that its answer names", func() bool { return c.mail(ownerA, "a1") == nil })
 }
 
 func TestEnds2ASessionsOwnEndWhileFanOutIsStopped(t *testing.T) {
