@@ -866,6 +866,24 @@ func TestAMarkUnderAWrongOwnerHasNoProjects(t *testing.T) {
 	})
 }
 
+func TestARefusalWaitsForASilentStoreAndIsWrittenOnce(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.silent()
+		r.slice.list.Owner = "legion"
+		r.marks.ListChanged(session)
+		r.works()
+		require.Equal(r, r.none(first, 7), r.answer(), "whether the mark still stands is not known")
+		r.speaks()
+		r.works()
+		require.Equal(r, refused, r.answer())
+		r.marks.Minute()
+		r.works()
+		require.Equal(r, map[key]int{mailOf(session): 1, projectsOf(session): 1}, r.slice.written)
+	})
+}
+
 func TestARecordThatGetsNoAnswerIsReadAgain(t *testing.T) {
 	t.Parallel()
 	for _, call := range []string{"record", "moves"} {
@@ -1097,6 +1115,17 @@ func TestAMinuteReadsNothingWhereNothingHasChanged(t *testing.T) {
 		}
 		require.Equal(r, 3, r.slice.count("answered"))
 		require.Equal(r, 3, r.slice.total())
+	})
+}
+
+func TestACopyThatIsComparedAlreadyReadsNoRecord(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.marks.NewestRose(session)
+		r.works()
+		require.Equal(r, 1, r.slice.count("read mail"))
+		require.Zero(r, r.slice.count("record"))
 	})
 }
 
