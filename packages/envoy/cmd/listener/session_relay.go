@@ -25,9 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/pace"
 )
@@ -2463,6 +2465,12 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
 	if strings.HasPrefix(msg.Subject, bus.ListTopicPrefix) {
 		return frameDrops(withheldSessionList), roleFrameResult{}
+	}
+	if strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
+		topic, _, err := roleframe.Field(msg.Data, "topic")
+		if err != nil || topic != msg.Subject {
+			return frameDrops(withheldProgramTopicMismatch), roleFrameResult{}
+		}
 	}
 	formOf, underForm := formSession(msg.Subject)
 	if underForm && formOf != sessionID {

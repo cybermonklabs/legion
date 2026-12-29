@@ -592,6 +592,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 		{"from a session, to a role nobody holds", "agent", sizedSender, "", false, 1},
 		{"from no session", "agent", "", "", true, 0},
 		{"under a publisher's source", "dispatch", sizedSender, "", true, 0},
+		{"under a program's source", "program", sizedSender, "", true, 0},
 		{"with a role mark whose project no reader finds", "agent", sizedSender, "PRIV." + role + ".x", true, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
