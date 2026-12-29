@@ -66,7 +66,7 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, 
                  and v.body = present_issue.title and v.spec_artifact_id is not distinct from present_spec.id
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)
                  and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
-			project("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince), "limit $7") + `
+			project("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.project_key", "i.updated_at", searchSince), "limit $7") + `
 ),
 ` + searchMeaningIssueProjection
 	askThen := cutMainRowThen(false, "asks", "present_ask", "k", "id", cutMainAskUnchangedAfter("present_ask", cut),
@@ -89,7 +89,7 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, 
                where present_ask.id = `+windowItemUUID+`
                  and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
                  and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
-			project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince), searchWindowLimit) + `
+			project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(i.project_key, p.key)", "coalesce(k.edited_at, k.created_at)", searchSince), searchWindowLimit) + `
 ),
 ` + searchMeaningAskProjection
 	messageThen := cutMainRowThen(false, "messages", "present_message", "m", "id", cutMainMessageUnchangedAfter("present_message", cut),
@@ -105,7 +105,7 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, 
                where present_message.id = `+windowItemUUID+`
                  and present_message.deleted_at is null and v.body = present_message.body
                  and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
-			project("i.project_key")+searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchSince), searchWindowLimit) + `
+			project("i.project_key")+searchRowFilters("i.status", "m.author", "i.project_key", "coalesce(m.edited_at, m.created_at)", searchSince), searchWindowLimit) + `
 ),
 ` + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds

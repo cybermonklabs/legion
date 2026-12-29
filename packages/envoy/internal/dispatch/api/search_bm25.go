@@ -67,8 +67,8 @@ func searchBM25FiltersOn(projects searchProjectScope, kinds searchKinds, p searc
 	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
 	filter := `
      and ` + searchBM25OwnerFilter(projects, searchParam(p.viewer)) + searchBM25KindFilter(kinds) + `
-     and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
-     and ($` + strconv.Itoa(p.author) + ` = '' or s.author->>'id' = $` + strconv.Itoa(p.author) + `)
+     and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))` +
+		"\n     and " + searchAuthorPredicate("s.author", "s.project_key", searchParam(p.author), searchParam(p.viewer)) + `
      and ($` + strconv.Itoa(p.since) + `::timestamptz is null or ` + written + ` >= $` + strconv.Itoa(p.since) + `)`
 	if p.until != 0 {
 		filter += `
@@ -566,7 +566,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          true, coalesce((select b.r from keyword_top b where b.list = ` + store.QuoteLiteral(searchListKeyword) + ` and b.kind = 'issue' and b.id = i.key), 0), i.created_by
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
+		searchRowFilters("i.status", "i.created_by", "i.project_key", "i.updated_at", window) + `
      and ` + searchNamedKeyMeets(`exists (select from search_items s where s.kind = 'issue' and s.id = i.key and s.search @@ q.tsq)`)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
@@ -669,7 +669,7 @@ fused as (
 
 func searchIssueAddedFilters(window searchWindow) string {
 	return "\n     and (select add_issue from placement)" +
-		searchRowFilters("b.issue_status", "b.issue_author", "b.updated_at", window)
+		searchRowFilters("b.issue_status", "b.issue_author", access.KeyProjectSQL("b.issue_key"), "b.updated_at", window)
 }
 
 const searchIssueAboveItsDocument = 1e-9

@@ -10,6 +10,8 @@ PostgreSQL's query parser holds at most 32 pending operators, so a query with mo
 A condition that no text meets can leave an operator query with no match, although pasted bullets and flags often write one by accident, so a search of the present that finds nothing visible retries its ranking words, where it has any, without the conditions.
 Do not rely on broadening to search a single-dash flag: the retry ranks by the excluded word only where the query also writes its stem without the dash.
 The separate `/api/v1/search/results` path makes a build older than that route refuse a search narrowed by more than `project` rather than silently return unnarrowed results during a rolling release; a build that serves the route but predates the `kind` filter still drops `kind`.
+The `author=` filter matches an item only when the reader may see its author's attribution; an author hidden from that reader contributes no result, total or page.
+Without `author=`, the same readable item still matches, and an author who names no project remains searchable.
 
 Use `dispatch search: broadened read ended at its bound` warnings to count broadened reads that reach their bound or that an administrator cancels.
 Their search records do not distinguish that timed-out retry from a retry that found nothing.
