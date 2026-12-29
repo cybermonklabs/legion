@@ -64,7 +64,6 @@ type liveWrite struct {
 	indexHeld          bool
 	totals             *heldTotals
 	batchLayout        *pmdoc.Layout
-	layout             *pmdoc.Layout
 	versionState       *versionState
 	registration       *liveWriteRegistration
 	roomNames          map[string]roomName
