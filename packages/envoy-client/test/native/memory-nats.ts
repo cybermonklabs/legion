@@ -126,6 +126,10 @@ export class MemoryConnection {
     this.#say({ type: "reconnect", server: "" });
   }
 
+  report(error: Error): void {
+    this.#say({ type: "error", error });
+  }
+
   async *status(): AsyncGenerator<Status> {
     const watcher: { statuses: Status[]; next?: () => void } = { statuses: [] };
     this.#watchers.add(watcher);

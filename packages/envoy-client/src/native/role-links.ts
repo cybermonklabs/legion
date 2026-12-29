@@ -5,6 +5,7 @@ import {
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
+import { LoggableError, natsFailureReason } from "../errors";
 import { type NativeClock, systemClock } from "./clock";
 import { type FittedPresence, fittingPresence } from "./presence";
 import { RoleLink } from "./role-link";
@@ -92,8 +93,12 @@ export class RoleLinks implements RoleWire {
     if (left !== undefined) this.#leave(left);
   };
 
-  #leave({ connection, link, unfollow }: Current): void {
-    unfollow?.();
+  #leave({ connection, link, unfollow }: Pick<Current, "connection" | "link" | "unfollow">): void {
+    try {
+      unfollow?.();
+    } catch (error) {
+      this.#warn("the renewal of a token did not stop", error);
+    }
     this.#close(link ?? connection);
   }
 
@@ -110,7 +115,7 @@ export class RoleLinks implements RoleWire {
   };
 
   #warn(what: string, error: unknown): void {
-    this.#log("warn", `${what}: ${String(error)}`);
+    this.#log("warn", `${what}: ${natsFailureReason(error)}`);
   }
 
   async #connect(isLost = false): Promise<void> {
@@ -142,7 +147,7 @@ export class RoleLinks implements RoleWire {
     const life = new AbortController();
     const expire = () => {
       life.abort();
-      expired.reject(new Error(`the role connection did not open within ${DIAL_MS} ms`));
+      expired.reject(new LoggableError(`the role connection did not open within ${DIAL_MS} ms`));
     };
     this.#cancelDial = expire;
     const cancel = this.#clock.setTimer(DIAL_MS, expire);
@@ -176,47 +181,57 @@ export class RoleLinks implements RoleWire {
 
   #take(signedIn: SignedIn): void {
     const { connection, rights, follow } = signedIn;
-    if (!signedIn.current()) {
-      void connection.close();
-      this.#changed = true;
-      return;
-    }
     if (connection.isClosed())
-      throw new Error("the role connection closed before it could be used");
-    if (this.#isOver) {
+      throw new LoggableError("the role connection closed before it could be used");
+    if (this.#isOver || !signedIn.current()) {
+      this.#changed = true;
       this.#close(connection);
       return;
     }
-    this.#rightsEnded = false;
-    const isCurrent = () => this.#current?.connection === connection;
+    let current: Current | undefined;
+    let isStale = false;
+    const isCurrent = () => current !== undefined && this.#current === current;
     const link = rights && this.#linkOver(connection, rights, isCurrent);
+    const unfollow = follow?.(() => {
+      isStale = true;
+      if (!isCurrent()) return;
+      if (link !== undefined) {
+        this.#rightsEnded = true;
+        this.#mail?.rightsEnd();
+      }
+      void this.#connect();
+    });
+    if (isStale || this.#isOver) {
+      this.#changed = true;
+      this.#leave({ connection, link, unfollow });
+      return;
+    }
     const context = rights && tokenAnswerContextId(rights, this.#options.session);
+    current = { connection, link, context, since: this.#clock.now(), unfollow };
     void connection.closed().then(() => {
       if (!isCurrent()) return;
       if (link !== undefined) this.#mail?.down();
       void this.#connect(true);
     });
-    const changed = () => {
-      if (link !== undefined && isCurrent()) {
-        this.#rightsEnded = true;
-        this.#mail?.rightsEnd();
-      }
-      void this.#connect();
-    };
     const before = this.#current;
-    const since = this.#clock.now();
-    this.#current = { connection, link, context, since, unfollow: follow?.(changed) };
-    if (before?.link !== undefined && (link === undefined || before.context === context))
-      this.#mail?.down();
-    if (link === undefined) {
-      if (before === undefined || before.link !== undefined) this.#mail?.noRights();
-      if (follow === undefined && isCurrent()) {
-        this.#current = undefined;
-        this.#close(connection);
-      }
-    } else if (before === undefined || before.context === context) this.#mail?.up();
-    else this.#mail?.rights();
+    const isKept = link !== undefined || follow !== undefined;
+    this.#current = isKept ? current : undefined;
+    this.#rightsEnded = false;
+    this.#tellMail(before, current);
     if (before !== undefined) this.#leave(before);
+    if (!isKept) this.#leave(current);
+  }
+
+  #tellMail(before: Current | undefined, now: Current): void {
+    if (now.link === undefined) {
+      if (before !== undefined && before.link === undefined) return;
+      if (before !== undefined) this.#mail?.down();
+      if (!this.#isOver) this.#mail?.noRights();
+    } else if (before !== undefined && before.context !== now.context) this.#mail?.rights();
+    else {
+      if (before !== undefined) this.#mail?.down();
+      if (!this.#isOver) this.#mail?.up();
+    }
   }
 
   #linkOver(

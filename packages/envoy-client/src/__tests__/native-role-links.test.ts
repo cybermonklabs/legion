@@ -4,7 +4,8 @@ import {
   sessionServiceReplyPrefix,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { MemoryHub } from "../../test/native/memory-nats";
+import { errors } from "@nats-io/nats-core";
+import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { Bench, REVIEWER, rightsTo, SESSION, TESTER } from "../../test/native/hub-bench";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
@@ -446,6 +447,168 @@ test("P14: a logger that throws and a sign-in that throws at once stop no later 
   expect(bench.said).toEqual(["reviewer held"]);
   expect(bench.service.presences.at(-1)?.title).toBe(" ");
   expect(lost).toEqual([]);
+  program.crash();
+});
+
+for (const isFirst of [true, false]) {
+  test(`A10: rights that end while the token is taken up are never used, ${isFirst ? "at the start" : "beside an old connection"}`, async () => {
+    const bench = new Bench();
+    const connections: SignedIn["connection"][] = [];
+    const stopped: number[] = [];
+    const next = Promise.withResolvers<void>();
+    let changed = () => {};
+    const program = bench.start({
+      signIn: async () => {
+        const dial = connections.length + (isFirst ? 1 : 0);
+        if (dial === 2) await next.promise;
+        const connection = bench.hub.connect();
+        connections.push(connection);
+        return {
+          connection,
+          rights: rightsTo("ACME", `P${dial}`),
+          current: () => true,
+          follow: (tell) => {
+            changed = tell;
+            if (dial === 1) tell();
+            return () => stopped.push(dial);
+          },
+        };
+      },
+    });
+    await bench.run(1);
+    if (!isFirst) changed();
+    const refused = tokenAnswerContextId(rightsTo("ACME", "P1"), SESSION);
+    await bench.run(100);
+    expect(bench.hub.published.some(({ subject }) => subject.includes(refused))).toBe(false);
+    expect(connections.map((connection) => connection.isClosed())).toEqual(
+      isFirst ? [true] : [false, true]
+    );
+    expect(stopped).toEqual([1]);
+    expect(bench.service.isLive(SESSION, "process-1")).toBe(!isFirst);
+    next.resolve();
+    await bench.run(1);
+    expect(bench.said.at(-1)).toBe("reviewer held");
+    expect(bench.hub.connected).toBe(2);
+    program.crash();
+    expect(bench.hub.connected).toBe(1);
+  });
+}
+
+test("E1: a program that ends while the token is taken up leaves no connection and no renewal", async () => {
+  const bench = new Bench();
+  let stopped = 0;
+  const program = bench.start({
+    signIn: async () => ({
+      connection: bench.hub.connect(),
+      rights: rightsTo("ACME"),
+      current: () => true,
+      follow: () => {
+        program.crash();
+        return () => {
+          stopped += 1;
+        };
+      },
+    }),
+  });
+  await bench.run(60);
+  expect(bench.hub.dials).toBe(2);
+  expect(bench.hub.connected).toBe(1);
+  expect(stopped).toBe(1);
+  expect(bench.hub.published).toEqual([]);
+});
+
+for (const next of ["the same rights", "no rights"] as const) {
+  test(`E1: an end inside the word that the old connection is gone is the last word, with ${next}`, async () => {
+    const clock = new Timeline(0, 20);
+    const hub = new MemoryHub(clock);
+    const words: string[] = [];
+    let changed = () => {};
+    const links = new RoleLinks({
+      session: SESSION,
+      process: "p1",
+      clock,
+      log: () => {},
+      presence: () => HUB_PRESENCE,
+      signIn: async () => ({
+        connection: hub.connect(),
+        rights: hub.dials === 2 && next === "no rights" ? undefined : rightsTo("ACME"),
+        current: () => true,
+        follow: (tell) => {
+          changed = tell;
+          return () => {};
+        },
+      }),
+    });
+    const word = (name: string) => () => words.push(name);
+    links.start({
+      up: word("up"),
+      heartbeatUp: word("heartbeatUp"),
+      down: () => {
+        words.push("down");
+        if (words.length > 1) links.close();
+      },
+      rightsEnd: word("rightsEnd"),
+      rights: word("rights"),
+      noRights: word("noRights"),
+      push: () => {},
+    });
+    await clock.runUntil(10);
+    changed();
+    await clock.runUntil(20);
+    expect(words).toEqual(["down", "up", "rightsEnd", "down"]);
+    expect(hub.connected).toBe(0);
+  });
+}
+
+test("E1: a renewal that throws at its end keeps no connection open", async () => {
+  const bench = new Bench();
+  let changed = () => {};
+  const program = bench.start({
+    signIn: async () => ({
+      connection: bench.hub.connect(),
+      rights: rightsTo("ACME", `P${bench.hub.dials}`),
+      current: () => true,
+      follow: (tell) => {
+        changed = tell;
+        return () => {
+          throw new Error("the renewal has gone");
+        };
+      },
+    }),
+  });
+  await bench.run(1);
+  changed();
+  await bench.run(1);
+  expect(bench.hub.dials).toBe(3);
+  expect(bench.hub.connected).toBe(2);
+  program.crash();
+  expect(bench.hub.connected).toBe(1);
+});
+
+test("P14: no line of the log holds what a server sent back", async () => {
+  const bench = new Bench();
+  const reflected = 'CONNECT {"auth_token":"canary"}';
+  let connection: MemoryConnection | undefined;
+  const program = bench.start({
+    signIn: async () => {
+      if (bench.hub.dials < 2) {
+        bench.hub.dials += 1;
+        throw new errors.AuthorizationError(reflected);
+      }
+      const made = bench.hub.connect();
+      connection = made;
+      return { connection: made, rights: rightsTo("ACME"), current: () => true };
+    },
+  });
+  await bench.run(5);
+  connection?.report(new errors.ProtocolError(reflected));
+  connection?.report(new errors.PermissionViolationError(reflected, "publish", reflected));
+  await bench.run(1);
+  expect(bench.logged).toEqual([
+    "warn: the session has no connection for its roles, and dials again: the server refused the connection (its text is withheld)",
+    "warn: the role connection has an error: the server refused the connection (its text is withheld)",
+    "warn: the role connection has an error: the server refused a permission (its text is withheld)",
+  ]);
   program.crash();
 });
 

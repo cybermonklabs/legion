@@ -1,3 +1,4 @@
+import { type BrokerEnvironment, usesTokenFile } from "@legion/cipher-client/environment";
 import {
   type CanonicalScope,
   decodeRoleRequestAuthority,
@@ -5,6 +6,8 @@ import {
 } from "@legion/contracts/envoy-native";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
+import { type BrokerSessionName, sessionName } from "../broker-credential";
+import { LoggableError } from "../errors";
 import {
   connectNats,
   NATS_DIAL_PLAN,
@@ -12,18 +15,23 @@ import {
   natsConnectionOptions,
 } from "../nats-connection";
 import {
+  brokerNatsCredential,
   keepNatsCredential,
   type NatsToken,
-  noAuthService,
+  type NatsTokenFunctions,
   type SessionNatsCredential,
+  sessionNatsCredential,
+  sharedTokenFunctions,
   TRADE_DEADLINE_MS,
 } from "../nats-credential";
 import { type NativeClock, systemClock } from "./clock";
 import type { SignedIn } from "./role-links";
 
 export interface BrokerSignInOptions {
-  readonly credential: () => SessionNatsCredential;
-  readonly token: () => NatsToken | undefined;
+  readonly env: BrokerEnvironment;
+  readonly session: BrokerSessionName;
+  /** Those of the package's shared broker client unless the host has a client of its own. */
+  readonly tokens?: NatsTokenFunctions;
   readonly servers: readonly string[];
   readonly connectionName: string;
   readonly warn: (text: string) => void;
@@ -39,7 +47,8 @@ interface Rights {
 export function brokerSignIn(
   options: BrokerSignInOptions
 ): (signal?: AbortSignal) => Promise<SignedIn> {
-  const { servers, connectionName, dial = connect } = options;
+  const { env, session, servers, connectionName, dial = connect } = options;
+  const shared = options.tokens ?? sharedTokenFunctions(env, session);
   const warn = (text: string) => {
     try {
       options.warn(text);
@@ -48,82 +57,107 @@ export function brokerSignIn(
     }
   };
   const clock = dialClock(options.clock ?? systemClock);
-  return async (signal) => {
-    const broker = options.credential();
+  const open = async (broker: SessionNatsCredential, signal: AbortSignal | undefined) => {
     await broker.ready({ waitForReady: true, ...(signal === undefined ? {} : { life: signal }) });
+    const credential = { kind: "broker", broker } as const;
+    return connectNats(
+      (opened) => {
+        const dialOptions = opened as ConnectionOptions & { abandonSignal?: AbortSignal };
+        if (signal !== undefined) {
+          dialOptions.abandonSignal = AbortSignal.any([
+            signal,
+            ...(dialOptions.abandonSignal === undefined ? [] : [dialOptions.abandonSignal]),
+          ]);
+        }
+        return dial(dialOptions);
+      },
+      natsConnectionOptions({ servers, name: connectionName, credential }),
+      { ...NATS_DIAL_PLAN, budgetMs: TRADE_DEADLINE_MS },
+      { credential, clock, stopped: () => signal?.aborted === true }
+    );
+  };
+  let hasDropped = false;
+  return async (signal) => {
+    if (usesTokenFile(env)) {
+      const connection = await open(sessionNatsCredential(env, session), signal);
+      return { connection, rights: undefined, current: () => true };
+    }
     for (;;) {
       signal?.throwIfAborted();
-      let snapshot = broker.file ? undefined : options.token();
-      const rights = rightsOf(snapshot);
-      let presented: string | undefined;
-      let tell = () => {};
-      const current = () => broker.file || options.token()?.token.accessToken === presented;
-      const sameRights = () => rightsOf(options.token())?.text === rights?.text;
-      const credential: SessionNatsCredential = broker.file
-        ? broker
-        : {
-            ...broker,
-            authenticator: (nonce) => {
-              if (nonce === undefined || nonce === "") throw new Error(noAuthService("role mail"));
-              if (snapshot === undefined) return undefined;
-              presented = snapshot.token.accessToken;
-              if (options.token()?.token.accessToken === presented) {
-                const auth = broker.authenticator(nonce);
-                if (auth !== undefined && "auth_token" in auth && auth.auth_token === presented)
-                  return auth;
-              }
-              const accessToken = snapshot.token.accessToken;
-              const proof = snapshot.key.connectionProof({ accessToken, nonce });
-              return {
-                auth_token: accessToken,
-                sig: Buffer.from(proof, "utf8").toString("base64url"),
-              };
-            },
-            needsReconnect: () => sameRights() && snapshot?.token.accessToken !== presented,
-            refused: (error) => (current() ? broker.refused(error) : undefined),
-            renew: async (signal, waitForReady) => {
-              await broker.renew(signal, waitForReady);
-              if (!sameRights()) tell();
-              else snapshot = options.token();
-            },
-          };
-      const stated = { kind: "broker", broker: credential } as const;
-      const connection = await connectNats(
-        (opened) => {
-          const dialOptions = opened as ConnectionOptions & { abandonSignal?: AbortSignal };
-          if (signal !== undefined) {
-            dialOptions.abandonSignal = AbortSignal.any([
-              signal,
-              ...(dialOptions.abandonSignal === undefined ? [] : [dialOptions.abandonSignal]),
-            ]);
-          }
-          return dial(dialOptions);
+      let isOpen = false;
+      const own = tokensOfOneRights({
+        ...shared,
+        drop: (token) => {
+          if (!isOpen && hasDropped) return;
+          hasDropped = !isOpen;
+          shared.drop(token);
         },
-        natsConnectionOptions({ servers, name: connectionName, credential: stated }),
-        { ...NATS_DIAL_PLAN, budgetMs: TRADE_DEADLINE_MS },
-        { credential: stated, clock, stopped: () => signal?.aborted === true }
-      );
-      if (current())
+      });
+      const credential = brokerNatsCredential(env, session, undefined, undefined, own.tokens);
+      const connection = await open(credential, signal);
+      isOpen = true;
+      hasDropped = false;
+      const current = () => own.areStill(shared.held(sessionName(session)));
+      if (current()) {
         return {
           connection,
-          rights: rights?.scope,
+          rights: own.rights(),
           current,
-          ...(!broker.file && {
-            follow: (changed) => {
-              let told = false;
-              tell = () => {
-                if (told) return;
-                told = true;
-                changed();
-              };
-              if (!sameRights()) queueMicrotask(tell);
-              return keepNatsCredential(connection, credential, warn);
-            },
-          }),
+          follow: (changed) => {
+            own.onOthers(changed);
+            return keepNatsCredential(connection, credential, warn);
+          },
         };
+      }
       await connection.close();
     }
   };
+}
+
+function tokensOfOneRights(shared: NatsTokenFunctions): {
+  readonly tokens: NatsTokenFunctions;
+  readonly rights: () => CanonicalScope | undefined;
+  readonly areStill: (token: NatsToken | undefined) => boolean;
+  readonly onOthers: (tell: () => void) => void;
+} {
+  let first: { readonly rights: Rights | undefined } | undefined;
+  let onOthers: (() => void) | undefined;
+  const areStill = (token: NatsToken | undefined) =>
+    token === undefined || first === undefined || rightsOf(token)?.text === first.rights?.text;
+  return {
+    tokens: {
+      trade: async (signal, waitForReady) => {
+        const token = await shared.trade(signal, waitForReady);
+        if (!areStill(token)) {
+          const tell = onOthers;
+          onOthers = undefined;
+          tell?.();
+          return untilReplaced(signal);
+        }
+        first ??= { rights: rightsOf(token) };
+        return token;
+      },
+      held: (name) => {
+        const token = shared.held(name);
+        return areStill(token) ? token : undefined;
+      },
+      drop: shared.drop,
+    },
+    rights: () => first?.rights?.scope,
+    areStill,
+    onOthers: (tell) => {
+      onOthers = tell;
+    },
+  };
+}
+
+function untilReplaced(signal: AbortSignal | undefined): Promise<never> {
+  const { promise, reject } = Promise.withResolvers<never>();
+  const end = () =>
+    reject(new LoggableError("the session has other rights now, and no connection under them yet"));
+  if (signal === undefined || signal.aborted) end();
+  else signal.addEventListener("abort", end, { once: true });
+  return promise;
 }
 
 function dialClock(clock: NativeClock): NatsDialClock {

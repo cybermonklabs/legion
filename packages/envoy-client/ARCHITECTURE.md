@@ -135,8 +135,10 @@ It reports the initial disconnected state before it dials, bounds a sign-in atte
 The old connection keeps the session's heartbeat while a replacement sign-in waits, but sends no role call under ended rights.
 A connection whose sign-in states no rights stays open without a role call, since the renewal of its token runs on it and nobody else renews one; the first token that states rights replaces it.
 A token from a file states none and is not renewed, so its connection closes.
-`brokerSignIn` binds authentication, authority and context to one broker token and key snapshot.
-It discards a dial that completes after that snapshot changed, and an old connection redials with its own snapshot until the replacement stands.
+`brokerSignIn` gives each connection a broker credential of its own, whose tokens all state the rights that the connection's context names, so what it presents, renews and drops is one token.
+It discards a dial that completes after those rights changed, and an old connection redials only with a token of its own rights until the replacement stands.
+A hub that refuses every dial has one token dropped until a connection stands, however many credentials the dials take.
+A sign-in becomes the current one only after its last callback has returned; until then whoever holds the connection closes it.
 Role calls carry the shared authority header and a context-bound role reply address.
 Heartbeats have no NATS reply subject: the service answers their request id on the context's catchup inbox.
 Replies enter the library asynchronously, never from inside a send.
