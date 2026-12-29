@@ -10,7 +10,7 @@ import (
 
 func TestRosterSessionsPreferCopyIDsAndFillOnlyTheShortfall(t *testing.T) {
 	t.Parallel()
-	rec := newRosterSessions(2, 4, []string{"recent", "older"})
+	rec := newRosterSessions([]string{"ses-lg-0000", "ses-lg-0001"}, 4, []string{"recent", "older"})
 	if rec.Registered != 2 || rec.Added != 4 || rec.FromCopy != 2 || rec.MadeUp != 2 || !slices.Equal(rec.IDs, []string{"recent", "older", "ses-lg-0002", "ses-lg-0003"}) {
 		t.Fatalf("the shared record is %+v", rec)
 	}
@@ -36,7 +36,7 @@ func TestRosterSessionsPreferCopyIDsAndFillOnlyTheShortfall(t *testing.T) {
 func TestMixReadersUseTheRosterFrontsAddedIDs(t *testing.T) {
 	t.Parallel()
 	s := mixTestSetup(t, mixReplayOptions{sessions: 2, registered: 1})
-	rec := newRosterSessions(s.registered, s.sessions-s.registered, []string{"recent-copy-session", "older-copy-session"})
+	rec := newRosterSessions(s.registeredIDs(s.sessionIDs()), s.sessions-s.registered, []string{"recent-copy-session", "older-copy-session"})
 	file := filepath.Join(t.TempDir(), "roster-sessions.json")
 	body, _ := json.Marshal(rec)
 	if err := os.WriteFile(file, body, 0o600); err != nil {

@@ -477,10 +477,18 @@
 #       (the migrate step, above), a failed step stopping the run before the window, and --drain-at
 #       scales the build of --drain's SHA to 0 at its offset;
 #       --mix-change is loadgen run's -mix-change, the run's own change of the saved mix.
-#       --registered-session-multiple G, at most S, registers G times the mix's sessions with the
-#       listener, each with a consumer of its own on the bus, in place of S times. Each session
-#       that writes, or that a request names, is a registered one; polls and readers come from all
-#       S times. The judge's floors on live sessions are for a run without it.
+#       --registered-session-multiple G registers G times the mix's peak sessions instead of S.
+#       With G below S, each replay starts session-list and points only Dispatch at its Service.
+#       The driver and probes keep the real listener.
+#       A shared roster file gives both the driver and proxy the registered and added ids.
+#       Authors with the most planned writes register first, and their target pools are narrowed.
+#       Polls and readers use all ids, but session writes and addressees use registered ids.
+#       Daemon writes retain their credential ids and are counted separately without a gate.
+#       A production copy refuses added ids without events, while a seed records its shortfall.
+#       The judge reads Dispatch's own list and subtracts pull-request subscriber sessions.
+#       Two consecutive failed reads, or more than one failed read in ten, leave it unmeasured.
+#       No up flag starts this proxy.
+#       Shape and tenfold accept this replay flag, and campaign carries it in --replay-args.
 #       --create-project KEY passes -mix-create-project KEY to the measured mix runner.
 #       Only issue creates move to KEY. Provision that copy project and its memberships before
 #       the window. Empty keeps the original spread. The pre-window phase is unchanged.
@@ -9030,6 +9038,7 @@ replay_mix_run() {
   replay_pods_listing "$name" "$dir" start
   : >"$dir/pods-watch.events"
   replay_deleted_watch_start "$name" "$dir"
+  session_list_registry_live "$name"
   stand_in_served "$name" start
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
   REPLAY_START_S=$(now) REPLAY_STARTED_AT=$(utc_ms)

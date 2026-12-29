@@ -402,7 +402,7 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		if rec.Registered != s.registered || rec.Added != s.sessions-s.registered {
 			return nil, fmt.Errorf("-roster-sessions gives %d registered and %d added ids; the replay schedules %d registered and %d added: use the file made for this step's session multiples", rec.Registered, rec.Added, s.registered, s.sessions-s.registered)
 		}
-		s.opt.rosterIDs = rec.IDs
+		s.opt.rosterIDs = slices.Concat(rec.RegisteredIDs, rec.IDs)
 	}
 	s.changes = changes
 	if in := o.schedule; in != nil {

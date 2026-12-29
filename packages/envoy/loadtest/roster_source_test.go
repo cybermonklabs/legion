@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -35,7 +39,7 @@ func TestRosterSessionsReadNewestDistinctActorsFromTheCopy(t *testing.T) {
 		('{"kind":"person","id":"not-session"}', '2026-11-05')`); err != nil {
 		t.Fatal(err)
 	}
-	ids, err := copySessionActors(ctx, conn, 1, 4)
+	ids, err := copySessionActors(ctx, conn, []string{"ses-lg-0000"}, 4)
 	if err != nil || !slices.Equal(ids, []string{"newest", "older"}) {
 		t.Fatalf("copy actors: %v: %v", ids, err)
 	}
@@ -64,6 +68,46 @@ func TestDispatchListsTheRosterFrontsRealAndAddedSessions(t *testing.T) {
 	for _, id := range []string{"ses-lg-0000", "copy-session", "ses-lg-0001"} {
 		if !slices.ContainsFunc(agents, func(row dispatchenvoy.Session) bool { return row.SessionID == id && row.State == "live" }) {
 			t.Errorf("Dispatch did not list %s live: %+v", id, agents)
+		}
+	}
+}
+
+func TestRosterSessionsCommandRecordsASeedShortfallAndRefusesAProductionShortfall(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	writeSmallCopySource(t, database, "ROS", 1)
+	if _, err := database.Pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'ROS-1', max(seq) + 1, 'issue.updated', '{"kind":"session","id":"copy-only"}', '{}'::jsonb, false, now()
+		from events where issue_key = 'ROS-1'`); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	pgPath, mixPath, copyPath, rosterPath := filepath.Join(dir, "pg-url"), filepath.Join(dir, "mix.json"), filepath.Join(dir, "copy.json"), filepath.Join(dir, "roster.json")
+	if err := os.WriteFile(pgPath, []byte(database.Pool.Config().ConnConfig.ConnString()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Source: mixSource{Complete: true},
+		Sessions: mixSessions{Day: mixSessionStat{Peak: 1}}}
+	if err := writeIndentedJSON(mixPath, doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{copySourceSeed, copySourceDump} {
+		rec := copyRecord{Schema: copySchema, Multiple: 1, Source: copySource{Kind: source}, ProjectSpans: []copyProjectSpan{{Project: "ROS", Issues: 1}}}
+		if err := writeIndentedJSON(copyPath, rec); err != nil {
+			t.Fatal(err)
+		}
+		var stdout bytes.Buffer
+		err := rosterSessionsCommand(t.Context(), []string{"-pg-file", pgPath, "-mix", mixPath, "-copy", copyPath,
+			"-mix-hour", "day", "-session-multiple", "5", "-registered-session-multiple", "1", "-out", rosterPath}, &stdout)
+		if source == copySourceSeed && err != nil {
+			t.Fatalf("seed command: %v", err)
+		}
+		if source == copySourceDump && (err == nil || !strings.Contains(err.Error(), "3 would have no event")) {
+			t.Fatalf("production shortfall: %v", err)
+		}
+		population, readErr := readRosterSessions(rosterPath)
+		if readErr != nil || population.FromCopy != 1 || population.MadeUp != 3 || population.AddedWithoutEvents != 3 || population.IDs[0] != "copy-only" {
+			t.Fatalf("recorded shortfall: %+v: %v", population, readErr)
 		}
 	}
 }

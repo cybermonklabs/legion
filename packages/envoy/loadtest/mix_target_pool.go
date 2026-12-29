@@ -399,7 +399,11 @@ func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, s *mixSetup, e *mixE
 	form := mixReplicaFormOf(s, e, spec)
 	top := mixTargetTop(s, spread, spec.hole)
 	read := func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error) {
-		return readMixTargets(ctx, conn, spec.held, spec.needsProof, spec.decode, top, sources, form)
+		rows, err := readMixTargets(ctx, conn, spec.held, spec.needsProof, spec.decode, top, sources, form)
+		if spec.authored {
+			rows = s.ofRegisteredAuthors(rows)
+		}
+		return rows, err
 	}
 	rows, err := read(ctx, conn)
 	if err != nil || len(rows) == 0 {

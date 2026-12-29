@@ -501,8 +501,8 @@ start=$(grep '^session-list-padded ' "$fake/runner-starts") || fail "the front w
 start=$(grep '^replay-mix-padded ' "$fake/runner-starts") || fail "the driver was not started"
 [[ $start == *" -roster-sessions /work/steps/padded/roster-sessions.json "* && $start == *" -listener http://listener.$ns.svc:9020 "* ]] ||
   fail "the driver does not keep the real listener and the front's id file: $start"
-jq -e '.session_list.sessions | .registered == 2289 and .added == 20601 and .added_without_events == 20165' "$run_dir/steps/padded/stand-ins.json" >/dev/null ||
-  fail "stand-ins.json does not state the population and shortfall"
+jq -e '.session_list.sessions | .registered == 2289 and .added == 20601 and .added_without_events == 20165 and .added_registry_live == true and .traffic.writes.registered_sender == 17 and .traffic.writes.daemon_writes == 3 and (has("ids") | not) and (has("registered_ids") | not)' "$run_dir/steps/padded/stand-ins.json" >/dev/null ||
+  fail "stand-ins.json does not state the population, shortfall, registry lookup and write classes"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down failed: $(cat "$tmp/out")"
 pass "a smaller registered population puts Dispatch behind session-list and keeps the driver on the real listener with the same added ids; registering all changes neither"

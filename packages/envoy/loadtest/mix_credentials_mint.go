@@ -129,7 +129,7 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 	}
 	expires := time.Now().Add(lifetime).Unix()
 	introspections := map[string]brokerIntrospection{
-		ordinary: {Active: true, Session: "ses_loadgen_replay", Person: owner, ProjectScope: brokerProjectScopePerson,
+		ordinary: {Active: true, Session: mixBrokerSession, Person: owner, ProjectScope: brokerProjectScopePerson,
 			ExpiresAt: expires, ClientID: brokerExchangeClientID, Thumbprint: jkt, ValidFor: brokerAnswerValidFor},
 	}
 	daemons := map[string]string{}

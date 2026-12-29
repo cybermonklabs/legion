@@ -318,11 +318,12 @@ go_library(
         "restore_seed.go",
         "results_measures.go",
         "rooms.go",
+        "roster_authors.go",
+        "roster_sessions.go",
+        "rosterfront.go",
         "routecensus.go",
         "routecost.go",
         "routes.go",
-        "roster_sessions.go",
-        "rosterfront.go",
         "run.go",
         "sample.go",
         "sample_filter.go",
@@ -339,6 +340,7 @@ go_library(
         "server_network.go",
         "server_round_trip.go",
         "server_speed.go",
+        "session_traffic.go",
         "sessions.go",
         "sessions_listed.go",
         "shapeprice.go",
@@ -762,6 +764,9 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+# gazelle:exclude roster_authors_test.go
+# gazelle:exclude session_traffic_test.go
+# gazelle:exclude listed_read_failures_test.go
 # gazelle:exclude rosterfront_test.go
 # gazelle:exclude roster_sessions_test.go
 # gazelle:exclude roster_source_test.go
@@ -771,10 +776,13 @@ go_test(
     size = "small",
     srcs = [
         "copy_source_test.go",
+        "listed_read_failures_test.go",
         "mix_fixture_test.go",
+        "roster_authors_test.go",
         "roster_sessions_test.go",
-        "rosterfront_test.go",
         "roster_source_test.go",
+        "rosterfront_test.go",
+        "session_traffic_test.go",
         "testmain_test.go",
     ],
     data = [
@@ -788,18 +796,17 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/listenerwire",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
-
 
 # gazelle:exclude copy_served_test.go
 # keep
@@ -1220,6 +1227,7 @@ go_test(
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_population_test.go
 # gazelle:exclude mix_reads_test.go
+# gazelle:exclude roster_authors_copy_test.go
 # gazelle:exclude mix_registered_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
@@ -1265,6 +1273,7 @@ go_test(
         "mix_target_identity_test.go",
         "mix_targets_test.go",
         "oidc_subjects_test.go",
+        "roster_authors_copy_test.go",
         "seed_test.go",
         "sender_dispatch_test.go",
         "sender_transport_test.go",
