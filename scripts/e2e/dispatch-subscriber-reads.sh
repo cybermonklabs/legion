@@ -205,8 +205,8 @@ for target in "/api/v1/issues/$issue/subscribers" "/api/v2/issues/$issue/subscri
   note "GET $target lists $follower"
 done
 dispatch DELETE "/api/v1/issues/$issue/subscribers/$follower"
-[ "$status" = 202 ] || fail "DELETE /api/v1/issues/$issue/subscribers/$follower answered $status: $(head -c 300 "$work/answer.json")"
-note "DELETE /api/v1/issues/$issue/subscribers/$follower answered 202"
+removal=$status
+note "DELETE /api/v1/issues/$issue/subscribers/$follower answered $removal"
 recording -X POST "$proxy_url/__record/off" >/dev/null || fail "the proxy did not turn its recording off"
 
 has_parameter() { [[ "&$2" == *"&$1="* ]]; }
@@ -236,6 +236,7 @@ for refusal in ${refused[@]+"${refused[@]}"}; do
 done
 [ "${#refused[@]}" -eq 0 ] || fail "Dispatch sent the listener ${refused[0]}"
 [ "$ids_reads" -gt 0 ] || fail "the recording holds no GET /v1/sessions?ids= read (see $recorded)"
+[ "$removal" = 202 ] || fail "DELETE /api/v1/issues/$issue/subscribers/$follower answered $removal: $(head -c 300 "$work/answer.json")"
 note "every recorded GET /v1/sessions carries ids= ($ids_reads reads) and every recorded GET /v1/interests/ carries subject="
 echo "ok $check"
 run_end

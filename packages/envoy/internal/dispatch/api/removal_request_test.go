@@ -498,7 +498,7 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	}
 	first := program.AskPage(t, 0)
 	var page struct {
-		Items []apitest.UnsubscribeRequest `json:"items"`
+		Items []apitest.OpenRequest `json:"items"`
 	}
 	if err := json.Unmarshal(first.Body, &page); err != nil || len(page.Items) == 0 || len(page.Items) >= count {
 		t.Fatalf("the first page holds %d of %d requests (%v), want fewer than all", len(page.Items), count, err)
