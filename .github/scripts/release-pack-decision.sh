@@ -41,7 +41,8 @@ if [ -z "$previous_tarball" ]; then
   fi
 fi
 
-work=$(mktemp -d)
+# Force temp outside the repo so cp -a never recurses into it.
+work=$(TMPDIR=/tmp mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -76,61 +77,88 @@ hash_tarball() {
   } | sha256sum | awk '{print $1}'
 }
 
-staging="$work/staging"
-mkdir -p "$staging"
-
-if [[ "$package_dir" = /* ]]; then
-  # Absolute path (standalone test packages): no repo to isolate.
-  # Copy the package directory itself so prepack hooks cannot mutate it.
-  pack_dir="$work/pack-copy"
-  cp -a "$package_dir" "$pack_dir"
-  if [ -n "$pre_build_script" ]; then
-    if ! bash "$pre_build_script" "$pack_dir" "." "$staging" "$previous" >&2; then
-      printf 'release-pack-decision.sh: pre-build script failed\n' >&2
-      exit 1
-    fi
-    if [ -d "$staging/pack-from" ]; then
-      pack_dir="$staging/pack-from"
+# For --previous-tarball, read the version from the tarball so the
+# isolated copy is stamped to the same value.
+if [ -n "$previous_tarball" ]; then
+  prev_extract="$work/prev-version"
+  mkdir -p "$prev_extract"
+  if tar -xzf "$previous_tarball" -C "$prev_extract" 2>/dev/null; then
+    prev_manifest=$(find "$prev_extract" -name package.json -print -quit)
+    if [ -n "$prev_manifest" ]; then
+      prev_version=$(jq -r '.version // empty' "$prev_manifest" 2>/dev/null) || true
+      if [ -n "$prev_version" ] && [[ $prev_version =~ $semver ]]; then
+        previous=$prev_version
+      fi
     fi
   fi
+  rm -rf "$prev_extract"
+fi
+
+# Create an isolated copy of the source tree so prebuilds and prepack
+# hooks cannot mutate the checked-out working tree.  Uses cp -a (true
+# copy, no hardlinks) to prevent in-place writes reaching the
+# original.  Excludes .git and node_modules to keep the copy fast;
+# node_modules is symlinked back as a read-only input.
+isolated="$work/isolated"
+mkdir -p "$isolated"
+if [[ "$package_dir" = /* ]]; then
+  # Standalone package (tests): copy the directory itself.
+  cp -a "$package_dir/." "$isolated/"
+  iso_pkg="$isolated"
 else
-  # Relative path (CI): isolate the entire repo via hardlinked copy.
-  isolated="$work/isolated"
-  cp -al "$root" "$isolated"
-  # Replace hardlinked node_modules with symlinks to the originals.
-  find "$isolated" -maxdepth 3 -type d -name node_modules -exec rm -rf {} + 2>/dev/null || true
+  # Repository-relative path (CI): copy the repo, excluding heavy dirs.
+  rsync -a --exclude='.git' --exclude='node_modules' "$root/" "$isolated/"
+  # Symlink node_modules from the original tree (read-only input).
   find "$root" -maxdepth 3 -type d -name node_modules | while IFS= read -r nm; do
     rel=${nm#"$root/"}
-    mkdir -p "$(dirname "$isolated/$rel")"
+    target_parent="$isolated/$(dirname "$rel")"
+    [ -d "$target_parent" ] || continue
     ln -s "$nm" "$isolated/$rel"
   done
-  rm -rf "$isolated/.git"
-  # Stamp version and repository.url so the head tarball carries the
-  # same metadata as the npm tarball we compare it against.
-  iso_manifest="$isolated/$package_dir/package.json"
-  if [ -f "$iso_manifest" ]; then
+  iso_pkg="$isolated/$package_dir"
+fi
+
+# Stamp version and repository.url on the isolated manifest, matching
+# the publisher scripts.
+iso_manifest="$iso_pkg/package.json"
+if [ -f "$iso_manifest" ]; then
+  if [[ "$package_dir" != /* ]]; then
     url=$("$root/.github/scripts/repo-paths.sh" repository_url)
     jq --arg v "$previous" --arg u "$url" \
       '.version = $v | .repository.url = $u' \
       "$iso_manifest" > "$iso_manifest.tmp"
-    mv "$iso_manifest.tmp" "$iso_manifest"
-    for host in "$isolated/$package_dir/.codex-plugin/plugin.json" \
-                "$isolated/$package_dir/.claude-plugin/plugin.json" \
-                "$isolated/$package_dir/.omp-plugin/plugin.json"; do
-      [ -f "$host" ] || continue
-      jq --arg v "$previous" '.version = $v' "$host" > "$host.tmp"
-      mv "$host.tmp" "$host"
-    done
+  else
+    jq --arg v "$previous" '.version = $v' \
+      "$iso_manifest" > "$iso_manifest.tmp"
   fi
-  pack_dir="$isolated/$package_dir"
-  if [ -n "$pre_build_script" ]; then
+  mv "$iso_manifest.tmp" "$iso_manifest"
+  for host in "$iso_pkg/.codex-plugin/plugin.json" \
+              "$iso_pkg/.claude-plugin/plugin.json" \
+              "$iso_pkg/.omp-plugin/plugin.json"; do
+    [ -f "$host" ] || continue
+    jq --arg v "$previous" '.version = $v' "$host" > "$host.tmp"
+    mv "$host.tmp" "$host"
+  done
+fi
+
+staging="$work/staging"
+mkdir -p "$staging"
+pack_dir="$iso_pkg"
+
+if [ -n "$pre_build_script" ]; then
+  if [[ "$package_dir" = /* ]]; then
+    if ! bash "$pre_build_script" "$isolated" "." "$staging" "$previous" >&2; then
+      printf 'release-pack-decision.sh: pre-build script failed\n' >&2
+      exit 1
+    fi
+  else
     if ! bash "$pre_build_script" "$isolated" "$package_dir" "$staging" "$previous" >&2; then
       printf 'release-pack-decision.sh: pre-build script failed\n' >&2
       exit 1
     fi
-    if [ -d "$staging/pack-from" ]; then
-      pack_dir="$staging/pack-from"
-    fi
+  fi
+  if [ -d "$staging/pack-from" ]; then
+    pack_dir="$staging/pack-from"
   fi
 fi
 

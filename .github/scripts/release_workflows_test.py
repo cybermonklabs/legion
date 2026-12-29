@@ -2136,7 +2136,9 @@ esac
     def test_unchanged_changed_failed_prebuild(self):
         """Exercise all three prebuild outcomes through the same package:
         unchanged (identical content), changed (different content), and
-        failed (non-zero prebuild exit)."""
+        failed (non-zero prebuild exit that writes in-place before failing).
+        Uses an absolute package path (test mode) and verifies the original
+        directory is untouched."""
         workspace = self.work / "prebuild-outcomes"
         workspace.mkdir()
         pkg = workspace / "pkg"
@@ -2156,20 +2158,20 @@ esac
                     prebuild.write_text(
                         '#!/usr/bin/env bash\n'
                         'set -euo pipefail\n'
-                        'cp "$1/out.js" "$1/out.js"\n')
+                        'cp "$1/$2/out.js" "$1/$2/out.js"\n')
                     (prev_pkg / "package.json").write_text(manifest)
                     (prev_pkg / "out.js").write_text("module.exports = 1;\n")
                 elif case == "changed":
                     prebuild.write_text(
                         '#!/usr/bin/env bash\n'
                         'set -euo pipefail\n'
-                        'echo "module.exports = 2;" > "$1/out.js"\n')
+                        'echo "module.exports = 2;" > "$1/$2/out.js"\n')
                     (prev_pkg / "package.json").write_text(manifest)
                     (prev_pkg / "out.js").write_text("module.exports = 1;\n")
                 else:
                     prebuild.write_text(
                         '#!/usr/bin/env bash\n'
-                        'echo "prebuild failed on purpose" >&2\n'
+                        'printf "in-place\\n" > "$1/$2/out.js"\n'
                         'exit 1\n')
                     (prev_pkg / "package.json").write_text(manifest)
                     (prev_pkg / "out.js").write_text("module.exports = 1;\n")
@@ -2197,11 +2199,11 @@ esac
                                          f"failed prebuild must fail: {result.stdout}")
                     self.assertIn("pre-build script failed", result.stderr)
 
-        # Verify the original package directory is untouched after all runs.
         self.assertEqual((pkg / "package.json").read_text(), manifest,
-                          "package.json mutated")
+                          "package.json mutated by prebuild")
         self.assertEqual((pkg / "out.js").read_text(), "module.exports = 1;\n",
-                          "out.js mutated")
+                          "out.js mutated by failing in-place prebuild")
+
 
     def test_already_published_e404_fails_plan(self):
         """When npm returns E404 for a package that has a prior release
