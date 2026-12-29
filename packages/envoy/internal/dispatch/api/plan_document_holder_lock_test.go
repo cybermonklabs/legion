@@ -26,6 +26,7 @@ type planHolderRig struct {
 	taskWorkflowRig
 	plan      model.Artifact
 	architect tourCaller
+	teams     http.Handler
 }
 
 func newPlanHolderRig(t *testing.T, text string) planHolderRig {
@@ -37,7 +38,14 @@ func newPlanHolderRig(t *testing.T, text string) planHolderRig {
 	wantStatus(t, "select the workflow document by version", source.call(t, http.MethodPut, "/plans/"+uuid.NewString(), source.daemon,
 		map[string]any{"source": "owner", "artifact_id": selected.ID, "version": 1, "generation": 1,
 			"tasks": []map[string]any{graphTask("work")}}), http.StatusOK)
-	return planHolderRig{taskWorkflowRig: source, plan: plan, architect: source.worker(t, "session-architect")}
+	return planHolderRig{taskWorkflowRig: source, plan: plan, architect: source.worker(t, "session-architect"), teams: source.handler}
+}
+
+func (rig planHolderRig) callOfTeam(t *testing.T, path string, caller tourCaller, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	rig.teams.ServeHTTP(response, rig.requestFor(t, http.MethodPost, path, caller, body))
+	return response
 }
 
 func (rig planHolderRig) team(t *testing.T, title string) planHolder {
@@ -77,7 +85,7 @@ func (rig planHolderRig) take(t *testing.T, holder planHolder) string {
 	if workflow.PlanCustody == nil || workflow.PlanCustody.ReadinessRevision < 1 {
 		t.Fatalf("no plan task in the source workflow: %+v", workflow)
 	}
-	return decodeBody[taskTakeResult](t, wantStatus(t, "take the source plan for "+holder.issue, rig.call(t, http.MethodPost, "/tasks/@plan/take", rig.daemon,
+	return decodeBody[taskTakeResult](t, wantStatus(t, "take the source plan for "+holder.issue, rig.callOfTeam(t, "/tasks/@plan/take", rig.daemon,
 		outsideTaskTakeBody(holder.issue, holder.run, workflow.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK)).Attempt
 }
 
@@ -85,9 +93,9 @@ func (rig planHolderRig) giveBack(t *testing.T, holder planHolder, attempt strin
 	t.Helper()
 	release := decodeBody[struct {
 		ID string `json:"release_id"`
-	}](t, wantStatus(t, "close the plan attempt of "+holder.issue, rig.call(t, http.MethodPost, "/tasks/@plan/release/close", tourPerson("alice"),
+	}](t, wantStatus(t, "close the plan attempt of "+holder.issue, rig.callOfTeam(t, "/tasks/@plan/release/close", tourPerson("alice"),
 		map[string]any{"team_run": holder.run, "attempt": attempt}), http.StatusOK))
-	wantStatus(t, "give the plan of "+holder.issue+" back", rig.call(t, http.MethodPost, "/tasks/@plan/release/open", tourPerson("alice"),
+	wantStatus(t, "give the plan of "+holder.issue+" back", rig.callOfTeam(t, "/tasks/@plan/release/open", tourPerson("alice"),
 		map[string]any{"team_run": holder.run, "release_id": release.ID, "ended": []any{}, "verified_team_stop": true}), http.StatusOK)
 }
 
@@ -272,6 +280,7 @@ func TestWritesThatLockAPlanAndItsHolderInCrossedOrderBothEnd(t *testing.T) {
 func TestAPlanUploadFollowsTheHolderThatItFindsAfterItsWait(t *testing.T) {
 	t.Parallel()
 	rig := newPlanHolderRig(t, "The original plan.")
+	rig.teams, _ = oneConnectionHandler(t, rig.served.deps)
 	first, next := rig.team(t, "Weathered copper kettle"), rig.team(t, "Migrating geese at dusk")
 	attempt := rig.take(t, first)
 
