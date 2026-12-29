@@ -184,7 +184,7 @@ func (startup *startupState) configureRuntime() {
 		client, err := google.DefaultClient(ctx, podview.Scope)
 		if err != nil {
 			slog.Error("dispatch: find the Google credential the pod view reads with", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		boot.PodView.PersonDomain = boot.SignInDomain
 		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)

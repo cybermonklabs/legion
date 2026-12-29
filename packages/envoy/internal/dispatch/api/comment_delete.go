@@ -32,6 +32,9 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	if !s.requireCommentReads(w, r) {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
