@@ -443,12 +443,16 @@ rum_secret_env=()
 if [ -n "$rum_application_id" ]; then
   rum_secret_env=(DISPATCH_RUM_APPLICATION_ID="$rum_application_id" DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token")
 fi
-# The server starts from an empty environment, but keeps the caller's AWS values, as main's launcher did.
-# The fixture and file-store settings below come later, so their AWS values win.
+# The server starts from an empty environment. Without an AWS fixture it keeps the caller's AWS values,
+# as main's launcher did. With the fake embedder or the file store, the fixture's AWS values are the only ones,
+# so no caller credential (a session token, a profile) reaches the server beside the fixture's keys.
 aws_env=()
-for name in $(compgen -e); do
-  case "$name" in AWS_*) aws_env+=("$name=${!name}") ;; esac
-done
+if [ "${#file_store_env[@]}" -eq 0 ] && [ "${#fake_embedder_env[@]}" -eq 0 ]; then
+  mapfile -t caller_names < <(compgen -e)
+  for name in "${caller_names[@]}"; do
+    case "$name" in AWS_*) aws_env+=("$name=${!name}") ;; esac
+  done
+fi
 if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
