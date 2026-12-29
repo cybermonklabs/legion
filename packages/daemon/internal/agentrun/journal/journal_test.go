@@ -64,16 +64,16 @@ func (r *rig) busy(message string) {
 	r.must(err)
 }
 
-func (r *rig) end(turn string, reason launcherwire.EndReason) End {
+func (r *rig) end(turn string, reason launcherwire.EndReason, keys ...string) End {
 	r.t.Helper()
-	end, err := r.EndTurn(turn, Ending{Reason: reason})
+	end, err := r.EndTurn(turn, Ending{Reason: reason}, keys)
 	r.must(err)
 	return end
 }
 
 func (r *rig) fail(turn string, nextTry time.Time) End {
 	r.t.Helper()
-	end, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, NextTry: nextTry})
+	end, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, NextTry: nextTry}, nil)
 	r.must(err)
 	return end
 }
@@ -89,6 +89,13 @@ func (r *rig) wantMessage(when, message string, want Message) {
 		r.t.Errorf("%s, opened again: %s is %+v, want %+v", when, message, got, want)
 	}
 	r.must(reopened.Close())
+}
+
+func (r *rig) wantSaved(when string, end End, want ...string) {
+	r.t.Helper()
+	if !slices.Equal(end.Saved, want) {
+		r.t.Errorf("%s: the end has the keys %q, want %q", when, end.Saved, want)
+	}
 }
 
 func turnsOf(ends []End) []string {
@@ -107,8 +114,6 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	begun, err := r.BeginTurn(KindWork, "message-1")
 	r.must(err)
 	r.busy("message-2")
-	r.must(r.Saved("report-1"))
-	r.must(r.Saved("report-1"))
 	r.reopen()
 
 	if got, known := r.Conversation(); !known || got != (Conversation{ID: "conversation-1", Directory: "/work"}) {
@@ -118,7 +123,7 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 		t.Errorf("Launch = %+v, %v", got, has)
 	}
 	want := Turn{ID: begun.ID, Conversation: "conversation-1", Run: "run-1", Started: start, Kind: KindWork,
-		Message: "message-1", Busy: []string{"message-2"}, Saved: []string{"report-1"}}
+		Message: "message-1", Busy: []string{"message-2"}}
 	if got, open := r.OpenTurn(); !open || !reflect.DeepEqual(got, want) {
 		t.Errorf("OpenTurn = %+v, %v, want %+v", got, open, want)
 	}
@@ -127,7 +132,7 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	retryable := true
 	ending := Ending{Reason: launcherwire.EndReasonFailed, Model: "model-1", CostUSD: 0.25,
 		Error: TurnError{Code: "overloaded", Message: "try later", Retryable: &retryable, RetryAt: start.Add(time.Hour)}}
-	_, err = r.EndTurn(begun.ID, ending)
+	_, err = r.EndTurn(begun.ID, ending, []string{"report-1"})
 	r.must(err)
 	r.must(r.ClearLaunch())
 	r.reopen()
@@ -151,18 +156,13 @@ func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
 	before := r.end(r.begin(""), launcherwire.EndReasonCompleted)
 	turn := r.begin("")
 	r.busy("message-1")
-	r.must(r.Saved("report-1"))
 	open, _ := r.OpenTurn()
-	for _, list := range [][]string{open.Busy, open.Saved} {
-		for i := range list {
-			list[i] = "changed"
-		}
-	}
-	if got, _ := r.OpenTurn(); !slices.Equal(got.Busy, []string{"message-1"}) || !slices.Equal(got.Saved, []string{"report-1"}) {
-		t.Errorf("the open turn has busy %q and saved %q", got.Busy, got.Saved)
+	open.Busy[0] = "changed"
+	if got, _ := r.OpenTurn(); !slices.Equal(got.Busy, []string{"message-1"}) {
+		t.Errorf("the open turn has busy %q", got.Busy)
 	}
 	retryable := true
-	last, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Retryable: &retryable}})
+	last, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Retryable: &retryable}}, []string{"report-1"})
 	r.must(err)
 	r.reopen()
 	newest, known := r.LastEnd()
@@ -224,10 +224,12 @@ func TestOnlyTheOpenTurnChanges(t *testing.T) {
 	ended := r.begin("")
 	r.end(ended, launcherwire.EndReasonCompleted)
 	for name, change := range map[string]func() error{
-		"Stop":    func() error { return r.Stop(ended) },
-		"EndTurn": func() error { _, err := r.EndTurn(ended, Ending{Reason: launcherwire.EndReasonFailed}); return err },
-		"Busy":    func() error { _, err := r.Busy("message-1"); return err },
-		"Saved":   func() error { return r.Saved("report-1") },
+		"Stop": func() error { return r.Stop(ended) },
+		"EndTurn": func() error {
+			_, err := r.EndTurn(ended, Ending{Reason: launcherwire.EndReasonFailed}, nil)
+			return err
+		},
+		"Busy": func() error { _, err := r.Busy("message-1"); return err },
 	} {
 		if err := change(); !errors.Is(err, ErrNotOpen) {
 			t.Errorf("%s with no open turn = %v, want ErrNotOpen", name, err)
@@ -237,7 +239,7 @@ func TestOnlyTheOpenTurnChanges(t *testing.T) {
 	if err := r.Stop(ended); !errors.Is(err, ErrNotOpen) {
 		t.Errorf("Stop of an earlier turn = %v, want ErrNotOpen", err)
 	}
-	if _, err := r.EndTurn(ended, Ending{Reason: launcherwire.EndReasonFailed}); !errors.Is(err, ErrNotOpen) {
+	if _, err := r.EndTurn(ended, Ending{Reason: launcherwire.EndReasonFailed}, nil); !errors.Is(err, ErrNotOpen) {
 		t.Errorf("EndTurn of an earlier turn = %v, want ErrNotOpen", err)
 	}
 	if open, _ := r.OpenTurn(); open.ID != running || open.Stopped {
@@ -422,7 +424,7 @@ func TestATurnWithASavedStopEndsAsStopped(t *testing.T) {
 			r.reopen()
 			retryable := true
 			failure := TurnError{Code: "overloaded", Message: "try later", Retryable: &retryable, RetryAt: start.Add(time.Hour)}
-			end, err := r.EndTurn(turn, Ending{Reason: reason, Error: failure, NextTry: start.Add(time.Hour)})
+			end, err := r.EndTurn(turn, Ending{Reason: reason, Error: failure, NextTry: start.Add(time.Hour)}, nil)
 			if err != nil || end.Reason != launcherwire.EndReasonStopped || end.Error != (TurnError{}) || !end.NextTry.IsZero() {
 				t.Errorf("EndTurn = %+v, %v, want an end as stopped with no error and no new try", end, err)
 			}
@@ -441,8 +443,7 @@ func TestATurnThatSavedAReportGetsNoNewTry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	turn := r.begin("")
-	r.must(r.Saved("report-1"))
-	end, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Minute)})
+	end, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Minute)}, []string{"report-1"})
 	if !errors.Is(err, ErrNoNewTry) {
 		t.Errorf("EndTurn = %v, want ErrNoNewTry", err)
 	}
@@ -456,6 +457,65 @@ func TestATurnThatSavedAReportGetsNoNewTry(t *testing.T) {
 	if _, open := r.OpenTurn(); open {
 		t.Error("the turn is open after its end")
 	}
+}
+
+func TestAKeyIsInOneEndAlsoAfterTheJournalDroppedThatEnd(t *testing.T) {
+	t.Parallel()
+	drops := map[string]func(r *rig){
+		"a new run dropped it": func(r *rig) {
+			r.must(r.SetLaunch(launch(2)))
+			r.must(r.NewRun("run-2"))
+		},
+		"the limit of confirmed ends dropped it": func(r *rig) {
+			r.must(r.change(func(s *state, _ time.Time) error {
+				for number := range confirmedEnds {
+					s.Ends = append(s.Ends, End{Turn: fmt.Sprintf("turn-%d", number), Number: uint64(number + 1), Conversation: "conversation-2",
+						At: start, Confirmed: number > 0, Ending: Ending{Reason: launcherwire.EndReasonCompleted}})
+				}
+				s.Ended["conversation-2"] = confirmedEnds
+				return nil
+			}))
+			r.must(r.Confirm("turn-0"))
+		},
+	}
+	for how, drop := range drops {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.must(r.NewRun("run-1"))
+			r.must(r.SetLaunch(launch(1)))
+			first := r.end(r.begin(""), launcherwire.EndReasonCompleted, "a")
+			r.wantSaved("the first turn", first, "a")
+			second := r.end(r.begin(""), launcherwire.EndReasonCompleted, "a")
+			r.wantSaved("a turn that saved nothing", second)
+			r.must(r.Confirm(first.Turn))
+			r.must(r.Confirm(second.Turn))
+			drop(r)
+			r.reopen()
+			if _, known := r.EndsAfter(first.Turn); known {
+				t.Fatal("the journal still has the first end, so this test shows nothing")
+			}
+			if !r.Given("a") || r.Given("c") {
+				t.Errorf("Given is %v for a, which the dropped end has, and %v for c, which no end has", r.Given("a"), r.Given("c"))
+			}
+			r.wantSaved("the turn after the journal dropped the first end", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "c"), "c")
+			if !r.Given("c") {
+				t.Error("Given is false for c after its end")
+			}
+		})
+	}
+}
+
+func TestAKeyWithoutItsFileIsForgotten(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.wantSaved("the first turn", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "b"), "a", "b")
+	r.wantSaved("with a deleted", r.end(r.begin(""), launcherwire.EndReasonCompleted, "b"))
+	r.reopen()
+	if r.Given("a") || !r.Given("b") {
+		t.Errorf("Given is %v for a, whose file is gone, and %v for b", r.Given("a"), r.Given("b"))
+	}
+	r.wantSaved("with a there again", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "b"), "a")
 }
 
 func TestTheFailedTriesAreCountedUntilATurnCompletes(t *testing.T) {
@@ -684,8 +744,7 @@ func TestEndsAreAllThatTheJournalKeeps(t *testing.T) {
 	}
 	r.must(r.NewRun("run-1"))
 	first := r.begin("")
-	r.must(r.Saved("report-1"))
-	r.end(first, launcherwire.EndReasonCompleted)
+	r.end(first, launcherwire.EndReasonCompleted, "report-1")
 	second := r.end(r.begin(""), launcherwire.EndReasonFailed).Turn
 	third := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
 	r.must(r.Confirm(first))

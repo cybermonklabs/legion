@@ -5,15 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,16 +26,15 @@ type savedRequest struct {
 	answered bool
 }
 
-func (r *runner) savedKeys() (map[string]bool, error) {
+func (r *runner) savedKeys() (keys []string, err error) {
 	files, err := os.ReadDir(r.settings.Saved)
 	if err != nil {
 		return nil, fmt.Errorf("read the saved requests: %w", err)
 	}
-	keys := make(map[string]bool)
 	for _, file := range files {
 		key, found := strings.CutSuffix(file.Name(), launcherwire.SavedRequestSuffix)
 		if found && !strings.HasSuffix(file.Name(), launcherwire.SavedAnswerSuffix) {
-			keys[key] = true
+			keys = append(keys, key)
 		}
 	}
 	return keys, nil
@@ -51,7 +47,7 @@ func (r *runner) savedRequests() (requests []savedRequest, all bool) {
 		return nil, false
 	}
 	all = true
-	for _, key := range slices.Sorted(maps.Keys(keys)) {
+	for _, key := range keys {
 		request, err := r.savedRequest(key)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -102,43 +98,14 @@ func (r *runner) count(t *turn) error {
 		return nil
 	}
 	keys, err := r.savedKeys()
-	if err != nil {
-		return err
-	}
-	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		if !r.known[key] && (r.known != nil || !r.isOlder(key, t)) {
-			t.saved = append(t.saved, key)
-		}
-	}
-	t.counted, r.known = true, keys
-	return nil
+	t.keys, t.counted = keys, err == nil
+	return err
 }
 
 func (r *runner) countEarly(t *turn) {
 	if err := r.count(t); err != nil {
 		r.log.Error("the saved requests of the turn are not known yet", "turn", t.id, "error", err)
 	}
-}
-
-func (r *runner) learnKeys() {
-	keys, err := r.savedKeys()
-	if err != nil {
-		r.log.Error("the saved requests from before a turn are not known", "error", err)
-		return
-	}
-	r.known = keys
-}
-
-func (r *runner) isOlder(key string, t *turn) bool {
-	ends := r.journal.Ends()
-	if slices.ContainsFunc(ends, func(end journal.End) bool { return slices.Contains(end.Saved, key) }) {
-		return true
-	}
-	request, err := r.savedRequest(key)
-	if err == nil && (request.savedAt.After(t.started) || request.savedAt.Before(t.started.Truncate(time.Second))) {
-		return !request.savedAt.After(t.started)
-	}
-	return len(ends) > 0 && ends[0].Number > 1
 }
 
 func (r *runner) holdsBack(key string) bool {
@@ -266,7 +233,7 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) error {
 func (r *runner) dropWaits() {
 	requests, _ := r.savedRequests()
 	for _, request := range requests {
-		if _, wait := request.request.(launcherwire.SavedWait); !wait || !request.answered {
+		if _, wait := request.request.(launcherwire.SavedWait); !wait || !request.answered || !r.journal.Given(request.key) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix

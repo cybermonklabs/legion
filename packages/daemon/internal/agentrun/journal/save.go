@@ -32,6 +32,7 @@ type state struct {
 	Open         *Turn             `json:"open,omitempty"`
 	Ended        map[string]uint64 `json:"ended,omitempty"`
 	Ends         []End             `json:"ends,omitempty"`
+	Given        []string          `json:"given,omitempty"`
 	Retry        Retry             `json:"retry,omitzero"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
 }

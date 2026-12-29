@@ -39,7 +39,7 @@ type turn struct {
 	over         bool
 	ending       *journal.Ending
 	counted      bool
-	saved        []string
+	keys         []string
 	done         chan struct{}
 }
 
@@ -51,7 +51,6 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 	if err := r.saveStart(t); err != nil {
 		return err
 	}
-	r.learnKeys()
 	r.prompts.Go(func() { r.prompt(t) })
 	return nil
 }

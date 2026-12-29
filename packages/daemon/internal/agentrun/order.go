@@ -53,9 +53,6 @@ func (r *runner) heard(signal Signal) {
 }
 
 func (r *runner) enter() {
-	if !slices.ContainsFunc(append(slices.Clone(r.queue), r.turn), func(t *turn) bool { return t != nil && !t.counted }) {
-		r.learnKeys()
-	}
 	r.work = &turn{kind: journal.KindProgram, done: make(chan struct{})}
 	r.queue = append(r.queue, r.work)
 	if len(r.queue) > unsavedTurns {
@@ -263,16 +260,11 @@ func (r *runner) saveEnd(t *turn) error {
 	if err := r.count(t); err != nil {
 		return err
 	}
-	for _, key := range t.saved {
-		if err := r.failure(r.journal.Saved(key)); err != nil {
-			return err
-		}
-	}
 	ending := *t.ending
 	if ending.Reason == launcherwire.EndReasonFailed {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
-	end, err := r.journal.EndTurn(t.id, ending)
+	end, err := r.journal.EndTurn(t.id, ending, t.keys)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
 	}

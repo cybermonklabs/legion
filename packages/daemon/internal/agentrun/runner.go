@@ -123,7 +123,6 @@ type runner struct {
 	work         *turn
 	unread       []*turn
 	deaf         bool
-	known        map[string]bool
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn

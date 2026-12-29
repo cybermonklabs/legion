@@ -241,9 +241,11 @@ func (r *rig) save(request launcherwire.SavedRequest) string {
 	key := uuid.NewString()
 	switch saved := request.(type) {
 	case launcherwire.SavedReport:
-		saved.Key, request = key, saved
+		saved.Key = key
+		request = saved
 	case launcherwire.SavedWait:
-		saved.Key, request = key, saved
+		saved.Key = key
+		request = saved
 	}
 	data, err := json.Marshal(request)
 	if err != nil {

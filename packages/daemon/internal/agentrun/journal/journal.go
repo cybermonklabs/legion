@@ -97,8 +97,7 @@ const (
 // Turn is the open turn. Conversation and Run are the ones that the agent had when it started.
 // Message is the ID that Envoy gave the message that the turn was started for, and is empty for a
 // turn without one. Stopped says that a person stopped the turn. Busy has the messages that the
-// launcher answered busy for during the turn, and Saved the keys of the reports and waits that the
-// agent saved during it.
+// launcher answered busy for during the turn.
 type Turn struct {
 	ID           string    `json:"id"`
 	Conversation string    `json:"conversation"`
@@ -108,7 +107,6 @@ type Turn struct {
 	Message      string    `json:"message,omitempty"`
 	Stopped      bool      `json:"stopped,omitempty"`
 	Busy         []string  `json:"busy,omitempty"`
-	Saved        []string  `json:"saved,omitempty"`
 }
 
 // TurnError is the error of a failed turn. Retryable is nil when the program did not say whether a
@@ -134,8 +132,8 @@ type Ending struct {
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
 // agent has another conversation or run now. Number counts the ends of that conversation from 1.
 // Launch is the one that the agent had when the turn ended, and is zero when it had none. Saved has
-// the keys of the reports and waits of the turn. Confirmed says that the daemon has confirmed the
-// end.
+// the keys of the reports and waits that no earlier end has. Confirmed says that the daemon has
+// confirmed the end.
 type End struct {
 	Turn         string `json:"turn"`
 	Number       uint64 `json:"number"`
@@ -305,7 +303,7 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 		return Turn{}, false
 	}
 	open := *j.state.Open
-	open.Busy, open.Saved = slices.Clone(open.Busy), slices.Clone(open.Saved)
+	open.Busy = slices.Clone(open.Busy)
 	return open, true
 }
 
@@ -399,17 +397,6 @@ func (j *Journal) Busy(message string) (string, error) {
 	return open, err
 }
 
-// Saved records that the agent saved a report or a wait with this key during the open turn.
-func (j *Journal) Saved(key string) error {
-	return j.change(func(s *state, _ time.Time) error {
-		if s.Open == nil {
-			return ErrNotOpen
-		}
-		s.Open.Saved = with(s.Open.Saved, key)
-		return nil
-	})
-}
-
 // Stop records that a person stopped the open turn, before the launcher sends the stop to the
 // program. It holds back the message that the turn was started for, and each one that the launcher
 // answered busy for or that an earlier stop held back, also when a turn of its own was interrupted
@@ -440,9 +427,15 @@ func (j *Journal) Stop(turn string) error {
 // Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
 // because the line to the daemon refuses them there.
 //
-// After a turn that saved a report or a wait there is no new try. When ending asks for one, EndTurn
-// records the end without it, and returns that end with ErrNoNewTry.
-func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
+// keys are the keys of all reports and waits whose files are there now. The end gets those that no
+// earlier end got, and in the same save the journal keeps keys as the ones that it has given. So a key
+// is in one end only, also after the journal has dropped that end, and a key that came between two
+// turns is in the next end. The journal forgets a key that is not in keys. So a caller that cannot list
+// the files does not end the turn.
+//
+// After a turn whose end has such a key there is no new try. When ending asks for one, EndTurn records
+// the end without it, and returns that end with ErrNoNewTry.
+func (j *Journal) EndTurn(turn string, ending Ending, keys []string) (End, error) {
 	var end End
 	var refused error
 	err := j.change(func(s *state, now time.Time) error {
@@ -456,7 +449,14 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 		if ending.Reason != launcherwire.EndReasonFailed {
 			ending.Error, ending.NextTry = TurnError{}, time.Time{}
 		}
-		if !ending.NextTry.IsZero() && len(open.Saved) > 0 {
+		var saved []string
+		for _, key := range keys {
+			if !slices.Contains(s.Given, key) {
+				saved = append(saved, key)
+			}
+		}
+		s.Given = keys
+		if !ending.NextTry.IsZero() && len(saved) > 0 {
 			ending.NextTry = time.Time{}
 			refused = ErrNoNewTry
 		}
@@ -469,7 +469,7 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 		number := s.Ended[open.Conversation] + 1
 		s.Ended[open.Conversation] = number
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
-			At: now, Launch: s.Launch, Saved: open.Saved}
+			At: now, Launch: s.Launch, Saved: saved}
 		s.Ends = append(s.Ends, end)
 		s.Open = nil
 		return nil
@@ -478,6 +478,14 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 		return End{}, err
 	}
 	return end, errors.Join(refused, err)
+}
+
+// Given says whether an end already got the key of this report or wait, also after the journal has
+// dropped that end. When a file is deleted before an end got its key, no end gets it.
+func (j *Journal) Given(key string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Contains(j.state.Given, key)
 }
 
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal

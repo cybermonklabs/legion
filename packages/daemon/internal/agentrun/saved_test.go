@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -11,19 +12,21 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 func TestReportGoesOutBeforeTheEndOfItsTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
+		var keys []string
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
-			r.save(report())
-			r.save(wait())
+			keys = append(keys, r.save(report()), r.save(wait()))
 			return agentruntest.Outcome{}
 		}
 		sent, declared := 0, 0
@@ -33,6 +36,18 @@ func TestReportGoesOutBeforeTheEndOfItsTurn(t *testing.T) {
 		pass(time.Second)
 		if sent != 1 || declared != 1 {
 			t.Fatalf("before the end of the turn, %d reports and %d waits went out, want one of each", sent, declared)
+		}
+		path := r.host.ran("resend")[0].Argv[2]
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := launcherwire.DecodeSavedRequest(data)
+		if sent, ok := request.(launcherwire.SavedReport); err != nil || !ok || sent.Key != keys[0] || filepath.Base(path) != keys[0]+launcherwire.SavedRequestSuffix {
+			t.Fatalf("the report that went out from %s is %+v (%v), want the key %s in both", path, request, err, keys[0])
+		}
+		if got := r.daemon.waits[0].Key; got != keys[1] {
+			t.Fatalf("the wait that went out has the key %q, want the one of its file, %s", got, keys[1])
 		}
 		if end := r.daemon.ends()[0]; len(end.Saved) != 2 {
 			t.Fatalf("the end names the keys %q, want the report and the wait", end.Saved)
@@ -330,27 +345,38 @@ func TestReportCountsForItsOwnTurnOnly(t *testing.T) {
 
 func TestKeyBelongsToOneTurnAcrossARestart(t *testing.T) {
 	t.Parallel()
-	for name, dies := range map[string]bool{"when the third turn ends": false, "when the launcher dies in the third turn": true} {
+	for name, tc := range map[string]struct{ dies, saves bool }{
+		"when the third turn ends":                                    {},
+		"when the third turn ends with a report of its own":           {saves: true},
+		"when the launcher dies in the third turn":                    {dies: true},
+		"when the launcher dies in the third turn after a new report": {dies: true, saves: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
 				began := time.Now()
 				var key string
+				var own []string
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					switch turn.Text() {
 					case "The first.":
 						key = r.save(report())
 					case "The third.":
-						if dies {
+						if tc.saves {
+							own = []string{r.save(report())}
+						}
+						if tc.dies {
 							return turn.Hold()
 						}
 						return agentruntest.Overloaded()
 					}
 					return agentruntest.Outcome{}
 				}
+				r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
 				r.launch()
+				r.startTask()
 				r.turn("m1", "The first.").next()
 				synctest.Wait()
 				r.turn("m2", "The second.").next()
@@ -358,25 +384,109 @@ func TestKeyBelongsToOneTurnAcrossARestart(t *testing.T) {
 				if err := r.end(); err != nil {
 					t.Fatal(err)
 				}
+				later := firstLaunch
+				later.Number, later.BindingID = 2, "b2"
+				r.daemon.set(func(d *daemon) { d.answer = agentrun.StartAnswer{Launch: later} })
 				r.launch()
+				r.startTask()
 				r.turn("m3", "The third.").next()
 				synctest.Wait()
-				if dies {
+				if tc.dies {
 					r.dies()
 				}
 				ends := r.daemon.ends()
 				if len(ends) < 3 || !slices.Equal(ends[0].Saved, []string{key}) || ends[2].At.Sub(began) >= time.Second {
 					t.Fatalf("the daemon got the ends %+v, want those of three turns in the same second, and the report %s with the first one", ends, key)
 				}
-				if len(ends[2].Saved) != 0 {
+				if slices.Contains(ends[2].Saved, key) {
 					t.Fatalf("the work of the third turn is lost: the report %s of the first turn counts for it too, after the restart", key)
 				}
+				if !slices.Equal(ends[2].Saved, own) {
+					t.Fatalf("the third turn saved the reports %q, and its end names %q", own, ends[2].Saved)
+				}
 				pass(time.Minute)
-				if prompts := r.prompts(); len(prompts) != 4 {
-					t.Fatalf("the third turn saved no report, so its work goes on, and the prompts are %q", prompts)
+				times := 0
+				for _, end := range r.daemon.ends() {
+					for _, saved := range end.Saved {
+						if slices.Contains(own, saved) {
+							times++
+						}
+					}
+				}
+				if times != len(own) {
+					t.Fatalf("the report of the third turn is in %d ends, want one", times)
+				}
+				if goesOn := len(r.prompts()) == 4; goesOn == tc.saves {
+					t.Fatalf("the third turn saved a report: %t, and its work goes on: %t, with the prompts %q", tc.saves, goesOn, r.prompts())
 				}
 			})
 		})
+	}
+}
+
+func TestKeyStaysWithATurnThatTheJournalForgot(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var keys []string
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() != "The second." {
+				keys = append(keys, r.save(report()))
+			}
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "The first.").next()
+		synctest.Wait()
+		first := r.daemon.ends()[0].Turn
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		fillWithConfirmedEnds(t, r)
+		r.runs--
+		r.launch()
+		r.turn("m2", "The second.").next()
+		synctest.Wait()
+		kept, err := r.readJournal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(kept.Ends(), func(end journal.End) bool { return end.Turn == first }) {
+			t.Fatal("the journal still has the end of the first turn, so this test shows nothing")
+		}
+		r.turn("m3", "The third.").next()
+		synctest.Wait()
+		ends := r.daemon.ends()
+		if len(ends) != 3 || !slices.Equal(ends[0].Saved, keys[:1]) || len(ends[1].Saved) != 0 || !slices.Equal(ends[2].Saved, keys[1:]) {
+			t.Fatalf("the first and the third turn saved the reports %q, and the daemon got the ends %+v", keys, ends)
+		}
+	})
+}
+
+func fillWithConfirmedEnds(t *testing.T, r *rig) {
+	t.Helper()
+	path := filepath.Join(r.settings.Journal, "state.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]json.RawMessage
+	var ends []journal.End
+	if err := errors.Join(json.Unmarshal(data, &state), json.Unmarshal(state["ends"], &ends)); err != nil {
+		t.Fatal(err)
+	}
+	for number := range uint64(1000) {
+		ends = append(ends, journal.End{
+			Turn: uuid.NewString(), Number: number + 1, Conversation: "another one", Run: r.settings.Run, At: time.Now(), Confirmed: true,
+			Ending: journal.Ending{Reason: launcherwire.EndReasonCompleted},
+		})
+	}
+	if state["ends"], err = json.Marshal(ends); err == nil {
+		data, err = json.Marshal(state)
+	}
+	if err := errors.Join(err, os.WriteFile(path, data, 0o600)); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -548,8 +658,16 @@ func TestWaitWithoutAnAnswerIsSavedAndComesAgain(t *testing.T) {
 		}
 		r.daemon.set(func(d *daemon) { d.down = false })
 		pass(5 * time.Minute)
+		if _, err := os.Stat(filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix)); err != nil {
+			t.Fatalf("the wait has no answer after the daemon came back: %v", err)
+		}
+		r.turn("m1", "Do it.").next()
+		pass(time.Minute)
+		if ends := r.daemon.ends(); len(ends) != 1 || !slices.Equal(ends[0].Saved, []string{key}) {
+			t.Fatalf("the wait %s was saved while no turn ran, and no end carries its key: %+v", key, ends)
+		}
 		if _, err := os.Stat(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("the declared wait is still on the disk: %v", err)
+			t.Fatalf("the declared wait is still on the disk after an end carried it: %v", err)
 		}
 	})
 }

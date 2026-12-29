@@ -42,6 +42,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
+  The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered wait is deleted only after that.
+  One process at a time has the journal open, and a second launcher of the same agent ends at once.
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 
