@@ -21,7 +21,6 @@ var forwarded = []struct {
 	{[]string{"controller", "start"}, clicmd.ControllerStartShort},
 	{[]string{"probe-boot"}, clicmd.ProbeBootShort},
 	{[]string{"probe-credentials"}, clicmd.ProbeCredentialsShort},
-	{[]string{"merge-history-report"}, clicmd.MergeHistoryReportShort},
 }
 
 func forwardAtStartup(args []string) string {

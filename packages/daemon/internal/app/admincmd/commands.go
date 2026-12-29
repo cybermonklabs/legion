@@ -13,5 +13,5 @@ import (
 func Commands(stdout, stderr io.Writer, revision, release string) []*cobra.Command {
 	own := redact.Writer(stderr)
 	controller := clicmd.Group(&cobra.Command{Use: "controller", Short: clicmd.ControllerShort}, newControllerStartCommand(own, stderr))
-	return []*cobra.Command{controller, newProbeBootCommand(stdout, own, revision), newProbeCredentialsCommand(stdout, own, release), newMergeHistoryReportCommand(stdout, own)}
+	return []*cobra.Command{controller, newProbeBootCommand(stdout, own, revision), newProbeCredentialsCommand(stdout, own, release)}
 }
