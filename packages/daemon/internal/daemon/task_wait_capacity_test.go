@@ -62,6 +62,304 @@ func TestNativeReturnWithEarlierRankWinsAdmission(t *testing.T) {
 	testReturnedTaskCapacity(t, returnBeforeFresh)
 }
 
+func TestChildrenWaitForDispatchEligibilityInTheirAdoptedTree(t *testing.T) {
+	ctx := t.Context()
+	natsURL := testnats.URL(t)
+	github := blockersGitHub(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
+	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
+	cfg.AdmissionCap = 4
+	cfg.Gates.Design = config.DesignGateOff.Steps()
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	cfg.EnvoyURL = listener.URL
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": cfg.Project, "name": "Child eligibility"}, nil)
+	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
+		map[string]string{"repo": "acme/widgets"}, nil)
+	root := createBlockersIssue(t, board.base, cfg.Project, "The live parent", "", nil)
+	setDispatchStatus(t, board.base, root, "in_progress")
+	blocker := createUnhandedIssue(t, board.base, cfg.Project, "The unfinished blocker")
+	adopted := createBlockersIssue(t, board.base, cfg.Project, "The previously queued root", root, []string{blocker})
+	fresh := createBlockersIssue(t, board.base, cfg.Project, "The newly recorded child", root, []string{blocker})
+	free := createBlockersIssue(t, board.base, cfg.Project, "The child with no blocker", root, nil)
+	client := typedPlanDispatchClient(t, cfg)
+	todoRevision := make(map[string]int64)
+	for _, key := range []string{fresh, free} {
+		setDispatchStatus(t, board.base, key, "backlog")
+		row, err := client.IssueRow(ctx, key)
+		if err != nil || row.Status != "backlog" {
+			t.Fatalf("read the committed backlog placement of %s: %+v (%v)", key, row, err)
+		}
+	}
+	for _, key := range []string{adopted, fresh, free} {
+		setDispatchStatus(t, board.base, key, "todo")
+		row, err := client.IssueRow(ctx, key)
+		if err != nil || row.Status != "todo" || row.LastSeq == 0 {
+			t.Fatalf("read the committed todo of %s: %+v (%v)", key, row, err)
+		}
+		todoRevision[key] = row.LastSeq
+	}
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+adopted,
+		map[string]any{"rank": map[string]string{"before": free}}, nil)
+	plan := func(issue string, tasks ...dispatch.WorkflowTask) {
+		t.Helper()
+		if _, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
+		}); err != nil {
+			t.Fatalf("select the native plan for %s: %v", issue, err)
+		}
+	}
+	var delegates []dispatch.WorkflowTask
+	for i, key := range []string{adopted, fresh, free} {
+		plan(key, dispatch.WorkflowTask{ID: "check", Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)})
+		delegates = append(delegates, dispatch.WorkflowTask{ID: "child-" + string(rune('a'+i)), ChildIssue: key,
+			Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)})
+	}
+	plan(root, delegates...)
+	waitingRank := readTypedPlan(t, client, adopted).Admission.Rank
+	freeRank := readTypedPlan(t, client, free).Admission.Rank
+	if waitingRank == nil || freeRank == nil || *waitingRank >= *freeRank {
+		t.Fatalf("Dispatch must rank the blocked child %s ahead of the free child %s", adopted, free)
+	}
+	parentIsBound := func(view dispatch.WorkflowSnapshot) bool {
+		return view.Parent != nil && view.Parent.Issue == root && view.Parent.TaskKey != ""
+	}
+	for _, key := range []string{adopted, fresh, free} {
+		view := readTypedPlan(t, client, key)
+		if !parentIsBound(view) || view.Status != "todo" || view.Admission.Eligible != (key == free) ||
+			key != free && !slices.Equal(view.Admission.BlockedBy, []string{blocker}) {
+			t.Fatalf("%s does not have the intended Dispatch binding and eligibility: %+v", key, view)
+		}
+	}
+	retained := func(key, status string, revision int64) record.Issue {
+		return record.Issue{Key: key, Project: cfg.Project, Tree: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+			DefaultBranch: "main", Title: key, Generation: 1, Phase: phase.Admitted, Status: status,
+			DispatchStatus: status, Rank: "A", LastDispatchSeq: revision, HandedOver: true}
+	}
+	putPreviousRun(t, cfg, previousRun{
+		issues: []record.Issue{retained(root, "in_progress", readTypedPlan(t, client, root).Revision), retained(adopted, "todo", 1)},
+		slots:  []string{root}, claims: []supervise.Claim{previousClaim(t, cfg, root, root, claim.RoleArchitect, supervise.StateQueued)},
+	})
+	previous, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(previous.Close)
+	if err := store.Transact(ctx, previous.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "approved-spec",
+			LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `create table tested_child_slot_grants (issue text not null);
+			create function observe_child_slot_grant() returns trigger language plpgsql as $$
+			begin
+				insert into tested_child_slot_grants values (new.issue);
+				return null;
+			end $$;
+			create trigger observe_child_slot_grant after insert on slots
+				for each row execute function observe_child_slot_grant()`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored := func(t *testing.T, st *store.Store, key string) *record.Issue {
+		t.Helper()
+		row, err := store.ReadOnly(t.Context(), st.Pool(), "read the recorded child",
+			func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+				return record.NewStore().Issue(ctx, tx, key)
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	if row := stored(t, previous, adopted); row == nil || row.Tree != adopted || row.Parent != nil || row.Generation != 1 || row.Status != "todo" {
+		t.Fatalf("the previous run must record %s as a queued root at generation one: %+v", adopted, row)
+	}
+	for _, key := range []string{fresh, free, blocker} {
+		if row := stored(t, previous, key); row != nil {
+			t.Fatalf("the previous run already recorded %s: %+v", key, row)
+		}
+	}
+
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	built := &built{}
+	opts := fakeRuntime(rt, built)
+	opts.githubAPI, opts.workflowTokens = github, &workflowTokenRecorder{}
+	opts.outboxSweep = 100 * time.Millisecond
+	applier := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
+	opts.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		applier <- apply
+	}
+	startDaemon(t, cfg, opts)
+	apply := testwait.ReceiveWithin(t, 20*time.Second, "the daemon fact writer", "replay a child todo", applier)
+	starts := func(key string, role claim.Role) []fake.Call {
+		var started []fake.Call
+		for _, call := range rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == key && (role == "" || call.Spec.Role == role) {
+				started = append(started, call)
+			}
+		}
+		return started
+	}
+	grants := func(t *testing.T, key string) int {
+		t.Helper()
+		count, err := store.ReadOnly(t.Context(), built.store.Pool(), "read committed child slot grants",
+			func(ctx context.Context, tx pgx.Tx) (int, error) {
+				var count int
+				err := tx.QueryRow(ctx, `select count(*) from tested_child_slot_grants where issue = $1`, key).Scan(&count)
+				return count, err
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	member := func(row *record.Issue, generation uint64, status string) bool {
+		return row != nil && row.Tree == root && row.Parent != nil && *row.Parent == root &&
+			row.Generation == generation && row.Status == status
+	}
+	assertHeld := func(t *testing.T, key string, generation uint64) {
+		t.Helper()
+		testwait.Eventually(t, "record the waiting child "+key, func() bool { return stored(t, built.store, key) != nil })
+		row, view := stored(t, built.store, key), readTypedPlan(t, client, key)
+		if !member(row, generation, "todo") || row.Phase != phase.Admitted || !parentIsBound(view) || view.Admission.Eligible ||
+			view.Status != "todo" || !slices.Equal(view.Admission.BlockedBy, []string{blocker}) || len(view.Attempts) != 0 {
+			t.Fatalf("waiting child %s has wrong custody or eligibility: record=%+v Dispatch=%+v", key, row, view)
+		}
+		if granted, launched := grants(t, key), len(starts(key, "")); granted != 0 || launched != 0 {
+			t.Fatalf("waiting child %s got %d grants and %d process starts; want zero of each", key, granted, launched)
+		}
+	}
+	assertStarted := func(t *testing.T, key string, generation uint64) fake.Call {
+		t.Helper()
+		project, err := claim.ProjectToken(cfg.Project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := claim.NewToken(project, key, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := testwait.Until(t, "record the admitted architect's process for "+key, func() (supervise.Claim, bool) {
+			c, found, err := built.store.ReadClaim(t.Context(), token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c, found && c.Locator != nil && len(starts(key, claim.RoleArchitect)) != 0
+		})
+		row, view := stored(t, built.store, key), readTypedPlan(t, client, key)
+		if !member(row, generation, "in_progress") || !parentIsBound(view) || view.Status != "in_progress" ||
+			!view.Admission.Eligible || len(view.Admission.BlockedBy) != 0 {
+			t.Fatalf("started child %s has wrong custody or admission: record=%+v Dispatch=%+v", key, row, view)
+		}
+		launches := starts(key, claim.RoleArchitect)
+		if granted := grants(t, key); granted != 1 || len(launches) != 1 {
+			t.Fatalf("child %s got %d grants and %d architect starts; want one of each", key, granted, len(launches))
+		}
+		if launch := launches[0].Spec; launch.Claim != token || launch.Generation != started.Generation ||
+			started.Issue != key || started.Role != claim.RoleArchitect {
+			t.Fatalf("start of %s used claim %s/%d; want the stored architect claim %s/%d",
+				key, launch.Claim, launch.Generation, token, started.Generation)
+		}
+		return launches[0]
+	}
+	assertReplay := func(t *testing.T, key string, generation uint64) {
+		t.Helper()
+		launch := assertStarted(t, key, generation)
+		revision := todoRevision[key]
+		var events []scratchEvent
+		dispatchCall(t, board.base, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events)
+		var todo scratchEvent
+		for _, event := range events {
+			if event.Seq == revision && event.Type == "issue.updated" && event.status() == "todo" {
+				todo = event
+				break
+			}
+		}
+		if todo.ID == 0 {
+			t.Fatalf("no committed todo event for %s at revision %d", key, revision)
+		}
+		fact, err := intake.ReadTaskIssueFact(t.Context(), client.IssueEvent, intake.IssueHint{
+			Issue: key, Kind: todo.Type, Event: todo.ID, Revision: revision,
+		})
+		moved, ok := fact.(intake.DispatchIssue)
+		if err != nil || !ok || !moved.StatusChanged || moved.Key != key || moved.Seq != revision || moved.Status != "todo" || moved.Parent != root {
+			t.Fatalf("read the exact committed todo move of %s at revision %d: %+v (%v)", key, revision, fact, err)
+		}
+		before := stored(t, built.store, key)
+		if before.LastDispatchSeq < revision {
+			t.Fatalf("cannot replay %s at %d: the daemon has recorded only through %d", key, revision, before.LastDispatchSeq)
+		}
+		for delivery := 1; delivery <= 2; delivery++ {
+			result, err := apply(t.Context(), "dispatch", intake.DispatchEventID(todo.ID), fact)
+			if err != nil || result.Refusal != nil || delivery == 2 && !result.Duplicate {
+				t.Fatalf("deliver committed todo %d of %s (delivery %d): %+v (%v)", todo.ID, key, delivery, result, err)
+			}
+		}
+		after := stored(t, built.store, key)
+		if after == nil || after.LastDispatchSeq < before.LastDispatchSeq {
+			t.Fatalf("replayed todo moved the recorded revision of %s back from %d: %+v", key, before.LastDispatchSeq, after)
+		}
+		current := assertStarted(t, key, generation)
+		if current.Spec.Claim != launch.Spec.Claim || current.Spec.Generation != launch.Spec.Generation {
+			t.Fatalf("replayed todo changed the architect process of %s: %s/%d to %s/%d", key,
+				launch.Spec.Claim, launch.Spec.Generation, current.Spec.Claim, current.Spec.Generation)
+		}
+	}
+
+	t.Run("later-ranked-free-child-starts", func(t *testing.T) {
+		assertStarted(t, free, 1)
+		for _, key := range []string{adopted, fresh} {
+			if got := grants(t, key); got != 0 {
+				t.Fatalf("child %s got %d grants before the blocker closed while its free sibling started", key, got)
+			}
+		}
+	})
+	t.Run("adopted-root-waits-in-parent-tree", func(t *testing.T) {
+		testwait.Eventually(t, "adopt the previous queued root under "+root, func() bool {
+			row := stored(t, built.store, adopted)
+			return row != nil && row.Tree == root
+		})
+		assertHeld(t, adopted, 2)
+	})
+	t.Run("fresh-child-waits-on-dispatch-only-blocker", func(t *testing.T) {
+		assertHeld(t, fresh, 1)
+		if row := stored(t, built.store, blocker); row != nil {
+			t.Fatalf("the blocker %s is already a managed issue: %+v", blocker, row)
+		}
+		rows, err := store.ReadOnly(t.Context(), built.store.Pool(), "read the native children's local blocker links",
+			func(ctx context.Context, tx pgx.Tx) ([]record.DispatchIssueRow, error) {
+				return record.NewStore().DispatchIssuesOf(ctx, tx, []string{adopted, fresh})
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("want both children in the local mirror with no blocker links: %+v", rows)
+		}
+		for _, row := range rows {
+			if len(row.Blockers) != 0 {
+				t.Fatalf("Dispatch's blocker on %s already appears in the local mirror: %+v", row.Key, row)
+			}
+		}
+	})
+	t.Run("backlog-child-todo-replays-once", func(t *testing.T) {
+		assertReplay(t, free, 1)
+	})
+
+	setDispatchStatus(t, board.base, blocker, "done")
+	t.Run("a-completed-blocker-releases-both-children", func(t *testing.T) {
+		t.Run("adopted", func(t *testing.T) { assertStarted(t, adopted, 2) })
+		t.Run("fresh", func(t *testing.T) { assertReplay(t, fresh, 1) })
+	})
+}
+
 func TestHigherRankedFreshChildWinsAdmission(t *testing.T) {
 	testReturnedTaskCapacity(t, freshRankedHigher)
 }
@@ -1411,4 +1709,222 @@ func checkRetainedWaitNews(t *testing.T, d *daemon, pool *store.Pool, issue, pro
 		t.Fatal("the same worker could not end the exact positional wait backed by its retained import")
 	}
 	t.Log("wait news left the unproved positional wait open and ended it once its exact retained import stood")
+}
+
+func TestAParkedQueuedRootAdoptsItsLiveParentBeforeItsOldLingerExpires(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	natsURL := testnats.URL(t)
+	github := blockersGitHub(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
+	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
+	cfg.AdmissionCap = 4
+	cfg.Gates.Design = config.DesignGateOff.Steps()
+	cfg.Linger = time.Hour
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	cfg.EnvoyURL = listener.URL
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": cfg.Project, "name": "Parked root adoption"}, nil)
+	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
+		map[string]string{"repo": "acme/widgets"}, nil)
+	parent := createBlockersIssue(t, board.base, cfg.Project, "The destination tree", "", nil)
+	blocker := createUnhandedIssue(t, board.base, cfg.Project, "The unfinished blocker")
+	child := createBlockersIssue(t, board.base, cfg.Project, "The queued root", "", []string{blocker})
+	client := typedPlanDispatchClient(t, cfg)
+	setPlan := func(issue string, tasks ...dispatch.WorkflowTask) {
+		t.Helper()
+		if _, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
+		}); err != nil {
+			t.Fatalf("select the task plan of %s: %v", issue, err)
+		}
+	}
+	move := func(status string) scratchEvent {
+		t.Helper()
+		var row scratchIssue
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": status}, &row)
+		var events []scratchEvent
+		dispatchCall(t, board.base, http.MethodGet, "/api/v1/issues/"+child+"/events", nil, &events)
+		for _, event := range events {
+			if row.Status == status && event.ID > 0 && event.Seq == row.LastSeq && event.Type == "issue.updated" &&
+				event.status() == status && event.Actor.Kind == "user" {
+				return event
+			}
+		}
+		t.Fatalf("Dispatch recorded no person's move of %s to %s at revision %d", child, status, row.LastSeq)
+		return scratchEvent{}
+	}
+	check := dispatch.WorkflowTask{ID: "check", Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)}
+	firstTodo := move("todo")
+	setPlan(child, check)
+	view := readTypedPlan(t, client, child)
+	if view.Plan == nil || view.PositionalPlan() || view.Parent != nil || view.Status != "todo" || len(view.Attempts) != 0 ||
+		view.Admission.Eligible || !slices.Equal(view.Admission.BlockedBy, []string{blocker}) {
+		t.Fatalf("initial task workflow of %s = %+v, want a blocked standalone todo", child, view)
+	}
+
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	rig := &built{}
+	opts := fakeRuntime(rt, rig)
+	opts.githubAPI, opts.workflowTokens = github, &workflowTokenRecorder{}
+	opts.outboxSweep = 100 * time.Millisecond
+	opts.holdOutbox = func(row record.OutboxRow) bool {
+		if row.Issue != child && row.Issue != parent {
+			return false
+		}
+		if row.Kind == record.OutboxKindWorkspaceRemove {
+			return true
+		}
+		if row.Kind != record.OutboxKindSupervise {
+			return false
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Errorf("decode supervise row %d for %s: %v", row.ID, row.Issue, err)
+			return true
+		}
+		request, ok := payload.(record.SuperviseRequest)
+		return ok && request.Op == "tree_close"
+	}
+	applier := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
+	opts.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		applier <- apply
+	}
+	startDaemon(t, cfg, opts)
+	apply := testwait.ReceiveWithin(t, 20*time.Second, "the daemon fact writer", "send the old linger expiry", applier)
+	pool, records := rig.store.Pool(), record.NewStore()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(issue string) *record.Issue {
+		t.Helper()
+		row, err := store.ReadOnly(ctx, pool, "read the daemon's issue record", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+			return records.Issue(ctx, tx, issue)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	waitChild := func(what string, matches func(*record.Issue) bool) *record.Issue {
+		t.Helper()
+		var row *record.Issue
+		defer func() {
+			if t.Failed() {
+				t.Logf("last record of %s while waiting for %s: %+v", child, what, row)
+			}
+		}()
+		testwait.Eventually(t, what, func() bool {
+			row = read(child)
+			return row != nil && matches(row)
+		})
+		return row
+	}
+	applied := func(source, id string) bool {
+		t.Helper()
+		taken, err := intake.Applied(ctx, pool, source, []string{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return taken[id]
+	}
+	assertNoOwnTree := func() {
+		t.Helper()
+		found, err := store.ReadOnly(ctx, pool, "read whether the queued issue opened a tree or took a slot", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			_, lifecycle, err := records.TreeLifecycle(ctx, tx, project, child)
+			if err != nil || lifecycle {
+				return lifecycle, err
+			}
+			var slotted bool
+			err = tx.QueryRow(ctx, `select exists(select 1 from slots where issue = $1)`, child).Scan(&slotted)
+			return slotted, err
+		})
+		if err != nil || found {
+			t.Fatalf("the queued root %s opened a tree or took a slot: %t, %v", child, found, err)
+		}
+	}
+	parentLive := func() bool {
+		t.Helper()
+		open, err := store.ReadOnly(ctx, pool, "read the destination tree lifecycle", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			lifecycle, found, err := records.TreeLifecycle(ctx, tx, project, parent)
+			return found && lifecycle.OpenUnderWorkflow() && !lifecycle.CleanupStarted, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return open
+	}
+	queued := waitChild("the initial todo to be recorded as a queued root", func(row *record.Issue) bool {
+		return row.Tree == child && row.Parent == nil && row.Status == "todo" && row.Phase == phase.Admitted &&
+			row.LastDispatchSeq >= firstTodo.Seq
+	})
+	assertNoOwnTree()
+
+	park := move("backlog")
+	parked := waitChild("the issue worker to apply the committed backlog", func(row *record.Issue) bool {
+		return row.Status == "backlog" && row.DispatchStatus == "backlog" && row.Tree == child && row.Parent == nil &&
+			row.Phase == phase.Done && row.StoppedBy == child && row.StopSeq == park.Seq && row.Lingers() &&
+			applied("dispatch", park.factID())
+	})
+	if parked.Generation != queued.Generation {
+		t.Fatalf("parking %s changed generation from %d to %d", child, queued.Generation, parked.Generation)
+	}
+	assertNoOwnTree()
+	oldLinger, err := store.ReadOnly(ctx, pool, "read the linger expiry queued by the park", func(ctx context.Context, tx pgx.Tx) (record.LingerClose, error) {
+		var payload record.LingerClose
+		var due time.Time
+		err := tx.QueryRow(ctx, `select payload, next_at from outbox where issue = $1 and kind = 'linger_close'`, child).Scan(&payload, &due)
+		if err == nil && !due.Equal(*parked.LingerUntil) {
+			return payload, fmt.Errorf("expiry is due at %v, want the recorded deadline %v", due, *parked.LingerUntil)
+		}
+		return payload, err
+	})
+	if err != nil || oldLinger.Generation != parked.Generation {
+		t.Fatalf("linger expiry queued for %s = %+v, %v, want generation %d", child, oldLinger, err, parked.Generation)
+	}
+
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"parent": parent}, nil)
+	setPlan(parent, check, dispatch.WorkflowTask{ID: "delegate", ChildIssue: child,
+		Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)})
+	setDispatchStatus(t, board.base, parent, "todo")
+	testwait.Eventually(t, "the destination parent to open a live tree", parentLive)
+	view = readTypedPlan(t, client, child)
+	if view.Plan == nil || view.PositionalPlan() || view.Parent == nil || view.Parent.Issue != parent || view.Parent.TaskKey == "" ||
+		view.Status != "backlog" {
+		t.Fatalf("reparented task workflow of %s = %+v, want backlog under the live parent %s", child, view, parent)
+	}
+
+	todo := move("todo")
+	adopted := waitChild("the issue worker to resume the root and admission to adopt it", func(row *record.Issue) bool {
+		return row.Tree == parent && row.Parent != nil && *row.Parent == parent && row.Generation > parked.Generation &&
+			row.LastDispatchSeq >= todo.Seq && row.Status == "todo" && row.DispatchStatus == "todo" && row.StoppedBy == "" &&
+			!row.Lingers() && applied("dispatch", todo.factID())
+	})
+	assertNoOwnTree()
+
+	expiryID := workflow.LingerEventID(child, oldLinger.Generation)
+	result, err := apply(ctx, "outbox", expiryID, intake.LingerExpired{Issue: child, Generation: oldLinger.Generation})
+	if err != nil || result.Refusal != nil || result.Duplicate || !applied("outbox", expiryID) {
+		t.Fatalf("deliver the former root's linger expiry: result %+v, error %v", result, err)
+	}
+	cleanup, err := store.ReadOnly(ctx, pool, "read cleanup queued for the former root or its new tree", func(ctx context.Context, tx pgx.Tx) (int, error) {
+		var count int
+		err := tx.QueryRow(ctx, `select count(*) from outbox where (issue in ($1, $2) or payload->>'tree' in ($1, $2))
+			and (kind = 'workspace_remove' or (kind = 'supervise' and payload->>'op' = 'tree_close'))`, child, parent).Scan(&count)
+		return count, err
+	})
+	if err != nil || cleanup != 0 {
+		t.Fatalf("the old linger expiry queued %d tree closes or workspace removals: %v", cleanup, err)
+	}
+	if after := read(child); after == nil || after.Tree != adopted.Tree || after.Parent == nil || *after.Parent != parent ||
+		after.Generation != adopted.Generation || after.LastDispatchSeq != adopted.LastDispatchSeq || after.Phase != adopted.Phase ||
+		after.Status != adopted.Status || after.DispatchStatus != adopted.DispatchStatus || after.Lingers() || after.StoppedBy != "" || !parentLive() {
+		t.Fatalf("the old linger expiry changed custody: before %+v, after %+v", adopted, after)
+	}
 }

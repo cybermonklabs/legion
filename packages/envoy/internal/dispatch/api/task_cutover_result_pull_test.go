@@ -25,11 +25,13 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 	for _, tc := range []struct {
 		name       string
 		pullHead   string
+		base       string
 		attributed bool
 		named      bool
 		delivered  bool
 	}{
 		{name: "exact attributed output", pullHead: taskWorkflowHead, attributed: true, named: true, delivered: true},
+		{name: "exact output against another base", pullHead: taskWorkflowHead, base: "integration", attributed: true, named: true},
 		{name: "different head", pullHead: strings.Repeat("e", 40), attributed: true, named: true},
 		{name: "linked pull request without attribution", pullHead: taskWorkflowHead, named: true},
 		{name: "report without a pull request", pullHead: taskWorkflowHead, attributed: true},
@@ -55,11 +57,15 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 				wantStatus(t, "link a pull request without claiming its work", rig.call(t, http.MethodPatch, "", tourPerson("alice"),
 					map[string]any{"external_links": []map[string]string{{"url": url}}}), http.StatusOK)
 			}
+			base := tc.base
+			if base == "" {
+				base = "main"
+			}
 			read := func(state string) {
 				t.Helper()
 				now := time.Now().UTC()
 				head := delivery.PullRequestHead{
-					Repo: repo, Number: pull, HeadSHA: tc.pullHead, HeadRef: "legion/work", BaseRef: "main",
+					Repo: repo, Number: pull, HeadSHA: tc.pullHead, HeadRef: "legion/work", BaseRef: base,
 					PullRepositoryID: 31, PullRequestID: pull,
 					State: state, AttributionComplete: true, AttributionSource: "none", URL: url,
 					EventAt: &now, CheckedAt: &now,
@@ -84,7 +90,16 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 				body["pull_request"] = map[string]any{"repository": repo, "number": pull, "repository_id": 31, "pull_id": pull}
 			}
 			response := rig.serve(rig.reportRequest(t, attempt, worker, body, uuid.NewString()))
-			if tc.delivered || !tc.named {
+			var receipt report.Receipt
+			if tc.base != "" {
+				receipt = decodeBody[report.Receipt](t, wantStatus(t, "accept work on a pull request against another base", response, http.StatusOK))
+				if receipt.Status != report.Accepted || !receipt.ForLaunch(rig.issue.Key, attempt, 1, worker.Token) ||
+					receipt.Commit != taskWorkflowHead || receipt.PullRequest == nil ||
+					receipt.PullRequest.Repository != repo || receipt.PullRequest.Number != pull ||
+					receipt.PullRequest.RepositoryID != 31 || receipt.PullRequest.PullID != pull {
+					t.Fatalf("result receipt = %+v, want the accepted receipt for pull %s#%d at %s on attempt %s", receipt, repo, pull, taskWorkflowHead, attempt)
+				}
+			} else if tc.delivered || !tc.named {
 				wantStatus(t, "record an exact authored result", response, http.StatusOK)
 			} else if response.Code != http.StatusOK && response.Code != http.StatusConflict {
 				t.Fatalf("report with unusable pull request evidence = %d %s", response.Code, response.Body.String())
@@ -92,8 +107,9 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 			assertDelivery := func(want bool) {
 				t.Helper()
 				type attemptEvidence struct {
-					ID        string `json:"id"`
-					Delivered bool   `json:"delivered"`
+					ID        string          `json:"id"`
+					Delivered bool            `json:"delivered"`
+					Report    *report.Receipt `json:"report"`
 					Launches  []struct {
 						Placement struct {
 							Pull int `json:"pull_request"`
@@ -106,6 +122,13 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 				for _, got := range read.Attempts {
 					if got.ID != attempt {
 						continue
+					}
+					if receipt.ID != "" {
+						saved := got.Report
+						if saved == nil || saved.ID != receipt.ID || saved.Commit != receipt.Commit ||
+							saved.PullRequest == nil || *saved.PullRequest != *receipt.PullRequest {
+							t.Fatalf("attempt %s at delivered=%t has report %+v, want the accepted receipt %+v", attempt, want, saved, receipt)
+						}
 					}
 					if got.Delivered != want || len(got.Launches) != 1 || got.Launches[0].Placement.Pull != 0 {
 						t.Fatalf("attempt %s has %+v, want delivered=%t and the original launch still unbound to a pull request", attempt, got, want)
