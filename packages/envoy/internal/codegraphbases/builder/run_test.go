@@ -13,12 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
 
+const fixturePodUID = "5a16a63c-aea1-4da0-92ae-1beaaeda77e1"
+
 func testBuildJob(kind jobspec.Kind) *buildJob {
 	return &buildJob{
-		kind:    kind,
-		request: Request{Buckets: codegraphbases.BucketPair{"example-east": "example-store-east", "example-west": "example-store-west"}},
-		result:  &codegraphbases.RunResult{Buckets: make(map[string]codegraphbases.BucketResult)},
-		now:     func() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) },
+		kind: kind,
+		request: Request{
+			Repo: publicationRepo, RepositoryID: publicationRepositoryID,
+			Buckets: codegraphbases.BucketPair{"example-east": "example-store-east", "example-west": "example-store-west"},
+		},
+		result: &codegraphbases.RunResult{
+			RepositoryID: publicationRepositoryID, PodUID: fixturePodUID, Generation: fixtureGeneration,
+			Attempt: 1, Buckets: make(map[string]codegraphbases.BucketResult),
+		},
+		now: func() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) },
 	}
 }
 
@@ -154,7 +162,11 @@ func TestEngineMismatchKeepsItsSchedulerOutcome(t *testing.T) {
 func TestProductionJobDoesNotParseFaultEnvironment(t *testing.T) {
 	t.Parallel()
 	j := testBuildJob(jobspec.Update)
-	fault, err := resolveFault(t.Context(), nil, j.kind, j.request, "hold-publish-until:not-a-deadline")
+	fake, store := newPublicationStore(t)
+	for _, bucket := range j.request.Buckets {
+		fake.put(bucket, "v1/bucket-role.json", []byte(`{"role":"production"}`), j.now())
+	}
+	fault, err := resolveFault(t.Context(), store, j.kind, j.request, "hold-publish-until:not-a-deadline")
 	if err != nil || fault.kind != "" {
 		t.Fatalf("production Job honored its fault environment: %+v, %v", fault, err)
 	}
@@ -165,11 +177,11 @@ type testParentStore struct {
 	download func(context.Context, string, string) (int64, error)
 }
 
-func (s testParentStore) ReadIndex(_ context.Context, bucket, _, _ string) (codegraphbases.Index, int64, error) {
+func (s testParentStore) ReadIndex(_ context.Context, bucket, _ string, _ int64, _ string) (codegraphbases.Index, int64, error) {
 	return s.indexes[bucket], 1, nil
 }
 
-func (s testParentStore) Download(ctx context.Context, bucket, _, _ string, _ codegraphbases.Entry, stage string) (int64, error) {
+func (s testParentStore) Download(ctx context.Context, bucket, _ string, _ int64, _ string, _ codegraphbases.Entry, stage string) (int64, error) {
 	return s.download(ctx, bucket, stage)
 }
 
@@ -179,16 +191,18 @@ func TestStalledPredecessorLeavesTimeToDownloadFromOtherRegion(t *testing.T) {
 	defer cancel()
 	jobDeadline, _ := ctx.Deadline()
 	req := Request{
-		Repo:        "github.com/example/widget",
-		Buckets:     codegraphbases.BucketPair{"us-west1": "fixture-west", "us-central1": "fixture-central"},
-		Predecessor: "d23154e9-0609-42dc-9c55-63c0ef56bd33",
+		Repo:         publicationRepo,
+		RepositoryID: publicationRepositoryID,
+		Engine:       publicationEngine(),
+		Buckets:      codegraphbases.BucketPair{"us-west1": "fixture-west", "us-central1": "fixture-central"},
+		Predecessor:  "d23154e9-0609-42dc-9c55-63c0ef56bd33",
 	}
 	otherGeneration := "419ee310-4cba-457c-98a1-3f0c7a1ce86d"
 	var attempts []string
 	store := testParentStore{
 		indexes: map[string]codegraphbases.Index{
-			"fixture-west":    {Entries: []codegraphbases.Entry{{Generation: req.Predecessor, RunSequence: 2}}},
-			"fixture-central": {Entries: []codegraphbases.Entry{{Generation: otherGeneration, RunSequence: 1}}},
+			"fixture-west":    {Entries: []codegraphbases.Entry{{RepositoryID: publicationRepositoryID, Generation: req.Predecessor, RunSequence: 2}}},
+			"fixture-central": {Entries: []codegraphbases.Entry{{RepositoryID: publicationRepositoryID, Generation: otherGeneration, RunSequence: 1}}},
 		},
 		download: func(transferCtx context.Context, bucket, stage string) (int64, error) {
 			attempts = append(attempts, bucket)

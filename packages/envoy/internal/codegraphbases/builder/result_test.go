@@ -31,23 +31,24 @@ func TestEachBuilderModeWritesTheRunSchema(t *testing.T) {
 			j.result.Cluster = "worker-east"
 			j.result.KubernetesServiceAccount = "test-namespace/test-worker"
 			j.result.GoogleAccount = "worker@examples.iam.gserviceaccount.com"
-			j.result.Pods = []string{"5a16a63c-aea1-4da0-92ae-1beaaeda77e1"}
 			ops := jobOperations{
 				writeSources: func(context.Context, string) error { return nil },
-				fetchProbe:   func(context.Context) error { return nil },
+				fetchProbe:   func(context.Context) (int64, error) { return 0, nil },
 				build:        func(context.Context, *buildJob) (preparedBuild, error) { return preparedBuild{}, nil },
 				publish: func(context.Context, string, preparedBuild) (codegraphbases.BucketResult, int64, error) {
-					return codegraphbases.BucketResult{Result: "ok", Entry: "5a16a63c-aea1-4da0-92ae-1beaaeda77e1"}, 42, nil
+					return codegraphbases.BucketResult{Result: "ok", Entry: fixtureGeneration}, 42, nil
 				},
 				maintain: func(context.Context, string) error { return nil },
 			}
 			if err := j.run(t.Context(), ops); err != nil {
 				t.Fatal(err)
 			}
-			obj := resultJSON(t, *j.result)
-			delete(obj, "cluster")
-			if err := schema.Validate(obj); err == nil {
-				t.Fatal("validator accepted a result with its worker cluster omitted")
+			for _, field := range []string{"cluster", "repositoryId", "podUID", "generation"} {
+				obj := resultJSON(t, *j.result)
+				delete(obj, field)
+				if err := schema.Validate(obj); err == nil {
+					t.Fatalf("validator accepted a result missing %s", field)
+				}
 			}
 			if err := schema.Validate(resultJSON(t, *j.result)); err != nil {
 				t.Fatal(err)

@@ -16,9 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 )
 
-const fetchProbeResult = "fetch-probe"
-
-// Execute runs one Job in its main container and saves the outcome in both regions.
+// Execute runs one Job in its main container and saves the outcome for that Pod.
 func Execute(ctx context.Context, kind jobspec.Kind, req Request, stderr io.Writer) error {
 	if err := req.Validate(kind); err != nil {
 		return err
@@ -36,40 +34,79 @@ func Execute(ctx context.Context, kind jobspec.Kind, req Request, stderr io.Writ
 	if err != nil {
 		return err
 	}
+	originalBuckets := req.Buckets
+	var roleErr error
+	if !req.Test && kind != jobspec.FetchProbe {
+		req.Buckets, roleErr = verifyProductionBuckets(ctx, store, originalBuckets)
+		if len(req.Buckets) == 0 {
+			return roleErr
+		}
+	}
 
 	generation := uuid.NewString()
-	result, err := runIdentity(ctx, metadata.NewClient(nil), os.Getenv)
+	metadataClient := metadata.NewClient(nil)
+	result, err := runIdentity(ctx, metadataClient, os.Getenv)
 	if err != nil {
 		return err
 	}
 	result.Attempt = req.Attempt
-	result.Pods = []string{generation}
+	result.RepositoryID = req.RepositoryID
+	result.Generation = generation
 	result.Buckets = make(map[string]codegraphbases.BucketResult)
 	result.Phases = []codegraphbases.RunPhase{}
+	receiptBuckets, err := resultBuckets(ctx, metadataClient, originalBuckets)
+	if err != nil {
+		return err
+	}
+	for region, bucket := range originalBuckets {
+		if req.Buckets[region] == "" {
+			result.Buckets[region] = codegraphbases.BucketResult{Result: "upload"}
+			for i := range receiptBuckets {
+				if receiptBuckets[i] == bucket {
+					receiptBuckets[i] = ""
+				}
+			}
+		}
+	}
 
 	scratch, err := os.MkdirTemp("", "codegraph-builder-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	task := buildJob{kind: kind, request: req, fault: fault, result: &result, now: time.Now}
+	task := buildJob{kind: kind, request: req, fault: fault, result: &result, now: time.Now, receiptBuckets: receiptBuckets}
+	store.Now = task.now
 	report := task.measurementReport()
-	backend := jobStorage{store: store, request: req, stderr: stderr, scratch: scratch, measurements: report}
-	runErr := task.run(ctx, backend.operations(kind, generation, result.Job))
+	var disk *diskSampler
+	if report != nil {
+		disk = startDiskSampler(scratch)
+		defer disk.close()
+	}
+	task.receipts = task.phaseRecorder(store, disk)
+	backend := jobStorage{store: store, request: req, stderr: stderr, scratch: scratch, measurements: report, job: &task}
+	var runErr error
+	if req.RequiredDiskBytes > 0 {
+		runErr = task.phase(ctx, "disk", func() error {
+			return checkRequiredDiskSpace(scratch, req.RequiredDiskBytes)
+		})
+	}
+	if runErr == nil {
+		runErr = task.run(ctx, backend.operations(kind, generation, result.Job, result.PodUID))
+	}
+	runErr = errors.Join(roleErr, runErr)
+	if runErr != nil {
+		result.Reason = runErr.Error()
+	}
 	return errors.Join(runErr, task.saveReceipts(ctx, generation, store, report, stderr))
 }
 
 func (j *buildJob) saveReceipts(ctx context.Context, generation string, store *codegraphbases.Store, report *measurementReport, stderr io.Writer) error {
-	resultEngine := j.request.Engine.Hash
-	if j.kind == jobspec.FetchProbe {
-		resultEngine = fetchProbeResult
-	}
 	reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
 	var resultErr error
 	var receipts sync.WaitGroup
 	receipts.Go(func() {
-		resultErr = j.saveResult(reportCtx, resultEngine, store.WriteRunResult)
+		resultErr = j.saveResult(reportCtx, store.WriteRunResult)
 	})
 	measurementErr := j.saveMeasurements(reportCtx, generation, store, report, stderr)
 	receipts.Wait()
@@ -93,6 +130,25 @@ func resolveFault(ctx context.Context, store *codegraphbases.Store, kind jobspec
 	return fault, nil
 }
 
+func verifyProductionBuckets(ctx context.Context, store *codegraphbases.Store, buckets codegraphbases.BucketPair) (codegraphbases.BucketPair, error) {
+	regions := buckets.Regions()
+	outcomes := parallelRegions(regions, func(region string) regionOutcome {
+		readCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		return regionOutcome{err: testguard.VerifyRoles(readCtx, store.Client, map[string]string{region: buckets[region]}, "production")}
+	})
+	verified := make(codegraphbases.BucketPair, len(buckets))
+	var errs []error
+	for i, region := range regions {
+		if outcomes[i].err != nil {
+			errs = append(errs, fmt.Errorf("verify %s production bucket: %w", region, outcomes[i].err))
+		} else {
+			verified[region] = buckets[region]
+		}
+	}
+	return verified, errors.Join(errs...)
+}
+
 // TestBucketRoleRefusal identifies a failed read or a role other than test.
 type TestBucketRoleRefusal struct{ err error }
 
@@ -103,16 +159,19 @@ func (r *TestBucketRoleRefusal) Error() string {
 func (r *TestBucketRoleRefusal) Unwrap() error { return r.err }
 
 type buildJob struct {
-	kind    jobspec.Kind
-	request Request
-	fault   jobFault
-	result  *codegraphbases.RunResult
-	now     func() time.Time
+	kind             jobspec.Kind
+	request          Request
+	fault            jobFault
+	result           *codegraphbases.RunResult
+	now              func() time.Time
+	receipts         *phaseRecorder
+	receiptBuckets   [2]string
+	sourceResolution *SourceResolution
 }
 
 type jobOperations struct {
 	writeSources func(context.Context, string) error
-	fetchProbe   func(context.Context) error
+	fetchProbe   func(context.Context) (int64, error)
 	build        func(context.Context, *buildJob) (preparedBuild, error)
 	publish      func(context.Context, string, preparedBuild) (codegraphbases.BucketResult, int64, error)
 	maintain     func(context.Context, string) error
@@ -128,18 +187,13 @@ func (e *stageFailure) Unwrap() error { return e.err }
 
 func (j *buildJob) run(ctx context.Context, ops jobOperations) error {
 	regions := j.request.Buckets.Regions()
-	hold := (j.kind == jobspec.Full || j.kind == jobspec.Update) && j.fault.holds(j.now())
+	build := j.kind == jobspec.Full || j.kind == jobspec.Update
+	hold := build && j.fault.holds(j.now())
 	var lists map[string]<-chan regionOutcome
 	var listReady <-chan bool
 	if !hold {
 		lists, listReady = j.startLists(ctx, regions, ops.writeSources)
-	}
-
-	var prepared preparedBuild
-	var err error
-	switch j.kind {
-	case jobspec.Full, jobspec.Update:
-		if !hold {
+		if build || j.kind == jobspec.FetchProbe {
 			ready := false
 			for range regions {
 				if <-listReady {
@@ -148,21 +202,33 @@ func (j *buildJob) run(ctx context.Context, ops jobOperations) error {
 				}
 			}
 			if !ready {
-				return j.publishRegions(ctx, regions, lists, ops, prepared)
+				return j.publishRegions(ctx, regions, lists, ops, preparedBuild{})
 			}
 		}
+	}
+
+	var prepared preparedBuild
+	var err error
+	switch j.kind {
+	case jobspec.Full, jobspec.Update:
 		prepared, err = ops.build(ctx, j)
 		if prepared.generation != nil {
 			defer prepared.generation.Close()
 		}
 	case jobspec.FetchProbe:
-		err = j.phase("fetch", func() error { return ops.fetchProbe(ctx) })
+		err = j.phase(ctx, "fetch", func() error {
+			bytes, err := ops.fetchProbe(ctx)
+			j.result.Bytes += bytes
+			return err
+		})
 	}
 	if err != nil {
 		for _, region := range regions {
 			if list, ok := lists[region]; ok {
 				outcome := <-list
-				j.result.Phases = append(j.result.Phases, outcome.phase)
+				if outcome.phase.Step != "" {
+					j.result.Phases = append(j.result.Phases, outcome.phase)
+				}
 				if outcome.err != nil {
 					j.result.Buckets[region] = codegraphbases.BucketResult{Result: "upload"}
 				}
@@ -217,14 +283,12 @@ func (j *buildJob) startLists(ctx context.Context, regions []string, write func(
 		done := make(chan regionOutcome, 1)
 		lists[region] = done
 		go func() {
-			start := j.now().UTC()
-			listCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-			err := write(listCtx, j.request.Buckets[region])
-			done <- regionOutcome{
-				phase: codegraphbases.RunPhase{Step: "list-" + region, Start: start, End: j.now().UTC()},
-				err:   err,
-			}
+			phase, err := j.observePhase(ctx, "list-"+region, func() (int64, error) {
+				listCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				return 0, write(listCtx, j.request.Buckets[region])
+			})
+			done <- regionOutcome{phase: phase, err: err}
 			ready <- err == nil
 		}()
 	}
@@ -237,28 +301,32 @@ func (j *buildJob) publishRegions(ctx context.Context, regions []string, lists m
 		if list.err != nil {
 			return regionOutcome{list: list.phase, err: fmt.Errorf("publish sources: %w", list.err)}
 		}
-		start := j.now().UTC()
-		result, bytes, err := j.publishRegion(ctx, region, ops, prepared)
-		return regionOutcome{
-			list:   list.phase,
-			phase:  codegraphbases.RunPhase{Step: string(j.kind) + "-" + region, Start: start, End: j.now().UTC()},
-			result: result, bytes: bytes, err: err,
-		}
+		var result codegraphbases.BucketResult
+		var bytes int64
+		phase, err := j.observePhase(ctx, string(j.kind)+"-"+region, func() (int64, error) {
+			var err error
+			result, bytes, err = j.publishRegion(ctx, region, ops, prepared)
+			return bytes, err
+		})
+		return regionOutcome{list: list.phase, phase: phase, result: result, bytes: bytes, err: err}
 	})
 	var errs []error
 	for i, outcome := range outcomes {
 		region := regions[i]
-		j.result.Phases = append(j.result.Phases, outcome.list)
+		if outcome.list.Step != "" {
+			j.result.Phases = append(j.result.Phases, outcome.list)
+		}
 		if outcome.phase.Step != "" {
 			j.result.Phases = append(j.result.Phases, outcome.phase)
 		}
 		j.result.Bytes += outcome.bytes
-		if outcome.err != nil {
-			j.result.Buckets[region] = codegraphbases.BucketResult{Result: "upload"}
-			errs = append(errs, fmt.Errorf("%s: %w", region, outcome.err))
-			continue
+		if outcome.result.Result == "" {
+			outcome.result = codegraphbases.BucketResult{Result: "upload"}
 		}
 		j.result.Buckets[region] = outcome.result
+		if outcome.err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", region, outcome.err))
+		}
 	}
 	err := errors.Join(errs...)
 	if err != nil {
@@ -289,20 +357,16 @@ func (j *buildJob) publishRegion(ctx context.Context, region string, ops jobOper
 		defer cancel()
 		return ops.publish(publishCtx, bucket, prepared)
 	}
-	return codegraphbases.BucketResult{Result: "ok"}, 0, ops.maintain(ctx, bucket)
+	if err := ops.maintain(ctx, bucket); err != nil {
+		return codegraphbases.BucketResult{}, 0, err
+	}
+	return codegraphbases.BucketResult{Result: "ok"}, 0, nil
 }
 
-func (j *buildJob) phase(name string, run func() error) error {
-	start := j.now().UTC()
-	err := run()
-	j.result.Phases = append(j.result.Phases, codegraphbases.RunPhase{Step: name, Start: start, End: j.now().UTC()})
-	return err
-}
-
-func (j *buildJob) saveResult(ctx context.Context, engine string, write func(context.Context, string, string, string, codegraphbases.RunResult) error) error {
-	return j.writeToBuckets(func(bucket string) error {
-		return write(ctx, bucket, j.request.Repo, engine, *j.result)
-	}, "write run result")
+func (j *buildJob) saveResult(ctx context.Context, write func(context.Context, string, string, string, codegraphbases.RunResult) error) error {
+	return j.writePodReceipt(ctx, func(ctx context.Context, bucket string) error {
+		return write(ctx, bucket, j.request.Repo, j.request.Engine.Hash, *j.result)
+	})
 }
 
 func (j *buildJob) writeToBuckets(write func(string) error, action string) error {
