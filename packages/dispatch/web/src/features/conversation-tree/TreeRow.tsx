@@ -111,12 +111,17 @@ export function rowDomId(id: string): string {
 const GUIDES =
   "repeating-linear-gradient(to right, transparent 0 calc(var(--tree-step) / 2 - 1px), var(--color-page-guide) calc(var(--tree-step) / 2 - 1px) calc(var(--tree-step) / 2), transparent calc(var(--tree-step) / 2) var(--tree-step))";
 
+/** The step a row takes in from its parent, and how far in it may stand at all: never past 40% of
+    the row, so a chain of questions deep in the tree keeps its words readable where a shallow tree
+    looks as it did. A row deeper than that stands at the edge, and a zoom draws it from its own
+    root. */
 export function depthStyle(depth: number): CSSProperties {
+  const indent = `min(calc(var(--tree-step) * min(${depth}, var(--tree-cap))), 40%)`;
   return {
     backgroundImage: depth === 0 ? undefined : GUIDES,
     backgroundRepeat: "no-repeat",
-    backgroundSize: `calc(var(--tree-step) * min(${depth}, var(--tree-cap))) 100%`,
-    paddingLeft: `calc(var(--tree-step) * min(${depth}, var(--tree-cap)) + 4px)`,
+    backgroundSize: `${indent} 100%`,
+    paddingLeft: `calc(${indent} + 4px)`,
   };
 }
 
@@ -192,7 +197,10 @@ function Field({
   );
 }
 
-const FIT_STEPS = ["label", "dot", "tight", "kind", "when", "who"] as const;
+/** The steps a line takes to fit, in order. whom drops the person an agent writes for, which is
+    the last part of the line that is not the name itself: a line that has dropped it still says
+    who wrote the row, where who leaves no name at all. */
+const FIT_STEPS = ["label", "dot", "tight", "kind", "when", "whom", "who"] as const;
 
 /** Whether a line's parts pass its right edge, or a part that shrinks cuts its own words. A part
     that does not shrink is as wide as its words, so its scroll width says nothing of a cut: on a
@@ -625,11 +633,16 @@ function Words({
   issueKey,
   near,
   onQuote,
+  beside = false,
 }: {
   readonly row: Row;
   readonly issueKey: string;
   readonly near: boolean;
   readonly onQuote?: ((blocks: readonly string[]) => void) | undefined;
+  /** True where the words wrap beside the options an answer chose. There the line is a narrow
+   *  strip, and anywhere would break a word in two rather than take the whole word below the
+   *  options; break-word takes the word down and breaks only one that no line holds. */
+  readonly beside?: boolean;
 }): ReactNode {
   const quiet = isRemoved(row.state);
   const tone = quiet
@@ -644,7 +657,9 @@ function Words({
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null);
   return (
     <QuotableText onQuote={onQuote}>
-      <div className={`min-w-0 [overflow-wrap:anywhere] ${tone}`}>
+      <div
+        className={`min-w-0 ${beside ? "[overflow-wrap:break-word]" : "[overflow-wrap:anywhere]"} ${tone}`}
+      >
         {near ? (
           <MarkdownBody
             markdown={row.text}
@@ -800,11 +815,17 @@ function TreeRowView({
         ) : row.kind === "answer" ? (
           <div className="flow-root min-w-0" data-tree-answer-line="">
             {row.chosen.length > 0 ? (
-              <span className="float-left mr-2 font-semibold text-page-decision">
+              <span className="float-left mr-2 max-w-full font-semibold text-page-decision">
                 {row.chosen.join(", ")}
               </span>
             ) : null}
-            <Words issueKey={issueKey} near={isNear} onQuote={quote} row={row} />
+            <Words
+              beside={row.chosen.length > 0}
+              issueKey={issueKey}
+              near={isNear}
+              onQuote={quote}
+              row={row}
+            />
           </div>
         ) : (
           <Words issueKey={issueKey} near={isNear} onQuote={quote} row={row} />

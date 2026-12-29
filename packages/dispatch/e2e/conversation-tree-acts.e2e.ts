@@ -681,3 +681,70 @@ test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, 
   await expect(menu).toHaveCount(0);
   await expect(page.locator("[data-tree-crumbs]"), "Zoom in, the last item, ran").toBeVisible();
 });
+
+const MANY = ["Waiting on me first", "Waiting on the reader", "Waiting on the build"] as const;
+
+/** Every word the line draws, and whether any of them is drawn in two pieces on two lines. */
+async function brokenWords(line: Locator): Promise<readonly string[]> {
+  return line.evaluate((element) => {
+    const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const broken: string[] = [];
+    while (walk.nextNode() !== null) {
+      const node = walk.currentNode;
+      const words = node.textContent ?? "";
+      for (const found of words.matchAll(/\S+/gu)) {
+        const at = found.index;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + found[0].length);
+        const tops = new Set(
+          [...range.getClientRects()]
+            .filter((box) => box.width > 0.5)
+            .map((box) => Math.round(box.top))
+        );
+        if (tops.size > 1) broken.push(found[0]);
+      }
+    }
+    return broken;
+  });
+}
+
+// SLOW(>=2s): two widths, each a page load with an answer that chose three options and wrote a note.
+test("tree-answer-words: no word of an answer that chose three options and wrote a note is drawn in two pieces", async ({
+  page,
+}) => {
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+  const key = await newIssue("An answer whose words stay whole");
+  const post = await comment(key, `dispatch://${key}`, "A queue that keeps its order.");
+  const asked = await send(
+    `/api/v2/issues/${key}/asks`,
+    {
+      multiple: true,
+      options: MANY.map((label) => ({ label })),
+      question: "What are we waiting for?",
+      under: `dispatch://${key}/comment/${post}`,
+    },
+    "session"
+  );
+  expect(asked.status, `the ask: ${await asked.clone().text()}`).toBe(201);
+  const id = ((await asked.json()) as { readonly id: string }).id;
+  const answered = await send(
+    `/api/v1/asks/${id}/answer`,
+    {
+      expected_edited_at: null,
+      selected: [...MANY],
+      text: "Waiting on me first, then the reader.",
+    },
+    "alice"
+  );
+  expect(answered.status, `the answer: ${await answered.clone().text()}`).toBe(200);
+  for (const width of [800, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const answer = rowOf(page, `ask/${id}/answer`);
+    await expect(answer).toBeVisible();
+    const line = answer.locator("[data-tree-answer-line]");
+    await expect(line).toContainText("Waiting on me first");
+    expect(await brokenWords(line), `${width} px: words drawn in two pieces`).toEqual([]);
+  }
+});

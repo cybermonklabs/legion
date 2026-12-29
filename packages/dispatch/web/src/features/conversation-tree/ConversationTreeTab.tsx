@@ -332,8 +332,8 @@ export default function ConversationTreeTab({
 
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
   const room = useRef<HTMLDivElement>(null);
-  const anchorState = useRef({ itemOf, list, selected, visible });
-  anchorState.current = { itemOf, list, selected, visible };
+  const anchorState = useRef({ itemOf, lineOf, list, selected, visible });
+  anchorState.current = { itemOf, lineOf, list, selected, visible };
   const keeper = useRef({
     hold: () => {
       const before = anchor.current;
@@ -362,6 +362,7 @@ export default function ConversationTreeTab({
     record: () => {
       const {
         itemOf: items,
+        lineOf: written,
         list: drawn,
         selected: chosen,
         visible: shownNow,
@@ -380,13 +381,18 @@ export default function ConversationTreeTab({
         focus !== null && drawn.contains(focus)
           ? focus.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE)
           : undefined;
-      const id = inView(focusedRow)
-        ? focusedRow
-        : inView(chosen)
-          ? chosen
-          : [...drawn.children]
-              .find((child) => child.getBoundingClientRect().bottom > 0)
-              ?.getAttribute(ROW_ATTRIBUTE);
+      /** An empty row the writer has only opened holds nothing to keep still, so what arrives
+          above it leaves the rows above where they are and moves the empty row down. A row with
+          words in it keeps its place, and the caret with it. */
+      const holds = (id: string): boolean => (written.get(id)?.text ?? "x").trim() !== "";
+      const id =
+        inView(focusedRow) && holds(focusedRow)
+          ? focusedRow
+          : inView(chosen) && holds(chosen)
+            ? chosen
+            : [...drawn.children]
+                .find((child) => child.getBoundingClientRect().bottom > 0)
+                ?.getAttribute(ROW_ATTRIBUTE);
       const top = id == null ? undefined : placeOf(document.getElementById(rowDomId(id)));
       anchor.current = id == null || top === undefined ? undefined : { id, top };
     },

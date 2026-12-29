@@ -1395,6 +1395,12 @@ html[data-issue-page-drawn]
   text-underline-offset: 3px;
 }
 
+/** A by-line too narrow for the whole name drops the person an agent writes for first, so the
+    agent's name and "unanswered" stay (TreeRow's FIT_STEPS). */
+[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
+  display: none;
+}
+
 [data-node-words] a[data-row-chip] {
   font-size: 12px;
   font-weight: 500;

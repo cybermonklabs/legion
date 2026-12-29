@@ -135,3 +135,88 @@ test("rows that arrive above the row being written leave it in its place in the 
     });
   }
 });
+
+// SLOW(>=2s): a page load at 800 px, a tree taller than the window, and three rows written by a
+// session while the person's own row stands empty.
+test("an empty row the person has opened holds nothing still: what arrives above it leaves the person's own post where it is", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 700, width: 800 });
+  await createProject({ key: "EMPTYROW", name: "A row with no words" });
+  const key = (await createIssue({ project: "EMPTYROW", title: "An empty row holds nothing" })).key;
+  const first = await comment(key, `dispatch://${key}`, "A first post at the top.", false);
+  for (let filler = 0; filler < 12; filler += 1) {
+    await comment(key, `dispatch://${key}`, `A post of the person, number ${filler + 1}.`, false);
+  }
+  const last = await comment(key, `dispatch://${key}`, "The post the person wrote last.", false);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const mine = page.locator(`[data-tree-row="comment/${last}"]`);
+  await expect(mine).toBeVisible();
+  await mine.scrollIntoViewIfNeeded();
+  await mine.focus();
+  await page.keyboard.press("Enter");
+  await expect(liveField(page)).toBeFocused();
+  await expect(liveField(page)).toHaveValue("");
+  const line = treeOf(page).locator("[data-tree-line]");
+  const before = await topOf(mine);
+  const lineBefore = await topOf(line);
+  const firstRef = `dispatch://${key}/comment/${first}`;
+  const replies: string[] = [];
+  for (const words of ["A reply above.", "Another reply above.", "A third reply above."]) {
+    replies.push(await comment(key, firstRef, words, true));
+  }
+  for (const reply of replies) {
+    await expect(page.locator(`[data-tree-row="comment/${reply}"]`)).toBeVisible();
+  }
+  await page.waitForTimeout(300);
+  const after = await topOf(mine);
+  expect(
+    Math.abs(after - before),
+    `the person's own post moved from ${before} to ${after}`
+  ).toBeLessThan(1);
+  expect(after, "the person's own post is still on the screen").toBeGreaterThan(0);
+  expect(await topOf(line), "the empty row did not pull the page up").toBeGreaterThanOrEqual(
+    lineBefore
+  );
+  await expect(liveField(page), "the empty row keeps the focus").toBeFocused();
+});
+
+// SLOW(>=2s): one page load at 800 px with a chain 21 deep, then the same tree at 1440 and 390 px.
+test("the indent stops at 40% of the row, so a deep chain keeps its words, and a shallow row stands where it did", async ({
+  page,
+}) => {
+  await createProject({ key: "DEEPCHAIN", name: "A chain of questions" });
+  const key = (await createIssue({ project: "DEEPCHAIN", title: "A chain that goes deep" })).key;
+  let under = `dispatch://${key}`;
+  const chain: string[] = [];
+  for (let step = 0; step < 21; step += 1) {
+    const id = await comment(key, under, `A word of the chain, step ${step + 1}.`, step % 2 === 1);
+    chain.push(id);
+    under = `dispatch://${key}/comment/${id}`;
+  }
+  const deepest = chain.at(-1) ?? "";
+  const second = chain[1] ?? "";
+  await page.setViewportSize({ height: 900, width: 800 });
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const words = page.locator(`[data-tree-row="comment/${deepest}"] [data-tree-words]`);
+  await expect(words).toBeVisible();
+  const wide = await words.evaluate((element) => element.getBoundingClientRect().width);
+  expect(wide, "the deepest row keeps room for its words at 800 px").toBeGreaterThanOrEqual(200);
+
+  for (const size of [1440, 390]) {
+    await page.setViewportSize({ height: 900, width: size });
+    const row = page.locator(`[data-tree-row="comment/${second}"]`);
+    await expect(row).toBeVisible();
+    const stands = await row.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const step = Number.parseFloat(style.getPropertyValue("--tree-step"));
+      const cap = Number.parseFloat(style.getPropertyValue("--tree-cap"));
+      const depth = Number(element.getAttribute("aria-level") ?? "1") - 1;
+      return { padding: Number.parseFloat(style.paddingLeft), step: step * Math.min(depth, cap) };
+    });
+    expect(
+      Math.abs(stands.padding - (stands.step + 4)),
+      `${size} px: a shallow row stands where its step puts it`
+    ).toBeLessThan(0.5);
+  }
+});
