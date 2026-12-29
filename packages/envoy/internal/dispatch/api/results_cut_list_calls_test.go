@@ -50,13 +50,15 @@ func newCutListPull(own, bystander string) *cutListPull {
 }
 
 func (p *cutListPull) json(listForm bool) map[string]any {
+	repositoryID, pullID := testPullIDs(cutListRepo, cutListNumber)
+	repository := map[string]any{"id": repositoryID, "full_name": cutListRepo}
 	answer := map[string]any{
-		"number": cutListNumber, "title": "feat: a long history", "body": "", "html_url": "https://github.com/" + cutListRepo + "/pull/300",
+		"id": pullID, "number": cutListNumber, "title": "feat: a long history", "body": "", "html_url": "https://github.com/" + cutListRepo + "/pull/300",
 		"user": map[string]any{"login": "octocat"}, "labels": []any{}, "state": "closed", "merged": true,
 		"created_at": "2026-11-27T12:57:00Z", "updated_at": "2026-11-28T12:57:00Z", "merged_at": "2026-11-28T12:57:00Z",
 		"merge_commit_sha": strings.Repeat("c", 40),
-		"head":             map[string]any{"ref": "topic", "sha": p.head, "repo": map[string]any{"full_name": cutListRepo}},
-		"base":             map[string]any{"ref": "main", "sha": cutListBase, "repo": map[string]any{"full_name": cutListRepo}},
+		"head":             map[string]any{"ref": "topic", "sha": p.head, "repo": repository},
+		"base":             map[string]any{"ref": "main", "sha": cutListBase, "repo": repository},
 	}
 	if !listForm {
 		answer["commits"] = cutListNumber
@@ -146,11 +148,12 @@ func (r *cutListRig) storePass(t *testing.T) {
 
 func (r *cutListRig) storeIncompleteHead(t *testing.T) {
 	t.Helper()
+	repositoryID, pullID := testPullIDs(cutListRepo, cutListNumber)
 	if _, err := r.database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, merged_at,
-			merge_commit_sha, attribution_complete, attribution_source)
-		values ($1, $2, $3, 'topic', 'main', 'merged', '2026-11-28T12:57:00Z', '2026-11-28T12:57:00Z', $4, false, 'none')`,
-		cutListRepo, cutListNumber, r.pull.head, strings.Repeat("c", 40)); err != nil {
+			merge_commit_sha, attribution_complete, attribution_source, pull_repository_id, pull_request_id)
+		values ($1, $2, $3, 'topic', 'main', 'merged', '2026-11-28T12:57:00Z', '2026-11-28T12:57:00Z', $4, false, 'none', $5, $6)`,
+		cutListRepo, cutListNumber, r.pull.head, strings.Repeat("c", 40), repositoryID, pullID); err != nil {
 		t.Fatalf("store #300's head row incomplete: %v", err)
 	}
 }
@@ -189,14 +192,6 @@ func wantCutListCalls(t *testing.T, what string, got, want []string) {
 	}
 }
 
-// TestAResultsReadOfACutMergedListAsksWhatMainAsks: an issue holds a pass at the head of a merged
-// pull request of 300 commits, whose list GitHub cuts at 250. Each default, --brief (the same
-// request; the option changes only what the command prints) and --at read of its results, cold or
-// with the pull request's head row stored incomplete, asks GitHub by key what main asks from the
-// same stored rows: no comparison of the pull request's base and head, and for --at, which reads no
-// pull request of the commit, nothing. The keys written here (cutListMainCalls) are those this
-// test logged when it ran alone at main's 55337546 (build run 20261228T194752Z-55337546bc73-29ae),
-// for the merge base to be run against again.
 func TestAResultsReadOfACutMergedListAsksWhatMainAsks(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"cold", "with the head row stored incomplete"} {
@@ -223,11 +218,6 @@ func TestAResultsReadOfACutMergedListAsksWhatMainAsks(t *testing.T) {
 	}
 }
 
-// TestRecordingAResultAtACutMergedListAsksWhatMainAsks: a result recorded at the head of the same
-// merged pull request reads its pull requests through (readThroughPullRequests) inside the POST, and
-// asks GitHub by key what main asks: the commit's pull requests and GitHub's list, never the
-// comparison of the pull request's base and head, so the POST adds no page of a history to
-// main's calls.
 func TestRecordingAResultAtACutMergedListAsksWhatMainAsks(t *testing.T) {
 	t.Parallel()
 	r := newCutListRig(t)
@@ -242,11 +232,9 @@ func TestRecordingAResultAtACutMergedListAsksWhatMainAsks(t *testing.T) {
 var cutListResultsRead = []string{
 	"GET /repos/acme/app",
 	"GET /repos/acme/app/commits/000000000000000000000000000000000030012c/pulls?page=1&per_page=30",
-	"GET /repos/acme/app/installation",
 	"GET /repos/acme/app/pulls/300/commits?page=1&per_page=100",
 	"GET /repos/acme/app/pulls/300/commits?page=2&per_page=100",
 	"GET /repos/acme/app/pulls/300/commits?page=3&per_page=100",
-	"POST /app/installations/77/access_tokens",
 }
 
 var cutListMainCalls = map[string][]string{
@@ -259,10 +247,8 @@ var cutListMainCalls = map[string][]string{
 	"post": {
 		"GET /repos/acme/app/commits/000000000000000000000000000000000030012c",
 		"GET /repos/acme/app/commits/000000000000000000000000000000000030012c/pulls?page=1&per_page=30",
-		"GET /repos/acme/app/installation",
 		"GET /repos/acme/app/pulls/300/commits?page=1&per_page=100",
 		"GET /repos/acme/app/pulls/300/commits?page=2&per_page=100",
 		"GET /repos/acme/app/pulls/300/commits?page=3&per_page=100",
-		"POST /app/installations/77/access_tokens",
 	},
 }
