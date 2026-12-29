@@ -622,6 +622,64 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 	}
 }
 
+// A read request of a short re-run whose token GitHub refused first (the App's installation gone
+// from the repository, its lookup answering 404) has read no job list yet, so those refusals spend
+// none of the list's rerunJobsTries: once the App is back, a list that fails once is read again at
+// the backoff, the request kept until then, and the head settles. Counted with the refusals, two of
+// them made that first failure the list's last try, which passed the list over and deleted the
+// request, and a pure re-run past its 6-hour asks had nothing left to ask for it again. The control
+// is the same failure with no refusal before it, as main reads it.
+func TestARerunsJobListKeepsItsTriesThoughGitHubRefusedTheTokenFirst(t *testing.T) {
+	t.Parallel()
+	const refusedToken = "ci verify did not answer a read request: no token for the repository"
+	installation := "/repos/" + gitHubRepository + "/installation"
+	for _, row := range []struct {
+		name     string
+		refusals int
+	}{
+		{"two refused tokens, then one failed list", 2},
+		{"one failed list and no refused token", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessBeforeTheListener(t, verdictAppID)
+			if row.refusals > 0 {
+				// Refused from the start, so no installation lookup of the repository is cached.
+				h.github.answerStatus(installation, http.StatusNotFound)
+			}
+			settlements := h.rerunHarnessSettled(false, rerunFirst())
+			h.github.failNext(rerunJobsPath)
+			h.rerunListed(rerunFailedJobs("success"))
+			h.rerunDelivered(rerunFailedJobs("success"))
+			began := h.ciClock.Now()
+			for strings.Count(h.logs.String(), refusedToken) < row.refusals {
+				if h.ciClock.Now().Sub(began) > 10*time.Minute {
+					t.Fatalf("the read request was refused its token %d times in 10 minutes, want %d:\n%s",
+						strings.Count(h.logs.String(), refusedToken), row.refusals, h.logs.String())
+				}
+				if _, after, published := h.rerunSettlement(settlements, listenerTick); published {
+					t.Fatalf("the re-run settled %s on, while GitHub refused the read request its token", after)
+				}
+			}
+			if refused := strings.Count(h.logs.String(), refusedToken); refused != row.refusals {
+				t.Fatalf("the read request was refused its token %d times, want %d", refused, row.refusals)
+			}
+			if listed := h.github.countPath(rerunJobsPath); listed != 0 {
+				t.Fatalf("GitHub was asked for the run's jobs %d times with no token, want none", listed)
+			}
+			h.github.answerStatus(installation, 0)
+
+			h.wantRerunSettled(settlements, 10*time.Minute, 2, 0, 2)
+			if strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
+				t.Fatalf("the list was passed over after %d refused tokens and one failed list, want it read again:\n%s", row.refusals, h.logs.String())
+			}
+			if listed := h.github.countPath(rerunJobsPath); listed != 2 {
+				t.Fatalf("GitHub was asked for the run's jobs %d times, want twice: the failed list, then the list that placed the jobs", listed)
+			}
+		})
+	}
+}
+
 func TestAJobListThatFailsForGoodIsReadForSixHoursAtMost(t *testing.T) {
 	t.Parallel()
 	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
