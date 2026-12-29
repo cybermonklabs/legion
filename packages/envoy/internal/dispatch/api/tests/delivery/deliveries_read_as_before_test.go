@@ -422,6 +422,7 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 			  and state = 'pending'
 			  and attempt_count >= 1
 			  and next_attempt_at is not null
+			  and created_at > now() - interval '24 hours'
 		`, allPosts); err != nil {
 			t.Fatalf("advance backed-off delivery intents: %v", err)
 		}
@@ -836,11 +837,10 @@ func (rig *readAsBeforeRig) deleteAs(t *testing.T, target string) {
 	})
 }
 
-const readAsBeforeLastSeen = 1762000000000
-
 const (
-	readAsBeforeStopped = "stopped"
-	readAsBeforeGone    = "gone"
+	readAsBeforeStopped    = "stopped"
+	readAsBeforeGone       = "gone"
+	readAsBeforeUnreadable = "unreadable"
 )
 
 const (
@@ -910,7 +910,7 @@ func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSessi
 			rows := []map[string]any{}
 			for id, session := range sessions {
 				if session.registry == "" {
-					rows = append(rows, readAsBeforeLiveRow(id, session))
+					rows = append(rows, apitest.ReadAsBeforeLiveRow(id, session.title, session.capabilities))
 				}
 			}
 			_ = json.NewEncoder(w).Encode(rows)
@@ -926,29 +926,24 @@ func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSessi
 	return listener
 }
 
-func readAsBeforeLiveRow(id string, session readAsBeforeSession) map[string]any {
-	return map[string]any{
-		"session_id": id, "title": session.title, "machine_id": "m1", "host": "m1",
-		"capabilities": session.capabilities, "topics": []string{}, "roles": []string{},
-		"last_seen": readAsBeforeLastSeen, "state": envoy.StateLive,
-	}
-}
-
 func (l *readAsBeforeListener) writeRegistry(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 	session, known := l.sessions[id]
 	withStopped := slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), envoy.StateStopped)
 	switch {
+	case session.registry == readAsBeforeUnreadable:
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"service starting"}`))
 	case !known || session.registry == readAsBeforeGone || (session.registry == readAsBeforeStopped && !withStopped):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no live session ` + id + `","state":"gone"}`))
 	case session.registry == readAsBeforeStopped:
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"session_id": id, "state": envoy.StateStopped, "last_seen": readAsBeforeLastSeen,
+			"session_id": id, "state": envoy.StateStopped, "last_seen": apitest.ReadAsBeforeLastSeen,
 			"title": session.title, "capabilities": session.capabilities, "topics": []string{},
 		})
 	default:
-		_ = json.NewEncoder(w).Encode(readAsBeforeLiveRow(id, session))
+		_ = json.NewEncoder(w).Encode(apitest.ReadAsBeforeLiveRow(id, session.title, session.capabilities))
 	}
 }
 
@@ -962,7 +957,7 @@ func (l *readAsBeforeListener) writeRole(w http.ResponseWriter, role string) {
 	session := l.sessions[holder]
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"role": role, "holder": holder, "title": session.title, "capabilities": session.capabilities,
-		"holder_state": envoy.StateLive, "last_seen": readAsBeforeLastSeen,
+		"holder_state": envoy.StateLive, "last_seen": apitest.ReadAsBeforeLastSeen,
 	})
 }
 
@@ -1025,7 +1020,7 @@ func (l *readAsBeforeListener) writeSend(t *testing.T, w http.ResponseWriter, r 
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"event_id": "kept-" + envelope, "recipient": target, "holder": "s-took-the-role",
-			"kept": true, "kept_until": readAsBeforeLastSeen,
+			"kept": true, "kept_until": apitest.ReadAsBeforeLastSeen,
 		})
 		return
 	case readAsBeforeNoLiveSession:

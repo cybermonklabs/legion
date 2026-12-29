@@ -86,7 +86,7 @@ func (e UndeliveredEvent) reference() (reference string, isDocument bool) {
 		document = refs.ArtifactRef(e.Document.IssueKey, e.Document.Project, e.Document.Session, e.Document.Slug, e.Document.Kind, e.Document.Primary)
 	}
 	post := ""
-	if kind := dispatchPostKind(e.EventType); kind != "" && e.PostID != "" {
+	if kind := DispatchPostKind(e.EventType); kind != "" && e.PostID != "" {
 		post = "/" + kind + "/" + e.PostID
 	}
 	switch {
@@ -98,7 +98,7 @@ func (e UndeliveredEvent) reference() (reference string, isDocument bool) {
 	return document, document != ""
 }
 
-func dispatchPostKind(eventType string) string {
+func DispatchPostKind(eventType string) string {
 	switch prefix, _, _ := strings.Cut(eventType, "."); prefix {
 	case "ask", "comment", "message":
 		return prefix

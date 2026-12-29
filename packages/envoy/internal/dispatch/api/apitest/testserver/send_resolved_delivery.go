@@ -10,9 +10,9 @@ import (
 
 var testDeliveredPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
 
-func TestDelivery(target api.ResolvedMention, route string) api.ResolvedDeliveryForTest {
-	return *api.NewResolvedDeliveryForTest(api.ResolvedDeliveryFieldsForTest{
+func TestDelivery(target api.ResolvedMention, route string) api.PreparedDeliveryForTest {
+	return *api.NewPreparedDeliveryForTest(*api.NewResolvedDeliveryForTest(api.ResolvedDeliveryFieldsForTest{
 		Target: target, Route: route, Post: testDeliveredPost, Body: "body", IdempotencyKey: "m1:steer",
 		Wanted: contracts.ExpectsReplyOptional, Frame: []byte(`{}`),
-	})
+	}))
 }

@@ -219,11 +219,16 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	laterRelease, err := messagePostAttempts.laterReleasePending(r.Context(), tx, message.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var pending []model.MessageDelivery
 	var receipts []model.Event
 	for index := range message.Deliveries {
 		attempt := &message.Deliveries[index]
-		if attempt.State != model.DeliveryStatePending {
+		if attempt.State != model.DeliveryStatePending || laterRelease(*attempt) {
 			continue
 		}
 		pending = append(pending, *attempt)
@@ -236,7 +241,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		if err := clear(b); err != nil {
 			return err
 		}
-		queueDeletedPostSettlement(b, message.ID, messageAttemptsRead(pending))
+		queueDeletedPostSettlement(b, message.ID, messagePostAttempts.read(pending))
 		graphstore.QueueNodes(b, messageNode)
 		for _, receipt := range receipts {
 			if err := s.Deps.Events.QueueAppend(b, receipt, collect); err != nil {
