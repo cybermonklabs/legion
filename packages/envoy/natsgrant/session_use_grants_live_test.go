@@ -40,7 +40,7 @@ func TestSessionUseFloorAndEdgeWaitingGrants(t *testing.T) {
 			publishes := map[string]bool{
 				"$KV.envoy_privacy_answer.session_use_floor":       dispatch,
 				"$KV.envoy_privacy_answer.session_use_floor.extra": false,
-				"$KV.envoy_privacy_answer.other":                  false,
+				"$KV.envoy_privacy_answer.other":                   false,
 				"_INBOX_envoy._session_use_floor.answer":           false,
 			}
 			subscribes := map[string]bool{
