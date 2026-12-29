@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -153,6 +156,28 @@ func TestTreeBranchPage(t *testing.T) {
 	}
 	if tail.Cursor != nil || tail.Remaining != nil || !slices.Equal(checkIDs, wantChecks) {
 		t.Fatalf("check continuation changed membership/order or did not end: got %v", checkIDs)
+	}
+}
+
+func TestEveryFormOfTheTreeOfNoIssueAnswersAsAHiddenIssuesDoes(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	before := time.Now().UTC().Format(threadActivityTime) + "," + uuid.NewString()
+	for _, query := range []url.Values{
+		{}, {"kind": {"issue"}}, {"view": {"plan"}}, {"branch": {"NOPE-404"}}, {"branch": {"no-such-node"}}, {"comments_before": {before}},
+	} {
+		form := "/tree?" + query.Encode()
+		hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/issues/"+f.hidden.issue+form, nil, sightOutsider)
+		missing := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/NOPE-404"+form, nil, "alice")
+		if hidden.Code != http.StatusNotFound || missing.Code != hidden.Code || missing.Body.String() != hidden.Body.String() {
+			t.Errorf("%s answers a hidden issue %d %s and no issue %d %s; want the same not-found refusal",
+				form, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+	}
+	branch := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/issues/"+f.seen.issue+"/tree?branch=no-such-node", nil, "alice")
+	if code, _ := refusalOf(t, branch); branch.Code != http.StatusNotFound || code != "NOT_FOUND" {
+		t.Errorf("a branch the issue does not have answers %d %s, want 404 NOT_FOUND", branch.Code, branch.Body.String())
 	}
 }
 

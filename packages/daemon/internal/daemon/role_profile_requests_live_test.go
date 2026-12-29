@@ -356,8 +356,6 @@ type roleProfileContribution struct {
 	before, after int
 }
 
-var roleProfileSlotGitHubReach = regexp.MustCompile(`^Your slot has GitHub credentials for these owners: [a-z0-9][a-z0-9_-]{0,38}(, [a-z0-9][a-z0-9_-]{0,38})*\. Each token reaches every repository in its GitHub App installation\.$`)
-
 func locateContribution(blocks []string, rolePart, deployment, addressingPrefix string, allowSlotReach bool) (roleProfileContribution, error) {
 	for i, block := range blocks {
 		at := strings.Index(block, rolePart)
@@ -390,7 +388,7 @@ func locateContribution(blocks []string, rolePart, deployment, addressingPrefix 
 				return roleProfileContribution{}, fmt.Errorf("system block %d holds the role's composed text at byte %d, but more than one paragraph follows its addressing: %s",
 					i, at, promptShown(trailing))
 			}
-			if !allowSlotReach || (slotReach != "Your slot has no GitHub credentials." && !roleProfileSlotGitHubReach.MatchString(slotReach)) {
+			if !allowSlotReach || strings.TrimSpace(slotReach) == "" {
 				return roleProfileContribution{}, fmt.Errorf("system block %d holds the role's composed text at byte %d, but its addressing ends with an unexpected paragraph: %s",
 					i, at, promptShown(slotReach))
 			}
@@ -450,21 +448,17 @@ func ompListedSkills(system string) ([]string, bool) {
 	return names, true
 }
 
-const claudeSkillsHeader = "The following skills are available for use with the Skill tool:"
+var claudeReminder = regexp.MustCompile(`(?s)<system-reminder>\n(.*?)\n</system-reminder>`)
 
 var claudeSkillName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
 
 func claudeListedSkills(text string) ([]string, bool) {
 	var names []string
-	found, listing := false, false
-	for line := range strings.SplitSeq(text, "\n") {
-		switch {
-		case line == claudeSkillsHeader:
-			found, listing = true, true
-		case !listing:
-		case strings.HasPrefix(line, "</system-reminder>"):
-			listing = false
-		default:
+	for _, reminder := range claudeReminder.FindAllStringSubmatch(text, -1) {
+		if !strings.Contains(reminder[1], "\n- claude-envoy:") {
+			continue
+		}
+		for line := range strings.SplitSeq(reminder[1], "\n") {
 			entry, isEntry := strings.CutPrefix(line, "- ")
 			if !isEntry {
 				continue
@@ -476,7 +470,7 @@ func claudeListedSkills(text string) ([]string, bool) {
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names), found
+	return slices.Compact(names), len(names) > 0
 }
 
 func frontmatter(path string) (map[string]any, string, error) {

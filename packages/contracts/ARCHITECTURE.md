@@ -10,7 +10,7 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
-  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, and the launcher's contract into `launcherwire`.
+  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, the launcher's contract into `launcherwire`, and the header of the question who holds a role into `rolecaller`.
   The rules of the launcher's contract are the descriptions in its schema, which both languages get as comments.
   Its ACP content blocks are a copy of the ones in `github.com/coder/acp-go-sdk`, for TypeScript alone: Go uses the SDK's types, and a Go test holds the copy's fields to them.
   The key grammar also generates an import-free Go leaf, `internal/contracts/keyshape`, which the listener's pull-request reader and Dispatch text can both import without reaching contracts normalization.
@@ -18,6 +18,8 @@ The side that defines a shape holds its source; the other side is generated from
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file or `src/publisher-source.ts` and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
   The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `tokenanswer.go` of `envoy-native-token.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `publishersource.go` of `publisher-source.ts`; `role_calls.go` of `envoy-native-role-calls.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; `role_push.go` of `envoy-native-role-push.ts`; `role_service.go` of `envoy-native-role-service.ts`, beside the role service's hand-over to a listener, which only Go speaks; `marks.go` of `envoy-native-marks.ts`; and `leaseread.go` of `envoy-native-roles.ts`.
+
+- Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
 
 - `fixtures/envoy-native/role-mail-runs.json` holds fault runs for role mail that a client library in either language can play on a runner of its own: the scripts, the faults, how the role service and the host behave, and, in `statements`, what each runner's judge refuses.
   A runner judges its library from outside alone, so one file serves both languages.
@@ -79,6 +81,14 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`, `going`), since a bundler keeps a module's schemas with any value it uses.
 
 - Build a spec's fields through `zodSchemaApi(hostZod)` and check a call with `dispatchToolSchema(spec, zodSchemaApi(hostZod))`: the host's Zod can be Oh My Pi's `pi.zod`, which differs from zod v4.
+  Oh My Pi plugin bundles take individual Zod builders as `realZodSchemaApi` does in `packages/envoy-client/src/zod-schema-api.ts`, since passing the `z` namespace as a value includes all of Zod.
+
+- In either Oh My Pi plugin bundle, define a module-level schema as `/* @__PURE__ */ lazySchema("Name", () => …)` using `src/lazy-schema.ts`, unless a role's start builds the schema.
+  The declaration keeps schema construction off the startup path.
+  Startup checks live in `packages/pi-envoy/extensions/lazy-schemas-at-start.test.ts` and `packages/pi-legion/extensions/legion.test.ts`.
+
+- Library modules are free of effects at load so the bundler can drop modules whose exports it does not read.
+  The exceptions in `package.json`'s `sideEffects` list are the test preload `src/held-secrets-test-preload.ts`, which registers cleanup, and `src/export-surface.ts`, which runs the export check as a script.
 
 ## Build and deploy
 
