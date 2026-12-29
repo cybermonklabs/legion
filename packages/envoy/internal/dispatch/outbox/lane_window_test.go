@@ -62,24 +62,32 @@ func requireBurstWithinASecond(t *testing.T, topics []string, copies string, wri
 			for _, event := range written {
 				scene.broker.Publish(event)
 			}
-			last := testwait.Until(t, "every send of every committed event acknowledged", func() (time.Time, bool) {
+			type lastSends struct{ topic, copy time.Time }
+			last := testwait.Until(t, "every send of every committed event acknowledged", func() (lastSends, bool) {
 				scene.publisher.mu.Lock()
 				defer scene.publisher.mu.Unlock()
-				var latest time.Time
+				var latest lastSends
 				for _, event := range written {
 					for _, subject := range subjects {
 						at, ok := scene.publisher.answered[subject+"\x00"+fmt.Sprint(event.ID)]
 						if !ok {
 							return latest, false
 						}
-						if at.After(latest) {
-							latest = at
+						switch {
+						case subject == copies && at.After(latest.copy):
+							latest.copy = at
+						case subject != copies && at.After(latest.topic):
+							latest.topic = at
 						}
 					}
 				}
 				return latest, true
 			})
-			elapsed[count] = last.Sub(committed)
+			elapsed[count] = last.topic.Sub(committed)
+			if copies != "" {
+				elapsed[count] = max(elapsed[count], last.copy.Sub(committed))
+				t.Logf("T(%d): the last topic send at %s, the last copy at %s", count, last.topic.Sub(committed), last.copy.Sub(committed))
+			}
 			t.Logf("T(%d)=%s lane_window=%d rtt=10ms", count, elapsed[count], scene.outbox.deps.LaneWindow)
 			waitFor(t, "the burst's events marked published", func() bool { return unpublishedCount(t, scene.database) == 0 })
 			scene.assertStoredOn(t, written, subjects...)
