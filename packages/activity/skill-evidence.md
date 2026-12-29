@@ -162,6 +162,7 @@ A failed or unknown read remains visible under its own state.
 If a multi-file shell command fails, the result for each guide stays unknown.
 A bare file name match keeps a qualified offer out of the Not observed list, because the file read may refer to that offer.
 
-From `packages/activity`, run `bun test server/surfaces/timeline/skills.test.ts server/surfaces/timeline/skills-replacement.test.ts web/src/surfaces/timeline/inspector.test.tsx` to check the routes and tab.
-For the native replacement checks, set `ACTIVITY_SKILLS_CLICKHOUSE` to the ClickHouse executable and run `bun test --timeout=60000 server/surfaces/timeline/skills-replacement.test.ts`.
+From `packages/activity`, run `env -u ACTIVITY_SKILLS_CLICKHOUSE -u ACTIVITY_RECORD_SKILLS_REPLACEMENT bun test server/surfaces/timeline/skills.test.ts server/surfaces/timeline/skills-replacement.test.ts web/src/surfaces/timeline/inspector.test.tsx` to check the routes and tab with recorded evidence.
+The default Bun timeout selects replay even if `ACTIVITY_SKILLS_CLICKHOUSE` is set.
+For native verification, run `env -u ACTIVITY_RECORD_SKILLS_REPLACEMENT ACTIVITY_SKILLS_CLICKHOUSE=/path/to/clickhouse bun test --timeout=60000 server/surfaces/timeline/skills-replacement.test.ts` with the path to your ClickHouse executable.
 Run `bun test server/skill-loads.test.ts server/skill-offers.test.ts` to check the grammar.

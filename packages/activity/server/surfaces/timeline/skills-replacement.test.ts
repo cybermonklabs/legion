@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import assert from "node:assert/strict";
 import { renameSync } from "node:fs";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { errorSchema, type Receipt } from "../../../shared/contract";
 import {
   sessionSkillsSchema,
@@ -42,7 +43,9 @@ import {
 } from "./skills-replacement-fixture";
 
 const recordingFile = new URL("./skills-replacement.recording.json", import.meta.url);
-const binary = process.env.ACTIVITY_SKILLS_CLICKHOUSE;
+const clickhouse = process.env.ACTIVITY_SKILLS_CLICKHOUSE;
+const nativeBudget = clickhouse ? deadlineFor(performance.now(), "native skill checks").left : 0;
+const binary = Number.isFinite(nativeBudget) && nativeBudget >= 55_000 ? clickhouse : undefined;
 const record = process.env.ACTIVITY_RECORD_SKILLS_REPLACEMENT === "1";
 const phases = ["retained", "compacted"] as const;
 const groups = ["calls", "offers", "experiment", "issue", "workflow", "host"] as const;
@@ -1576,7 +1579,7 @@ if (binary) {
   });
   for (const group of groups) {
     test(`Skills replacement replay: ${group} consumes both physical SQL snapshots`, async () => {
-      assert(!record, "ACTIVITY_RECORD_SKILLS_REPLACEMENT requires ACTIVITY_SKILLS_CLICKHOUSE");
+      assert(!record, "Recording requires ACTIVITY_SKILLS_CLICKHOUSE and bun test --timeout=60000");
       const saved = (await savedEvidence()).groups[group];
       assert(saved, `Missing native recording for ${group}`);
       const beforeMerge = replaySql(saved.retained);
