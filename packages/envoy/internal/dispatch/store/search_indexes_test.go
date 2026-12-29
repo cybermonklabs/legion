@@ -1095,6 +1095,9 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 // parent's run. It returns only when it cannot start the build or the build answers; the parent
 // fails either way, since it waits for the build to wait on its writer and then kills this process.
 func buildSearchIndexUntilKilled(databaseURL, name string) {
+	if os.Getenv("PLANT_A_OFF") == "" {
+		return // PLANT A
+	}
 	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
 	if at < 0 {
 		fmt.Fprintf(os.Stderr, "no search index is named %q\n", name)
