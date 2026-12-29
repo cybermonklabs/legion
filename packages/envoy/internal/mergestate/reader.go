@@ -448,21 +448,17 @@ func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve Repositor
 	for _, canonical := range canonicals {
 		canonical.TopicOnly = false
 		_, _, err := update(b, canonical, true, func(current *Record) error {
-			if current.Merged {
-				return nil
+			// An existing record's sessions and lease belong to the listener's scans, which owe the
+			// reads its sessions need: discovery changes neither, so a session it saw that no scan
+			// wrote to the record yet is still new to the next scan, which owes its read. A topic
+			// record can also still hold sessions that left. Discovery initializes both on a record
+			// it creates, and owes that record its read.
+			if current.Merged || current.OwedSeq != 0 {
+				return ErrUnchanged
 			}
-			// The listener scans every record of the topic, with the sessions it can see now, in
-			// the scan that owed this discovery, and owes the reads its sessions need; a topic record
-			// can still hold sessions that left. So discovery owes only a record it creates.
-			for _, session := range topic.Observed {
-				if !slices.Contains(current.Observed, session) {
-					current.Observed = append(current.Observed, session)
-				}
-			}
-			if current.OwedSeq == 0 {
-				current.Owe("")
-			}
-			current.InterestUntil = max(current.InterestUntil, topic.InterestUntil)
+			current.Observed = slices.Clone(topic.Observed)
+			current.InterestUntil = topic.InterestUntil
+			current.Owe("")
 			return nil
 		})
 		if err != nil {

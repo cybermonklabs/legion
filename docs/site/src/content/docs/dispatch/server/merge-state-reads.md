@@ -15,17 +15,19 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
 - A read is owed only for a pull request with a live subscriber.
-  A listener start owes each retained record at most one read.
-  A record covers the start when it owed a read when the start first listed the bucket (a topic's record: its discovery was still pending), since that read is made after the listener started, also when it settles before the start writes the record; or when it was owed a read after that listing, by the start, a webhook or discovery, so a start retried after a partial failure skips it, also when an earlier write was stored but not acknowledged.
-  The start owes one read of each other record whose live subscriber its interest cache then holds, and renews the 90-second interest lease of each record with a live subscriber, so a covered record whose lease lapsed while the listener was down is read at once.
+  A listener start aims at one read of each retained record with a live subscriber: in any order of events no subscriber goes without a read, and a race can add at most one more read or topic lookup of a record for a start.
+  A canonical record covers the start when it owed a read when the start first listed the bucket, since that read is made after the listener started, also when it settles before the start writes the record; or when it was owed a read after that listing, by the start, a webhook or discovery, so a start retried after a partial failure skips it, also when an earlier write was stored but not acknowledged.
+  The start owes one read of each other canonical record whose live subscriber its interest cache then holds, and renews the 90-second interest lease of each canonical record with a live subscriber, so a covered record whose lease lapsed while the listener was down is read at once.
   The listener's scans owe no second read of a covered record that already holds each of its sessions, nor of a record discovery made after the start, which a scan first sees then.
-  A retained record the start missed, because its subscriber was not yet in the interest cache, owes one read at the first scan that sees the subscriber, also when it holds a confirmed conflict, since a push may have changed the pull request while the listener could record nothing; a read it already owes stays as it is.
-  The first scan also sends each topic whose record had no discovery pending at that listing to discovery once, since one repository's record cannot show that its topic names no other repository.
-  A session new to a record owes it a read, and so does a session that returns after its topic's record expired, when the record's own lease lapsed too and it owes no read; a confirmed conflict is copied to such a session instead.
-  A record whose last read found the pull request closed has no lease, so it has no lapse either.
-  A scan writes each record of a topic before the topic's record, which owes the discovery, and writes the topic's record only when each of those writes succeeded; and a topic's record with a live subscriber is never removed.
-  So discovery, which adds the topic's sessions to those records and extends their leases, cannot hide a new or returning session from a scan, and a failed write leaves the return for the next scan.
-  A same-process NATS reconnect only moves the interest caches to the new connection: it owes no read, also when the outage outlasted the leases.
+  A retained record the start missed, because its subscriber was not yet in the interest cache, owes one read at the first scan that sees the subscriber, also when it holds a confirmed conflict, since a push may have changed the pull request while the listener could record nothing.
+  The first scan also sends each topic to discovery once more, since one repository's record cannot show that its topic names no other repository, and a discovery still pending at the start can hold a catalog from before it.
+  A session new to a record owes it a read; a confirmed conflict is copied to it instead.
+  A session that returns after a scan removed its topic's record owes a read of each record of the topic whose own lease is set and lapsed and that owes no read; the return counts from that removal, not from the lease, and a record whose last read found the pull request closed has no lease, so no lapse.
+  A scan writes each record of a topic before the topic's record, which owes the discovery, and writes the topic's record only when each of those writes succeeded, and it removes no topic record while the interest cache reports a session for it.
+  Discovery sets the sessions and the lease only of a record it creates, so it cannot hide a new or returning session from a scan.
+  A same-process NATS reconnect only moves the interest caches to the new connection: it adds no debt of its own.
+  Races that add one read or lookup of a record for a start: a session that joins while an older discovery is in flight, which made the record with the older sessions; a topic whose discovery was pending at the start, which is looked up once more; a start with no topic record whose first scan runs after the lease of the record it read, as after a NATS cut, which reads it once more with no change of session; and a conflict confirmation in flight at the start, which the start's read replaces.
+  A start or scan that read the interest cache before a session left can renew a record's lease after that, so a read owed then can reach GitHub with no subscriber, until 90 seconds after the last cache reading that still showed the session.
   A second listener start owes again each record already read.
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
@@ -78,7 +80,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.
   For each topic that owes a discovery, the reader lists the App's installations and each matching installation's repositories from GitHub (`githubapp.Client.ReadInstallations`, `githubapp.Client.ReadInstallationRepositoriesByID`), once for all of a pass's discoveries, past the client's ten-minute caches and leaving them as they were.
-  It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes a read only to a repository it makes a new record for: the scan that owed the discovery wrote the topic's existing records first and owed the reads they need for the sessions it sees, and a topic record can still hold sessions that left.
+  It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, makes a new record with the topic's sessions and lease for each repository that has none and owes it a read, and leaves an existing record as it is: its sessions and lease are the listener's scans', which owe the reads its sessions need, and a topic record can still hold sessions that left.
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).
   A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or at the next pass after a new session subscribes to it.
 

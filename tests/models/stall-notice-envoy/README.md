@@ -244,21 +244,27 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
 - Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session refreshes an existing clean record, and so does a session that returns after
-  its topic record expired while the record's own lease lapsed too and it owes no read; a record
-  whose last read found the pull request closed has no lease, so no lapse. A scan writes each
-  record of a topic before the topic record that owes discovery, and writes the topic record only
-  when each of those writes succeeded, and a subscribed topic record is never pruned, so discovery
-  cannot hide a join or a return. A listener start owes each record at most one read: a record
-  covers the start when it owed a read at the start's first listing (a topic record: discovery
-  pending), also when that read settles before the start writes it, or was owed by any writer since
-  that listing, also for a retried start. The start refreshes once each other record whose live
-  subscriber its interest cache then holds, and renews the lease of each subscribed record. Its
-  scans owe no second read of a covered record, nor of a record discovery made after the start.
-  The first scan sends each topic without a pending discovery to discovery, which owes only a
-  record it creates. A retained record the start missed, a standing conflict included, owes one
-  read at the first scan that sees its subscriber, and keeps a read it already owes. A NATS
-  reconnect owes no read. Confirmation of a returning conflict restores `Standing` even when that
-  head's original session was told.
+  a scan removed its topic record, when the record's own lease is set and lapsed and it owes no
+  read; the return counts from that removal, not from the lease, and a record whose last read
+  found the pull request closed has no lease, so no lapse. A scan writes each record of a topic
+  before the topic record that owes discovery, writes the topic record only when each of those
+  writes succeeded, and removes no topic record while the interest cache reports a session for
+  it. Discovery sets sessions and lease only on a record it creates, so it cannot hide a join or
+  a return. A listener start aims at one read of each record: no subscriber goes without a read,
+  and a race adds at most one more read or lookup of a record for a start. A canonical record
+  covers the start when it owed a read at the start's first listing, also when that read settles
+  before the start writes it, or was owed by any writer since that listing, also for a retried
+  start. The start refreshes once each other canonical record whose live subscriber its interest
+  cache then holds, and renews the lease of each subscribed canonical record. Its scans owe no
+  second read of a covered record, nor of a record discovery made after the start. The first
+  scan sends each topic to discovery once more, also one whose discovery was pending at the
+  listing, since its catalog can predate the start. A retained record the start missed, a
+  standing conflict included, owes one read at the first scan that sees its subscriber. The
+  races that add one read or lookup: a join while an older discovery is in flight; a topic whose
+  discovery was pending at the start; a start with no topic record whose first scan runs after
+  the lease of the record it read; a conflict confirmation in flight at the start. A NATS
+  reconnect adds no debt of its own. Confirmation of a returning conflict restores `Standing`
+  even when that head's original session was told.
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
 - A head or base push also updates a known record while no session subscribes. Its read has
@@ -280,8 +286,9 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   not repeat the catalog lookup. A newly observed session refreshes discovery, so an earlier
   catalog snapshot cannot hide a repository added later. A standing conflict with no unread
   trigger needs no extra GitHub merge-state read. The discovery record expires after departure.
-  An older resolution cannot settle or delay a newer request. Each canonical record retains
-  the observed sessions and copied interest lease. Retirement rechecks the current revision;
+  An older resolution cannot settle or delay a newer request. A canonical record that discovery
+  creates takes the topic's observed sessions and interest lease; an existing one keeps its own,
+  which the listener's scans write. Retirement rechecks the current revision;
   an expired discovery finishing resolution cannot make an unsubscribed GitHub read.
 - Configured former repository names are normalized before discovery. Recipient collection
   unions former-name and current-name subscriptions and deduplicates session IDs; records,

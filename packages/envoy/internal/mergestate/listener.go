@@ -39,10 +39,10 @@ type Listener struct {
 	Publisher   Publisher
 	Log         *slog.Logger
 	Now         func() time.Time
-	// uncovered holds each record of the first bucket listing of this listener's start refresh
-	// that owed no read at that listing (a topic record: one whose discovery was done), and that
-	// no refresh or scan of this listener has yet owed a read or found owed one since, with its
-	// owed sequence at that listing.
+	// uncovered holds each topic record of the first bucket listing of this listener's start
+	// refresh, and each other record of it that owed no read at that listing, that no refresh or
+	// scan of this listener has yet owed a read or found owed one since, with its owed sequence at
+	// that listing.
 	uncovered map[PullRequest]uint64
 	retired   map[PullRequest]bool
 }
@@ -168,17 +168,18 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 }
 
 // RefreshSubscribed owes each subscribed record one read when the listener starts. Its first
-// listing of the bucket names the records this start covers. A record covers the start when it
-// owed a read at that listing (a topic record: its discovery was pending), since that read is made
-// after the listener started, also when it settles before this refresh writes the record; or when
-// it was owed a read since that listing, by this refresh, a webhook or discovery, so a retried
-// refresh skips it, also when the write of an earlier attempt was stored but its acknowledgment
-// lost. The refresh owes a read only to a record that covers neither way, and renews the lease of
-// each subscribed record it lists, so a covered record whose lease lapsed while the listener was
-// down is read now. A record the refresh could not see a session for, and each topic record, stays
-// uncovered, and the first scan that sees a session for it owes it its read (see scanOne): one
-// repository's record cannot show that its topic names no other repository, so that scan sends
-// each topic to discovery once.
+// listing of the bucket names the records this start covers. A canonical record covers the start
+// when it owed a read at that listing, since that read is made after the listener started, also
+// when it settles before this refresh writes the record; or when it was owed a read since that
+// listing, by this refresh, a webhook or discovery, so a retried refresh skips it, also when the
+// write of an earlier attempt was stored but its acknowledgment lost. The refresh owes a read only
+// to a canonical record that covers neither way, and renews the lease of each subscribed canonical
+// record it lists, so a covered record whose lease lapsed while the listener was down is read now.
+// A record the refresh could not see a session for stays uncovered, and so does each topic record,
+// also one whose discovery was pending at the listing, since that discovery's catalog can predate
+// the start. The first scan that sees a session for an uncovered record owes it its read (see
+// scanOne): one repository's record cannot show that its topic names no other repository, so that
+// scan sends each topic to discovery once more.
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
@@ -187,7 +188,7 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	if l.uncovered == nil {
 		l.uncovered = make(map[PullRequest]uint64, len(recs))
 		for _, r := range recs {
-			if r.MovedTo == nil && (!r.Owed || r.Resolved) {
+			if r.MovedTo == nil && (r.TopicOnly || !r.Owed) {
 				l.uncovered[r.PullRequest] = r.OwedSeq
 			}
 		}
@@ -250,12 +251,12 @@ func (l *Listener) Scan() error {
 			continue
 		}
 		// The scan writes each record of the topic before the topic record, which is what owes
-		// discovery, and writes the topic record only when each of those writes succeeded. So
-		// discovery, which appends the topic's sessions to each record of the topic and raises its
-		// lease, finds them already there and cannot hide from this or the next scan that a session
-		// joined or returned. A topic record missing from this scan's listing shows that the topic's
-		// sessions left until it expired and came back (renewed), and it stays missing until each
-		// record holds the return.
+		// discovery, and writes the topic record only when each of those writes succeeded.
+		// Discovery changes neither the sessions nor the lease of a record that exists, so it
+		// cannot hide from this or the next scan that a session joined, also between the two
+		// readings of the interest cache, or returned. A topic record missing from this scan's
+		// listing shows that the topic's sessions left until it was pruned and came back
+		// (renewed), and it stays missing until each record holds the return.
 		renewed, written := !held[Key(s.PullRequest)], true
 		for _, p := range byTopic[Topic(s.PullRequest)] {
 			err := l.scanOne(p, renewed)
@@ -270,9 +271,9 @@ func (l *Listener) Scan() error {
 	return errors.Join(errs...)
 }
 
-// pruneRecords removes each listed record that is prunable. A topic record with a session stays,
-// also when a failed write kept its scan from renewing it: only its absence shows a scan that its
-// sessions left and came back.
+// pruneRecords removes each listed record that is prunable. A topic record that the interest
+// cache reports a session for stays, also when a failed write kept its scan from renewing it:
+// only its absence shows a scan that its sessions left and came back.
 func (l *Listener) pruneRecords(recs []Record) error {
 	now := l.now()
 	var errs []error
@@ -355,15 +356,18 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 //   - once for a record of the start listing that this listener has not covered (see
 //     RefreshSubscribed), a standing conflict included, since a push may have changed the pull
 //     request while the listener could record nothing;
-//   - for a clean record that owes no read, of a topic whose record expired and came back
+//   - for a clean record that owes no read, of a topic whose record was pruned and came back
 //     (renewed), when the record's own lease had lapsed too: its sessions left and returned, and
 //     no webhook debt need have survived. A scan that ran late finds the topic record still there,
 //     so it owes nothing. A record whose read found the pull request closed has no lease, which is
-//     no lapse.
+//     no lapse. A start with no topic record whose first scan runs after the lease of the record
+//     it read lapsed reads it once more, with no change of session.
 //
-// A record that already owes a read keeps its sequence in those two cases, so the answer of a query
-// in flight still settles it. A record a scan first sees after the start listing, such as one that
-// discovery made and owed, owes nothing for being new to this listener.
+// A canonical record that already owes a read keeps its sequence in those two cases, so the answer
+// of a query in flight still settles it. A topic record whose discovery is still pending at its
+// start catch-up gets a new generation instead, so a discovery whose catalog predates the start
+// cannot settle it. A record a scan first sees after the start listing, such as one that discovery
+// made and owed, owes nothing for being new to this listener.
 func (l *Listener) scanOne(p PullRequest, renewed bool) error {
 	if l.retired[p] {
 		return nil
