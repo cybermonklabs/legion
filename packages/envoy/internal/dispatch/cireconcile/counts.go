@@ -70,5 +70,15 @@ func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 		"duration", took.String(),
 		"read_requests_read", r.readRequestsRead.Swap(0),
 		"read_request_requests", r.readRequestCalls.Swap(0))
+	status := "UNKNOWN"
+	if c.owed != nil {
+		if c.owed.enumerated > 0 {
+			status = "ENUMERATED"
+		}
+		attrs = append(attrs, "owed_read_at", c.owed.readAt.UTC(),
+			"owed_window_start", "-infinity", "owed_window_end", c.owed.readAt.Add(-UnreadGrace).UTC(),
+			"owed_heads_enumerated", c.owed.enumerated, "owed_undated", c.owed.undated)
+	}
+	attrs = append(attrs, "owed_status", status)
 	r.Logger.Info("ci reconcile pass", attrs...)
 }

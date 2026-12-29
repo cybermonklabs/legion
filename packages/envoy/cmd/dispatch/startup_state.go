@@ -152,7 +152,7 @@ type startupState struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	ciServing                                         <-chan struct{}
+	ciServing, ciReconcile                            <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
 	blockIndexTest                                    <-chan struct{}

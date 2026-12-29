@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -70,6 +71,13 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 		return false
 	})
 	awaitCIReconcileHeadRecord(t, bucket, key)
+	process.waitForGitHubReads(t, func(answer healthzAnswer) string {
+		read := answer.reads[string(githubreads.CIReconcile)]
+		if read.State != "succeeded" || read.At == nil || read.Cause != nil {
+			return fmt.Sprintf("legacy CI reconcile receipt = %+v, want succeeded with an attempt time and no cause", read)
+		}
+		return ""
+	})
 }
 
 func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {

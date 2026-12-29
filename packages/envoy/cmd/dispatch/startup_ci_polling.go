@@ -37,10 +37,6 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 			stop()
 		}
 	}()
-	firstTick := duty.TickAfterInterval
-	if s.boot.CIReconcileAtStart {
-		firstTick = duty.TickAtStart
-	}
 	for ctx.Err() == nil {
 		serving, err := cievents.Serving(ctx, s.database.Pool)
 		if ctx.Err() != nil {
@@ -59,7 +55,6 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				}
 				endWatch(time.Time{})
 				endWatch = nil
-				firstTick = duty.TickAtStart
 			}
 		case stop == nil:
 			watch := newCIVerifyWatch()
@@ -72,11 +67,17 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				r.GitHubReads, r.PassDeadline, r.VerifyLeases = record, s.boot.CIReconcilePassDeadline, s.leases.jobs[jobCIVerify]
 				r.VerifyEvery = s.boot.LeaseInterval
 				runCtx, cancel := context.WithCancel(ctx)
-				tick := firstTick
 				var stopped sync.WaitGroup
 				if s.runner.allows(jobCIReconcile) {
 					stopped.Go(func() {
-						duty.RunLeasedFenced(runCtx, s.leases.jobs[jobCIReconcile], cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass)
+						if s.serving != nil {
+							select {
+							case <-s.serving:
+							case <-runCtx.Done():
+								return
+							}
+						}
+						r.RunReconcile(runCtx, s.leases.jobs[jobCIReconcile], s.wakes.ciReconcile)
 					})
 				}
 				if s.runner.allows(jobCIVerify) {

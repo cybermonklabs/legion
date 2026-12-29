@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -73,6 +75,75 @@ func TestOneProcessServesEachPeriod(t *testing.T) {
 		if sent := h.github.count(); sent != served {
 			t.Fatalf("%s: the process whose pass was refused sent GitHub %d requests", period.name, sent-served)
 		}
+	}
+}
+
+func TestReconcileDoesNotSpendItsPeriodOnAnotherScheduleRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	fault := &beforePassScheduleFault{calls: h.github.count}
+	h.reconciler.Pool = storetest.TracedStore(t, &store.Store{Pool: h.pool}, fault).Pool
+	leases := storetest.Leases(t, h.pool)
+	period := time.Now()
+
+	h.reconciler.runScheduled(h.ctx, leases)
+
+	if count := h.github.countPath(checkRunsPath); count != 1 {
+		served, err := duty.PeriodServed(h.ctx, h.pool, Lease, period, h.reconciler.period())
+		t.Fatalf("the leased attempt read %d heads, want one (injected a second schedule failure: %t, period served: %t, probe error: %v)", count, fault.injected, served, err)
+	}
+}
+
+type beforePassScheduleFault struct {
+	calls    func() int
+	reads    int
+	injected bool
+}
+
+func (f *beforePassScheduleFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == readSchedule {
+		f.reads++
+		if f.reads == 2 && f.calls() == 0 {
+			f.injected = true
+			ctx, cancel := context.WithCancel(ctx)
+			cancel()
+			return ctx
+		}
+	}
+	return ctx
+}
+
+func (*beforePassScheduleFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+func TestReconcileReplicaHonorsAnEarlierHoldersReadBackoff(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.reconciler.now = time.Now
+	h.listHead()
+	h.github.failNext(checkRunsPath)
+	other := h.replica()
+	other.now = time.Now
+	leases := storetest.Leases(t, h.pool)
+	boundary := time.Now().Truncate(Interval)
+
+	if !duty.ExclusiveFenced(h.ctx, nil, leases, Lease, boundary, Interval, h.reconciler.Pass) {
+		t.Fatal("the first process did not take the reconcile lease")
+	}
+	if count := h.github.countPath(checkRunsPath); count != 1 {
+		t.Fatalf("the first process made %d check-runs requests, want one failed request", count)
+	}
+	work, err := other.schedule(h.ctx)
+	if err != nil || !work.pending || work.ready() {
+		t.Errorf("the successor sees schedule %+v (%v), want work waiting for the failed head's retry deadline", work, err)
+	}
+	if !duty.ExclusiveFenced(h.ctx, nil, leases, Lease, boundary.Add(Interval), Interval, other.Pass) {
+		t.Fatal("the other process did not take the reconcile lease in the next period")
+	}
+	if count := h.github.countPath(checkRunsPath); count != 1 {
+		t.Fatalf("two holders made %d check-runs requests inside one head's retry wait, want one", count)
 	}
 }
 

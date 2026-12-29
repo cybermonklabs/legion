@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -98,6 +101,142 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		default:
 		}
 	})
+}
+
+func TestLegacyCIReconcileStaysIdle(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into projects (key, name, default_assignee, default_repo)
+		values ('CIR', 'CI reconcile', 'alice', $1)
+	`, strings.ToLower(ciReconcileRepository)); err != nil {
+		t.Fatal(err)
+	}
+	calls := make(chan string, 1)
+	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case calls <- r.Method + " " + r.URL.Path:
+		default:
+		}
+		http.NotFound(w, r)
+	}})
+	const oldInterval = 200 * time.Millisecond
+	startLegacyReconcileForTest(t, database, github.URL, oldInterval)
+
+	if call, ok := testwait.Within(calls, 5*oldInterval); ok {
+		t.Errorf("legacy CI reconcile called GitHub with no heads owed a read: %s", call)
+	}
+}
+
+func TestLegacyCIReconcileWakesForOwedHead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	bucketURL := startLegacyReconcileForTest(t, database, startCIReconcileGitHub(t).URL, time.Hour)
+	seedCIReconcileHead(t, database)
+	waitForLegacyReconcileRecord(t, bucketURL)
+}
+
+func TestLegacyCIReconcileWakesAtRecordExpiry(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCIReconcileHead(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `
+		update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+			ci_record_expires_at = 'infinity'
+		where repo = $1 and number = 7
+	`, ciReconcileRepository); err != nil {
+		t.Fatal(err)
+	}
+	bucketURL := startLegacyReconcileForTest(t, database, startCIReconcileGitHub(t).URL, time.Hour)
+	var changed, expires time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		update pull_request_heads set ci_record_expires_at = now() + interval '3 seconds'
+		where repo = $1 and number = 7 returning clock_timestamp(), ci_record_expires_at
+	`, ciReconcileRepository).Scan(&changed, &expires); err != nil {
+		t.Fatal(err)
+	}
+	if readAt := waitForIdleLegacyReconcile(t, database, changed); !readAt.Before(expires) {
+		t.Fatalf("reconcile did not observe the head while its expiry was still in the future: read at %s, expiry %s", readAt, expires)
+	}
+	waitForLegacyReconcileRecord(t, bucketURL)
+}
+
+func startLegacyReconcileForTest(t *testing.T, database *store.Store, apiBase string, interval time.Duration) string {
+	t.Helper()
+	_, natsURL := testnats.Start(t)
+	ci := makeCIStateBucket(t, natsURL)
+	t.Cleanup(ci.StopWatch)
+	client := connectDispatchPublisher(t, natsURL, natsURL)
+	_, pem := githubtest.Key(t)
+	var leases bootLeases
+	leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
+	leases.jobs[jobCIVerify] = storetest.Leases(t, database.Pool)
+	hub := &pglisten.Hub{Owner: "legacy-ci-test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
+		return database.Pool.Dedicated(ctx, "legacy-ci-test")
+	}}
+	wake := hub.Wake(cireconcile.WakeChannel)
+	hubCtx, stopHub := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		hub.Run(hubCtx)
+	}()
+	t.Cleanup(func() {
+		stopHub()
+		testwait.ReceiveInCleanup(t, "the legacy CI test notification listener to stop", stopped)
+	})
+	testwait.Receive(t, "legacy CI LISTEN to connect", wake)
+	instance := &registeredInstance{}
+	instance.set(legacyReconcileTestInstance)
+	s := &startupState{
+		database:            database,
+		natsClient:          client,
+		appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
+		ciReconcileInterval: interval,
+		ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		ciInstance:          instance,
+		runner:              jobRunner{roles: roles.All},
+		leases:              leases,
+		boot: bootConfig{
+			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+			GitHubAPIBase:           apiBase,
+			VerdictAppID:            ciReconcileVerdictApp,
+		},
+		wakes: startupWakes{ciReconcile: wake},
+	}
+	startLegacyPollingForTest(t, s)
+	waitForIdleLegacyReconcile(t, database, time.Unix(0, 0))
+	return natsURL
+}
+
+const legacyReconcileTestInstance = "da45d8e1-84da-4628-a86f-43c5c959cfe9"
+
+func waitForIdleLegacyReconcile(t *testing.T, database *store.Store, after time.Time) time.Time {
+	t.Helper()
+	var readAt time.Time
+	testwait.WithinPolling(t, 8*time.Second, 20*time.Millisecond, "legacy CI reconcile to finish its idle read of head deadlines", func() bool {
+		err := database.Pool.QueryRow(t.Context(), `
+			select owed_read_at from ci_reconcile_passes
+			where instance = $1 and outcome = 'complete' and heads_known = 0 and owed_read_at > $2
+			order by owed_read_at limit 1
+		`, legacyReconcileTestInstance, after).Scan(&readAt)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read the idle CI reconcile receipt: %v", err)
+		}
+		return err == nil
+	})
+	return readAt
+}
+
+func waitForLegacyReconcileRecord(t *testing.T, natsURL string) {
+	t.Helper()
+	bucket := ciStateBucket(t, natsURL)
+	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	testwait.WithinPolling(t, 12*time.Second, 50*time.Millisecond, "legacy CI reconcile to write the newly owed head's record", func() bool {
+		_, err := bucket.Get(key)
+		return err == nil
+	})
+	awaitCIReconcileHeadRecord(t, bucket, key)
 }
 
 func startLegacyPollingForTest(t *testing.T, s *startupState) func() {

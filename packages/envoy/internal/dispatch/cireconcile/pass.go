@@ -50,7 +50,6 @@ const (
 	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
 	limit $5`
 	unreadHeadsQuery = headsQuerySelect + headsUnread + headsQueryOrder
-	openHeadsQuery   = headsQuerySelect + headsQueryOrder
 
 	headsOpen = `
 	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + `)
@@ -65,8 +64,7 @@ const (
 	owedHeads = `
 	from pull_request_heads h` + headsOpen + headsUnread + headsDue
 	owedHeadsQuery = `
-	select now(), (select min(h.event_at)` + owedHeads + `),
-	  (select count(*)` + owedHeads + ` and h.event_at is null)`
+	select now(), min(h.event_at), count(*) filter (where h.event_at is null), count(*)` + owedHeads
 )
 
 const authoritativeRow = `not exists (select 1 from pull_request_heads c
@@ -76,12 +74,8 @@ const passedForGood = `'-infinity'::timestamptz`
 
 const notLeftUnread = `(h.ci_read_sha = h.head_sha or h.ci_record_expires_at > ` + passedForGood + `)`
 
-func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, pending pendingHeads, stamped bool) ([]unreadHead, error) {
-	query := unreadHeadsQuery
-	if stamped {
-		query = openHeadsQuery
-	}
-	rows, err := r.Pool.Query(ctx, query, grace.Seconds(),
+func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, pending pendingHeads) ([]unreadHead, error) {
+	rows, err := r.Pool.Query(ctx, unreadHeadsQuery, grace.Seconds(),
 		pending.waitRepos, pending.waitNumbers, pending.waitSHAs, limit,
 		pending.readRepos, pending.readNumbers, pending.readSHAs, pending.readTimes)
 	if err != nil {
@@ -100,15 +94,16 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 }
 
 type owedRead struct {
-	readAt  time.Time
-	oldest  *time.Time
-	undated int
+	readAt     time.Time
+	oldest     *time.Time
+	undated    int
+	enumerated int
 }
 
 func (r *Reconciler) readOwed(ctx context.Context, grace time.Duration, pending pendingHeads, c *counts) {
 	var owed owedRead
 	if err := r.Pool.QueryRow(ctx, owedHeadsQuery, grace.Seconds(), pending.waitRepos, pending.waitNumbers, pending.waitSHAs).
-		Scan(&owed.readAt, &owed.oldest, &owed.undated); err != nil {
+		Scan(&owed.readAt, &owed.oldest, &owed.undated, &owed.enumerated); err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile read no oldest owed head", "error", err)
 		}
@@ -120,12 +115,8 @@ func (r *Reconciler) readOwed(ctx context.Context, grace time.Duration, pending 
 const keptExpiry = `case when not $5::boolean and ci_record_expires_at <= now() then ci_record_expires_at
 	  else greatest(ci_record_expires_at, $4::timestamptz) end`
 
-func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHead, marks bool, created time.Time, landed bool) {
-	if marks {
-		delete(r.headWaits, head.key())
-	} else {
-		r.headStamped(head, r.clock())
-	}
+func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHead, created time.Time, landed bool) {
+	delete(r.headWaits, head.key())
 	if _, err := r.Pool.Exec(ctx, `
 		update pull_request_heads h
 		set ci_read_sha = $3,
@@ -487,7 +478,6 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	started := time.Now()
 	c := counts{paced: true, marks: r.besideMarks(r.clock())}
 	r.recordAge = recordAge{}
-	r.serve(r.clock())
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
 	defer githubreads.Finish(caller, attempt, r.GitHubReads, r.Logger)
@@ -515,7 +505,6 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		r.Logger.Info("ci reconcile pass bound no CI record writer", "error", err)
 		return
 	}
-	r.checkApp(ctx)
 	marks := r.readMarks(ctx, writer, &c)
 	now := r.clock()
 	c.marks = r.besideMarks(now)
@@ -523,7 +512,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	if hooks := r.hooks; hooks != nil && hooks.expiryChecked != nil {
 		hooks.expiryChecked()
 	}
-	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
+	heads := r.headsToTakeUp(ctx, writer, &c, marks)
 	var where string
 	at, where = r.takeUp(ctx, writer, heads, &c, expired)
 	for _, head := range expired {
@@ -535,18 +524,18 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	r.report(&c, at, time.Since(started))
 }
 
-func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
+func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, marks bucketMarks) []unreadHead {
 	pending := r.waitingHeads(r.clock(), c.marks)
 	c.held = len(pending.waitRepos)
 	r.readOwed(ctx, UnreadGrace, pending, c)
-	heads, err := r.unreadHeads(ctx, UnreadGrace, r.perPass(), pending, stamped)
+	heads, err := r.unreadHeads(ctx, UnreadGrace, r.perPass(), pending)
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile read no unread heads", "error", err)
 		}
 		return nil
 	}
-	if !r.startRead {
+	if !r.startRead && len(heads) > 0 {
 		heads = r.readStart(ctx, writer, heads, c, marks)
 	}
 	if hooks := r.hooks; hooks != nil && hooks.headsListed != nil {
@@ -588,7 +577,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	if carried && !head.readCarried && !head.wholeAsked && !head.expired {
 		c.recorded++
-		r.stampRead(ctx, writer, head, c.marks, first.Created, false)
+		r.stampRead(ctx, writer, head, first.Created, false)
 		return nil
 	}
 	if at := r.limited(ctx, githubapp.AppScope); at != nil {
@@ -777,7 +766,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head, true)
 		return nil
 	}
-	r.stampRead(ctx, writer, head, c.marks, last.Created, true)
+	r.stampRead(ctx, writer, head, last.Created, true)
 	return nil
 }
 
@@ -891,14 +880,16 @@ func deadlineText(at pgtype.Timestamptz) string {
 	return at.Time.UTC().Format(time.RFC3339)
 }
 
-const dueHeadsQuery = `
-	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at
+const expiryHeads = `
 	from pull_request_heads h
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
-	  and (h.ci_record_expires_at <= now() or (h.ci_read_sha = h.head_sha and h.ci_record_expires_at is null))
 	  and ` + notLeftUnread + `
-	  and ` + authoritativeRow + `
+	  and ` + authoritativeRow
+
+const dueHeadsQuery = `
+	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at` + expiryHeads + `
+	  and (h.ci_record_expires_at <= now() or (h.ci_read_sha = h.head_sha and h.ci_record_expires_at is null))
 	order by h.ci_record_expires_at nulls first, h.repo, h.number
 	limit $1`
 
