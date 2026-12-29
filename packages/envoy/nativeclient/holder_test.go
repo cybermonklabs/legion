@@ -70,6 +70,55 @@ func TestAPageOfOlderRightsStillEndsItsEpoch(t *testing.T) {
 	}
 }
 
+func TestAPageOfOlderRightsThatWasGivenUpEndsNoLaterEpoch(t *testing.T) {
+	t.Parallel()
+	for _, result := range []string{native.RoleCatchupResultSuperseded, native.RoleCatchupResultClaimAgain} {
+		t.Run(result, func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+			h.link = &link{s: h.s}
+			h.s.changes = 1
+			c := h.newRead(now)
+			c.open, c.went = 1, now
+			c.stop()
+			h.epoch = 8
+			raw, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Result: result})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.answered(c, 1, raw, nil)
+			if !h.hasLease() || h.epoch != 8 {
+				t.Errorf("a page of epoch 7 that was given up says %s, and epoch %d is usable %t, want epoch 8 usable", result, h.epoch, h.hasLease())
+			}
+		})
+	}
+}
+
+func TestAReceiptOfOlderRightsEndsNoEpoch(t *testing.T) {
+	t.Parallel()
+	for _, result := range []string{native.RoleEndResultSuperseded, native.RoleEndResultClaimAgain} {
+		t.Run(result, func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+			h.link = &link{s: h.s}
+			h.s.changes = 1
+			c := h.newEnd("one", 1, nil)
+			c.open, c.went = 1, now
+			h.ends["one"] = c
+			raw, err := native.EncodeRoleEndAnswer(native.RoleEndAnswer{Result: result})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.answered(c, 1, raw, nil)
+			if !h.hasLease() || h.ends["one"] == nil {
+				t.Errorf("a receipt of older rights is answered %s, and the epoch is usable %t and the receipt still owed %t, want both", result, h.hasLease(), h.ends["one"] != nil)
+			}
+		})
+	}
+}
+
 func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
