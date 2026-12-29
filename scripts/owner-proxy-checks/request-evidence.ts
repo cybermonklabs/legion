@@ -135,6 +135,9 @@ export function queryFor(service: Service, url: URL, names: EvidenceNames) {
         case "view":
           safe = ["ids", "keys", "full"].includes(value) ? value : "other";
           break;
+        case "confirm_empty":
+          safe = value === "true" || value === "false" ? value : "other";
+          break;
         case "projection":
           safe = ["ids-and-types", "keys-and-revisions", "full"].includes(value) ? value : "other";
           break;
@@ -230,6 +233,8 @@ export function projectReply(service: Service, path: string, value: unknown, nam
     }
     return { schema: "unexpected" };
   }
+  if (service === "dispatch" && path === "/api/v1/inbox" && root?.status === "none_waiting")
+    return { schema: "inbox", count: 0, status: "none_waiting" };
   if (service === "dispatch" && path === "/api/v1/inbox" && items) {
     const kinds = { question: 0, approval: 0, ask: 0, unknown: 0 };
     for (const item of items) kinds[kind(object(item)?.kind)]++;

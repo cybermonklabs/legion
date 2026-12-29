@@ -234,13 +234,18 @@ test.each([
 });
 
 test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty successes", async () => {
+  let confirmEmpty = false;
   const dispatch = Bun.serve({
     ...loopback,
     fetch(request) {
       const url = new URL(request.url);
       if (url.pathname === "/api/v1/inbox") {
         const wanted = url.searchParams.get("kind");
-        if (wanted === "approval") return Response.json([]);
+        if (wanted === "approval") {
+          return confirmEmpty && url.searchParams.get("confirm_empty") === "true"
+            ? Response.json({ status: "none_waiting" })
+            : Response.json([]);
+        }
         if (wanted === "ask" && url.searchParams.getAll("exclude_project").length === 2) {
           return Response.json([{ kind: "question", question: responsePayload }]);
         }
@@ -295,7 +300,10 @@ test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty 
       `/dispatch/api/v1/inbox?assignee=me&kind=ask&project=SAMPLE&exclude_project=SECOND&exclude_project=THIRD&waiting_on=human&view=keys&exclude_question_prefix=${queryToken}&token=${queryToken}`
     );
     expect(await off.json()).toEqual([{ kind: "question", question: responsePayload }]);
-    expect(await (await send("/dispatch/api/v1/inbox?kind=approval")).json()).toEqual([]);
+    const approvalInbox = "/dispatch/api/v1/inbox?kind=approval&confirm_empty=true";
+    expect(await (await send(approvalInbox)).json()).toEqual([]);
+    confirmEmpty = true;
+    expect(await (await send(approvalInbox)).json()).toEqual({ status: "none_waiting" });
     expect((await send("/dispatch/api/v1/inbox?kind=invalid")).status).toBe(503);
     expect(await (await send("/dispatch/api/v1/events/log?after=50&view=ids")).json()).toEqual([
       { id: 51, type: "ask.opened", kind: "question", project: "SAMPLE" },
@@ -320,10 +328,11 @@ test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty 
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(rows.filter((row) => row.phase === "attempt")).toHaveLength(8);
+    expect(rows.filter((row) => row.phase === "attempt")).toHaveLength(9);
     expect(rows.filter((row) => row.phase === "response").map((row) => row.reply)).toEqual([
       { schema: "inbox", count: 1, kinds: { question: 1, approval: 0, ask: 0, unknown: 0 } },
       { schema: "inbox", count: 0, kinds: { question: 0, approval: 0, ask: 0, unknown: 0 } },
+      { schema: "inbox", count: 0, status: "none_waiting" },
       { schema: "no-body" },
       {
         schema: "events",
@@ -365,6 +374,11 @@ test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty 
       waiting_on: ["human"],
       view: ["keys"],
     });
+    expect(
+      rows
+        .filter((row) => row.phase === "response" && row.params.kind?.includes("approval"))
+        .map((row) => row.params.confirm_empty)
+    ).toEqual([["true"], ["true"]]);
     expect(
       rows.find((row) => row.phase === "response" && row.params.kind?.includes("unknown"))?.status
     ).toBe(503);
