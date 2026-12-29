@@ -165,7 +165,7 @@ func TestLeaseServiceSinceStartsAgainOverAnUnreleasedRecordOlderThanTwoTTL(t *te
 	cfg := leaseConfig{renewEvery: 100 * time.Millisecond, ttl: 500 * time.Millisecond, margin: 100 * time.Millisecond, standbyPoll: 50 * time.Millisecond, receiveLost: 250 * time.Millisecond}
 	clock := newFakeLeaseClock()
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	putLease(t, kv, fmt.Sprintf(`{"holder":"pod-old","boot":"0011223344556677","service_since":%q,"released":false}`, old.Format(time.RFC3339Nano)))
+	putLease(t, kv, fmt.Sprintf(`{"holder":"pod-old","boot":"0011223344556677","acquired_at":%[1]q,"service_since":%[1]q,"released":false}`, old.Format(time.RFC3339Nano)))
 	_, previous := readLease(t, kv)
 	testwait.Until(t, "the stored lease revision to be older than two TTLs", func() (time.Duration, bool) {
 		age := time.Since(previous.Created())

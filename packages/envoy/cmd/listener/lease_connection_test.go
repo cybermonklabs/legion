@@ -55,11 +55,12 @@ func watchListenerState(t *testing.T, uri string) bus.KeyValue {
 func TestALinkBackAfterTwoSecondsEndsNoTerm(t *testing.T) {
 	t.Parallel()
 	const lost, connect = 2 * time.Second, 150 * time.Millisecond
-	back := lost + listenerRedialMax + connect
-	var short time.Duration
+	var short, longest time.Duration
 	for pass := 1; pass <= listenerShortRedials; pass++ {
 		short += listenerRedialWait(pass, natsconn.PromptRedialWait(pass, func(int64) int64 { return 0 }))
+		longest = max(longest, listenerRedialWait(pass, natsconn.PromptRedialWait(pass, func(n int64) int64 { return n - 1 })))
 	}
+	back := lost + longest + connect
 	if short <= lost {
 		t.Errorf("the short waits of an outage can end after %s, want them to last past a loss of %s", short, lost)
 	}
