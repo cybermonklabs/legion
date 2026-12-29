@@ -314,6 +314,30 @@ func laneNamed(t *testing.T, consumers *Consumers, name string) intakeLane {
 	return intakeLane{}
 }
 
+func TestACheckOfTheDispatchPositionMayRunBesideAChangeOfTheRankProjects(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, _ := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.HandoffIssue = func(_ context.Context, _ IssueHint, done func(error)) bool {
+		done(nil)
+		return true
+	}
+	checked := make(chan struct{}, 1)
+	spec.DispatchGap = func() { checked <- struct{}{} }
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	var group errgroup.Group
+	group.Go(func() error { return consumers.SetRankProjects(ctx, []string{"ACME"}) })
+	group.Go(func() error {
+		consumers.checkTaskDispatchPosition(ctx)
+		return nil
+	})
+	if err := group.Wait(); err != nil {
+		t.Fatalf("SetRankProjects beside the check: %v", err)
+	}
+	testwait.Receive(t, "the check's request for a new reading of Dispatch", checked)
+}
+
 func TestAReadOfTheStreamsInfoBesideALagReadLeavesBothAnswersRight(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
