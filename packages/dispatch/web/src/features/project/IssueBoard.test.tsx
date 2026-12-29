@@ -1097,6 +1097,7 @@ test("Load more pressed from the keyboard keeps the focus, says it is busy and s
     const more = await within(todo).findByRole("button", { name: "Load more Todo cards" });
     await pressHeld(user, more, { name: "Load more", sent: column.nextReads });
     expect(more).toHaveAccessibleName("Loading more Todo cards…");
+    expect(more.hasAttribute("data-acts-at-once")).toBe(false);
   } finally {
     column.end();
   }

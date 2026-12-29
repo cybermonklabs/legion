@@ -1,7 +1,9 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
+  CancelledError,
   infiniteQueryOptions,
+  type QueryClient,
   type QueryFunctionContext,
   type QueryState,
   queryOptions,
@@ -26,6 +28,7 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { queryRetry } from "./query-client";
 import type {
   ArtifactV2,
+  AuthenticatedUser,
   DeliveryLiveView,
   InboxRow,
   IssueCheckResults,
@@ -42,6 +45,28 @@ export const whoAmIQuery = () =>
     queryKey: ["whoami"],
     queryFn: () => api.whoAmI(),
   });
+
+export async function readWhoAmI(client: QueryClient): Promise<AuthenticatedUser | undefined> {
+  const ordinary = client.defaultQueryOptions(whoAmIQuery());
+  const query = client.getQueryCache().build(client, ordinary);
+  void client.cancelQueries({ exact: true, queryKey: ordinary.queryKey });
+  void client
+    .fetchQuery({ ...whoAmIQuery(), networkMode: "always", retry: false, staleTime: 0 })
+    .catch(() => undefined);
+  let answer = query.promise;
+  query.setOptions(ordinary);
+  while (answer !== undefined) {
+    try {
+      return await answer;
+    } catch (error) {
+      if (!(error instanceof CancelledError)) throw error;
+      const replacement = query.promise;
+      if (replacement === answer) return undefined;
+      answer = replacement;
+    }
+  }
+  return undefined;
+}
 
 export const goingCapabilityQuery = () =>
   queryOptions({

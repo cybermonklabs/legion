@@ -1,12 +1,267 @@
-import { expect, mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { plugin } from "bun";
+
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { noAnswer } from "../../__tests__/kept-page";
+import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api } from "../../api/client";
-import { asksWaitingCountQuery } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
+import { asksWaitingCountQuery, whoAmIQuery } from "../../api/queries";
+import { APP_QUERY_DEFAULTS, askSignInAgain, DispatchQueryClient } from "../../api/query-client";
+import type { AuthenticatedUser, InboxRow } from "../../api/types";
 import { renderApp } from "../../app-sign-out-fixture";
+import { answerDraft, setAnswerDraft } from "../inbox/answer-drafts";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { signedInLogin } from "../writes/write-store";
 import { pushDeviceQuery } from "./browser-push";
 import { PushBrowser } from "./PushBrowser";
+import "../margin/Margin";
+
+beforeAll(async () => {
+  plugin({
+    name: "browser push storage",
+    setup(build) {
+      build.onResolve({ filter: /^\/push-label\.js$/ }, () => ({
+        path: "/push-label.js",
+        namespace: "push-browser-test",
+      }));
+      build.onLoad({ filter: /.*/, namespace: "push-browser-test" }, () => ({
+        exports: {},
+        loader: "object",
+      }));
+    },
+  });
+  await warmMarkdownRenderer();
+});
+
+function browserProperty(target: object, name: string, value: unknown): () => void {
+  const original = Object.getOwnPropertyDescriptor(target, name);
+  Object.defineProperty(target, name, { configurable: true, value });
+  return () => {
+    if (original === undefined) Reflect.deleteProperty(target, name);
+    else Object.defineProperty(target, name, original);
+  };
+}
+
+const named = (login: string): AuthenticatedUser => ({ event_head: "9", kind: "user", login });
+
+function carolsDevice(lock: (run: () => Promise<unknown>) => Promise<unknown> = (run) => run()) {
+  let enrolled: string | null = "carol";
+  let unsubscribed = 0;
+  const subscription = {
+    unsubscribe: async () => {
+      unsubscribed += 1;
+      return true;
+    },
+  };
+  const registration = {
+    getNotifications: async () => [],
+    pushManager: { getSubscription: async () => subscription },
+  };
+  const restores = [
+    browserProperty(globalThis, "dispatchPushLabel", {
+      read: async () => (enrolled === null ? null : { label: "A shared laptop", login: enrolled }),
+      write: async (next: { login: string } | null) => {
+        enrolled = next?.login ?? null;
+      },
+    }),
+    browserProperty(globalThis, "PushManager", class {}),
+    browserProperty(globalThis, "Notification", { permission: "granted" }),
+    browserProperty(navigator, "serviceWorker", { getRegistration: async () => registration }),
+    browserProperty(navigator, "locks", {
+      request: (_name: string, run: () => Promise<unknown>) => lock(run),
+    }),
+  ];
+  return {
+    restore: () => {
+      for (const restore of restores.reverse()) restore();
+    },
+    seen: () => ({ enrolled, unsubscribed }),
+  };
+}
+
+test("a push device's Bob answer removes Alice's page through an outage", async () => {
+  const unlocked = Promise.withResolvers<void>();
+  const bob = Promise.withResolvers<AuthenticatedUser>();
+  let waiting = false;
+  const device = carolsDevice(async (run) => {
+    waiting = true;
+    await unlocked.promise;
+    return run();
+  });
+  const page = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const app = renderApp({
+    queryClient: page,
+    reloads: false,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+  });
+  try {
+    await onRealTurns(
+      () => screen.queryByText(wholeText("Signed in as alice")) !== null && waiting,
+      "Alice's page to draw and its push read to wait for the browser lock"
+    );
+    act(() => setAnswerDraft("ask-1", "Alice's unsent answer"));
+    let checks = 0;
+    spyOn(api, "whoAmI").mockImplementation(() => {
+      checks += 1;
+      return checks === 1 ? bob.promise : Promise.reject(noAnswer());
+    });
+    await act(async () => unlocked.resolve());
+    await onRealTurns(() => checks === 1, "the push device read to check its owner");
+    await act(async () => bob.resolve(named("bob")));
+    await act(() => page.fetchQuery(pushDeviceQuery("alice")));
+    await act(() => page.invalidateQueries({ queryKey: ["whoami"] }));
+    await act(() => page.invalidateQueries({ queryKey: ["push-device"] }));
+    await act(() => page.invalidateQueries({ queryKey: ["whoami"] }));
+
+    expect(screen.queryByText(wholeText("Signed in as alice")) !== null).toBe(false);
+    expect(app.reload).toHaveBeenCalledTimes(1);
+    expect(signedInLogin(page)).toBe("bob");
+    expect(answerDraft("ask-1")).toBe("");
+    expect(device.seen()).toEqual({ enrolled: "carol", unsubscribed: 0 });
+    expect(app.leavePrompts).toBe(0);
+  } finally {
+    unlocked.resolve();
+    app.teardown();
+    device.restore();
+    page.clear();
+  }
+});
+
+for (const { newer, left } of [
+  { newer: "none", left: { enrolled: "carol", unsubscribed: 0 } },
+  { newer: "no answer", left: { enrolled: "carol", unsubscribed: 0 } },
+  { newer: "bob", left: { enrolled: "carol", unsubscribed: 0 } },
+  { newer: "alice", left: { enrolled: null, unsubscribed: 1 } },
+] as const) {
+  test(`a push device whose identity check is cancelled goes by no cached person (newer check: ${newer})`, async () => {
+    const first = Promise.withResolvers<AuthenticatedUser>();
+    const second = Promise.withResolvers<AuthenticatedUser>();
+    let checks = 0;
+    const identity = spyOn(api, "whoAmI").mockImplementation(() => {
+      checks += 1;
+      return checks === 1 ? first.promise : second.promise;
+    });
+    const device = carolsDevice();
+    const client = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(whoAmIQuery().queryKey, named("alice"));
+    const stop = new QueryObserver(client, whoAmIQuery()).subscribe(() => {});
+    let finished = false;
+    try {
+      const read = client.fetchQuery(pushDeviceQuery("alice")).finally(() => {
+        finished = true;
+      });
+      await onRealTurns(() => checks === 1, "the push device read to check its owner");
+      if (newer === "none") {
+        await client.cancelQueries({ queryKey: ["whoami"] });
+        await realTurn();
+        expect(finished).toBe(true);
+      } else {
+        const asked = askSignInAgain(client);
+        await onRealTurns(() => checks === 2, "the newer identity check to start");
+        await realTurn();
+        expect(finished).toBe(false);
+        expect(device.seen()).toEqual({ enrolled: "carol", unsubscribed: 0 });
+        if (newer === "no answer") second.reject(noAnswer());
+        else second.resolve(named(newer));
+        await asked;
+      }
+      first.resolve(named("alice"));
+      expect((await read).on).toBe(false);
+      expect(device.seen()).toEqual(left);
+    } finally {
+      stop();
+      client.clear();
+      device.restore();
+      identity.mockRestore();
+    }
+  });
+}
+
+test("a push device's identity check asks once, and a later ordinary check keeps its retries", async () => {
+  jest.useFakeTimers();
+  let checks = 0;
+  const identity = spyOn(api, "whoAmI").mockImplementation(() => {
+    checks += 1;
+    return Promise.reject(noAnswer());
+  });
+  const device = carolsDevice();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  client.setQueryData(whoAmIQuery().queryKey, named("alice"));
+  const stop = new QueryObserver(client, whoAmIQuery()).subscribe(() => {});
+  try {
+    const read = client.fetchQuery(pushDeviceQuery("alice"));
+    await onRealTurns(() => checks > 0, "the push device read to check its owner");
+    await tick(2_000);
+    await act(() => read);
+    expect(checks).toBe(1);
+
+    const ordinary = client.invalidateQueries({ queryKey: ["whoami"] });
+    await tick(2_000);
+    await act(() => ordinary);
+    expect(checks).toBe(4);
+    expect(device.seen()).toEqual({ enrolled: "carol", unsubscribed: 0 });
+  } finally {
+    stop();
+    client.clear();
+    device.restore();
+    identity.mockRestore();
+    realClock();
+  }
+});
+
+test("a push device's identity check ends while the browser is offline, and an ordinary check still waits", async () => {
+  const online = onlineManager.isOnline();
+  const unlocked = Promise.withResolvers<void>();
+  let checks = 0;
+  let waiting = false;
+  const identity = spyOn(api, "whoAmI").mockImplementation(() => {
+    checks += 1;
+    return Promise.reject(noAnswer());
+  });
+  const device = carolsDevice(async (run) => {
+    waiting = true;
+    await unlocked.promise;
+    return run();
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, named("alice"));
+  let finished = false;
+  try {
+    const read = client.fetchQuery(pushDeviceQuery("alice")).finally(() => {
+      finished = true;
+    });
+    await onRealTurns(() => waiting, "the push device read to wait for the browser lock");
+    onlineManager.setOnline(false);
+    unlocked.resolve();
+    await onRealTurns(() => finished, "the push device read to end offline");
+    expect((await read).on).toBe(false);
+    expect(checks).toBe(1);
+    expect(device.seen()).toEqual({ enrolled: "carol", unsubscribed: 0 });
+
+    void client.invalidateQueries({ queryKey: ["whoami"], refetchType: "all" });
+    await realTurn();
+    expect(client.getQueryState(whoAmIQuery().queryKey)?.fetchStatus).toBe("paused");
+    expect(checks).toBe(1);
+  } finally {
+    unlocked.resolve();
+    client.clear();
+    onlineManager.setOnline(online);
+    device.restore();
+    identity.mockRestore();
+  }
+});
 
 for (const signedIn of [true, false]) {
   test(`the moved page closes local notifications without reading the Inbox (signed in: ${signedIn})`, async () => {

@@ -6,7 +6,6 @@ import { ApiError, isArtifactDeleted } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { PageError, useErrorControl } from "../../components/PageError";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
@@ -16,6 +15,8 @@ import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { DeletedDocumentRoute } from "./DeletedDocument";
+import { FilePageReads } from "./FileView";
+import { useFilePageReads } from "./useFileBytes";
 
 export function ArtifactRoutePanel({
   active,
@@ -49,6 +50,7 @@ export function ArtifactRoutePanel({
   toolbar: DocumentToolbar | undefined;
 }): ReactNode {
   const wayBack = useErrorControl(artifactRead === undefined ? [] : [artifactRead]);
+  const reads = useFilePageReads(artifact, artifactRoute?.version, artifactRead);
   const error = artifactRead?.error;
   const gone = (error instanceof ApiError && error.status === 404) || isArtifactDeleted(error);
   return (
@@ -100,37 +102,35 @@ export function ArtifactRoutePanel({
             />
           ) : (
             <div className="space-y-4">
-              <RefreshFailed
-                reads={artifactRead === undefined ? [] : [artifactRead]}
-                what="this artifact"
-              />
-              <ArtifactHeader
-                artifact={artifact}
-                highlight
-                isClosed={isClosed}
-                nameTiming={
-                  artifact.kind === "doc" && documentHasWords === false
-                    ? "issue-panel-content"
-                    : undefined
-                }
-                onShowDiffChange={onShowDiffChange}
-                read={artifactReadKey}
-                showDiff={showDiff}
-                showVersionPicker
-                toolbar={artifact.kind === "doc" ? toolbar : undefined}
-                version={artifactRoute.version}
-              >
-                {artifact.kind === "doc" ? (
-                  children
-                ) : (
-                  <ArtifactBlobView
-                    artifact={artifact}
-                    elementTiming="issue-panel-content"
-                    version={artifactRoute.version}
-                  />
-                )}
-              </ArtifactHeader>
-              <ArtifactDetails artifact={artifact} />
+              <FilePageReads reads={reads} what="this artifact">
+                <ArtifactHeader
+                  artifact={artifact}
+                  highlight
+                  isClosed={isClosed}
+                  nameTiming={
+                    artifact.kind === "doc" && documentHasWords === false
+                      ? "issue-panel-content"
+                      : undefined
+                  }
+                  onShowDiffChange={onShowDiffChange}
+                  read={artifactReadKey}
+                  showDiff={showDiff}
+                  showVersionPicker
+                  toolbar={artifact.kind === "doc" ? toolbar : undefined}
+                  version={artifactRoute.version}
+                >
+                  {artifact.kind === "doc" ? (
+                    children
+                  ) : (
+                    <ArtifactBlobView
+                      artifact={artifact}
+                      elementTiming="issue-panel-content"
+                      version={artifactRoute.version}
+                    />
+                  )}
+                </ArtifactHeader>
+                <ArtifactDetails artifact={artifact} />
+              </FilePageReads>
             </div>
           )
         ) : null

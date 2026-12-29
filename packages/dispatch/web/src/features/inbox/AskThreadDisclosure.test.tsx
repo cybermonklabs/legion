@@ -18,7 +18,13 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
-import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import {
+  answeredAsk,
+  installAskCardApiMocks,
+  openAsk,
+  renderCard,
+  thread,
+} from "./ask-card-fixture";
 import { postedComment } from "./inbox-fixture";
 
 installAskCardApiMocks();
@@ -599,3 +605,92 @@ test("a question whose own read was refused draws the replies that came with its
     client.clear();
   }
 });
+
+const EMPTY_REPLY_READ_WAIT = { onTimeout: (error: Error) => error };
+
+test.each([
+  ["no answer", false],
+  ["access refusal", true],
+] as const)(
+  "empty reply access: an open question keeps Retry after Ask back and a replies refresh with %s",
+  async (_ending, refused) => {
+    const user = userEvent.setup();
+    const ask = openAsk();
+    const posted = postedComment("CORE-1", ask.id, "Which migration needs the extra week?");
+    const saved = Promise.withResolvers<typeof posted>();
+    answerIssueComments().mockReturnValue(saved.promise);
+    const recovery = Promise.withResolvers<AskRead>();
+    let read = () =>
+      Promise.reject<AskRead>(refused ? new ApiError(403, { error: "Not yours" }) : noAnswer());
+    let reads = 0;
+    const card = renderCard(
+      <AskCard
+        ask={ask}
+        getAskThread={() => {
+          reads += 1;
+          return read();
+        }}
+        initialThread={thread(ask)}
+        thread="collapsed"
+      />,
+      new DispatchQueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      })
+    );
+    try {
+      await waitFor(
+        () => expect(card.view.queryByLabelText("Ask a question back") !== null).toBe(true),
+        EMPTY_REPLY_READ_WAIT
+      );
+      const box = card.view.queryByLabelText("Ask a question back");
+      if (box === null) throw new Error("The open question has no Ask back field");
+      await user.click(box);
+      await user.paste(posted.body);
+      const send = card.view.queryByRole("button", { name: "Ask back" });
+      if (send === null) throw new Error("The open question has no Ask back action");
+      await user.click(send);
+      await act(async () => saved.resolve(posted));
+      await waitFor(
+        () => expect(card.queryClient.getQueryState(["ask-thread", ask.id])?.status).toBe("error"),
+        EMPTY_REPLY_READ_WAIT
+      );
+      expect(
+        card.view.queryByRole("button", {
+          name: refused ? "Replies unavailable — retry" : "Retry",
+        }) !== null
+      ).toBe(true);
+      if (!refused) {
+        expect(
+          card.view.queryAllByText("Could not refresh the replies. Showing what was last loaded.")
+            .length
+        ).toBe(1);
+      }
+      expect(card.view.queryAllByText(posted.body).length).toBe(0);
+      const retry = card.view.queryByRole("button", {
+        name: refused ? "Replies unavailable — retry" : "Retry",
+      });
+      if (retry === null) throw new Error("The failed empty replies read has no Retry");
+      read = () => recovery.promise;
+      const before = reads;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(reads).toBe(before + 1), EMPTY_REPLY_READ_WAIT);
+      expect({
+        held: retry.getAttribute("aria-disabled"),
+        disabled: retry.hasAttribute("disabled"),
+        focused: document.activeElement === retry,
+      }).toEqual({ held: "true", disabled: false, focused: true });
+      await user.keyboard("{Enter}");
+      expect(reads).toBe(before + 1);
+      await act(async () => recovery.resolve({ ...thread(ask), replies: [posted] }));
+      await waitFor(
+        () => expect(card.view.queryAllByText(posted.body).length).toBe(1),
+        EMPTY_REPLY_READ_WAIT
+      );
+      expect(retry.isConnected).toBe(false);
+    } finally {
+      act(cleanup);
+      card.queryClient.clear();
+    }
+  }
+);

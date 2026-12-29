@@ -18,7 +18,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
-import { expectNothingActsAtOnce, noAnswer } from "../../__tests__/kept-page";
+import { expectNothingActsAtOnce, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
@@ -35,6 +35,8 @@ import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
+  Artifact,
+  ArtifactVersionContent,
   Ask,
   AskRead,
   Comment,
@@ -42,6 +44,7 @@ import type {
   IssueAskRow,
   IssueDetails,
 } from "../../api/types";
+import { FileView } from "../artifacts/FileView";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import { decision } from "../decision-card/decision-fixture";
@@ -3153,7 +3156,15 @@ function documentComment(id: string, body: string, replyTo: string | null = null
   };
 }
 
-function renderDocumentMargin(comments: Comment[], asks: Ask[] = []) {
+function renderDocumentMargin(
+  comments: Comment[],
+  asks: Ask[] = [],
+  {
+    artifact = documentArtifact,
+    children,
+    version,
+  }: { readonly artifact?: Artifact; readonly children?: ReactNode; readonly version?: number } = {}
+) {
   const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -3161,10 +3172,7 @@ function renderDocumentMargin(comments: Comment[], asks: Ask[] = []) {
     },
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  queryClient.setQueryData(
-    ["artifact-ref", `${documentArtifact.project}/${documentArtifact.slug}`],
-    documentArtifact
-  );
+  queryClient.setQueryData(["artifact-ref", `${artifact.project}/${artifact.slug}`], artifact);
   queryClient.setQueryData(["artifact", documentArtifact.id, "asks"], asks);
   queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], comments);
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue(comments);
@@ -3183,13 +3191,15 @@ function renderDocumentMargin(comments: Comment[], asks: Ask[] = []) {
       initialEntries={[
         buildProjectPath({
           kind: "document",
-          project: documentArtifact.project,
-          slug: documentArtifact.slug,
+          project: artifact.project,
+          slug: artifact.slug,
+          version,
         }),
       ]}
     >
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
+          {children}
           <Margin />
         </MarginProvider>
       </QueryClientProvider>
@@ -3642,6 +3652,108 @@ test("the margin of a refused document draws none of its questions or comments, 
     restoreWidth();
   }
 });
+
+test.each([
+  ["latest", undefined, 2],
+  ["selected", 1, 1],
+] as const)(
+  "a project file's %s bytes refusal takes its margin rows until those bytes answer",
+  async (_which, routeVersion, number) => {
+    const restoreWidth = stubViewport(DESKTOP_WIDTH);
+    const open: Ask = { ...anchoredAsk, issue_key: null };
+    const root = documentComment("root-file", "A comment on this file");
+    const file: Artifact = {
+      ...documentArtifact,
+      kind: "file",
+      name: "notes.txt",
+      versions: [1, 2].map((number) => ({
+        authors: [],
+        created_at: "2026-12-01T00:00:00Z",
+        mime: "text/plain",
+        named: false,
+        number,
+        size: 5,
+        summary: null,
+      })),
+    };
+    const version = file.versions?.find((version) => version.number === number);
+    if (version === undefined) throw new Error("The file has no selected version.");
+    const content: ArtifactVersionContent = {
+      blob: new Blob(["hello"], { type: "text/plain" }),
+      mime: "text/plain",
+      version: number,
+    };
+    const getAsk = answerAskThreads(open);
+    const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(file);
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(content);
+    const margin = renderDocumentMargin([root], [open], {
+      artifact: file,
+      children: <FileView artifact={file} version={version} />,
+      version: routeVersion,
+    });
+    const bytesKey = ["artifact", file.id, "version", number, "bytes"];
+    const metadataKey = ["artifact-ref", `${file.project}/${file.slug}`];
+    const rows = () =>
+      [`ask-${open.id}`, `margin-comment-${root.id}`].map(
+        (id) => screen.queryByTestId(id) !== null
+      );
+    const readAgain = async (queryKey: readonly unknown[]) => {
+      await act(() => margin.queryClient.refetchQueries({ exact: true, queryKey }));
+      await afterFrameAndTasks();
+    };
+    try {
+      await waitFor(() => expect(rows()).toEqual([true, true]), {
+        onTimeout: (error) => error,
+      });
+      await waitFor(
+        () =>
+          expect(
+            margin.view.container.querySelector("[data-file-view-drawn]")?.textContent?.trim()
+          ).toBe("hello"),
+        { onTimeout: (error) => error }
+      );
+      await readAgain(metadataKey);
+      expect(rows()).toEqual([true, true]);
+      getProjectArtifact.mockRejectedValue(noAnswer());
+      await readAgain(metadataKey);
+      expect(rows()).toEqual([true, true]);
+      getArtifactVersion.mockRejectedValue(noAnswer());
+      await readAgain(bytesKey);
+      expect(rows()).toEqual([true, true]);
+
+      getArtifactVersion.mockRejectedValue(refusal());
+      await readAgain(bytesKey);
+      expect(rows()).toEqual([false, false]);
+      getProjectArtifact.mockResolvedValue(file);
+      await readAgain(metadataKey);
+      expect(rows()).toEqual([false, false]);
+      getProjectArtifact.mockRejectedValue(noAnswer());
+      await readAgain(metadataKey);
+      expect(rows()).toEqual([false, false]);
+      act(() => {
+        margin.queryClient.setQueryData(metadataKey, file);
+        margin.queryClient.setQueryData(bytesKey, content);
+      });
+      await afterFrameAndTasks();
+      expect(rows()).toEqual([false, false]);
+      getArtifactVersion.mockRejectedValue(noAnswer());
+      await readAgain(bytesKey);
+      expect(rows()).toEqual([false, false]);
+      getArtifactVersion.mockResolvedValue(content);
+      await readAgain(bytesKey);
+      await waitFor(() => expect(rows()).toEqual([true, true]), {
+        onTimeout: (error) => error,
+      });
+    } finally {
+      margin.restore();
+      margin.queryClient.clear();
+      getAsk.mockRestore();
+      getProjectArtifact.mockRestore();
+      getArtifactVersion.mockRestore();
+      restoreWidth();
+    }
+  }
+);
 
 test("the margin of a refused issue draws none of its questions or comments, and keeps the reader's unsent words", async () => {
   const user = userEvent.setup();

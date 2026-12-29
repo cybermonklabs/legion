@@ -3566,3 +3566,125 @@ test("a reader of a name's prefix reads each write named under it, and hears of 
     writes.clear();
   }
 });
+
+let heldRetry: string | null = null;
+
+const heldWrite = defineWriteKind<null>({
+  kept: (value): value is null => value === null,
+  name: "test-held-retry",
+  retryRefusal: () => heldRetry,
+});
+
+function pressed(
+  writes: Writes,
+  kind: typeof plainWrite,
+  attempts: string[],
+  ending: () => Error
+): void {
+  void writes
+    .run({
+      detail: null,
+      kind,
+      label: kind.name,
+      method: "POST",
+      presentation: "indicator",
+      write: (bounds) => {
+        bounds.sent?.(reply);
+        attempts.push(`${kind.name} ${bounds.key}`);
+        return Promise.reject(ending());
+      },
+    })
+    .catch(() => {});
+}
+
+test("a write whose kind holds its retry sends nothing and stays under its key, while another kind's Retry still sends", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const attempts: string[] = [];
+    try {
+      for (const kind of [heldWrite, plainWrite]) {
+        pressed(writes, kind, attempts, () => new SendStoppedError());
+      }
+      await settle();
+      const [held, plain] = writes.rows();
+      const [first, second] = attempts;
+      heldRetry = "Its document may be old.";
+      writes.retry(held?.id ?? 0);
+      writes.pressAnew(held?.id ?? 0);
+      writes.retry(plain?.id ?? 0);
+      await settle();
+      expect(attempts).toEqual([first, second, second] as string[]);
+      expect(writes.rows().map(({ key, status }) => [key, status])).toEqual([
+        [held?.key, "refused"],
+        [plain?.key, "refused"],
+      ] as [string, "refused"][]);
+      expect(tab.kept(held?.key ?? "")).toMatchObject({ carried: "POST", key: held?.key });
+      expect([held, plain].map((write) => writes.retryRefusal(write?.id ?? 0))).toEqual([
+        heldRetry,
+        null,
+      ]);
+
+      heldRetry = null;
+      writes.retry(held?.id ?? 0);
+      await settle();
+      expect(attempts).toEqual([first, second, second, first] as string[]);
+    } finally {
+      heldRetry = null;
+      tab.close();
+    }
+  });
+});
+
+test("a write still trying on its own stops once its kind holds it, and Retry sends it under the same key", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const attempts: string[] = [];
+    try {
+      pressed(writes, heldWrite, attempts, () => dropped());
+      await settle();
+      heldRetry = "Its document may be old.";
+      await tick(30_000);
+      expect(attempts.length).toBe(1);
+      const stopped = row(writes);
+      expect(stopped?.status).toBe("refused");
+      expect(stopped?.status === "refused" && stopped.refusal instanceof SendStoppedError).toBe(
+        true
+      );
+
+      heldRetry = null;
+      writes.retry(stopped?.id ?? 0);
+      await settle();
+      expect(attempts).toEqual([attempts[0], attempts[0]] as string[]);
+    } finally {
+      heldRetry = null;
+      tab.close();
+    }
+  });
+});
+
+test("a write that waited for a sign-out stops unsent and kept when its kind holds it at its turn", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const attempts: string[] = [];
+    try {
+      writes.holdFor("alice");
+      pressed(writes, heldWrite, attempts, () => new SendStoppedError());
+      await settle();
+      heldRetry = "Its document may be old.";
+      writes.release("alice");
+      await settle();
+      expect(attempts.length).toBe(0);
+      const waiting = row(writes);
+      expect(waiting?.status).toBe("refused");
+      expect(tab.kept(waiting?.key ?? "") !== undefined).toBe(true);
+
+      heldRetry = null;
+      writes.retry(waiting?.id ?? 0);
+      await settle();
+      expect(attempts).toEqual([`${heldWrite.name} ${waiting?.key}`]);
+    } finally {
+      heldRetry = null;
+      tab.close();
+    }
+  });
+});

@@ -22,7 +22,7 @@ import { readState } from "../../../api/page-error";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { type FailedRead, failedRead } from "../../../api/query-client";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { type ButtonRead, errorOf, ownRead } from "../../../components/read-button";
+import { type ButtonRead, errorOf, ownRead, retryPages } from "../../../components/read-button";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
@@ -116,17 +116,18 @@ interface RouteRead {
   readonly nextFailed: boolean;
   readonly refetchFailed: boolean;
   readonly next: () => void;
-  readonly refetch: () => void;
+  readonly retry: () => void;
 }
 
 function routeRead<P extends ThreadPage>(
   id: string,
   query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
-  failed: FailedRead | undefined
+  failed: FailedRead | undefined,
+  retry: () => void
 ): RouteRead {
   return {
     ended: query.error,
-    error: query.error ?? failed?.error ?? null,
+    error: failed?.error ?? query.error ?? null,
     failure: query.errorUpdateCount,
     fetching: query.fetchStatus !== "idle",
     hasNext: query.hasNextPage,
@@ -134,8 +135,8 @@ function routeRead<P extends ThreadPage>(
     next: () => void query.fetchNextPage({ cancelRefetch: false }),
     nextFailed: query.isFetchNextPageError,
     pages: query.data?.pages,
-    refetch: () => void query.refetch(),
-    refetchFailed: query.isRefetchError,
+    refetchFailed: failed !== undefined && !failed.nextPage,
+    retry,
   };
 }
 
@@ -144,10 +145,10 @@ function failedRoute(route: RouteRead): FailedLine[] {
   if (route.pages === undefined ? route.failure > 0 : route.refetchFailed) {
     return [
       {
-        error: route.ended,
+        error: route.error,
         failure: route.failure,
         id: route.id,
-        retry: route.refetch,
+        retry: route.retry,
         retrying: route.fetching,
       },
     ];
@@ -155,10 +156,10 @@ function failedRoute(route: RouteRead): FailedLine[] {
   return route.nextFailed
     ? [
         {
-          error: route.ended,
+          error: route.error,
           failure: route.failure,
           id: route.id,
-          retry: route.next,
+          retry: route.retry,
           retrying: route.fetching,
         },
       ]
@@ -332,41 +333,38 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
   const queryClient = useQueryClient();
-  const failed = ({ queryKey }: { readonly queryKey: QueryKey }) =>
-    failedRead(queryClient, queryKey);
+  const route = <P extends ThreadPage>(
+    id: string,
+    query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
+    { queryKey }: { readonly queryKey: QueryKey }
+  ) =>
+    routeRead(
+      id,
+      query,
+      failedRead(queryClient, queryKey),
+      retryPages(query, queryClient, queryKey)
+    );
   const comments = commentThreadsQuery(key);
   const messages = messageThreadsQuery(key, "in");
   const asks = askThreadsQuery(key);
   const all = [
-    routeRead("comments", useInfiniteQuery(comments), failed(comments)),
-    routeRead("messages", useInfiniteQuery(messages), failed(messages)),
-    routeRead("asks", useInfiniteQuery(asks), failed(asks)),
+    route("comments", useInfiniteQuery(comments), comments),
+    route("messages", useInfiniteQuery(messages), messages),
+    route("asks", useInfiniteQuery(asks), asks),
   ];
   const mineOn = opened.has("mine") && login !== undefined;
   const mineComments = commentThreadsQuery(key, login);
   const mineMessages = messageThreadsQuery(key, "in", login);
   const mineAsks = askThreadsQuery(key, login);
   const mine = [
-    routeRead(
-      "mine-comments",
-      useInfiniteQuery({ ...mineComments, enabled: mineOn }),
-      failed(mineComments)
-    ),
-    routeRead(
-      "mine-messages",
-      useInfiniteQuery({ ...mineMessages, enabled: mineOn }),
-      failed(mineMessages)
-    ),
-    routeRead("mine-asks", useInfiniteQuery({ ...mineAsks, enabled: mineOn }), failed(mineAsks)),
+    route("mine-comments", useInfiniteQuery({ ...mineComments, enabled: mineOn }), mineComments),
+    route("mine-messages", useInfiniteQuery({ ...mineMessages, enabled: mineOn }), mineMessages),
+    route("mine-asks", useInfiniteQuery({ ...mineAsks, enabled: mineOn }), mineAsks),
   ];
   const agentsOn = opened.has("agents");
   const agentMessages = messageThreadsQuery(key, "none");
   const agents = [
-    routeRead(
-      "agents",
-      useInfiniteQuery({ ...agentMessages, enabled: agentsOn }),
-      failed(agentMessages)
-    ),
+    route("agents", useInfiniteQuery({ ...agentMessages, enabled: agentsOn }), agentMessages),
   ];
 
   const allView = useMergedChoice({ on: true, routes: all, shown: shown.all });

@@ -363,6 +363,7 @@ export class DispatchQueryClient extends QueryClient {
 export interface FailedRead {
   readonly refused: boolean;
   readonly error: unknown;
+  readonly nextPage: boolean;
 }
 
 const refusedAttempts = new WeakMap<Query, unknown>();
@@ -384,32 +385,52 @@ function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
   }
   const ended = endsRead(event);
   if (action.type === "success") {
-    if (ended) failedReads.delete(query);
+    if (
+      ended &&
+      (query.state.fetchMeta?.fetchMore === undefined || failedReads.get(query)?.nextPage === true)
+    ) {
+      failedReads.delete(query);
+    }
     return;
   }
   if (!ended && action.type !== "failed") return;
   const { error } = action as { readonly error: unknown };
-  if (isReadRefusal(error) && !refusedAttempts.has(query)) refusedAttempts.set(query, error);
+  if (
+    isReadRefusal(error) &&
+    (!refusedAttempts.has(query) || isNotOfferedYet(refusedAttempts.get(query)))
+  ) {
+    refusedAttempts.set(query, error);
+  }
   if (!ended) return;
+  const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
   if (!refusedAttempts.has(query)) {
-    noteFailure(query, { error, refused: false });
+    noteFailure(query, { error, nextPage, refused: false });
     return;
   }
-  const failed = { error: refusedAttempts.get(query), refused: true };
+  const failed = { error: refusedAttempts.get(query), nextPage, refused: true };
   for (const read of [query, ...otherReadsOf(cache, query)]) noteFailure(read, failed);
 }
 
 function noteFailure(query: Query, failed: FailedRead): void {
   const standing = failedReads.get(query);
-  if (standing?.refused === true && !(failed.refused && isNotOfferedYet(standing.error))) return;
-  failedReads.set(query, failed);
+  const nextPage = failed.nextPage && standing?.nextPage !== false;
+  if (standing?.refused === true && !(failed.refused && isNotOfferedYet(standing.error))) {
+    if (standing.nextPage && !nextPage) failedReads.set(query, { ...standing, nextPage });
+    return;
+  }
+  if (standing?.nextPage === false && failed.nextPage && !failed.refused) return;
+  failedReads.set(query, { ...failed, nextPage });
 }
 
 function failureOf(query: Query): FailedRead | undefined {
   const { error, status } = query.state;
   const noted = failedReads.get(query);
   if (noted !== undefined || status !== "error") return noted;
-  return { error, refused: isReadRefusal(error) };
+  return {
+    error,
+    nextPage: query.state.fetchMeta?.fetchMore !== undefined,
+    refused: isReadRefusal(error),
+  };
 }
 
 export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {

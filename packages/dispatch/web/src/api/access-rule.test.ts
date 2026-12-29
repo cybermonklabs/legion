@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { seeded } from "../__tests__/seeded";
-import { ApiError, NetworkError } from "./client";
+import { ApiError, NetworkError, notOfferedYetError } from "./client";
 import { readState } from "./page-error";
 import { issueQuery } from "./queries";
 import { DispatchQueryClient } from "./query-client";
@@ -13,9 +13,10 @@ type Read = keyof typeof KEYS;
 
 const refused = () => new ApiError(404, { error: "gone" });
 const busy = () => new ApiError(503, { error: "busy" });
+const forbidden = () => new ApiError(403, { error: "no" });
 const ATTEMPTS = {
   answers: [undefined],
-  "gets a 403": [() => new ApiError(403, { error: "no" })],
+  "gets a 403": [forbidden],
   "gets a 404": [refused],
   "gets a 408": [() => new ApiError(408, { error: "too slow" })],
   "gets a 429": [() => new ApiError(429, { error: "slow down" })],
@@ -25,6 +26,18 @@ const ATTEMPTS = {
   "gets a page and not JSON": [() => new SyntaxError("Unexpected token <")],
   "gets a 404, then a 503": [refused, busy],
   "gets a 404, then answers": [refused, undefined],
+  "gets a rollout error": [notOfferedYetError],
+  "gets a rollout error, then a 403": [notOfferedYetError, forbidden],
+  "gets a rollout error, then a 404": [notOfferedYetError, refused],
+  "gets a 404, then a rollout error": [refused, notOfferedYetError],
+  "gets a 403, then a rollout error": [forbidden, notOfferedYetError],
+  "gets a rollout error, then a 403, then a 503": [notOfferedYetError, forbidden, busy],
+  "gets a rollout error, then a 403, then a rollout error": [
+    notOfferedYetError,
+    forbidden,
+    notOfferedYetError,
+  ],
+  "gets a rollout error, then answers": [notOfferedYetError, undefined],
 } as const satisfies Record<string, readonly ((() => Error) | undefined)[]>;
 
 const STEPS = [
@@ -39,6 +52,10 @@ function isRefusal(error: Error): boolean {
   return error instanceof ApiError && [403, 404].includes(error.status);
 }
 
+function isConfirmedRefusal(error: Error): boolean {
+  return isRefusal(error) && !(error instanceof ApiError && error.code === "NOT_FOUND");
+}
+
 class Rule {
   readonly #refusal: Record<Read, Error | undefined> = { other: undefined, own: undefined };
   readonly #failure: Record<Read, Error | undefined> = { other: undefined, own: undefined };
@@ -51,9 +68,14 @@ class Rule {
 
   fails(read: Read, errors: readonly Error[]): void {
     this.#failure[read] = errors.at(-1);
-    const refusal = errors.find(isRefusal);
-    this.#refusal.own ??= refusal;
-    this.#refusal.other ??= refusal;
+    const refusal = errors.find(isConfirmedRefusal) ?? errors.find(isRefusal);
+    if (refusal === undefined) return;
+    for (const each of ["own", "other"] as const) {
+      const standing = this.#refusal[each];
+      if (standing === undefined || !isConfirmedRefusal(standing)) {
+        this.#refusal[each] = refusal;
+      }
+    }
   }
 
   state(read: Read): { error: Error | undefined; kind: string } {

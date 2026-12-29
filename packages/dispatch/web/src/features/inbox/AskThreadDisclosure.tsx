@@ -101,7 +101,9 @@ export function AskThreadDisclosure({
   }
 
   const replyCount = (thread.data?.replies ?? []).length;
-  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return null;
+  if (replyCount === 0 && !takesReply(ask) && unsentReply === "" && read.kind !== "old") {
+    return null;
+  }
 
   const threadNode =
     replyCount === 0 ? null : (

@@ -208,3 +208,20 @@ test.each([
     expect(read.mock.calls).toEqual([[artifact.id, 0]]);
   }
 );
+
+test("Retry loading versions retries a next-page-only failure at its offset", async () => {
+  read.mockResolvedValue(NEWEST);
+  const [, picker] = PICKERS[0] as (typeof PICKERS)[number];
+  const { button, user } = await openVersions(picker, "Load older versions");
+  read.mockRejectedValue(noAnswer());
+  await user.click(button);
+  const retry = await screen.findByRole("button", { name: "Retry loading versions" });
+  read.mockClear();
+  read.mockResolvedValue(OLDEST);
+  await user.click(retry);
+  await screen.findByRole("option", { name: "Version 1" });
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Retry loading versions" }) === null).toBe(true)
+  );
+  expect(read.mock.calls).toEqual([[artifact.id, 2]]);
+});

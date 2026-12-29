@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
@@ -6,12 +6,22 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { noAnswer } from "../../../__tests__/kept-page";
 import { answerRequests } from "../../../__tests__/network";
+import { api } from "../../../api/client";
+import { DispatchQueryClient } from "../../../api/query-client";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
-import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  DASHBOARD_WORDS,
+  EMPTY_STATE_LINES,
+  THREADS_WORDS,
+} from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
+import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
@@ -182,6 +192,55 @@ describe("load, failure, an older build and empty", () => {
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
     } finally {
       drawn.done();
+      window.restore();
+    }
+  });
+
+  test("a failed refresh of the thread list stays visible after Show the next 20 loads, and Retry reads its first page", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    const user = userEvent.setup();
+    const asked: (string | undefined)[] = [];
+    let lost = false;
+    const first = commentsInBody as unknown as CommentThreadPage;
+    const next = commentsInBeforeBody as unknown as CommentThreadPage;
+    const read = spyOn(api, "listCommentThreads").mockImplementation(async (_key, page) => {
+      asked.push(page?.before);
+      if (page?.before !== undefined) return next;
+      if (lost) throw noAnswer();
+      return first;
+    });
+    answerThreads({
+      asks: () => ({ ...asksThreadBody, before: null, remaining: 0, threads: [] }),
+      messages: () => ({ ...messagesInBody, before: null, remaining: 0, threads: [] }),
+    });
+    const client = signedInAsReader(
+      new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+    );
+    const drawn = drawThreads(listPath, { client });
+    try {
+      await waitFor(() => expect(rows().length).toBe(20));
+      lost = true;
+      await act(() => client.refetchQueries({ queryKey: commentThreadsQuery(KEY).queryKey }));
+      await screen.findByText(ANSWER_LINES.threads_unreadable);
+      lost = false;
+      await user.click(
+        screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) })
+      );
+      await waitFor(() => expect(rows().length).toBeGreaterThan(20));
+      expect(screen.queryByText(ANSWER_LINES.threads_unreadable)?.textContent).toBe(
+        ANSWER_LINES.threads_unreadable
+      );
+      const before = asked.length;
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() =>
+        expect(screen.queryByText(ANSWER_LINES.threads_unreadable) === null).toBe(true)
+      );
+      expect(asked.slice(before)).toEqual([undefined, first.before ?? undefined]);
+      expect(rows().length).toBeGreaterThan(20);
+    } finally {
+      drawn.done();
+      client.clear();
+      read.mockRestore();
       window.restore();
     }
   });

@@ -31,7 +31,7 @@ import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { readFailed } from "./api/page-error";
-import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
+import { readWhoAmI, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askAfterSignInNews, signInToldAt } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
@@ -1310,21 +1310,23 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   const writes = writesOf(queryClient);
   const held = writes.heldSignOut(login);
   const signedInNow = async () =>
-    api.whoAmI().then(
-      (user) => user.login,
+    readWhoAmI(queryClient).then(
+      (user) => user?.login,
       (error: unknown) => (isNoIdentity(error) ? null : login)
     );
   let who = await signedInNow();
-  if (who === login) {
-    const settled = Promise.withResolvers<void>();
-    setTimeout(settled.resolve, SIGN_OUT_SETTLE_MS);
-    await settled.promise;
-    who = await signedInNow();
+  if (who === login || who === undefined) {
+    do {
+      const settled = Promise.withResolvers<void>();
+      setTimeout(settled.resolve, SIGN_OUT_SETTLE_MS);
+      await settled.promise;
+      if (writes.heldSignOut(login) !== held) return;
+      if (queryClient.getQueryState(whoAmIQuery().queryKey) === undefined) return;
+      who = await signedInNow();
+    } while (who === undefined);
   }
   if (who === null) writes.dropLogin(login);
   else if (who === login) writes.releaseUnsettled(login, held);
-  else writes.release(login, held);
-  if (who !== login) void askAfterSignInNews(queryClient);
 }
 
 function forgetReads(queryClient: QueryClient): void {

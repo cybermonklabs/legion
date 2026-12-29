@@ -1,0 +1,194 @@
+import {
+  hashKey,
+  notifyManager,
+  type QueryClient,
+  type QueryKey,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+
+import { createArtifactReviewRequest } from "../../api/client";
+import { readState } from "../../api/page-error";
+import type { Artifact } from "../../api/types";
+import { type Shape, shape } from "../writes/tab-storage";
+import type { KeptWrite } from "../writes/write-storage";
+import { defineWriteKind, plainWrite, useWriteSelection, useWrites } from "../writes/write-store";
+
+export const DOCUMENT_UNREADABLE =
+  "This document can no longer be read. You can review it once it can be read again.";
+
+const DOCUMENT_MAY_BE_OLD =
+  "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.";
+
+export const REQUEST_IS_NEWER =
+  "This request is for a newer version than the text shown here. That version is loading now, and you can review it once it is shown here.";
+
+const REVIEW_NOT_LOADED =
+  "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.";
+
+export interface ReviewScope {
+  readonly others: readonly QueryKey[];
+  readonly read: QueryKey;
+  readonly requested: { readonly artifactId: string; readonly version: number } | null;
+}
+
+const keptScope = shape.record({
+  others: shape.array(shape.array(shape.unknown)),
+  read: shape.array(shape.unknown),
+  requested: shape.nullable(shape.record({ artifactId: shape.string, version: shape.number })),
+}) satisfies Shape<ReviewScope>;
+
+function versionsOf(client: QueryClient, artifactId: string): NonNullable<Artifact["versions"]> {
+  return client.getQueryData<Artifact>(["artifact", artifactId])?.versions ?? [];
+}
+
+export function reviewRefusal(
+  client: QueryClient,
+  { others, read, requested }: ReviewScope
+): string | null {
+  const kinds = new Set([read, ...others].map((queryKey) => readState(client, queryKey).kind));
+  if (kinds.has("refused")) return DOCUMENT_UNREADABLE;
+  if (kinds.has("old") || kinds.has("failed")) return DOCUMENT_MAY_BE_OLD;
+  if (requested === null) return null;
+  const versions = versionsOf(client, requested.artifactId);
+  return versions.length > 0 && versions.every(({ number }) => number < requested.version)
+    ? REQUEST_IS_NEWER
+    : null;
+}
+
+function notLoaded(client: QueryClient, scope: ReviewScope, drawn: boolean): boolean {
+  const { others, read, requested } = scope;
+  return (
+    (drawn ? others : [read, ...others]).some(
+      (queryKey) => readState(client, queryKey).kind === "loading"
+    ) ||
+    (requested !== null && versionsOf(client, requested.artifactId).length === 0)
+  );
+}
+
+const refusalListeners = new WeakMap<QueryClient, Set<() => void>>();
+
+export function useReadsRefusal(refusalNow: () => string | null): string | null {
+  const client = useQueryClient();
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      const redraw = notifyManager.batchCalls(changed);
+      const listeners = refusalListeners.get(client) ?? new Set<() => void>();
+      refusalListeners.set(client, listeners);
+      listeners.add(redraw);
+      const unsubscribe = client.getQueryCache().subscribe((event) => {
+        if (
+          event.type === "removed" ||
+          (event.type === "updated" &&
+            (event.action.type === "error" || event.action.type === "success"))
+        ) {
+          redraw();
+        }
+      });
+      return () => {
+        unsubscribe();
+        listeners.delete(redraw);
+      };
+    },
+    [client]
+  );
+  return useSyncExternalStore(subscribe, refusalNow);
+}
+
+export function useRetryRefusal(id: number | undefined): string | null {
+  const writes = useWrites();
+  return useReadsRefusal(() => (id === undefined ? null : writes.retryRefusal(id)));
+}
+
+const REVIEW_SUBJECT = "review:";
+
+export function reviewSubject(artifactId: string): string {
+  return `${REVIEW_SUBJECT}${artifactId}`;
+}
+
+const reviewBody = shape.either(
+  shape.record({ state: shape.oneOf("approved") }),
+  shape.record({ reason: shape.string, state: shape.oneOf("changes_requested") })
+);
+
+function adoptPlainReview(kept: KeptWrite): KeptWrite | undefined {
+  const { detail, kind, request, subject } = kept;
+  if (kind !== plainWrite.name || detail !== null || !subject?.startsWith(REVIEW_SUBJECT)) {
+    return undefined;
+  }
+  const artifactId = subject.slice(REVIEW_SUBJECT.length);
+  if (
+    request?.method !== "POST" ||
+    request.path !== createArtifactReviewRequest(artifactId, { state: "approved" }).path ||
+    !("body" in request) ||
+    !reviewBody(request.body)
+  ) {
+    return undefined;
+  }
+  const scope: ReviewScope = { others: [], read: ["artifact", artifactId], requested: null };
+  return { ...kept, detail: scope, kind: "review" };
+}
+
+const drawnReviews = new WeakMap<QueryClient, Map<string, number>>();
+
+function countDrawn(client: QueryClient, subject: string, by: 1 | -1): void {
+  const drawn = drawnReviews.get(client) ?? new Map<string, number>();
+  drawn.set(subject, (drawn.get(subject) ?? 0) + by);
+  drawnReviews.set(client, drawn);
+  for (const changed of refusalListeners.get(client) ?? []) changed();
+}
+
+export const reviewWrite = defineWriteKind<ReviewScope>({
+  adopts: adoptPlainReview,
+  kept: keptScope,
+  name: "review",
+  retryRefusal: (client, { detail, status, subject }) => {
+    const refusal = reviewRefusal(client, detail);
+    if (refusal !== null) return refusal;
+    const drawn = subject !== undefined && (drawnReviews.get(client)?.get(subject) ?? 0) > 0;
+    if (status !== "refused") return null;
+    return notLoaded(client, detail, drawn) ? REVIEW_NOT_LOADED : null;
+  },
+});
+
+function textOf(queryKey: QueryKey): unknown {
+  return queryKey[0] === "artifact" && queryKey[2] === "version" ? queryKey[1] : undefined;
+}
+
+function drawnScope(kept: ReviewScope, drawn: ReviewScope): ReviewScope {
+  const texts = new Set(drawn.others.map(textOf));
+  const others = new Map(
+    [
+      ...kept.others.filter((queryKey) => {
+        const text = textOf(queryKey);
+        return text === undefined || !texts.has(text);
+      }),
+      ...drawn.others,
+    ].map((queryKey) => [hashKey(queryKey), queryKey])
+  );
+  return {
+    others: [...others.values()],
+    read: drawn.read,
+    requested: drawn.requested ?? kept.requested,
+  };
+}
+
+export function useDrawnReview(subject: string | undefined, scope: ReviewScope): void {
+  const client = useQueryClient();
+  const writes = useWrites();
+  const stopped = useWriteSelection(
+    `stopped-reviews:${subject ?? ""}`,
+    subject === undefined ? [] : [{ subject }],
+    (rows) => rows.filter(({ status }) => status === "refused").map(({ id }) => id)
+  );
+  const hash = hashKey([scope]);
+  useLayoutEffect(() => {
+    if (subject === undefined) return undefined;
+    countDrawn(client, subject, 1);
+    return () => countDrawn(client, subject, -1);
+  }, [client, subject]);
+  useLayoutEffect(() => {
+    const [drawn] = JSON.parse(hash) as [ReviewScope];
+    for (const id of stopped) writes.amend(id, reviewWrite, (kept) => drawnScope(kept, drawn));
+  }, [hash, stopped, writes]);
+}

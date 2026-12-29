@@ -113,7 +113,7 @@ function leadOf(
   return documents.find(({ document }) => document.artifact_id === artifact.id);
 }
 
-export function asksNewer(artifact: Artifact, documents: readonly RequestDocument[]): boolean {
+function asksNewer(artifact: Artifact, documents: readonly RequestDocument[]): boolean {
   const lead = leadOf(artifact, documents);
   const drawn = versionsNewestFirst(artifact.versions)[0]?.number;
   return lead !== undefined && drawn !== undefined && lead.document.version > drawn;

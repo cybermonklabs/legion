@@ -230,6 +230,7 @@ test("Show more references is held while it reads, and hands the focus on once t
     expect(getIssueReferences).toHaveBeenCalledTimes(3);
     expect(document.activeElement).toBe(more);
     expect(more).toHaveAccessibleName("Loading more references…");
+    expect(more.getAttribute("data-acts-at-once")).toBeNull();
 
     await act(async () => last.resolve());
     await screen.findByText("Linked issue 50");
@@ -238,6 +239,59 @@ test("Show more references is held while it reads, and hands the focus on once t
     expect(document.activeElement).toHaveTextContent("References (51)");
   } finally {
     view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("Retry of a failed references next page reads that page again and clears its error", async () => {
+  const user = userEvent.setup();
+  const asked: number[] = [];
+  let lost = true;
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { getIssueReferences, listArtifacts, view } = renderTab(
+    [artifact],
+    async (shape) => {
+      if (shape.counts === "only") {
+        return { references_count: 2, referenced_by_count: 0, truncated: false };
+      }
+      const offset = shape.offset ?? 0;
+      asked.push(offset);
+      if (offset > 0 && lost) throw noAnswer();
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({ id: `link-${offset}`, kind: "issue" }),
+              name: `Linked issue ${offset}`,
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 1,
+        offset,
+        total: 2,
+      };
+    },
+    { queryClient: client }
+  );
+  try {
+    await user.click(await screen.findByText("References (2)"));
+    await user.click(await screen.findByRole("button", { name: "Show more references" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.queryByText("Linked issue 0")?.textContent).toBe("Linked issue 0");
+    lost = false;
+    await user.click(retry);
+    await screen.findByText("Linked issue 1");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Retry" }) === null).toBe(true)
+    );
+    expect(asked).toEqual([0, 1, 1]);
+  } finally {
+    view.unmount();
+    client.clear();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
   }
@@ -271,7 +325,6 @@ test("a closed issue's Artifacts tab refuses a new document and an upload before
     await user.click(upload);
     expect(pick).not.toHaveBeenCalled();
     const file = new File(["png"], "late.png", { type: "image/png" });
-    // A drop of files, which user-event has no form for.
     fireEvent.drop(screen.getByTestId("artifact-diagram-png"), { dataTransfer: { files: [file] } });
     expect(screen.queryByText("late.png")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Summary (optional)")).not.toBeInTheDocument();

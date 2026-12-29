@@ -281,6 +281,7 @@ export function useMarginSheet(
     issueClosed: issue.data?.closed,
     newPage,
     pathname,
+    version: documentRoute?.version,
   });
   const onEdit = useCallback<SaveCommentEdit>(
     async (id, save) => {
@@ -432,7 +433,6 @@ export function useMarginSheet(
         atComposer &&
         sheetThreadKey === undefined
       ) {
-        // Move the caret before the box disappears so its focus handoff has nothing to restore.
         documentBridge.focusComment(composer.anchor);
         if (window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
           readerClosed.current.review = false;

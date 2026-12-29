@@ -3,6 +3,7 @@ import { stepCharacters } from "@legion/contracts/text-cut";
 import { queryOptions } from "@tanstack/react-query";
 
 import { ApiError, api } from "../../api/client";
+import { readWhoAmI } from "../../api/queries";
 import { KEYED_SEND_ATTEMPT_MS } from "../writes/keyed-write";
 
 const labelModule = "/push-label.js";
@@ -149,8 +150,8 @@ export const pushDeviceQuery = (login: string) =>
           const enrollment = await storage.read();
           if (!enrollment && !registration) return off;
           if (enrollment?.login !== login) {
-            const identity = await api.whoAmI();
-            if (identity.login === login && !identity.former) {
+            const identity = await readWhoAmI(client);
+            if (identity?.login === login && !identity.former) {
               await (await registration?.pushManager.getSubscription())?.unsubscribe();
               await storage.write(null);
             }

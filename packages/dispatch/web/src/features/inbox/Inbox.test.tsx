@@ -3109,8 +3109,6 @@ test.each([
   }
 );
 
-// Both of Done's reads answer with no row for the filter. Where one of them failed, Done cannot
-// say that nothing matches, since the page it did not read may hold a match.
 test.each([
   {
     answers: "empty",
@@ -3286,7 +3284,6 @@ async function searchProjects(user: UserEvent, text: string): Promise<HTMLElemen
   return listbox;
 }
 
-/** That list once its search has matched nothing. */
 async function searchProjectsForNone(user: UserEvent, text: string): Promise<HTMLElement> {
   const listbox = await searchProjects(user, text);
   await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
@@ -3319,7 +3316,7 @@ test("the Inbox's Project list, after a refused refresh of the replies, says its
     refuse = true;
     await act(() => queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
     await waitFor(() => expect(alertsSaying("Could not load your replies.")).toHaveLength(1));
-    expect(rowIds()).toHaveLength(1);
+    expect(rowIds()).toHaveLength(0);
     await searchProjectsForNone(user, "REVD");
     expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
   } finally {
@@ -3421,8 +3418,6 @@ test.each(["held", "refused"] as const)(
   }
 );
 
-/** The pointer travelling on over the list while it draws rows, as its motion hold hears it
- *  (`useMotionHold`). Where the list draws no rows it has none to hold. */
 function travelOnRows(): void {
   if (screen.queryByTestId("inbox-list")?.querySelector("ul") != null) travel();
 }
@@ -3451,7 +3446,7 @@ test("the Inbox's Project list, with the pointer holding the rows the refused re
     expect({
       refusal: alertsSaying("Could not load your replies.").length,
       rows: rowIds().length,
-    }).toEqual({ refusal: 0, rows: 1 });
+    }).toEqual({ refusal: 1, rows: 0 });
     await searchProjectsForNone(user, "REVD");
     expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
   } finally {
@@ -11845,7 +11840,6 @@ const REVIEWED_TEXT: ArtifactVersionText = {
   summary: null,
 };
 
-/** `text`: what the document's version holds. Left out, its read stays out. */
 function mockReviewColumnReads(
   rows: readonly InboxRow[] = REVIEWED_ROWS,
   text?: ArtifactVersionText
@@ -12855,8 +12849,6 @@ async function renderPhoneInbox(): Promise<() => void> {
   };
 }
 
-/** Testing Library's own `asyncUtilTimeout`, which `__tests__/setup.ts` raises to the time left in
- *  the row: the phone bar's New message opens its dialog inside this wait, with no code to fetch. */
 const LIBRARY_WAIT_MS = 1000;
 
 test("New message is the last control in the phone bar and returns focus on close", async () => {

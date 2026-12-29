@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -29,6 +29,7 @@ import {
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
+import { issueQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { PageError } from "../../components/PageError";
@@ -1979,7 +1980,7 @@ test("unknown outcome: Request changes dialog shows Still sending with Stop tryi
     );
     expect(within(dialog).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
-    writesOf(queryClient).clear();
+    act(() => writesOf(queryClient).clear());
     view.unmount();
     realClock();
   }
@@ -2105,7 +2106,7 @@ test("unknown outcome: Request changes pressed after an Approve stopped goes out
       expect(screen.queryByRole("dialog", { name: "Request changes" })).not.toBeInTheDocument()
     );
   } finally {
-    writesOf(queryClient).clear();
+    act(() => writesOf(queryClient).clear());
     view.unmount();
     realClock();
   }
@@ -2879,5 +2880,356 @@ test("Retry of reviews that never loaded stays in the Reviews dialog, held and w
     view.unmount();
     client.clear();
     reviews.mockRestore();
+  }
+});
+
+const readAs = (client: QueryClient, queryKey: QueryKey, queryFn: () => Promise<unknown>) =>
+  act(() => client.fetchQuery({ queryFn, queryKey, retry: false, staleTime: 0 }).catch(() => {}));
+
+function inCorner(name: "Discard" | "Retry"): HTMLElement {
+  return within(screen.getByTestId("pending-writes")).getByRole("button", { name });
+}
+
+const REVIEW_NOT_LOADED =
+  "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.";
+
+async function expectCornerHeld(
+  user: UserEvent,
+  sends: { readonly mock: { readonly calls: readonly unknown[] } },
+  why: string
+): Promise<void> {
+  const retry = inCorner("Retry");
+  const sent = sends.mock.calls.length;
+  await user.click(retry);
+  act(() => retry.focus());
+  await user.keyboard("{Enter}");
+  expect(sends.mock.calls.length).toBe(sent);
+  expect(document.activeElement === retry).toBe(true);
+  const reason = document.getElementById(retry.getAttribute("aria-describedby") ?? "");
+  expect(reason?.textContent).toBe(why);
+  expect(reason?.closest(".sr-only") === null).toBe(true);
+}
+
+test("Pending changes updates its held reason when only the document's chip unmounts", async () => {
+  const user = userEvent.setup();
+  const target = artifact({ latest_version: 3, state: "awaiting" });
+  const client = signedInClient();
+  const review = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
+  const indicator = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  const chip = render(
+    <QueryClientProvider client={client}>
+      <ApprovalChip artifact={target} read={["artifact", target.id]} variant="header" />
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(writesOf(client).rows()[0]?.status).toBe("refused"), {
+      onTimeout: (error) => error,
+    });
+    const retry = inCorner("Retry");
+    expect(retry.getAttribute("aria-disabled")).toBeNull();
+    chip.unmount();
+    await afterFrameAndTasks();
+    expect(retry.getAttribute("aria-disabled")).toBe("true");
+    const reason = document.getElementById(retry.getAttribute("aria-describedby") ?? "");
+    expect(reason?.textContent).toBe(REVIEW_NOT_LOADED);
+    expect(reason?.closest(".sr-only") === null).toBe(true);
+    expect(review.mock.calls.length).toBe(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    chip.unmount();
+    indicator.unmount();
+    client.clear();
+    review.mockRestore();
+  }
+});
+
+test.each(
+  UNREAD_DOCUMENTS.flatMap(([state, error, why]) =>
+    (["Approve", "Request changes"] as const).map((action) => ({ action, error, state, why }))
+  )
+)(
+  "Pending changes holds a stopped $action while its document $state, with its chip gone and after a reload, then sends it under the same key",
+  async ({ action, error, why }) => {
+    const user = userEvent.setup();
+    const target = artifact({ latest_version: 3, state: "awaiting" });
+    const queryKey: QueryKey = issueQuery("CORE-1", true).queryKey;
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    client.setQueryData(queryKey, { title: "Ship it" });
+    const review = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
+    const tree = (chip: boolean) => (
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        {chip ? <ApprovalChip artifact={target} read={queryKey} variant="header" /> : null}
+      </QueryClientProvider>
+    );
+    const before = render(tree(true));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await user.click(screen.getByRole("button", { name: action }));
+      if (action === "Request changes") {
+        const dialog = within(screen.getByRole("dialog", { name: action }));
+        await user.type(dialog.getByRole("textbox"), "Name the rollback step.");
+        await user.click(dialog.getByRole("button", { name: action }));
+      }
+      await waitFor(() => expect(writesOf(client).rows()[0]?.status).toBe("refused"));
+      key = review.mock.calls[0]?.[2].key ?? "";
+      before.rerender(tree(false));
+      await readAs(client, queryKey, () => Promise.reject(error()));
+      await expectCornerHeld(user, review, why);
+      kept = keptWriteOf(key);
+      expect(kept.detail).toEqual({ others: [], read: queryKey, requested: null });
+    } finally {
+      act(() => writesOf(client).clear());
+      before.unmount();
+      client.clear();
+    }
+
+    const { client: reloaded, writes } = reloadWith(key, kept);
+    const after = render(
+      <QueryClientProvider client={reloaded}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    try {
+      await expectCornerHeld(user, review, REVIEW_NOT_LOADED);
+      await readAs(reloaded, queryKey, () => Promise.reject(error()));
+      await expectCornerHeld(user, review, why);
+
+      await readAs(reloaded, queryKey, async () => ({ title: "Ship it" }));
+      const landing = Promise.withResolvers<ArtifactReview>();
+      review.mockReturnValue(landing.promise);
+      await user.click(inCorner("Retry"));
+      await waitFor(() => expect(review.mock.calls.length).toBe(2));
+      expect(review.mock.calls[1]?.[2].key).toBe(key);
+      expect(review.mock.calls[1]?.slice(0, 2)).toEqual([
+        target.id,
+        action === "Approve"
+          ? { state: "approved" }
+          : { reason: "Name the rollback step.", state: "changes_requested" },
+      ]);
+      await act(async () => landing.resolve(approvedReview));
+      await waitFor(() => expect(writes.rows().length).toBe(0));
+    } finally {
+      act(() => writes.clear());
+      after.unmount();
+      reloaded.clear();
+      review.mockRestore();
+    }
+  }
+);
+
+test.each(UNREAD_DOCUMENTS)(
+  "Pending changes holds a review that an older build kept with no reads while its document %s, then sends it under the same key",
+  async (_state, error, why) => {
+    const user = userEvent.setup();
+    const target = artifact({ latest_version: 3, state: "awaiting" });
+    const queryKey = ["artifact", target.id];
+    const review = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Approval on Design notes",
+      request: createArtifactReviewRequest(target.id, { state: "approved" }),
+      subject: `review:${target.id}`,
+    });
+    expect([kept.kind, kept.detail]).toEqual(["write", null]);
+    const { client, writes } = reloadWith(key, kept);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    try {
+      await expectCornerHeld(user, review, REVIEW_NOT_LOADED);
+      await readAs(client, queryKey, () => Promise.reject(error()));
+      await expectCornerHeld(user, review, why);
+      expect(keptWriteOf(key).detail).toEqual({ others: [], read: queryKey, requested: null });
+
+      await readAs(client, queryKey, async () => target);
+      await user.click(inCorner("Retry"));
+      await waitFor(() => expect(review.mock.calls.length).toBe(2));
+      expect(review.mock.calls[1]?.[2].key).toBe(key);
+    } finally {
+      act(() => writes.clear());
+      view.unmount();
+      client.clear();
+      review.mockRestore();
+    }
+  }
+);
+
+test.each([
+  {
+    body: { state: "approved" as const },
+    name: "a review kept for another document",
+    subject: "review:artifact-2",
+  },
+  {
+    body: { state: "changes_requested" as const },
+    name: "a change request kept with no reason",
+    subject: "review:artifact-1",
+  },
+])(
+  "guard: Pending changes takes $name for a plain write, and its Retry sends it",
+  async ({ body, subject }) => {
+    const user = userEvent.setup();
+    const review = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Approval on Design notes",
+      request: createArtifactReviewRequest("artifact-1", body),
+      subject,
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    try {
+      await user.click(inCorner("Retry"));
+      await waitFor(() => expect(review.mock.calls.length).toBe(2));
+      expect(review.mock.calls[1]?.[2].key).toBe(key);
+    } finally {
+      act(() => writes.clear());
+      view.unmount();
+      client.clear();
+      review.mockRestore();
+    }
+  }
+);
+
+test("Pending changes holds a stopped review by the read of the page that shows its document now, and still discards it", async () => {
+  const user = userEvent.setup();
+  const target = artifact({ latest_version: 3, state: "awaiting" });
+  const issueKey: QueryKey = issueQuery("CORE-1", true).queryKey;
+  const documentKey = ["artifact", target.id];
+  const client = signedInClient();
+  client.setQueryData(issueKey, { title: "Ship it" });
+  client.setQueryData(documentKey, target);
+  const review = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
+  const page = (read: QueryKey) => (
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+      <ApprovalChip artifact={target} key={read.join()} read={read} variant="header" />
+    </QueryClientProvider>
+  );
+  const view = render(page(issueKey));
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(writesOf(client).rows()[0]?.status).toBe("refused"));
+    view.rerender(page(documentKey));
+    const [[, error, why]] = UNREAD_DOCUMENTS;
+    await readAs(client, documentKey, () => Promise.reject(error()));
+    await expectCornerHeld(user, review, why);
+
+    await user.click(inCorner("Discard"));
+    expect(writesOf(client).rows().length).toBe(0);
+    expect(review.mock.calls.length).toBe(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    review.mockRestore();
+  }
+});
+
+test("a review still trying on its own stops once its document may be old, and its Retry sends it under the same key after the document refreshes", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const target = artifact({ latest_version: 3, state: "awaiting" });
+  const queryKey = ["artifact", target.id];
+  const dropped = Promise.withResolvers<ArtifactReview>();
+  const review = answerArtifactReviews().mockImplementation(() => dropped.promise);
+  const client = signedInClient();
+  client.setQueryData(queryKey, target);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ApprovalChip artifact={target} read={queryKey} variant="header" />
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await act(async () => dropped.reject(droppedReview()));
+    await readAs(client, queryKey, () => Promise.reject(noAnswer()));
+    await tick(30_000);
+    expect(review.mock.calls.length).toBe(1);
+    const alert = screen.getByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S3_REVIEW);
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    expect(retry.getAttribute("aria-disabled")).toBe("true");
+
+    await readAs(client, queryKey, async () => target);
+    await tick(0);
+    const landing = Promise.withResolvers<ArtifactReview>();
+    review.mockImplementation(() => landing.promise);
+    await user.click(retry);
+    await tick(0);
+    expect(review.mock.calls.length).toBe(2);
+    expect(review.mock.calls[1]?.[2].key).toBe(review.mock.calls[0]?.[2].key);
+    await act(async () => landing.resolve(approvedReview));
+    await tick(0);
+    expect(writesOf(client).rows().length).toBe(0);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    review.mockRestore();
+    realClock();
+  }
+});
+
+test("a recent Approve in flight resumes after a reload before its document loads, once under the same key", async () => {
+  const user = userEvent.setup();
+  const target = artifact({ latest_version: 3, state: "awaiting" });
+  const client = signedInClient();
+  const first = Promise.withResolvers<ArtifactReview>();
+  const landing = Promise.withResolvers<ArtifactReview>();
+  const review = answerArtifactReviews().mockReturnValue(first.promise);
+  const before = render(
+    <QueryClientProvider client={client}>
+      <ApprovalChip artifact={target} read={["artifact", target.id]} variant="header" />
+    </QueryClientProvider>
+  );
+  let reloaded: QueryClient | undefined;
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(review.mock.calls.length).toBe(1), {
+      onTimeout: (error) => error,
+    });
+    const key = review.mock.calls[0]?.[2].key ?? "";
+    const kept = keptWriteOf(key);
+    act(() => writesOf(client).clear());
+    before.unmount();
+    client.clear();
+    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+    review.mockReturnValue(landing.promise);
+    reloaded = signedInClient();
+    const writes = writesOf(reloaded);
+    act(() => writes.resume("alice"));
+    await afterFrameAndTasks();
+    expect(review.mock.calls.length).toBe(2);
+    expect(review.mock.calls[1]?.[2].key).toBe(key);
+    expect(reloaded.getQueryData(["artifact", target.id])).toBeUndefined();
+    await act(async () => landing.resolve(approvedReview));
+    await waitFor(() => expect(writes.rows().length).toBe(0), {
+      onTimeout: (error) => error,
+    });
+    expect(review.mock.calls.length).toBe(2);
+  } finally {
+    first.resolve(approvedReview);
+    landing.resolve(approvedReview);
+    act(() => {
+      writesOf(client).clear();
+      if (reloaded !== undefined) writesOf(reloaded).clear();
+    });
+    before.unmount();
+    client.clear();
+    reloaded?.clear();
+    review.mockRestore();
   }
 });

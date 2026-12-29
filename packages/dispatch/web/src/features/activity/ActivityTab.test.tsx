@@ -164,6 +164,65 @@ test("Retry after a failed Load older reads the older events, not the newest one
   }
 });
 
+test.each([
+  ["loads", false],
+  ["fails", true],
+] as const)(
+  "a failed refresh warning survives Load older that %s, and Retry refreshes the newest activity",
+  async (_ending, olderFails) => {
+    const user = userEvent.setup();
+    const asked: (number | undefined)[] = [];
+    let refreshFails = false;
+    let newest = 400;
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, page) => {
+      asked.push(page?.before);
+      if (page?.before === undefined) {
+        if (refreshFails) throw noAnswer();
+        return Array.from({ length: 200 }, (_, index) => message(newest - index));
+      }
+      if (olderFails) throw noAnswer();
+      return Array.from({ length: 200 }, (_, index) => message((page.before ?? 0) - 1 - index));
+    });
+    const client = new DispatchQueryClient(QUERY_DEFAULTS);
+    const view = renderTab({}, client);
+    const warning = "Could not refresh the activity. Showing what was last loaded.";
+    try {
+      const older = await screen.findByRole("button", { name: "Load older" });
+      refreshFails = true;
+      newest = 401;
+      await act(() => client.refetchQueries({ queryKey: ["events", "CORE-1"] }));
+      await screen.findByText(warning);
+      refreshFails = false;
+      await user.click(older);
+      await waitFor(() => expect(older.textContent).toBe("Load older"));
+      if (!olderFails) {
+        await waitFor(() =>
+          expect(document.querySelector('[data-event-seq="200"]') !== null).toBe(true)
+        );
+      }
+      expect(document.querySelector('[data-event-seq="401"]') !== null).toBe(false);
+      expect(screen.queryByText(warning)?.textContent).toBe(warning);
+      expect(asked).toEqual([undefined, undefined, 201]);
+
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(asked[3], "Retry begins with the newest page").toBeUndefined();
+      await waitFor(() =>
+        expect(document.querySelector('[data-event-seq="401"]') !== null).toBe(true)
+      );
+      await waitFor(() => expect(screen.queryByText(warning) === null).toBe(true));
+      expect(asked).toEqual(
+        olderFails
+          ? [undefined, undefined, 201, undefined]
+          : [undefined, undefined, 201, undefined, 202]
+      );
+    } finally {
+      view.unmount();
+      client.clear();
+      getIssueEvents.mockRestore();
+    }
+  }
+);
+
 test("ActivityTab's Load older fetches the page before the oldest event it holds", async () => {
   const user = userEvent.setup();
   const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
@@ -209,6 +268,7 @@ test("Load older keeps the focus, says it is busy and sends no second read while
     await pressHeld(user, loadOlder, { name: "Load older", sent: () => reads });
     expect(loadOlder).toHaveTextContent("Loading…");
     expect(loadOlder).toHaveAttribute("aria-busy", "true");
+    expect(loadOlder.getAttribute("data-acts-at-once")).toBeNull();
     await act(async () =>
       older.resolve(Array.from({ length: 200 }, (_, index) => message(200 - index)))
     );

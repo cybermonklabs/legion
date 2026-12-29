@@ -35,7 +35,7 @@ import {
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
-import type { ArtifactText, HandoffBodies, Priority } from "./api/types";
+import type { ArtifactText, AuthenticatedUser, HandoffBodies, Priority } from "./api/types";
 import {
   aliceWrite,
   type OtherTab,
@@ -60,7 +60,11 @@ import { issue, specArtifact } from "./features/margin/margin-fixture";
 import { priorityPath } from "./features/priorities/priority-routes";
 import { issuePageOf } from "./features/project/issue-page-fixture";
 import { SAVE_BOUND_MS } from "./features/shell/save-before-reload";
-import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
+import {
+  OTHER_TABS_ANSWER_MS,
+  SIGN_OUT_SETTLE_MS,
+  type UnsentChange,
+} from "./features/shell/sign-in-channel";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
@@ -371,6 +375,243 @@ async function expectBobSeesNothingOfAlices(): Promise<void> {
   await screen.findByText(wholeText("Signed in as bob"));
   await screen.findByText("Couldn't load this issue.");
   expect(screen.queryByText(ALICES_TITLE)).toBeNull();
+}
+
+for (const olderRead of [false, true]) {
+  test(`an abandoned sign-out's Bob answer removes Alice's issue through an outage (older Alice read: ${olderRead})`, async () => {
+    const { app, end } = await issueReadByAlice({ reloads: false });
+    const signer = otherTab("tab-2");
+    const bob = Promise.withResolvers<AuthenticatedUser>();
+    const alice = Promise.withResolvers<AuthenticatedUser>();
+    const page = app.queryClient;
+    const attempts: string[] = [];
+    try {
+      await onRealTurns(
+        () => signer.told.some((message) => Reflect.get(Object(message), "here") === true),
+        "the other tab to hear this page"
+      );
+      jest.useFakeTimers();
+      act(() => setAnswerDraft("ask-1", "Alice's unsent answer"));
+      await act(async () => {
+        void aliceWrite(page, attempts, "CORE-1 set to done");
+        await realTurn();
+      });
+      await onRealTurns(() => attempts.length === 1, "Alice's write to start");
+      signer.say({ signingOut: "alice" });
+      await onRealTurns(
+        () => writesOf(page).heldSignOut("alice") !== undefined,
+        "Alice's write to wait for the other tab's sign-out"
+      );
+      const made = attempts.length;
+      let checks = 0;
+      spyOn(api, "whoAmI").mockImplementation(() => {
+        checks += 1;
+        if (olderRead && checks === 1) return alice.promise;
+        if (checks === (olderRead ? 2 : 1)) return bob.promise;
+        return Promise.reject(noAnswer());
+      });
+      if (olderRead) {
+        act(() => void page.invalidateQueries({ queryKey: ["whoami"] }));
+        await onRealTurns(() => checks === 1, "the older Alice check to start");
+      }
+      spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+      signer.close();
+      await onRealTurns(
+        () => checks === (olderRead ? 2 : 1),
+        "the abandoned sign-out to ask who is signed in"
+      );
+      await act(async () => bob.resolve({ event_head: "9", kind: "user", login: "bob" }));
+      await act(realTurn);
+      await act(async () => alice.resolve({ event_head: "0", kind: "user", login: "alice" }));
+      await act(() => page.invalidateQueries({ queryKey: ["whoami"] }));
+      await act(() => page.invalidateQueries({ queryKey: ["issue"] }));
+      await tick(0);
+      await act(realTurn);
+
+      expect(screen.queryByText(ALICES_TITLE) !== null).toBe(false);
+      expect(screen.queryByText(wholeText("Signed in as alice")) !== null).toBe(false);
+      expect(app.reload).toHaveBeenCalledTimes(1);
+      expect(signedInLogin(page)).toBe("bob");
+      expect(answerDraft("ask-1")).toBe("");
+      expect(writesOf(page).rows()).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+      expect(attempts).toHaveLength(made);
+      expect(app.leavePrompts).toBe(0);
+    } finally {
+      signer.close();
+      end();
+      realClock();
+    }
+  });
+}
+
+test("an abandoned sign-out's NO_IDENTITY answer keeps Alice's issue hidden through an outage", async () => {
+  const { app, end } = await issueReadByAlice({ reloads: false });
+  const signer = otherTab("tab-2");
+  const answer = Promise.withResolvers<AuthenticatedUser>();
+  const page = app.queryClient;
+  const attempts: string[] = [];
+  try {
+    await onRealTurns(
+      () => signer.told.some((message) => Reflect.get(Object(message), "here") === true),
+      "the other tab to hear this page"
+    );
+    jest.useFakeTimers();
+    await act(async () => {
+      void aliceWrite(page, attempts, "CORE-1 set to done");
+      await realTurn();
+    });
+    await onRealTurns(() => attempts.length === 1, "Alice's write to start");
+    signer.say({ signingOut: "alice" });
+    await onRealTurns(
+      () => writesOf(page).heldSignOut("alice") !== undefined,
+      "Alice's write to wait for the other tab's sign-out"
+    );
+    let checks = 0;
+    spyOn(api, "whoAmI").mockImplementation(() => {
+      checks += 1;
+      return checks === 1 ? answer.promise : Promise.reject(noAnswer());
+    });
+    signer.close();
+    await onRealTurns(() => checks === 1, "the abandoned sign-out to check the session");
+    await act(async () =>
+      answer.reject(new ApiError(401, { code: "NO_IDENTITY", error: "Sign in" }))
+    );
+    await act(realTurn);
+    await act(() => page.invalidateQueries({ queryKey: ["whoami"] }));
+    await tick(0);
+    await act(realTurn);
+
+    expect(screen.queryByText(ALICES_TITLE) !== null).toBe(false);
+    expect(screen.queryByRole("link", { name: "Sign in with Google" }) !== null).toBe(true);
+    expect(writesOf(page).rows()).toEqual([]);
+    expect(keptWrites()).toEqual([]);
+    expect(attempts).toHaveLength(1);
+    expect(app.reload).not.toHaveBeenCalled();
+  } finally {
+    signer.close();
+    end();
+    realClock();
+  }
+});
+
+for (const next of ["bob", "signed out"] as const) {
+  test(`an abandoned sign-out's late Alice answer cannot replace a newer ${next} answer`, async () => {
+    const { app, end, signIn } = await issueReadByAlice({ reloads: false });
+    const signer = otherTab("tab-2");
+    const alice = Promise.withResolvers<AuthenticatedUser>();
+    const page = app.queryClient;
+    try {
+      await onRealTurns(
+        () => signer.told.some((message) => Reflect.get(Object(message), "here") === true),
+        "the other tab to hear this page"
+      );
+      jest.useFakeTimers();
+      signer.say({ signingOut: "alice" });
+      await onRealTurns(
+        () => writesOf(page).heldSignOut("alice") !== undefined,
+        "this page to wait for the other tab's sign-out"
+      );
+      let checks = 0;
+      spyOn(api, "whoAmI").mockImplementation(() => {
+        checks += 1;
+        if (checks === 1) return alice.promise;
+        if (checks > 2) return Promise.reject(noAnswer());
+        return next === "bob"
+          ? Promise.resolve({ event_head: "9", kind: "user", login: "bob" })
+          : Promise.reject(new ApiError(401, { code: "NO_IDENTITY", error: "Sign in" }));
+      });
+      signer.close();
+      await onRealTurns(() => checks === 1, "the abandoned sign-out to start its Alice check");
+      signIn(next === "bob" ? "bob" : undefined);
+      await onRealTurns(
+        () => checks === 2 && page.isFetching({ queryKey: ["whoami"] }) === 0,
+        "the newer identity check to finish"
+      );
+      await act(async () => alice.resolve({ event_head: "0", kind: "user", login: "alice" }));
+      await act(() => page.invalidateQueries({ queryKey: ["whoami"] }));
+      await tick(SIGN_OUT_SETTLE_MS);
+      await act(realTurn);
+
+      expect(screen.queryByText(ALICES_TITLE) !== null).toBe(false);
+      expect(screen.queryByText(wholeText("Signed in as alice")) !== null).toBe(false);
+      expect(app.reload.mock.calls.length).toBe(next === "bob" ? 1 : 0);
+      expect(screen.queryByRole("link", { name: "Sign in with Google" }) !== null).toBe(
+        next === "signed out"
+      );
+      if (next === "bob") expect(signedInLogin(page)).toBe("bob");
+    } finally {
+      signer.close();
+      end();
+      realClock();
+    }
+  });
+}
+
+for (const cancelled of [1, 2]) {
+  test(`an abandoned sign-out whose check ${cancelled} is cancelled holds Alice's writes until a check names her`, async () => {
+    const { app, end } = await issueReadByAlice({ reloads: false });
+    const signer = otherTab("tab-2");
+    const given = Promise.withResolvers<AuthenticatedUser>();
+    const confirmed = Promise.withResolvers<AuthenticatedUser>();
+    const attempts: string[] = [];
+    const page = app.queryClient;
+    const held = () => writesOf(page).heldSignOut("alice") !== undefined;
+    try {
+      await onRealTurns(
+        () => signer.told.some((message) => Reflect.get(Object(message), "here") === true),
+        "the other tab to hear this page"
+      );
+      jest.useFakeTimers();
+      await act(async () => {
+        void aliceWrite(page, attempts, "CORE-1 set to done");
+        await realTurn();
+      });
+      await onRealTurns(() => attempts.length === 1, "Alice's write to start");
+      signer.say({ signingOut: "alice" });
+      await onRealTurns(held, "Alice's write to wait for the other tab's sign-out");
+      const made = attempts.length;
+      let checks = 0;
+      spyOn(api, "whoAmI").mockImplementation(() => {
+        checks += 1;
+        if (checks === cancelled) return given.promise;
+        if (checks === cancelled + 1) return confirmed.promise;
+        return Promise.resolve({ event_head: "0", kind: "user", login: "alice" });
+      });
+      signer.close();
+      await onRealTurns(() => checks === 1, "the abandoned sign-out to ask who is signed in");
+      await act(realTurn);
+      if (cancelled === 2) {
+        await tick(SIGN_OUT_SETTLE_MS);
+        await onRealTurns(() => checks === 2, "the abandoned sign-out to ask a second time");
+      }
+      await act(() => page.cancelQueries({ queryKey: ["whoami"] }));
+      await act(realTurn);
+      expect(held()).toBe(true);
+      expect(attempts).toHaveLength(made);
+
+      await tick(SIGN_OUT_SETTLE_MS);
+      await onRealTurns(() => checks === cancelled + 1, "the cancelled check to be asked again");
+      expect(held()).toBe(true);
+      expect(attempts).toHaveLength(made);
+
+      await act(async () => confirmed.resolve({ event_head: "9", kind: "user", login: "alice" }));
+      await act(realTurn);
+      await tick(SIGN_OUT_SETTLE_MS);
+      await onRealTurns(() => !held(), "the check that names Alice to let her writes go");
+      await onRealTurns(() => attempts.length > made, "Alice's write to go out again", {
+        each: () => {
+          act(() => jest.advanceTimersByTime(100));
+        },
+      });
+      expect(screen.queryByText(ALICES_TITLE) !== null).toBe(true);
+      expect(app.reload).not.toHaveBeenCalled();
+    } finally {
+      signer.close();
+      end();
+      realClock();
+    }
+  });
 }
 
 test("another person signed in from another tab sees nothing of the issue the person before read, also while Dispatch cannot be reached", async () => {
@@ -1648,7 +1889,6 @@ test("the sign-in link of a lapsed tab raises no leave prompt", async () => {
 
     await user.click(link);
     expect(asksBeforeLeaving()).toBe(false);
-    // has not had.
     fireEvent.pointerDown(document.body);
     expect(asksBeforeLeaving()).toBe(true);
   } finally {

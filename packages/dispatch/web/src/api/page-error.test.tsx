@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { ApiError, NetworkError, RequestTimeoutError } from "./client";
-import { usePageRead } from "./page-error";
+import { retryPages } from "../components/read-button";
+import { ApiError, NetworkError, notOfferedYetError, RequestTimeoutError } from "./client";
+import { readState, usePageRead } from "./page-error";
 import { DispatchQueryClient } from "./query-client";
 
 const KEY = ["page"];
@@ -116,6 +117,28 @@ test("a refusal stands when the same read's next attempt gets no answer", async 
   }
 });
 
+test("a real refusal replaces a rollout error within one read and survives later rollout errors and no answers", async () => {
+  const page = await openPage(2);
+  const rollout = notOfferedYetError();
+  try {
+    await page.readAgain(rollout, refused, rollout);
+    expect(readState(page.client, KEY)).toEqual({
+      error: refused,
+      kind: "refused",
+      replaced: true,
+    });
+    await page.readAgain(rollout, rollout, rollout);
+    expect(readState(page.client, KEY).error).toBe(refused);
+    await page.readAgain(down, down, down);
+    expect(readState(page.client, KEY).error).toBe(refused);
+    expect(shown()).toBe("The page is gone");
+    await page.readAgain("Loaded again");
+    expect(shown()).toBe("Loaded again");
+  } finally {
+    page.close();
+  }
+});
+
 test("a refused page stays away for a reader who leaves it and comes back with no network", async () => {
   const page = await openPage();
   try {
@@ -135,5 +158,150 @@ test("a write's own answer does not bring a refused page back", async () => {
     expect(shown()).toBe("The page is gone");
   } finally {
     page.close();
+  }
+});
+
+type PageStep = readonly ["refresh" | "next", Error | undefined];
+
+test.each([
+  [
+    "a refresh failure survives a next-page success",
+    [
+      ["refresh", down],
+      ["next", undefined],
+    ],
+    down,
+  ],
+  [
+    "a failed next-page read cannot replace a refresh failure that a next-page success would clear",
+    [
+      ["refresh", down],
+      ["next", new Error("older page broke off")],
+      ["next", undefined],
+    ],
+    down,
+  ],
+  [
+    "a next-page-only failure recovers on a next-page success",
+    [
+      ["next", down],
+      ["next", undefined],
+    ],
+    undefined,
+  ],
+  [
+    "a later failed refresh makes a next-page failure require a first-page answer",
+    [
+      ["next", down],
+      ["refresh", down],
+      ["next", undefined],
+    ],
+    down,
+  ],
+  [
+    "a next-page refusal keeps an earlier refresh failure until a first-page answer",
+    [
+      ["refresh", down],
+      ["next", refused],
+      ["next", undefined],
+    ],
+    refused,
+  ],
+  [
+    "a failed refresh after a next-page refusal still needs a first-page answer",
+    [
+      ["next", refused],
+      ["refresh", down],
+      ["next", undefined],
+    ],
+    refused,
+  ],
+  [
+    "a next-page-only refusal recovers on a next-page answer",
+    [
+      ["next", refused],
+      ["next", undefined],
+    ],
+    undefined,
+  ],
+  [
+    "a refresh refusal survives a next-page answer",
+    [
+      ["refresh", refused],
+      ["next", undefined],
+    ],
+    refused,
+  ],
+] satisfies readonly (readonly [string, readonly PageStep[], Error | undefined])[])(
+  "%s",
+  async (_name, steps, error) => {
+    const client = new DispatchQueryClient();
+    let failure: Error | undefined;
+    const observer = new InfiniteQueryObserver(client, {
+      enabled: false,
+      getNextPageParam: (_page, pages) => pages.length,
+      initialPageParam: 0,
+      queryFn: async ({ pageParam }) => {
+        if (failure !== undefined) throw failure;
+        return [pageParam];
+      },
+      queryKey: KEY,
+      retry: false,
+    });
+    try {
+      await observer.refetch();
+      for (const [read, nextError] of steps) {
+        failure = nextError;
+        if (read === "next") await observer.fetchNextPage();
+        else await observer.refetch();
+      }
+      expect(readState(client, KEY)).toEqual(
+        error === undefined
+          ? { kind: "current", replaced: false }
+          : { error, kind: error === refused ? "refused" : "old", replaced: error === refused }
+      );
+      client.setQueryData(KEY, { pageParams: [0], pages: [["Written"]] });
+      expect(readState(client, KEY).error).toBe(error);
+      failure = undefined;
+      await observer.refetch();
+      expect(readState(client, KEY)).toEqual({ kind: "current", replaced: false });
+    } finally {
+      observer.destroy();
+      client.clear();
+    }
+  }
+);
+
+test("Retry follows a refresh failure recorded after its callback was created for a failed next page", async () => {
+  const client = new DispatchQueryClient();
+  const asked: number[] = [];
+  let failure: Error | undefined;
+  const observer = new InfiniteQueryObserver(client, {
+    enabled: false,
+    getNextPageParam: (_page, pages) => pages.length,
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      asked.push(pageParam);
+      if (failure !== undefined) throw failure;
+      return [pageParam];
+    },
+    queryKey: KEY,
+    retry: false,
+  });
+  try {
+    await observer.refetch();
+    failure = down;
+    await observer.fetchNextPage();
+    const retry = retryPages(observer.getCurrentResult(), client, KEY);
+    await observer.refetch();
+    await observer.fetchNextPage();
+    failure = undefined;
+    asked.length = 0;
+    await retry();
+    expect(asked).toEqual([0]);
+    expect(readState(client, KEY)).toEqual({ kind: "current", replaced: false });
+  } finally {
+    observer.destroy();
+    client.clear();
   }
 });

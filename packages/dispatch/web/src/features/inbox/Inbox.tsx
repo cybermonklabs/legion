@@ -6,6 +6,7 @@ import {
   Fragment,
   memo,
   type ReactNode,
+  type RefCallback,
   type RefObject,
   useCallback,
   useEffect,
@@ -53,7 +54,7 @@ import { PriorityControl } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
-import { PageError } from "../../components/PageError";
+import { PageError, useErrorControl } from "../../components/PageError";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -971,30 +972,26 @@ function emptyStateMessage({
   return selection.length === 0 ? "Nothing needs anyone" : "Nothing needs you";
 }
 
-/** What the list says where the reader's thread read was refused (`InboxThreadRows.refused`). */
 const THREADS_REFUSED_TEXT = "Could not load your replies.";
 
-/**
- * The list's line for a refused thread read (`InboxThreadRows.refused`): wherever the list asks
- * that read, which it does not for a list narrowed to asks (an agent filter, `?section=needs-you`).
- * It is the thread read's own line, not the asks read's. A refused asks read says "Could not load
- * your inbox." in place of the whole Inbox, since no row of it can be drawn; a refused thread read
- * leaves every ask row the asks read gave, so this line stands in the list beside them. `focus`
- * is for where it is the list's only message, in the empty state's place: it then takes the
- * keyboard focus a bar's press that leaves no row hands on (`EMPTY_ATTRIBUTE`, read by
- * `pane-selection.ts`), with the empty state's ring, so the Inbox's keys still work from there.
- */
-function ThreadsRefused({ focus = false }: { focus?: boolean }): ReactNode {
+function ThreadsRefused({
+  control,
+  focus = false,
+  retry,
+}: {
+  control: RefCallback<HTMLElement>;
+  focus?: boolean;
+  retry: InboxThreadRows["threadsRetry"];
+}): ReactNode {
   const focusRing = focus ? ` outline-none focus-visible:ring-2 ${focusVisibleRing}` : "";
   return (
-    <p
+    <div
       {...(focus ? { [EMPTY_ATTRIBUTE]: "" } : {})}
       className={`text-sm ${dangerText}${focusRing}`}
-      role="alert"
       tabIndex={focus ? -1 : undefined}
     >
-      {THREADS_REFUSED_TEXT}
-    </p>
+      <QueryError {...retry} message={THREADS_REFUSED_TEXT} retryRef={control} />
+    </div>
   );
 }
 
@@ -1700,6 +1697,7 @@ function InboxBody({
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
+  const threadsErrorControl = useErrorControl(done ? [] : threads.reads);
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
     threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
@@ -1964,7 +1962,7 @@ function InboxBody({
     // An ask's thread row in the Inbox, and in Done the ask's own row: its id moves when its
     // dismissed thread goes back into the Inbox or into Done (`rowId`), so the row leaves Done
     // while the ask stays in it.
-    changeUnderWay,
+    changeUnderWay: (row) => threads.readableRow(row) !== undefined && changeUnderWay(row),
     columns,
     drawUndrawnRow,
     filter,
@@ -1986,8 +1984,14 @@ function InboxBody({
     },
     openFoldedBand,
     // The selection calls these from its effect or from `showing` below, after both hooks run.
-    ownSendLanded: (id) => ownSend.landed(id),
-    ownSendHeld: (row) => ownSend.held(row),
+    ownSendLanded: (id) => {
+      const retained = paneSelection.retainedRow(id);
+      return (
+        (retained !== undefined && threads.readableRow(retained) === undefined) ||
+        ownSend.landed(id)
+      );
+    },
+    ownSendHeld: (row) => threads.readableRow(row) !== undefined && ownSend.held(row),
     pane,
     presented,
     region: regionRef,
@@ -2001,6 +2005,7 @@ function InboxBody({
     // says so for a thread (`threadSendRefused`), and the Inbox's record of the refusal for an
     // ask's Reply or Answer, whose words are the card's drafts (`askSendRefused`).
     replyUnderWay: (row) =>
+      threads.readableRow(row) !== undefined &&
       (row.kind === "thread" || row.kind === "answered") &&
       ((!changeUnderWay(row) &&
         focusInPane() &&
@@ -3835,7 +3840,10 @@ function InboxBody({
   // theirs: the page says they left, and they draw no control that needs the row listed, as for
   // a row the reading column keeps (`subjectLeft`).
   let cardsLeft: Set<string> | undefined;
-  for (const placed of presented.current) {
+  for (const previous of presented.current) {
+    const row = threads.readableRow(previous.row);
+    if (row === undefined) continue;
+    const placed = row === previous.row ? previous : { ...previous, row };
     const id = rowId(placed.row);
     const listed = byId.get(id);
     // A row whose ask the list draws under another id has moved there (`askMovedTo`), so the hand
@@ -4005,7 +4013,8 @@ function InboxBody({
     // Every general field can count rows from either read: an ask's thread takes its starter's
     // type too. In Done a refused read leaves the other's rows standing, but no general field
     // shows a partial count. Answered by counts only the answers read and can still count that.
-    const answersCounted = threads.answered && threads.answersError === undefined;
+    const answersCounted =
+      threads.answered && threads.answersRetry.reads.every((read) => read.error == null);
     const counted = !threads.rowsRead.failed && !threads.rowsRead.reading;
     return (
       <>
@@ -4641,9 +4650,11 @@ function InboxBody({
   // with it and mounting a fresh one a commit later.
   const page = (
     listColumn: ReactNode,
-    subject: InboxListRow | undefined,
+    retainedSubject: InboxListRow | undefined,
     credentialElementTiming?: string
   ): ReactNode => {
+    const subject =
+      retainedSubject === undefined ? undefined : threads.readableRow(retainedSubject);
     // A row the column or the reading view keeps for the reader's writing after it left their
     // view - a thread whose reply is under way, a question whose answer they have typed, open
     // or closed - is no row of the view's any more: the page says it left, and the row draws no
@@ -4840,7 +4851,7 @@ function InboxBody({
       agentTitle,
       answeredBy: answeredByChosen,
       credentials,
-      failed: threads.rowsRead.failed,
+      failed: threads.reads.some((read) => read.replaced),
       fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
       more: threads.rowsRead.more,
       selection,
@@ -4878,7 +4889,7 @@ function InboxBody({
         }}
       >
         {threads.refused && !done ? (
-          <ThreadsRefused focus />
+          <ThreadsRefused control={threadsErrorControl} focus retry={threads.threadsRetry} />
         ) : threadRowsPending ? (
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
@@ -4920,7 +4931,7 @@ function InboxBody({
     return (
       <>
         {headerLineOf(listControls)}
-        <RefreshFailed className="mb-3" reads={[inboxRead]} what="your inbox" />
+        <RefreshFailed className="mb-3" reads={[inboxRead, ...threads.reads]} what="your inbox" />
         <Fragment key="frame">
           {page(
             <IndependentReadTogether>{empty}</IndependentReadTogether>,
@@ -5093,7 +5104,9 @@ function InboxBody({
         rootRef={listRef}
         scroller={mode === "columns" ? listScroller : scroller}
       >
-        {threads.refused && !done ? <ThreadsRefused /> : null}
+        {threads.refused && !done ? (
+          <ThreadsRefused control={threadsErrorControl} retry={threads.threadsRetry} />
+        ) : null}
         {done ? (
           <DismissedWindow
             box={mode === "columns" ? listScroller : scroller}
@@ -5145,7 +5158,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(listControls)}
-      <RefreshFailed className="mb-3" reads={[inboxRead]} what="your inbox" />
+      <RefreshFailed className="mb-3" reads={[inboxRead, ...threads.reads]} what="your inbox" />
       <Fragment key="frame">
         {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
       </Fragment>

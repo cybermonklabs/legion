@@ -158,8 +158,12 @@ test("a 401 while another tab's sign-out holds the writes discards them, after t
     signer.close();
     await waitFor(() => expect(state.parked).toBeUndefined());
     state.signedIn = false;
-    await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    let asked: Promise<void> | undefined;
+    act(() => {
+      asked = app.queryClient.invalidateQueries({ queryKey: ["whoami"] });
+    });
     await act(async () => goneRead.resolve({ event_head: "0", kind: "user", login: "alice" }));
+    await act(async () => asked);
     await discardedFor(app, attempts);
   } finally {
     realClock();

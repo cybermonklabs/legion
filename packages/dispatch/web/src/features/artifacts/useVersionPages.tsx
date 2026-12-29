@@ -1,11 +1,11 @@
 import { ListboxAction } from "@legion/design/ui";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { useReadState } from "../../api/page-error";
 import type { Version } from "../../api/types";
-import { useReadButton } from "../../components/read-button";
+import { retryPages, useReadButton } from "../../components/read-button";
 
 export function useVersionPages(
   artifactId: string,
@@ -13,6 +13,7 @@ export function useVersionPages(
   seed: readonly Version[],
   open: boolean
 ) {
+  const client = useQueryClient();
   const paged = count !== undefined && count > seed.length;
   const queryKey = ["artifact", artifactId, "versions"];
   const query = useInfiniteQuery({
@@ -38,8 +39,7 @@ export function useVersionPages(
   const failed = read.error !== undefined;
   const button = useReadButton({
     reads: [query],
-    start: () =>
-      void (failed && !query.isFetchNextPageError ? query.refetch() : query.fetchNextPage()),
+    start: () => void (failed ? retryPages(query, client, queryKey)() : query.fetchNextPage()),
     words: {
       busy: "Loading versions…",
       idle: failed ? "Retry loading versions" : "Load older versions",

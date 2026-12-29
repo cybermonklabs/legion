@@ -102,7 +102,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
     data: log.data,
     error: log.error,
     fetchStatus: log.fetchStatus,
-    refetch: retryPages(log),
+    refetch: retryPages(log, queryClient, ["events", issueKey]),
   });
   const older = useReadButton({
     reads: [nextPageRead(log)],
@@ -192,7 +192,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       ) : null}
       {log.hasNextPage ? (
         <div className="flex items-center justify-center">
-          <Button onClick={older.props.onClick} pending={older.out} ref={older.props.ref}>
+          <Button {...older.props} pending={older.out}>
             {older.label}
           </Button>
         </div>

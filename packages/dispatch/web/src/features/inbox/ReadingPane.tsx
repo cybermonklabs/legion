@@ -22,11 +22,12 @@ import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
-import { ApprovalChip, DOCUMENT_UNREADABLE } from "../doc/ApprovalChip";
+import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
+import { DOCUMENT_UNREADABLE } from "../doc/review-write";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { type VersionTextState, VersionView } from "../doc/VersionView";
@@ -249,6 +250,10 @@ function ApprovalBody({
   const artifact = artifactQuery.data;
   const documents = useRequestDocuments(approval, artifact !== undefined);
   const refused = documents.filter(({ read }) => read.kind === "refused");
+  const others = documents.filter(({ document }) => document.artifact_id !== artifactId);
+  const unread = documents.filter(
+    ({ read }) => read.kind === "refused" || (artifact !== undefined && read.kind === "failed")
+  );
   const baselineText = baselineRead.replaced ? undefined : baselineRead.data;
   const changeBaseline =
     baselineText === undefined
@@ -258,6 +263,7 @@ function ApprovalBody({
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
   const failed = artifactRead.replaced || (artifact !== undefined && latestVersion === undefined);
   const versionRead = useVersionText(artifactId, latestVersion, { enabled: settled });
+  const shownReads = [artifactRead, versionRead];
   const [noted, setNoted] = useState<{ state: VersionTextState; version: number } | undefined>();
   const noteText = useCallback(
     (version: number, state: VersionTextState) => setNoted({ state, version }),
@@ -355,7 +361,15 @@ function ApprovalBody({
     return (
       <>
         {question}
-        <RefreshFailed className="mb-3" reads={[artifactRead, versionRead]} what="this document" />
+        <RefreshFailed
+          className="mb-3"
+          reads={[...shownReads, ...others.map(({ read }) => read)]}
+          what={
+            shownReads.some(({ kind }) => kind === "old")
+              ? "this document"
+              : "a document of this request"
+          }
+        />
         <ApprovalExchange ask={ask} key={ask.id} />
         <FloorHeld per={ask.id}>
           {opening ? (
@@ -412,16 +426,21 @@ function ApprovalBody({
           onSkipToAnswer={undefined}
           sectionBlockId={undefined}
           text={text}
+          textRead={
+            latestVersion === undefined
+              ? undefined
+              : ["artifact", artifactId, "version", latestVersion]
+          }
           viewer={viewer}
         />
       }
       scroller={scroller}
     >
-      {refused.length > 0 ? (
+      {unread.length > 0 ? (
         <div className="mb-3">
           <PageError
-            message={`Could not load ${refused.map(({ document }) => document.name).join(" and ")}.`}
-            reads={refused.map(({ read }) => read)}
+            message={`Could not load ${unread.map(({ document }) => document.name).join(" and ")}.`}
+            reads={unread.map(({ read }) => read)}
           />
         </div>
       ) : artifactRead.replaced ? (

@@ -14,6 +14,7 @@ import {
   inboxThreadsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { MyAnswersResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
@@ -70,7 +71,7 @@ function drawn(): { refused: string | null; rows: string[] } {
 
 test("a refused thread read stays refused through a write by hand, a refetch and its cancel, until a read answers", async () => {
   const refuse = () =>
-    Promise.reject(new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" }));
+    Promise.reject(new ApiError(403, { code: "TEST_REFUSED", error: "test refusal" }));
   let reply: () => Promise<MyRepliesResponse> = refuse;
   const hold = () => {
     const held = Promise.withResolvers<MyRepliesResponse>();
@@ -78,7 +79,7 @@ test("a refused thread read stays refused through a write by hand, a refetch and
     return held;
   };
   restores.push(spyOn(api, "listMyReplies").mockImplementation(() => reply()));
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -108,34 +109,34 @@ test("a refused thread read stays refused through a write by hand, a refetch and
     await act(async () => {
       await client.refetchQueries({ queryKey });
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     act(() => {
       client.setQueryData(queryKey, dismissedPage([replyRow("c2")]));
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     held = hold();
     await act(async () => {
       asked = client.refetchQueries({ queryKey });
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     act(() => {
       client.setQueryData(queryKey, dismissedPage([replyRow("c1"), replyRow("c2")]));
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
     await act(async () => {
       await client.cancelQueries({ queryKey });
       await asked;
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     held = hold();
     await act(async () => {
       asked = client.refetchQueries({ queryKey });
     });
-    expect(drawn()).toEqual({ refused: "true", rows: ["reply:c1", "reply:c2"] });
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
     await act(async () => {
       held.resolve(dismissedPage([replyRow("c2")]));
       await asked;
@@ -272,7 +273,7 @@ test("a sign-in that is no person answers the thread side with none, once the si
 
 test("a first refusal and the first rows after it adopt their readiness and refusal with the rows", async () => {
   const threads = holdThreadsRead();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <QueryClientProvider client={client}>
@@ -370,7 +371,7 @@ test("Done adopts a refused dismissed read and its replacement with the combined
   const threads = holdThreadsRead("dismissed");
   const user = userEvent.setup();
   restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <QueryClientProvider client={client}>

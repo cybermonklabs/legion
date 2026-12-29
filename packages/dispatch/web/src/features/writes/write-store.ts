@@ -40,6 +40,7 @@ import {
   type RetryWords,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
+  SendInterruptedError,
   SendStoppedError,
   type Unseen,
   unseenUnderANewKey,
@@ -175,6 +176,7 @@ export interface WriteKind<D, K = D> {
   readonly mayHaveLanded?: (refusal: Error) => boolean;
   readonly alreadyDone?: (refusal: unknown) => boolean;
   readonly retryWords?: RetryWords;
+  readonly retryRefusal?: (client: QueryClient, write: Write<D>) => string | null;
   readonly refusalNote?: string;
 }
 
@@ -609,11 +611,19 @@ export class Writes {
     this.#pressAgain(id, press, true);
   }
 
+  retryRefusal(id: number): string | null {
+    const write = this.#entries.get(id)?.write;
+    return write === undefined
+      ? null
+      : (kinds.get(write.kind)?.retryRefusal?.(this.#client, write) ?? null);
+  }
+
   #pressAgain(id: number, press: WritePress | undefined, anew: boolean): void {
     const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
     if (isConflict(entry.write.refusal)) return;
+    if (this.retryRefusal(id) !== null) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
@@ -1138,10 +1148,17 @@ export class Writes {
           }, SEND_DEADLINE_MS)
         : undefined;
     const alreadyDone = kinds.get(entry.write.kind)?.alreadyDone;
-    const attempt: Attempt<unknown> = (bounds) =>
-      alreadyDone === undefined
+    const attempt: Attempt<unknown> = (bounds) => {
+      if (this.retryRefusal(entry.write.id) !== null) {
+        const { resumed, sent } = entry.write;
+        return Promise.reject(
+          resumed && !sent ? new SendInterruptedError() : new SendStoppedError()
+        );
+      }
+      return alreadyDone === undefined
         ? entry.attempt(bounds)
         : removedEvenIfGone(entry.attempt(bounds), alreadyDone);
+    };
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,

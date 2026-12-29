@@ -1,4 +1,9 @@
-import type { FetchStatus, UseInfiniteQueryResult } from "@tanstack/react-query";
+import type {
+  FetchStatus,
+  QueryClient,
+  QueryKey,
+  UseInfiniteQueryResult,
+} from "@tanstack/react-query";
 import {
   type MouseEvent,
   type Ref,
@@ -12,6 +17,7 @@ import {
 
 import { isReadRefusal } from "../api/client";
 import type { ReadState } from "../api/page-error";
+import { failedRead } from "../api/query-client";
 import { FRAME_WAIT_MS } from "./after-components";
 import {
   ACTION_BOUND_MS,
@@ -57,12 +63,15 @@ export function nextPageRead(
 }
 
 export function retryPages<R>(
-  list: Pick<UseInfiniteQueryResult, "isFetchNextPageError"> & {
+  list: {
     readonly fetchNextPage: () => R;
     readonly refetch: () => R;
-  }
+  },
+  client: QueryClient,
+  queryKey: QueryKey
 ): () => R {
-  return () => (list.isFetchNextPageError ? list.fetchNextPage() : list.refetch());
+  return () =>
+    failedRead(client, queryKey)?.nextPage === true ? list.fetchNextPage() : list.refetch();
 }
 
 export function readOut(read: Pick<ButtonRead, "fetchStatus">): boolean {

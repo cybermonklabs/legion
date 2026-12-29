@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
@@ -37,6 +37,7 @@ const RELATION_LABELS: Record<string, string> = {
 
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
+  const queryClient = useQueryClient();
   useDocumentTitle(`${login} · Dispatch`);
   const nodes = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
@@ -49,7 +50,7 @@ export function PersonPage(): ReactNode {
     data: nodes.data,
     error: nodes.error,
     fetchStatus: nodes.fetchStatus,
-    refetch: retryPages(nodes),
+    refetch: retryPages(nodes, queryClient, ["people", login, "nodes"]),
   });
   if (read.replaced) {
     return (

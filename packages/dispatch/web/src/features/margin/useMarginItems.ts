@@ -20,6 +20,7 @@ import type {
 } from "../../api/types";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
+import { useFilePageReads } from "../artifacts/useFileBytes";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
@@ -79,14 +80,24 @@ export function useMarginOwner(): MarginOwner | undefined {
   }, [artifactId, issueKey, project, slug]);
 }
 
-function useOwnerRefused(owner: MarginOwner | undefined, newPage: boolean): boolean {
+function useOwnerRefused(
+  owner: MarginOwner | undefined,
+  newPage: boolean,
+  artifact: Artifact | undefined,
+  version: number | undefined
+): boolean {
   const { kind } = useReadState(
     owner?.kind === "document"
       ? projectArtifactQuery({ kind: "document", project: owner.project, slug: owner.slug })
           .queryKey
       : issueQuery(owner?.key, newPage).queryKey
   );
-  return kind === "refused";
+  const reads = useFilePageReads(
+    owner?.kind === "document" ? artifact : undefined,
+    version,
+    undefined
+  );
+  return kind === "refused" || reads.some(({ kind }) => kind === "refused");
 }
 
 export type MarginItemAction = CommentAction;
@@ -368,6 +379,7 @@ export function useMarginItems(
     issueClosed,
     newPage = false,
     pathname = "",
+    version,
   }: {
     readonly asksRead?: MarginAsksRead;
     readonly documentShown?: boolean;
@@ -377,10 +389,11 @@ export function useMarginItems(
     readonly issueClosed?: boolean;
     readonly newPage?: boolean;
     readonly pathname?: string;
+    readonly version?: number;
   } = {}
 ) {
   const queryClient = useQueryClient();
-  const ownerRefused = useOwnerRefused(shownOwner, newPage);
+  const ownerRefused = useOwnerRefused(shownOwner, newPage, visibleArtifact, version);
   const owner = ownerRefused ? undefined : shownOwner;
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const artifactId = visibleArtifact?.id;

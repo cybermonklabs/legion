@@ -1,3 +1,4 @@
+import type { QueryKey } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
@@ -25,7 +26,6 @@ import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import {
   ApprovalRequestReview,
-  asksNewer,
   requestDocumentsApproved,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
@@ -163,6 +163,7 @@ export interface ReadingPaneHeadProps {
   onNextChange: (() => void) | undefined;
   onSkipToAnswer: (() => void) | undefined;
   text?: VersionTextState;
+  textRead?: QueryKey;
   sectionBlockId: string | undefined;
   viewer: string | undefined;
 }
@@ -175,6 +176,7 @@ export function ReadingPaneHead({
   onSkipToAnswer,
   sectionBlockId,
   text = "loading",
+  textRead,
   viewer,
 }: ReadingPaneHeadProps): ReactNode {
   const assign = useAskAssign(ask.id);
@@ -191,13 +193,22 @@ export function ReadingPaneHead({
   const leadChip =
     lead === undefined ? undefined : (
       <ApprovalChip
+        alsoReads={[
+          ...requestDocuments
+            .filter(({ document }) => document.artifact_id !== lead.id)
+            .map(({ document }) => artifactQueryOptions(document.artifact_id).queryKey),
+          ...(textRead === undefined ? [] : [textRead]),
+        ]}
         approve={false}
         artifact={lead}
-        newer={asksNewer(lead, requestDocuments)}
         onReviewFailed={() => reviews?.failed(ask.id)}
         onReviewSent={() => reviews?.sent(ask.id)}
         onReviewed={() => onAnswered(ask.id)}
         read={artifactQueryOptions(lead.id).queryKey}
+        requestedVersion={
+          requestDocuments.find(({ document }) => document.artifact_id === lead.id)?.document
+            .version
+        }
         variant="header"
       />
     );

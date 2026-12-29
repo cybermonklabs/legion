@@ -1,23 +1,7 @@
-import {
-  hashKey,
-  type Query,
-  type QueryClient,
-  type QueryState,
-  useInfiniteQuery,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import {
-  type RefObject,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
+import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 
-import { type PageRead, readFailed, usePageRead, usePageReads } from "../../api/page-error";
+import { type PageRead, useLastError, usePageRead, usePageReads } from "../../api/page-error";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -80,18 +64,9 @@ export interface ReadRetry {
   readonly reads: readonly ButtonRead[];
 }
 
-/** What is known of the rows a list was built from: three facts, each its own, since more than
- *  one can hold at once - a read that failed beside another still out. A list that names the
- *  rows it has (the Filter panel's Project list) and a line that says nothing matches both
- *  follow it. `failed` is what the reads say now: a refusal is not held back for the pointer,
- *  since it is about the rows already drawn as much as the ones that did not land. `more` and
- *  `reading` are of the rows as drawn, which the pointer's hold keeps. */
 export interface RowsRead {
-  /** A read that lists these rows failed, so a row, and a value of it, may be missing. */
   readonly failed: boolean;
-  /** Another page of these rows is still to read: Done's **Show more**. */
   readonly more: boolean;
-  /** A read that lists these rows has yet to answer. */
   readonly reading: boolean;
 }
 
@@ -101,6 +76,8 @@ export interface InboxThreadRows {
   readonly answered: boolean;
   readonly ready: boolean;
   readonly refused: boolean;
+  readonly reads: readonly PageRead[];
+  readonly readableRow: (row: InboxListRow) => InboxListRow | undefined;
   readonly rows: readonly InboxListRow[];
   readonly rowsRead: RowsRead;
   readonly nextCursor: string | undefined;
@@ -109,6 +86,7 @@ export interface InboxThreadRows {
   readonly answersRetry: ReadRetry;
   readonly dismissedError: Error | undefined;
   readonly dismissedRetry: ReadRetry;
+  readonly threadsRetry: ReadRetry;
   readonly marks: DoneMarks;
   readonly marksRetry: ReadRetry;
 }
@@ -118,68 +96,6 @@ interface ThreadOutcome {
   readonly rows: readonly InboxListRow[] | undefined;
   readonly ready: boolean;
   readonly refused: boolean;
-}
-
-const THREADS_HASH = hashKey(inboxThreadsQuery().queryKey);
-const DISMISSED_HASH = hashKey(dismissedThreadsQuery().queryKey);
-const THREAD_READS: readonly string[] = [THREADS_HASH, DISMISSED_HASH];
-
-interface ThreadRefusals {
-  readonly listeners: Set<() => void>;
-  readonly refused: WeakSet<Query>;
-}
-
-const threadRefusals = new WeakMap<QueryClient, ThreadRefusals>();
-
-function holdsRefusal({ data, dataUpdateCount, errorUpdateCount, status }: QueryState): boolean {
-  return errorUpdateCount + dataUpdateCount > 0 && (status === "error" || data === undefined);
-}
-
-function threadRefusalsOf(client: QueryClient): ThreadRefusals {
-  const existing = threadRefusals.get(client);
-  if (existing !== undefined) return existing;
-  const kept: ThreadRefusals = { listeners: new Set(), refused: new WeakSet() };
-  threadRefusals.set(client, kept);
-  const cache = client.getQueryCache();
-  for (const hash of THREAD_READS) {
-    const read = cache.get(hash);
-    if (read !== undefined && holdsRefusal(read.state)) kept.refused.add(read);
-  }
-  cache.subscribe((event) => {
-    if (event.type !== "updated" || !THREAD_READS.includes(event.query.queryHash)) return;
-    const { action, query } = event;
-    if (action.type === "error") {
-      if (kept.refused.has(query)) return;
-      kept.refused.add(query);
-    } else if (action.type === "success" && action.manual !== true) {
-      if (!kept.refused.delete(query)) return;
-    } else {
-      return;
-    }
-    for (const listener of kept.listeners) listener();
-  });
-  return kept;
-}
-
-function useFetchRefusal(hash: string): boolean {
-  const client = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      const { listeners } = threadRefusalsOf(client);
-      listeners.add(onChange);
-      return () => {
-        listeners.delete(onChange);
-      };
-    },
-    [client]
-  );
-  const refused = () => {
-    const read = client.getQueryCache().get(hash);
-    if (read === undefined) return false;
-    const kept = threadRefusals.get(client);
-    return kept === undefined ? holdsRefusal(read.state) : kept.refused.has(read);
-  };
-  return useSyncExternalStore(subscribe, refused);
 }
 
 export function useInboxThreadRows({
@@ -193,14 +109,13 @@ export function useInboxThreadRows({
   listRef: RefObject<HTMLElement | null>;
   show: InboxShow;
 }): InboxThreadRows {
-  const threadsRefused = useFetchRefusal(THREADS_HASH);
-  const dismissedRefused = useFetchRefusal(DISMISSED_HASH);
   const principal = useQuery(whoAmIQuery()).data;
   const human = isHuman(principal);
   const threads = useQuery({
     ...inboxThreadsQuery(),
     enabled: human && !asksOnly && show === "inbox",
   });
+  const threadsRead = usePageRead(inboxThreadsQuery().queryKey, threads);
   const done = show === "done";
   const dismissed = useInfiniteQuery({
     ...dismissedThreadsQuery(),
@@ -209,10 +124,25 @@ export function useInboxThreadRows({
   const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: human && !asksOnly && done });
   const answersRead = usePageRead(myAnswersQuery().queryKey, answers);
   const dismissedRead = usePageRead(dismissedThreadsQuery().queryKey, dismissed);
-  const answersFailed = readFailed(answers);
-  const dismissedFailed = readFailed(dismissed);
-  const pages = dismissed.data?.pages;
-  const answerPages = answers.data?.pages;
+  const answersFailed = answersRead.kind !== "loading" && answersRead.kind !== "current";
+  const dismissedFailed = dismissedRead.kind !== "loading" && dismissedRead.kind !== "current";
+  const threadsRefusal = useLastError(
+    threadsRead.kind === "refused" && threads.data !== undefined ? threadsRead.error : undefined
+  );
+  const answersRefusal = useLastError(
+    answersRead.kind === "refused" && answers.data !== undefined ? answersRead.error : undefined
+  );
+  const dismissedRefusal = useLastError(
+    dismissedRead.kind === "refused" && dismissed.data !== undefined
+      ? dismissedRead.error
+      : undefined
+  );
+  const motionScope = useMemo(
+    () => ({ answersRefusal, dismissedRefusal, show, threadsRefusal }),
+    [answersRefusal, dismissedRefusal, show, threadsRefusal]
+  );
+  const pages = dismissedRead.replaced ? undefined : dismissed.data?.pages;
+  const answerPages = answersRead.replaced ? undefined : answers.data?.pages;
   const markQueries = (done ? (answerPages ?? []) : []).map((page) => {
     const askIds = [...new Set((page.rows ?? []).map((row) => row.ask_id))].sort();
     return { ...myAgreementsQuery(askIds), enabled: human && askIds.length > 0 };
@@ -249,13 +179,18 @@ export function useInboxThreadRows({
       answers: answered ?? [],
       dismissed: paged ?? [],
       keptAt,
-      more: { answers: answers.hasNextPage, dismissed: dismissed.hasNextPage },
+      more: {
+        answers: !answersRead.replaced && answers.hasNextPage,
+        dismissed: !dismissedRead.replaced && dismissed.hasNextPage,
+      },
     });
   }, [
     answered,
     answers.hasNextPage,
+    answersRead.replaced,
     answersFailed,
     dismissed.hasNextPage,
+    dismissedRead.replaced,
     dismissedFailed,
     done,
     keptAt,
@@ -263,17 +198,17 @@ export function useInboxThreadRows({
   ]);
   const inboxRows = useMemo(
     () =>
-      threads.data === undefined
+      threadsRead.replaced || threads.data === undefined
         ? undefined
         : (threads.data.rows ?? NO_THREADS).map(
             (thread): InboxListRow => ({ kind: "thread", thread })
           ),
-    [threads.data]
+    [threads.data, threadsRead.replaced]
   );
   const read = done ? doneRead?.rows : inboxRows;
-  const adoptedRows = useMotionHold(read, listRef, { of: show });
+  const adoptedRows = useMotionHold(read, listRef, { of: motionScope });
   const reads = human && !asksOnly;
-  const readRefused = reads && (done ? dismissedRefused : threadsRefused);
+  const readRefused = reads && (done ? dismissedRead.replaced : threadsRead.replaced);
   const fetched = done
     ? (dismissed.isFetched || dismissedFailed) && (answers.isFetched || answersFailed)
     : threads.isFetched;
@@ -289,31 +224,61 @@ export function useInboxThreadRows({
   const shownOutcome = useMotionHold(
     read !== adoptedRows ? committedOutcome.current : outcome,
     listRef,
-    { of: show }
+    { of: motionScope }
   );
   useLayoutEffect(() => {
     committedOutcome.current = shownOutcome;
   }, [shownOutcome]);
-  const listed = asksOnly ? NO_ROWS : (shownOutcome?.rows ?? NO_ROWS);
+  const readableRow = (row: InboxListRow): InboxListRow | undefined => {
+    if (!reads || row.kind === "ask") return row;
+    if (!done) return threadsRead.kind === "refused" ? undefined : row;
+    if (row.kind === "thread") return dismissedRead.kind === "refused" ? undefined : row;
+    if (answersRead.kind === "refused") {
+      return dismissedRead.kind === "refused" || row.answered.thread === undefined
+        ? undefined
+        : { kind: "thread", thread: row.answered.thread };
+    }
+    if (dismissedRead.kind !== "refused" || row.answered.thread === undefined) return row;
+    return {
+      answered: {
+        ...row.answered,
+        handledAt: row.answered.entries[0].at,
+        thread: undefined,
+      },
+      kind: "answered",
+    };
+  };
+  const listed = asksOnly
+    ? NO_ROWS
+    : (shownOutcome?.rows ?? NO_ROWS).flatMap((row) => readableRow(row) ?? []);
   const behind = doneRead?.behind;
   const more = behind === "answers" ? answers : dismissed;
   const ready = !reads || shownOutcome?.ready === true;
   const rowsRead: RowsRead = {
-    failed: readRefused || (reads && done && (answersFailed || dismissedFailed)),
+    failed: reads && (done ? answersFailed || dismissedFailed : threadsRead.error != null),
     more: reads && shownOutcome?.more === true,
     reading: !ready,
   };
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
-    answersError: done && answersRead.error instanceof Error ? answersRead.error : undefined,
+    answersError:
+      done && answersRead.replaced && answersRead.error instanceof Error
+        ? answersRead.error
+        : undefined,
     answersRetry: { onRetry: () => void answers.refetch(), reads: [answersRead] },
-    dismissedError: done && dismissedRead.error instanceof Error ? dismissedRead.error : undefined,
+    dismissedError:
+      done && dismissedRead.replaced && dismissedRead.error instanceof Error
+        ? dismissedRead.error
+        : undefined,
     dismissedRetry: { onRetry: () => void dismissed.refetch(), reads: [dismissedRead] },
-    asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
+    threadsRetry: { onRetry: () => void threads.refetch(), reads: [threadsRead] },
+    asOf: done ? pages?.[0]?.as_of : threadsRead.replaced ? undefined : threads.data?.as_of,
     marks,
     marksRetry,
     ready,
+    reads: reads ? (done ? [answersRead, dismissedRead] : [threadsRead]) : [],
+    readableRow,
     refused: reads && shownOutcome?.refused === true,
     rows: listed,
     rowsRead,

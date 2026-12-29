@@ -1,6 +1,6 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { Button } from "@legion/design/ui";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiErrorMessage } from "../../api/client";
@@ -27,7 +27,7 @@ import { ControlRow } from "../../components/list/ControlRow";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { useReadButton } from "../../components/read-button";
+import { retryPages, useReadButton } from "../../components/read-button";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -385,6 +385,7 @@ function PagedReferenceDisclosure({
   readonly issueKey: string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const client = useQueryClient();
   const pagesQuery = issueReferencesPageQuery(issueKey, direction);
   const page = useInfiniteQuery({ ...pagesQuery, enabled: open });
   const { error } = useReadState(pagesQuery.queryKey);
@@ -425,19 +426,11 @@ function PagedReferenceDisclosure({
             <QueryError
               error={error}
               message={`References unavailable: ${apiErrorMessage(error, "the read failed")}`}
-              onRetry={() =>
-                void (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())
-              }
+              onRetry={retryPages(page, client, pagesQuery.queryKey)}
               reads={[page]}
             />
           ) : page.hasNextPage ? (
-            <Button
-              onClick={more.props.onClick}
-              pending={more.out}
-              ref={more.props.ref}
-              type="button"
-              variant="ghost"
-            >
+            <Button {...more.props} pending={more.out} type="button" variant="ghost">
               {more.label}
             </Button>
           ) : null}

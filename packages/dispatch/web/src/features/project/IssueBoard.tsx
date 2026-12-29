@@ -233,12 +233,7 @@ const BoardColumnView = memo(function BoardColumnView({
       )}
       {read.hasMore ? (
         <div className="mt-3 grid">
-          <Button
-            data-board-next
-            onClick={more.props.onClick}
-            pending={more.out}
-            ref={more.props.ref}
-          >
+          <Button {...more.props} data-board-next pending={more.out}>
             {more.label}
           </Button>
         </div>

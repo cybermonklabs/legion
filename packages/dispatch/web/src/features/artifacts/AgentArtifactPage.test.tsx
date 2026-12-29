@@ -1,14 +1,19 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { noAnswer } from "../../__tests__/kept-page";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { ArtifactWithTrees } from "../../api/types";
+import type { ArtifactVersionContent, ArtifactWithTrees } from "../../api/types";
+import { DocumentPage } from "../document/DocumentPage";
 import { AgentArtifactPage } from "./AgentArtifactPage";
+import { ArtifactRoutePanel } from "./ArtifactRoutePanel";
+import { FileView } from "./FileView";
 
 const artifact: ArtifactWithTrees = {
   created_at: "2026-12-01T00:00:00Z",
@@ -121,3 +126,280 @@ test("a text file whose read is asked again shows its text, also where the list 
     getArtifactVersion.mockRestore();
   }
 });
+
+function IssueFilePage() {
+  const queryKey = ["artifact", "artifact-1"];
+  const artifact = useQuery({ queryFn: () => api.getArtifact("artifact-1"), queryKey });
+  const read = usePageRead(queryKey, artifact);
+  const route = { key: "CORE-1", kind: "artifact" as const, slug: "shot-png" };
+  return (
+    <ArtifactRoutePanel
+      active
+      artifact={artifact.data}
+      artifactRead={read}
+      artifactReadKey={queryKey}
+      artifactRoute={route}
+      isClosed={false}
+      isPrimaryArtifactRoute={false}
+      mounted
+      onShowDiffChange={() => undefined}
+      route={route}
+      showDiff={false}
+      toolbar={undefined}
+    >
+      {null}
+    </ArtifactRoutePanel>
+  );
+}
+
+test.each(
+  (["agent page", "project page", "issue page", "standalone"] as const).flatMap((surface) =>
+    (
+      [
+        ["text", "notes.txt", "text/plain", "hello"],
+        [
+          "typed picture",
+          "map.svg",
+          "image/svg+xml",
+          '<svg xmlns="http://www.w3.org/2000/svg"><text>Private map</text></svg>',
+        ],
+      ] as const
+    ).flatMap(([kind, name, mime, contents]) =>
+      (["bytes refusal", "no answer"] as const).map(
+        (ending) => [surface, kind, ending, name, mime, contents] as const
+      )
+    )
+  )
+)(
+  "a %s %s file recovers from %s through the reads that failed",
+  async (surface, kind, ending, name, mime, contents) => {
+    const written = {
+      authors: [],
+      created_at: "2026-12-01T00:00:00Z",
+      named: false,
+      summary: null,
+    };
+    const version = { ...written, mime, number: 2, size: contents.length };
+    const file: ArtifactWithTrees = {
+      ...artifact,
+      kind: "file",
+      name,
+      versions: [{ ...version, number: 1 }, version],
+      ...(surface === "project page"
+        ? { project: "CORE", ref_key: "CORE/shot-png", session_id: null }
+        : surface === "issue page"
+          ? { issue_key: "CORE-1", project: "CORE", ref_key: "CORE-1/shot-png", session_id: null }
+          : {}),
+    };
+    const content: ArtifactVersionContent = {
+      blob: new Blob([contents], { type: mime }),
+      mime,
+      version: 2,
+    };
+    const getAgentArtifact = spyOn(api, "getAgentArtifact").mockResolvedValue(file);
+    const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(file);
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(file);
+    const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+    const metadataRead =
+      surface === "project page"
+        ? getProjectArtifact
+        : surface === "issue page"
+          ? getArtifact
+          : getAgentArtifact;
+    const metadataKey =
+      surface === "project page"
+        ? ["artifact-ref", "CORE/shot-png"]
+        : surface === "issue page"
+          ? ["artifact", "artifact-1"]
+          : ["agent-artifacts", "ses-1", "shot-png"];
+    const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+      edges: [],
+      node: graphNode({ id: "artifact-1", kind: "artifact" }),
+    });
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(content);
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = render(
+      <MemoryRouter
+        initialEntries={[
+          surface === "project page"
+            ? "/projects/CORE/documents/shot-png"
+            : surface === "issue page"
+              ? "/issues/CORE-1/artifacts/shot-png"
+              : "/agents/ses-1/artifacts/shot-png",
+        ]}
+      >
+        <QueryClientProvider client={queryClient}>
+          {surface === "agent page" ? (
+            <AgentArtifactPage />
+          ) : surface === "project page" ? (
+            <DocumentPage />
+          ) : surface === "issue page" ? (
+            <IssueFilePage />
+          ) : (
+            <FileView artifact={file} version={version} />
+          )}
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const drawn = () => {
+      const copy = view.container.querySelector("[data-file-view-drawn]");
+      return kind === "text"
+        ? copy?.textContent?.trim() === "hello"
+        : copy?.getAttribute("src")?.startsWith("data:image/svg+xml;") === true;
+    };
+    const readMetadata = async () => {
+      if (surface === "standalone") return;
+      await act(() =>
+        queryClient.refetchQueries({
+          exact: true,
+          queryKey: metadataKey,
+        })
+      );
+    };
+    const readBytes = async () => {
+      await act(() =>
+        queryClient.refetchQueries({
+          exact: true,
+          queryKey: ["artifact", "artifact-1", "version", 2, "bytes"],
+        })
+      );
+      await afterFrameAndTasks();
+    };
+    const retryOf = (message: string) => {
+      const retry = screen
+        .queryByText(message)
+        ?.closest('[role="alert"]')
+        ?.querySelector<HTMLButtonElement>("button");
+      if (retry === undefined || retry === null) throw new Error(`No Retry for "${message}".`);
+      return retry;
+    };
+    const denied = "Dispatch could not read this file (403).";
+    const old = `Could not refresh this ${
+      surface === "project page" ? "document" : surface === "standalone" ? "file" : "artifact"
+    }. Showing what was last loaded.`;
+    const title =
+      surface === "agent page"
+        ? `${name} · Dispatch`
+        : surface === "project page"
+          ? `${name} · CORE · Dispatch`
+          : undefined;
+
+    try {
+      await waitFor(() => expect(drawn()).toBe(true), { onTimeout: (error) => error });
+      if (title !== undefined) expect(document.title).toBe(title);
+
+      if (ending === "no answer") {
+        metadataRead.mockRejectedValue(noAnswer());
+        await readMetadata();
+        getArtifactVersion.mockRejectedValue(noAnswer());
+        await readBytes();
+        expect(drawn()).toBe(true);
+        if (title !== undefined) expect(document.title).toBe(title);
+        expect(screen.queryAllByText(/^Could not refresh/).map((line) => line.textContent)).toEqual(
+          [old]
+        );
+
+        const refreshed = Promise.withResolvers<ArtifactVersionContent>();
+        const metadata = Promise.withResolvers<ArtifactWithTrees>();
+        getArtifactVersion.mockReturnValue(refreshed.promise);
+        metadataRead.mockReturnValue(metadata.promise);
+        const before = {
+          bytes: getArtifactVersion.mock.calls.length,
+          metadata: metadataRead.mock.calls.length,
+        };
+        const retry = retryOf(old);
+        act(() => retry.click());
+        await afterFrameAndTasks();
+        expect(getArtifactVersion.mock.calls.length).toBe(before.bytes + 1);
+        expect(getArtifactVersion.mock.calls.at(-1)).toEqual(["artifact-1", 2]);
+        expect(metadataRead.mock.calls.length).toBe(
+          before.metadata + (surface === "standalone" ? 0 : 1)
+        );
+        expect(retry.getAttribute("aria-disabled")).toBe("true");
+        expect(drawn()).toBe(true);
+        await act(async () => metadata.resolve(file));
+        await afterFrameAndTasks();
+        expect(drawn()).toBe(true);
+        expect(screen.queryAllByText(/^Could not refresh/).map((line) => line.textContent)).toEqual(
+          [old]
+        );
+        await act(async () => refreshed.resolve(content));
+        await waitFor(() => expect(screen.queryByText(old) !== null).toBe(false), {
+          onTimeout: (error) => error,
+        });
+        expect(drawn()).toBe(true);
+        return;
+      }
+
+      metadataRead.mockRejectedValue(noAnswer());
+      await readMetadata();
+      getArtifactVersion.mockRejectedValue(refusal());
+      await readBytes();
+      expect(drawn()).toBe(false);
+      if (title !== undefined) expect(document.title).toBe("Dispatch");
+      expect(screen.queryByText(denied) !== null).toBe(true);
+
+      metadataRead.mockResolvedValue(file);
+      await readMetadata();
+      expect(drawn()).toBe(false);
+      if (title !== undefined) expect(document.title).toBe("Dispatch");
+
+      getArtifactVersion.mockRejectedValue(noAnswer());
+      await readBytes();
+      expect(drawn()).toBe(false);
+      if (title !== undefined) expect(document.title).toBe("Dispatch");
+      expect(screen.queryByText(denied) !== null).toBe(true);
+      expect(screen.queryByText("Dispatch could not read this file (503).") !== null).toBe(false);
+
+      getArtifactVersion.mockResolvedValue({
+        authors: [],
+        created_at: written.created_at,
+        markdown: "This answer is a document, not file bytes.",
+        named: false,
+        number: 2,
+        summary: null,
+      });
+      await readBytes();
+      expect(drawn()).toBe(false);
+      if (title !== undefined) expect(document.title).toBe("Dispatch");
+      expect(screen.queryByText(denied) !== null).toBe(true);
+
+      const recovered = Promise.withResolvers<ArtifactVersionContent>();
+      getArtifactVersion.mockReturnValue(recovered.promise);
+      const reads = {
+        bytes: getArtifactVersion.mock.calls.length,
+        metadata: metadataRead.mock.calls.length,
+      };
+      const retry = retryOf(denied);
+      act(() => retry.click());
+      await waitFor(() => expect(getArtifactVersion.mock.calls.length).toBe(reads.bytes + 1), {
+        onTimeout: (error) => error,
+      });
+      expect(getArtifactVersion.mock.calls.at(-1)).toEqual(["artifact-1", 2]);
+      expect(metadataRead.mock.calls.length).toBe(reads.metadata);
+      await waitFor(() => expect(retry.getAttribute("aria-disabled")).toBe("true"), {
+        onTimeout: (error) => error,
+      });
+      expect(retry.textContent).toBe("Retrying…");
+      expect(retry.disabled).toBe(false);
+      expect(drawn()).toBe(false);
+      if (title !== undefined) expect(document.title).toBe("Dispatch");
+
+      await act(async () => recovered.resolve(content));
+      await waitFor(() => expect(drawn()).toBe(true), { onTimeout: (error) => error });
+      if (title !== undefined) expect(document.title).toBe(title);
+      expect(screen.queryByText(denied) !== null).toBe(false);
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      getReferences.mockRestore();
+      getAgentArtifact.mockRestore();
+      getProjectArtifact.mockRestore();
+      getArtifact.mockRestore();
+      getArtifactSubscribers.mockRestore();
+      getArtifactVersion.mockRestore();
+    }
+  }
+);

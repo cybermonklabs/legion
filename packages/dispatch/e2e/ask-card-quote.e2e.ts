@@ -598,7 +598,7 @@ async function deferAskQuote(
         await route.fulfill({
           contentType: "application/json",
           json: { code: "THREAD_UNAVAILABLE", error: "Temporary target thread read failure" },
-          status: 503,
+          status: 403,
         });
         return;
       }

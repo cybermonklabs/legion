@@ -54,10 +54,11 @@ function MembersStep({
 
 export function MembersSection(): ReactNode {
   const queryClient = useQueryClient();
-  const [{ offset, step }, setPage] = useState<{
+  const [{ offset, step, reading }, setPage] = useState<{
     readonly offset: number;
     readonly step?: "next" | "previous";
-  }>({ offset: 0 });
+    readonly reading: boolean;
+  }>({ offset: 0, reading: false });
   const me = useQuery(meQuery());
   const canManageMembers = me.data?.admin === true;
   const query = membersQuery(pageSize, offset);
@@ -95,13 +96,15 @@ export function MembersSection(): ReactNode {
     fetchStatus: members.fetchStatus,
     refetch: members.refetch,
   });
+  if (reading && read.fetchStatus === "idle") setPage({ offset, reading: false, step });
   const notOffered = isNotOfferedYet(read.error);
   const page = read.replaced && !notOffered ? undefined : members.data;
   if (!canManageMembers) return null;
   if (page === undefined && (read.kind === "loading" || notOffered)) return null;
   const items = page?.items ?? [];
-  const stepRead: PageRead = members.isPlaceholderData ? read : { ...read, fetchStatus: "idle" };
-  const busy = save.isPending || members.isPlaceholderData;
+  const stepRead: PageRead = reading ? read : { ...read, fetchStatus: "idle" };
+  const busy =
+    save.isPending || members.isPlaceholderData || (reading && read.fetchStatus !== "idle");
   const unread = read.replaced ? apiErrorMessage(read.error, "Could not load members.") : undefined;
   const held = busy || read.replaced;
   return (
@@ -155,7 +158,9 @@ export function MembersSection(): ReactNode {
             >
               <MembersStep
                 busy={busy}
-                onPress={() => setPage({ offset: offset - pageSize, step: "previous" })}
+                onPress={() =>
+                  setPage({ offset: offset - pageSize, reading: true, step: "previous" })
+                }
                 read={step === "previous" ? stepRead : undefined}
                 refused={unread ?? (offset === 0 ? "This is the first page." : undefined)}
               >
@@ -164,7 +169,7 @@ export function MembersSection(): ReactNode {
               <span>Page {Math.floor(offset / pageSize) + 1}</span>
               <MembersStep
                 busy={busy}
-                onPress={() => setPage({ offset: offset + pageSize, step: "next" })}
+                onPress={() => setPage({ offset: offset + pageSize, reading: true, step: "next" })}
                 read={step === "next" ? stepRead : undefined}
                 refused={
                   unread ??

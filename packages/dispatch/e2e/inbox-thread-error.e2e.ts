@@ -20,6 +20,7 @@ import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Page, test } from "./test";
 
 const REFUSED_TEXT = "Could not load your replies.";
+const STALE_TEXT = "Could not refresh your inbox. Showing what was last loaded.";
 
 const VIEWS = ["/", "/?type=reply", "/?type=agent", "/replies"] as const;
 type View = (typeof VIEWS)[number];
@@ -82,11 +83,14 @@ function listedRows(view: View, seeded: Seeded): { refused: string[]; answered: 
   }
 }
 
-async function listState(page: Page) {
+async function listState(page: Page, failureText = REFUSED_TEXT) {
   const list = inboxList(page);
   const [empty, refused, rows] = await Promise.all([
     emptyState(page).allInnerTexts(),
-    list.getByRole("alert").filter({ hasText: REFUSED_TEXT }).isVisible(),
+    (failureText === REFUSED_TEXT ? list : page)
+      .getByRole("alert")
+      .filter({ hasText: failureText })
+      .isVisible(),
     drawnIds(list),
   ]);
   return { empty, refused, rows: rows.sort() };
@@ -179,7 +183,13 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
       { body: "The clock test stayed green overnight.", reply_to: seeded.thread.rootId },
       asSession()
     );
-    await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: both });
+    await expect
+      .poll(() => listState(page, STALE_TEXT))
+      .toEqual({
+        empty: [],
+        refused: true,
+        rows: both,
+      });
     expect(inboxReads, "the refused thread reads").toBeGreaterThanOrEqual(3);
 
     await selectRow(page, digest);
@@ -191,7 +201,13 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await page.locator(`[data-inbox-dismiss="${digest}"]`).first().click();
     await page.mouse.move(0, 0);
     await firstDismissSent;
-    await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: [audit] });
+    await expect
+      .poll(() => listState(page, STALE_TEXT))
+      .toEqual({
+        empty: [],
+        refused: true,
+        rows: [audit],
+      });
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", audit);
 
     holding = true;
@@ -210,7 +226,13 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await firstRefused;
     await expect(page.locator("[data-inbox-dismiss-refused]")).toContainText(WRITE_REFUSED.error);
     await expect.poll(() => inboxReads).toBeGreaterThan(readsBefore);
-    await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: both });
+    await expect
+      .poll(() => listState(page, STALE_TEXT))
+      .toEqual({
+        empty: [],
+        refused: true,
+        rows: both,
+      });
 
     await selectRow(page, audit);
     const secondRefused = answeredPost(page, "/api/v1/me/inbox/dismiss", WRITE_REFUSED.status);
@@ -219,12 +241,102 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await secondRefused;
     await expect(page.locator("[data-inbox-dismiss-refused]")).toContainText(WRITE_REFUSED.error);
     await expect
-      .poll(() => listState(page), {
+      .poll(() => listState(page, STALE_TEXT), {
         message: "a read given up after a write by hand and a refused dismiss keep the line",
       })
       .toEqual({ empty: [], refused: true, rows: both });
   } finally {
     held.resolve();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+
+// SLOW(>=2s): seeds asks and threads, then reads a refusal, an outage and a held recovery.
+test("reply access: a refused loaded thread read stays private through no answer and returns only after Retry answers", async ({
+  page,
+}) => {
+  const seeded = await seed();
+  const rows = listedRows("/", seeded);
+  let ending: "current" | "refused" | "unanswered" | "recovering" = "current";
+  let reads = 0;
+  const recovery = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname === "/api/v1/me/replies",
+    async (route) => {
+      if (new URL(route.request().url()).searchParams.get("state") !== "inbox") {
+        await route.fallback();
+        return;
+      }
+      reads += 1;
+      if (ending === "recovering") await recovery.promise;
+      if (ending === "current" || ending === "recovering") {
+        await route.fallback();
+      } else {
+        await route.fulfill({
+          json: { code: "TEST_REFUSED", error: ending === "refused" ? "Not yours" : "Try later" },
+          status: ending === "refused" ? 403 : 503,
+        });
+      }
+    }
+  );
+  try {
+    await page.goto("/");
+    await expect
+      .poll(() => listState(page))
+      .toEqual({
+        empty: [],
+        refused: false,
+        rows: rows.answered,
+      });
+    ending = "refused";
+    await createComment(
+      seeded.thread.issueKey,
+      { body: "Recheck access to this reply.", reply_to: seeded.thread.rootId },
+      asSession()
+    );
+    await expect
+      .poll(() => listState(page))
+      .toEqual({
+        empty: [],
+        refused: true,
+        rows: rows.refused,
+      });
+    const failure = inboxList(page).getByRole("alert").filter({ hasText: REFUSED_TEXT });
+    const retry = failure.getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    ending = "unanswered";
+    const beforeOutage = reads;
+    await retry.click();
+    await expect.poll(() => reads).toBeGreaterThan(beforeOutage);
+    await expect(retry).toBeVisible();
+    await expect
+      .poll(() => listState(page))
+      .toEqual({
+        empty: [],
+        refused: true,
+        rows: rows.refused,
+      });
+    await expect(page.getByText(STALE_TEXT, { exact: true })).toHaveCount(0);
+    ending = "recovering";
+    const beforeRecovery = reads;
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    const retrying = failure.getByRole("button", { name: "Retrying…", exact: true });
+    await expect(retrying).toHaveAttribute("aria-disabled", "true");
+    await expect(retrying).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => reads).toBe(beforeRecovery + 1);
+    recovery.resolve();
+    await expect
+      .poll(() => listState(page))
+      .toEqual({
+        empty: [],
+        refused: false,
+        rows: rows.answered,
+      });
+    await expect(failure).toHaveCount(0);
+  } finally {
+    recovery.resolve();
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 });

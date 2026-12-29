@@ -28,6 +28,7 @@ import {
 import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
+import { useRetryRefusal } from "../doc/review-write";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
@@ -112,6 +113,38 @@ function OutLine({
     <>
       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>{text}</span>
       {row.status === "late" ? <StopTrying onStop={onStop} stopping={row.stopping} /> : null}
+    </>
+  );
+}
+
+function RefusedActions({ retry, row }: { retry: string | undefined; row: Write }): ReactNode {
+  const writes = useWrites();
+  const reasonId = useId();
+  const refusal = useRetryRefusal(row.id);
+  return (
+    <>
+      {retry === undefined ? null : (
+        <Button
+          data-acts-at-once=""
+          onClick={() => writes.retry(row.id)}
+          refused={refusal === null ? undefined : { id: reasonId, words: refusal }}
+          variant="secondary-compact"
+        >
+          {retry}
+        </Button>
+      )}
+      <Button
+        data-acts-at-once=""
+        onClick={() => discardWrite(writes, row)}
+        variant="secondary-compact"
+      >
+        {DISCARD_LABEL}
+      </Button>
+      {retry === undefined || refusal === null ? null : (
+        <span className={`basis-full ${textSecondaryOnSurface}`} id={reasonId}>
+          {refusal}
+        </span>
+      )}
     </>
   );
 }
@@ -291,22 +324,16 @@ export function PendingWritesIndicator(): ReactNode {
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
-                        <Button
-                          data-acts-at-once=""
-                          onClick={() => writes.retry(row.id)}
-                          variant="secondary-compact"
-                        >
-                          {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
-                        </Button>
-                      ) : null}
-                      <Button
-                        data-acts-at-once=""
-                        onClick={() => discardWrite(writes, row)}
-                        variant="secondary-compact"
-                      >
-                        {DISCARD_LABEL}
-                      </Button>
+                      <RefusedActions
+                        retry={
+                          conflict !== undefined || notHeld
+                            ? undefined
+                            : checking === undefined
+                              ? "Retry"
+                              : KEPT_EDIT_WORDS.checkAgain
+                        }
+                        row={row}
+                      />
                     </>
                   ) : checking !== undefined ? (
                     <OutLine
