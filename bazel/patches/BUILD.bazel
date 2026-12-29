@@ -5,7 +5,6 @@ go_test(
     size = "small",
     srcs = ["@rules_itest//runner:shutdown_unix_test.go"],
     embed = ["@rules_itest//runner"],
-    package_test_files = False,
     deps = ["@rules_itest//svclib"],
 )
 
@@ -14,5 +13,4 @@ go_test(
     size = "small",
     srcs = ["@rules_itest//cmd/svcinit:shutdown_workload_unix_test.go"],
     embed = ["@rules_itest//cmd/svcinit:svcinit_lib"],
-    package_test_files = False,
 )
