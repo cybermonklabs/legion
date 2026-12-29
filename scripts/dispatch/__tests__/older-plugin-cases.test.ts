@@ -753,6 +753,7 @@ describe("a pair of a comment and a session", () => {
     async *deliveries(ids) {
       yield* deliveries().filter(({ sessionId }) => ids.includes(sessionId));
     },
+    async *prompts() {},
     conversations: async (ids) => {
       onTurns(ids);
       return new Map(
@@ -1007,6 +1008,10 @@ test("the report gives each number after the release beside the one before it", 
       leftOut: { ...leftOut, ownComment: 3 },
       pairs: [pair, { ...pair, commentId: OTHER }],
     }),
+    directPosts: {
+      after: null,
+      before: { leftOut: { command: 0, withdrawn: 0, notSent: 0, btw: 0 }, posts: [] },
+    },
   });
   expect(report).toContain(`After the release: ${release.from} to ${release.to}, 5 comments`);
   expect(report).toContain(`Before the release: ${day.from} to ${day.to}, 7 comments`);

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { CARD_ROLES, type Card, cardsOf } from "./cards.ts";
 import { DATABASE_VARIABLE } from "./dispatch-records.ts";
 import { grouped } from "./grouped.ts";
+import { TURN_ROLES } from "./person-turns.ts";
 import type { StoredSession } from "./rule.ts";
 import type { ConversationRow } from "./turns.ts";
 
@@ -22,6 +23,7 @@ export interface StoredDelivery {
 export interface TranscriptSource {
   heads(sessionIds: readonly string[]): Promise<SessionHead[]>;
   deliveries(sessionIds: readonly string[], from: string): AsyncIterable<StoredDelivery>;
+  prompts(sessionIds: readonly string[], from: string): AsyncIterable<StoredDelivery>;
   conversations(
     sessionIds: readonly string[],
     from: string
@@ -29,6 +31,7 @@ export interface TranscriptSource {
 }
 
 const SESSIONS_A_QUERY = 200;
+export const SESSIONS_AT_A_TIME = 20;
 
 const Head = z.object({
   id: z.string(),
@@ -81,7 +84,8 @@ const utc = (column: string): string =>
   `concat(replaceOne(toString(toTimeZone(${column}, 'UTC')), ' ', 'T'), 'Z')`;
 const since = (from: string): string => `parseDateTime64BestEffort(${quoted(from)}, 3, 'UTC')`;
 
-const HOLDS_A_CARD = `role IN (${CARD_ROLES.map(quoted).join(", ")}) AND position(text, 'envoy:') > 0`;
+const inRoles = (roles: readonly string[]): string => `role IN (${roles.map(quoted).join(", ")})`;
+const HOLDS_A_CARD = `${inRoles(CARD_ROLES)} AND position(text, 'envoy:') > 0`;
 const OF_THE_CONVERSATION = `(kind IN ('user', 'assistant', 'tool_result', 'thinking', 'error')
   OR role IN ('custom:envoy-message', 'custom:async-result', 'user:meta'))`;
 
@@ -98,6 +102,15 @@ export function transcriptStore(): TranscriptSource {
       }
     }
   }
+  const texts = (sessionIds: readonly string[], from: string, which: string) =>
+    rows(
+      Delivery,
+      sessionIds,
+      (sessions) => `
+          SELECT session_id AS sessionId, ${utc("ts")} AS at, role, text FROM messages
+          WHERE session_id IN (${sessions}) AND ts >= ${since(from)} AND ${which}
+          ORDER BY session_id, seq`
+    );
   return {
     heads: (sessionIds) =>
       Array.fromAsync(
@@ -115,15 +128,8 @@ export function transcriptStore(): TranscriptSource {
           WHERE s.session_id IN (${sessions})`
         )
       ),
-    deliveries: (sessionIds, from) =>
-      rows(
-        Delivery,
-        sessionIds,
-        (sessions) => `
-          SELECT session_id AS sessionId, ${utc("ts")} AS at, role, text FROM messages
-          WHERE session_id IN (${sessions}) AND ts >= ${since(from)} AND ${HOLDS_A_CARD}
-          ORDER BY session_id, seq`
-      ),
+    deliveries: (sessionIds, from) => texts(sessionIds, from, HOLDS_A_CARD),
+    prompts: (sessionIds, from) => texts(sessionIds, from, inRoles(TURN_ROLES)),
     async conversations(sessionIds, from) {
       const read = await Array.fromAsync(
         rows(

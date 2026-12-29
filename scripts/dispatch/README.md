@@ -563,9 +563,11 @@ one window of time. For a window after a release it also counts the last working
 release, so that the two can be compared. It reads Dispatch's database in read-only transactions
 and the stored transcripts, and writes nothing.
 
-It counts each comment on an issue or a document, and each message on an issue as a comment. A
-message on no issue is left out. A day before the release gives the same count whether the
-database still keeps messages apart or the release has already stored them as comments.
+It counts each comment on an issue or a document, and each message on an issue as a comment. A day
+before the release gives the same count whether the database still keeps messages apart or the
+release has already stored them as comments. Posts on no issue and no document, which are the direct
+posts to a session and the copies of a broadcast, have numbers and lists of their own ("Direct posts
+and broadcast copies", below).
 
 ### What the count needs
 
@@ -573,13 +575,15 @@ database still keeps messages apart or the release has already stored them as co
   read `comments`, `comment_mentions`, `comment_deliveries`, `messages`, `message_deliveries`,
   `delivery_intents` and `events`. It is read from the environment alone, so that it stands in no
   process list, and `tq` does not get it. The count reads six hours of comments at a time, each over
-  a connection of its own that is closed before `tq` runs. A query that passes the login's own time
-  limit ends the count.
+  a connection of its own. It reads all of them before the first transcript, so a password that lasts
+  an hour is enough for a longer count. A query that passes the login's own time limit ends the count.
 - `tq` on the `PATH`, which reads the transcript store.
 - For a window after the release, the sessions of each hub, each a saved
   `GET /v1/sessions?include=unresponsive`: `--sessions-attached` from before the release, which is
   required, and `--sessions-now` from the time of the count, without which no session counts as
   live. Each repeats, one file for each hub.
+- For direct posts, `--sessions-saved`: the same list, saved at any other time, such as once a day.
+  It repeats too. The more often a list is saved, the fewer posts have a plugin that is not known.
 
 ### Run the count
 
@@ -590,7 +594,8 @@ bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z --d
 # After the release, beside the last working day before it.
 bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z \
   --from 2026-12-28T10:00:00Z --to 2026-12-30T00:00:00Z \
-  --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json
+  --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json \
+  --sessions-saved 2026-12-28-hub-a.json --sessions-saved 2026-12-29-hub-a.json
 ```
 
 `--release-at` is the time from which production runs the release. While that time is not known,
@@ -602,7 +607,8 @@ cannot see where that time is at most 72 hours after the release.
 
 To see that the count finds a missing card, put a `tq` of your own first on the `PATH`, which runs
 the real one and leaves out each line that holds the id of one comment. The count then has no card
-of that comment. Do not choose a reply to a question: its card holds no id of the comment.
+of that comment. Do not choose a reply to a question: its card holds no id of the comment. Do the same
+with a direct post that was shown as a card, and the list of missed posts names it.
 
 ### Read the result
 
@@ -650,6 +656,52 @@ No plugin registers `comment-once` yet, so no session counts as one with the rul
 else the count cannot see. After a release, "Report at once" lists each comment that counts as
 lost, case 6 or case 7, with its session. It leaves out a session whose program is not known or has
 no plugin of ours. For a window before the release, only `--json` names the pairs.
+
+### Direct posts and broadcast copies
+
+This part of the report lists each direct post and each broadcast copy that the session was sent in
+the window and was not shown, although it had a later turn, and each that it was shown more often than
+it was sent. It gives the post's id, its session, its program, its plugin and the time of the send,
+and never its words. None of these posts is in the numbers of comments.
+
+A post is shown by a card or by a turn. A card holds the id of the post. So does a turn that Claude
+Code's prompt quotes, or that Codex's hook hands on. Any other turn holds only the person's words, so
+the count compares a digest of them with the digest of the post, and takes a turn for the last post
+with those words that has not been shown yet. The store masks a secret, so a turn whose words hold one
+does not match and its post can count as missed. The same words typed in the session's own terminal
+count as a turn of the post.
+
+| Finding | What the count takes for it |
+| --- | --- |
+| Missed | No card and no turn, not expired, and the session began a later turn |
+| Shown twice | More cards and turns than sends. A person's Retry is a send of its own |
+| Expired, Not seen | As for a comment, but a session with no later turn is "Not seen" even where it is live, or worked on for long in the turn that ran at the send |
+
+Left out are a typed command (a post that begins with `/`, or with `!` and a command), a post that a
+Stop withdrew, one whose sends are all pending, queued or failed, and a `btw` that ran as a side
+question. A `btw` ran as one before the release, on a Retry, where it has an answer, and on a plugin
+that reads comments. Any other `btw` can be shown as a card, and counts.
+
+Since the release Dispatch sends a direct post as a comment. These plugins read such a comment and
+have to show it: `pi-envoy` from 33.6.0, `claude-envoy` from 18.6.0 and `codex-envoy` from 18.6.0.
+`PLUGINS` in `older-plugin-cases/session-lists.ts` holds the versions. So the report has two groups:
+
+- **Missed on a plugin that reads comments:** each post is a fault to repair.
+- **Missed on an older plugin:** the post is only counted, since such a plugin can miss it.
+
+The plugin of a session is the one in the hubs' lists, since the transcript store does not hold it. The
+last time before the send at which a list saw the session (`last_seen`) counts, whichever of the three
+options gave the list. "Plugin not known" are the posts for which no list tells it:
+
+- No list saw the session before the send.
+- The session had an older plugin before the send, and not after it.
+- The version is that of a build from the repository, which has no release number: 16.12.1 for
+  `pi-envoy`, 1.0.0 or `source` for the two others. A Legion pod can run such a build, old or new.
+- The plugin is none of the three.
+
+Read each post missed under "Plugin not known" by hand: it can be a fault.
+
+### Compared with `tq receipts`
 
 This count and `tq receipts`, above, can differ on one comment. `tq receipts` takes only a row of
 Oh My Pi for a receipt, reads only what a person wrote as a new comment, and takes a card in a fork
