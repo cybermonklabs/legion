@@ -93,8 +93,8 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		if inventory.Total == 0 || walked < inventory.Total {
 			t.Errorf("walked %d routes on the index's first page, want all %d routes and a nonempty index", walked, inventory.Total)
 		}
-		if hasHooks {
-			t.Error("the index lists test hooks, want none")
+		if hasHooks != testSettingsTaken {
+			t.Errorf("the index lists test hooks: %t, want %t in this build (testSettingsTaken)", hasHooks, testSettingsTaken)
 		}
 		t.Logf("walked %d of %d routes", walked, inventory.Total)
 	})
