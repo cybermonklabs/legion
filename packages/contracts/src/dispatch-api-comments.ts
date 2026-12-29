@@ -255,6 +255,24 @@ export const CommentAcceptedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 
 export type CommentAcceptedEventPayload = z.output<typeof CommentAcceptedEventPayloadSchema>;
 
+export const CommentWrittenEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CommentWrittenEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        comment_id: z.string(),
+        attempt: z.number().int().positive(),
+        session_id: z.string(),
+        target: z.string(),
+        direct_session_id: z.string().optional(),
+        write_receipt: z.enum(WRITE_RECEIPTS),
+        write_receipt_at: z.string(),
+      })
+      .readonly()
+);
+
+export type CommentWrittenEventPayload = z.output<typeof CommentWrittenEventPayloadSchema>;
+
 export const CommentWithdrawnEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "CommentWithdrawnEventPayloadSchema",
   () =>

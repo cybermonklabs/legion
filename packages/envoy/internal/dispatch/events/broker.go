@@ -359,6 +359,8 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = directSessionTarget(&payload.DirectSessionID)
 	case model.CommentWithdrawnEventPayload:
 		target = directSessionTarget(&payload.DirectSessionID)
+	case model.CommentWrittenEventPayload:
+		target = directSessionTarget(&payload.DirectSessionID)
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
@@ -434,7 +436,7 @@ func ReachesNobody(eventType string, payload []byte) bool {
 
 func Quiet(e model.Event) bool {
 	switch e.Type {
-	case "message.delivery", "comment.delivery", "message.withdrawn", "comment.withdrawn":
+	case "message.delivery", "comment.delivery", "message.withdrawn", "comment.withdrawn", "comment.written":
 		return true
 	case "message.created", "message.answered":
 		if targetedMessage(e.Payload) {

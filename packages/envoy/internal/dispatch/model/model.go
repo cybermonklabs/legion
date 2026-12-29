@@ -1494,6 +1494,19 @@ type CommentAcceptedEventPayload struct {
 	DirectSessionID string `json:"direct_session_id,omitempty"`
 }
 
+// CommentWrittenEventPayload is `comment.written`: the write receipt of an attempt of a direct post
+// moved forward (CommentDelivery.WriteReceipt). WriteReceipt is its new value and WriteReceiptAt
+// when the database stored it. DirectSessionID is the conversation's session, which owns the event.
+type CommentWrittenEventPayload struct {
+	CommentID       string    `json:"comment_id"`
+	Attempt         int       `json:"attempt"`
+	SessionID       string    `json:"session_id"`
+	Target          string    `json:"target"`
+	DirectSessionID string    `json:"direct_session_id,omitempty"`
+	WriteReceipt    string    `json:"write_receipt"`
+	WriteReceiptAt  time.Time `json:"write_receipt_at"`
+}
+
 // CommentWithdrawnEventPayload is `comment.withdrawn`: a Stop removed the post from SessionID's
 // queue, on the latest attempt to it. DirectSessionID is the session of the direct conversation
 // the post is of, which owns the event where no issue and no document does; absent on an issue's

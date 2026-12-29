@@ -96,8 +96,13 @@ const acceptCommentByAuthor = `coalesce(
 // The attempt it already accepted for the same session answers the attempt
 // and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and
 // DELIVERY_NOT_FOUND at /api/v2. It writes accepted_at as the transaction's now(), the time its
-// comment.accepted event takes, so a read at a cut dates both alike.
+// comment.accepted event takes, so a read at a cut dates both alike. The state written is the
+// session's write receipt (recordCommentWritten).
 func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
+	if written, ok := v2BodyArm(r).(commentWrittenInput); ok {
+		s.recordCommentWritten(w, r, written)
+		return
+	}
 	s.takeCommentDeliveryOf(w, r, v2Body[commentTakeInput](r))
 }
 

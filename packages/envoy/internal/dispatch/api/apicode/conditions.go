@@ -147,10 +147,12 @@ var (
 
 //carry:part posts_conditions.go
 
-// The condition of a take's promise of a write receipt (PUT
-// /api/v2/comments/{id}/deliveries/{attempt}/state with the state accepted).
+// The conditions of a take's promise of a write receipt, and of the receipt the session that took
+// the attempt gives (PUT /api/v2/comments/{id}/deliveries/{attempt}/state with the state written).
 var (
-	WriteReceiptPromiseUnknown = Condition{"take promising a receipt by a value other than required"}
+	WriteReceiptPromiseUnknown      = Condition{"take promising a receipt by a value other than required"}
+	WriteReceiptOfUnacceptedAttempt = Condition{"receipt for an attempt no session took"}
+	WriteReceiptNotTheAccepter      = Condition{"receipt from a session other than the one that took the attempt"}
 )
 
 // The conditions of a write another write changed the ground under.

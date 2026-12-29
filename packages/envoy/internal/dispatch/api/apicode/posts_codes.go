@@ -105,7 +105,8 @@ var (
 )
 
 var (
-	WriteReceiptInput = both("WRITE_RECEIPT_INPUT", http.StatusBadRequest)
+	WriteReceiptInput      = both("WRITE_RECEIPT_INPUT", http.StatusBadRequest)
+	WriteReceiptUnaccepted = both("WRITE_RECEIPT_UNACCEPTED", http.StatusConflict)
 )
 
 var (

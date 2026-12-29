@@ -41,6 +41,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "comment.reopened": "no_text",
   "comment.resolved": "no_text",
   "comment.withdrawn": "no_text",
+  "comment.written": "no_text",
   "controller.feed": "no_text",
   "decision.kept": "no_text",
   "deploy.recorded": "no_text",

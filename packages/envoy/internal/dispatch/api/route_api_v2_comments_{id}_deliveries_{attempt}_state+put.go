@@ -34,13 +34,20 @@ var _ = declareRow(func(s *server) routeRow {
 			"nothing of whether the session saved the post; a build that predates receipts ignores the member and " +
 			"answers no write_receipt, so a caller counts on a receipt only where the answer says pending. The same " +
 			"session taking an attempt it already took answers the attempt as stored, its write_receipt included, and " +
-			"writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and 404 " +
-			"DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such route answers it as no route.",
+			"writes nothing. {state: written}, from the session that took the attempt, is its write receipt: the post's " +
+			"row is saved in the session's conversation, never only that its host took it. It stores write_receipt " +
+			"written at write_receipt_at, whether or not the take promised it, appends comment.written, and answers as the " +
+			"take does; again once written, 200 the same and writes nothing. A receipt for an attempt no session took is " +
+			"409 WRITE_RECEIPT_UNACCEPTED, and one from another session 403 ACCEPT_FORBIDDEN; a build that predates " +
+			"receipts answers it 400 STATE_INVALID. An attempt the post does not have is 404 COMMENT_NOT_FOUND at " +
+			"/api/v1 and 404 DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such route answers it as no " +
+			"route.",
 		Handler:     s.takeCommentDelivery,
 		GoingExempt: goingWriteNoToolYet,
 		Resource:    "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
 			"accepted": commentTakeInput{},
+			"written":  commentWrittenInput{},
 		}},
 		Shape:          routeShape{Status: http.StatusOK, Response: acceptedCommentDelivery{}},
 		Scope:          scopeSession,
@@ -61,6 +68,8 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.AcceptOfStaleAttempt, Code: apicode.AcceptStale},
 			{Condition: apicode.AcceptOfWithdrawnAttempt, Code: apicode.AcceptWithdrawn},
 			{Condition: apicode.WriteReceiptPromiseUnknown, Code: apicode.WriteReceiptInput},
+			{Condition: apicode.WriteReceiptOfUnacceptedAttempt, Code: apicode.WriteReceiptUnaccepted},
+			{Condition: apicode.WriteReceiptNotTheAccepter, Code: apicode.AcceptForbidden},
 		},
 	}
 })
