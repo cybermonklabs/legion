@@ -1961,17 +1961,7 @@ func (w *TaskWorkflow) currentChangeUnfinished() bool {
 		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || w.FixesDefect(slot) != "" {
 			continue
 		}
-		if duty, generated := generatedTaskOf(slot.Key); generated {
-			if duty.role != generatedRetro || w.Plan == nil || duty.generation != w.Plan.Generation {
-				continue
-			}
-			retro := w.Attempt(slot.Attempt)
-			if !w.HeldRetro(retro) || retro.Report != nil || len(retro.Inputs) != 1 {
-				continue
-			}
-			if source := w.Attempt(retro.Inputs[0].Attempt); source != nil && source.Definition.FixesDefect == "" {
-				return true
-			}
+		if _, generated := generatedTaskOf(slot.Key); generated {
 			continue
 		}
 		task := w.PlanTask(slot.ID)
