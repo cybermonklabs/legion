@@ -42,7 +42,6 @@ const (
 	cutBound         = 10 * time.Second
 	soon             = 30 * time.Second
 	hubClockAhead    = 6 * time.Second
-	shortLogin       = 5 * time.Second
 	serverThatIsLate = "n3"
 )
 
@@ -62,6 +61,7 @@ type hubDoor struct {
 
 	mu        sync.Mutex
 	next      *heldSignIn
+	listOf    string
 	firstList chan time.Time
 	conns     map[net.Conn]struct{}
 }
@@ -191,9 +191,12 @@ func (d *hubDoor) passAnswers(name string, server, client net.Conn) {
 		if err != nil {
 			return
 		}
-		if fields[0] == "MSG" && name == serverThatIsLate {
-			if late, ok := withClockAhead(payload); ok {
-				d.noteList()
+		if fields[0] == "MSG" {
+			late, isList := withClockAhead(payload)
+			if isList {
+				d.noteList(name)
+			}
+			if isList && name == serverThatIsLate {
 				fields[len(fields)-1] = strconv.Itoa(len(late))
 				line, payload = []byte(strings.Join(fields, " ")+"\r\n"), append(late, "\r\n"...)
 			}
@@ -204,17 +207,17 @@ func (d *hubDoor) passAnswers(name string, server, client net.Conn) {
 	}
 }
 
-func (d *hubDoor) nextList() <-chan time.Time {
+func (d *hubDoor) nextListOf(server string) <-chan time.Time {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.firstList = make(chan time.Time, 1)
+	d.listOf, d.firstList = server, make(chan time.Time, 1)
 	return d.firstList
 }
 
-func (d *hubDoor) noteList() {
+func (d *hubDoor) noteList(server string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.firstList != nil {
+	if d.firstList != nil && d.listOf == server {
 		d.firstList <- time.Now()
 		d.firstList = nil
 	}
@@ -252,11 +255,21 @@ type cutStand struct {
 	google    *oidctest.Issuer
 	googleKey *oidctest.Key
 	outsider  *nats.Conn
+	mailSeed  string
 	db        *pgxpool.Pool
 	moves     atomic.Int64
 }
 
 // newCutStand has the hub keep a session for its ten minutes, so nothing but a cut ends a connection.
+const (
+	frozenLogin         = 20 * time.Second
+	frozenLoginAndSpare = 25 * time.Second
+)
+
+func frozenBuild() cmdtest.Command {
+	return timedBuild(frozenLogin.String(), (frozenLoginAndSpare - frozenLogin).String(), frozenLoginAndSpare.String())
+}
+
 func newCutStand(t *testing.T, machines ...string) *cutStand {
 	t.Helper()
 	return newCutStandOn(t, nativeBuild(""), machines...)
@@ -287,10 +300,8 @@ func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cut
 	}
 	t.Cleanup(db.Close)
 	s.db = db
-	if s.outsider, err = testnats.ConnectSeed(t, hubs[0].URL(), mailSeed); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.outsider.Close)
+	s.mailSeed = mailSeed
+	s.sendFrom(t, hubs[0])
 
 	services := "BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover + " jsread/-/*=" + cutReader + " connection-cut/-/*=" + cutBroker
 	for _, name := range machines {
@@ -316,17 +327,44 @@ func (s *cutStand) startCutting(t *testing.T, settings ...[]string) {
 	}
 }
 
-// startAnsweringElsewhere starts the auth processes until neither answers the hub's sign-ins at n3. A
-// server gives a sign-in to any of them, so while n3 stood still the one there would leave it unanswered.
-func (s *cutStand) startAnsweringElsewhere(t *testing.T, settings ...[]string) {
+func (s *cutStand) sendFrom(t *testing.T, hub *testnats.HubProcess) {
 	t.Helper()
-	for range 16 {
-		s.startCutting(t, settings...)
-		if !s.hubs[2].HasClient(t, "envoy-broker-callout") {
-			return
+	outsider, err := testnats.ConnectSeed(t, hub.URL(), s.mailSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(outsider.Close)
+	s.outsider = outsider
+}
+
+func (s *cutStand) serverWithoutSignIns(t *testing.T) (alone, beside *testnats.HubProcess) {
+	t.Helper()
+	for i, hub := range s.hubs {
+		if !hub.HasClient(t, "envoy-broker-callout") {
+			return hub, s.hubs[(i+1)%len(s.hubs)]
 		}
 	}
-	t.Fatal("UNKNOWN: in each of 16 starts an auth process answered the sign-ins at n3")
+	t.Fatal("UNKNOWN: an auth process answers sign-ins at each server, so none can stand still without holding some up")
+	return nil, nil
+}
+
+type nativeMail struct{ to, from *mail }
+
+func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
+	t.Helper()
+	subject := "test.native." + p.name
+	return nativeMail{
+		to:   startMail(t, "the first mail to "+p.name+" on its native path", subject+".to", s.outsider, conn),
+		from: startMail(t, "the first mail from "+p.name+" on its native path", subject+".from", conn, s.outsider),
+	}
+}
+
+func (m nativeMail) requireFlows(t *testing.T, whose string) {
+	t.Helper()
+	to, from := m.to.sent.Load(), m.from.sent.Load()
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "mail to and from "+whose, func() bool {
+		return m.to.heard.Load() > to && m.from.heard.Load() > from
+	})
 }
 
 func (s *cutStand) requireStays(t *testing.T, conn *nats.Conn, signedIn time.Time, whose string) {
@@ -335,7 +373,7 @@ func (s *cutStand) requireStays(t *testing.T, conn *nats.Conn, signedIn time.Tim
 	if err == nil {
 		return
 	}
-	if took := time.Since(signedIn); took >= shortLogin {
+	if took := time.Since(signedIn); took >= frozenLogin {
 		t.Fatalf("UNKNOWN: the new connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
 	}
 	t.Errorf("the new connection of %s ended with the old one: %v (%v)", whose, err, conn.LastError())

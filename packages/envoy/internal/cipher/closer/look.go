@@ -53,6 +53,25 @@ type Cut struct {
 	Err          error
 }
 
+// Inquiry asks each of Servers whether it holds a connection of Session, the session's id. It has none
+// ended. Look and Question are the caller's own, which each Reply brings back.
+type Inquiry struct {
+	Look     string
+	Question int
+	Session  string
+	Servers  []string
+}
+
+// Reply is one server's answer to an Inquiry. Present is whether it listed a connection that signed in as
+// the session, whatever its labels and its age. A CONNECT that is not judged yet names a user too, and is
+// no such connection. Only a whole list says that a server holds none.
+type Reply struct {
+	Look     string
+	Question int
+	Server   string
+	Present  bool
+}
+
 // State is what a look found out about one row.
 type State string
 
@@ -72,26 +91,30 @@ const (
 // Report is what one look found out. States holds one state for each row, in the order of the rows.
 // Silent are the named servers that gave no whole list in time, and Unnamed the others that answered.
 // Unheld are the named servers to which the closer had no connection of its own as the look began, and
-// DialErr is why its last dial of the hub failed, nil where that one connected.
+// DialErr is why its last dial of the hub failed, nil where that one connected. Replies are the servers'
+// answers to the inquiries of this look, and those to earlier ones that came since the look before.
 type Report struct {
 	States  []State
 	Silent  []string
 	Unnamed []string
 	Unheld  []string
 	DialErr error
+	Replies []Reply
 }
 
 // Look asks each named server for its whole list of connections, has it end each one that is a row's,
-// and reports on the rows. Without a row it asks nothing.
+// and reports on the rows. It tells what the lists say to the inquiries too, for which it asks the servers
+// alone that they name. Without a row and an inquiry it asks nothing.
 //
 // A server is asked over the connection to it. One without such a connection, or that gave no whole
 // list within a second, is asked over all the others, for one second more. A list that comes later
-// still ends the connections of the rows it was asked for, and finishes none. A second question to
+// still ends the connections of the rows it was asked for, and finishes none. To an inquiry it is an
+// answer as any other, which the next look tells. A second question to
 // every server at once finds those that are not named, for which each look listens for a second.
 //
 // One look has to end before the next begins. The error is ctx's, and then no row is judged.
-func (c *Closer) Look(ctx context.Context, rows []Row) (Report, error) {
-	if err := ctx.Err(); err != nil || len(rows) == 0 {
+func (c *Closer) Look(ctx context.Context, rows []Row, inquiries ...Inquiry) (Report, error) {
+	if err := ctx.Err(); err != nil || len(rows)+len(inquiries) == 0 {
 		return Report{}, err
 	}
 	c.forgetKicks()
@@ -99,14 +122,14 @@ func (c *Closer) Look(ctx context.Context, rows []Row) (Report, error) {
 	held, dialErr := maps.Clone(c.held), c.dialErr
 	c.mu.Unlock()
 
-	l := newLook(rows, c.o.Servers)
+	l := newLook(rows, inquiries, c.o.Servers)
 	if len(held) > 0 {
 		survey := c.o.Clock.NewTimer(answerWait)
 		defer survey.Stop()
 		for _, conn := range held {
 			defer l.survey(conn)()
 		}
-		for _, server := range c.o.Servers {
+		for _, server := range l.asked {
 			if conn := held[server]; conn != nil {
 				c.ask(l, conn, server)
 			} else {
@@ -134,6 +157,9 @@ func (c *Closer) Look(ctx context.Context, rows []Row) (Report, error) {
 	}
 	report := l.end()
 	report.Unheld, report.DialErr = c.without(held), dialErr
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	report.Replies, c.replies = c.replies, nil
 	return report, nil
 }
 
@@ -160,6 +186,7 @@ func (c *Closer) askOthers(l *look, held map[string]*nats.Conn, server string) {
 type question struct {
 	Server     string `json:"server_name,omitempty"`
 	ExactMatch bool   `json:"exact_match,omitempty"`
+	User       string `json:"user,omitempty"`
 	Auth       bool   `json:"auth,omitempty"`
 	Limit      int    `json:"limit"`
 }
@@ -177,7 +204,7 @@ func (c *Closer) ask(l *look, conn *nats.Conn, server string) {
 		ctx, cancel := c.o.Clock.WithTimeout(context.Background(), answerLife)
 		defer cancel()
 		asked := c.o.Clock.Now()
-		msg, err := conn.RequestWithContext(ctx, listSubject, question{Server: server, ExactMatch: true, Auth: true, Limit: math.MaxInt32}.data())
+		msg, err := conn.RequestWithContext(ctx, listSubject, question{Server: server, ExactMatch: true, User: l.user, Auth: true, Limit: math.MaxInt32}.data())
 		if err == nil {
 			c.take(l, conn, asked, msg.Data)
 		}
@@ -234,7 +261,30 @@ func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
 			c.spawn(func() { c.kick(conn, id, cut) })
 		}
 	}
-	l.take(a.Server.Name, len(a.Data.Connections) >= a.Data.Total, stays)
+	whole := len(a.Data.Connections) >= a.Data.Total
+	c.reply(l.inquiries, a.Server.Name, whole, a.Data.Connections)
+	l.take(a.Server.Name, whole, stays)
+}
+
+func (i Inquiry) user() string { return sessionUserPrefix + i.Session }
+
+func (c *Closer) reply(inquiries []Inquiry, server string, whole bool, listed []connection) {
+	present := make(map[string]bool, len(inquiries))
+	for _, inquiry := range inquiries {
+		present[inquiry.user()] = false
+	}
+	for _, each := range listed {
+		if _, asked := present[each.User]; asked && each.SignedInBy != "" {
+			present[each.User] = true
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, inquiry := range inquiries {
+		if shown := present[inquiry.user()]; shown || whole && slices.Contains(inquiry.Servers, server) {
+			c.replies = append(c.replies, Reply{Look: inquiry.Look, Question: inquiry.Question, Server: server, Present: shown})
+		}
+	}
 }
 
 func (c *Closer) lacksLabels(each connection) bool {
@@ -295,10 +345,13 @@ func (c *Closer) forgetKicks() {
 }
 
 type look struct {
-	rows     []Row
-	byLabel  map[string][]int
-	servers  []string
-	answered chan struct{}
+	rows      []Row
+	byLabel   map[string][]int
+	inquiries []Inquiry
+	user      string
+	named     []string
+	asked     []string
+	answered  chan struct{}
 
 	mu      sync.Mutex
 	ended   bool
@@ -307,10 +360,18 @@ type look struct {
 	stays   []bool
 }
 
-func newLook(rows []Row, servers []string) *look {
+func newLook(rows []Row, inquiries []Inquiry, servers []string) *look {
 	l := &look{
-		rows: slices.Clone(rows), byLabel: make(map[string][]int, len(rows)), servers: servers,
+		rows: slices.Clone(rows), byLabel: make(map[string][]int, len(rows)), inquiries: slices.Clone(inquiries), named: servers, asked: servers,
 		answered: make(chan struct{}, 1), whole: make(map[string]bool, len(servers)), stays: make([]bool, len(rows)),
+	}
+	if len(rows) == 0 {
+		l.asked = slices.DeleteFunc(slices.Clone(servers), func(server string) bool {
+			return !slices.ContainsFunc(inquiries, func(inquiry Inquiry) bool { return slices.Contains(inquiry.Servers, server) })
+		})
+		if !slices.ContainsFunc(inquiries, func(inquiry Inquiry) bool { return inquiry.Session != inquiries[0].Session }) {
+			l.user = inquiries[0].user()
+		}
 	}
 	for i, row := range rows {
 		l.byLabel[row.Label] = append(l.byLabel[row.Label], i)
@@ -357,7 +418,7 @@ func (l *look) survey(conn *nats.Conn) (stop func()) {
 func (l *look) heard(server string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !slices.Contains(l.servers, server) && !slices.Contains(l.unnamed, server) {
+	if !slices.Contains(l.named, server) && !slices.Contains(l.unnamed, server) {
 		l.unnamed = append(l.unnamed, server)
 	}
 }
@@ -387,7 +448,7 @@ func (l *look) silent() []string {
 }
 
 func (l *look) silentLocked() []string {
-	return slices.DeleteFunc(slices.Clone(l.servers), func(server string) bool { return l.whole[server] })
+	return slices.DeleteFunc(slices.Clone(l.asked), func(server string) bool { return l.whole[server] })
 }
 
 func (l *look) end() Report {

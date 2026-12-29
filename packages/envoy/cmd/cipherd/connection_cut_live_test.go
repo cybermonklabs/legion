@@ -205,11 +205,9 @@ func TestAServerThatStandsStillKeepsTheEndOpenAndCutsOnceItGoesOn(t *testing.T) 
 	requireCutOnceItGoesOn(t, newCutStand(t), 30*time.Second, false)
 }
 
-func TestAServerThatStandsStillPastTheEndOfALoginKeepsTheEndOpen(t *testing.T) {
+func TestFrozenMoveDoesNotWaitForItsCut(t *testing.T) {
 	t.Parallel()
-	s := newCutStandOn(t, pathBuild("7s"))
-	s.startAnsweringElsewhere(t, []string{offersNative}, []string{offersNative})
-	requireCutOnceItGoesOn(t, s, 15*time.Second, true)
+	requireCutOnceItGoesOn(t, newCutStandOn(t, frozenBuild()), frozenLoginAndSpare+2*time.Second, true)
 }
 
 // requireCutOnceItGoesOn has the server of two sessions stand still. PathEnded is whether every login by
@@ -221,13 +219,15 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 			t.Logf("the log of %s:\n%s", hub.Name(), hub.Log())
 		}
 	})
-	stoppedHub := s.hubs[2]
+	stoppedHub, besideHub := s.serverWithoutSignIns(t)
+	s.sendFrom(t, besideHub)
 	type held struct {
 		pathSession
 		url, beside, token string
 		conn, again        *nats.Conn
 		signedInAgain      time.Time
 		to, from           *mail
+		mailAgain          nativeMail
 
 		asked                        pathAsked
 		row                          int64
@@ -236,7 +236,7 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 		toAtTheClose, fromAtTheClose int64
 	}
 	var sessions []*held
-	for transport, urls := range map[string][2]string{"tcp": {stoppedHub.URL(), s.hubs[0].URL()}, "websocket": {stoppedHub.WebSocketURL(), s.hubs[0].WebSocketURL()}} {
+	for transport, urls := range map[string][2]string{"tcp": {stoppedHub.URL(), besideHub.URL()}, "websocket": {stoppedHub.WebSocketURL(), besideHub.WebSocketURL()}} {
 		p, token := s.legacySession(t, "ses_on_a_still_server_"+transport)
 		sessions = append(sessions, &held{pathSession: p, url: urls[0], beside: urls[1], token: token})
 	}
@@ -297,14 +297,15 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 			}
 			session.signedInAgain = time.Now()
 			session.again = s.in(t, session.pathSession, session.beside, token)
-			t.Logf("%s %s is let in at %s by its new path, %s after the server stood still", clockOf(session.signedInAgain), session.name, s.hubs[0].Name(), session.signedInAgain.Sub(stopped).Round(time.Millisecond))
+			session.mailAgain = s.nativeMail(t, session.pathSession, session.again)
+			t.Logf("%s %s is let in at %s by its new path, %s after the server stood still", clockOf(session.signedInAgain), session.name, besideHub.Name(), session.signedInAgain.Sub(stopped).Round(time.Millisecond))
 		}
 		if open := s.openOf(t, rows); open != len(rows) {
 			t.Errorf("%d of %d ends are open once their sessions are in again, want all", open, len(rows))
 		}
 	}
 
-	answered := s.door.nextList()
+	answered := s.door.nextListOf(stoppedHub.Name())
 	wentOn := time.Now()
 	goOn()
 	t.Logf("%s %s goes on", clockOf(wentOn), stoppedHub.Name())
@@ -318,6 +319,7 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 		awaitTime(t, sessions[len(sessions)-1].closed.Add(time.Second))
 		for _, session := range sessions {
 			s.requireStays(t, session.again, session.signedInAgain, session.name)
+			session.mailAgain.requireFlows(t, session.name)
 		}
 	}
 	t.Logf("%s %s gave its first answer", clockOf(testwait.Receive(t, "the first answer of the server that stood still", answered)), stoppedHub.Name())
@@ -360,20 +362,28 @@ func (s *cutStand) openOf(t *testing.T, rows []int64) int {
 	return valueOf[int](t, s, `select count(*) from nats_cuts where number = any($1) and finished_at is null`, rows)
 }
 
-func TestAnotherListComesInWhileTheServerOfTheFirstOneStandsStill(t *testing.T) {
+func TestFrozenListChangeUsesExpiryWithoutAFalseProof(t *testing.T) {
 	t.Parallel()
-	s := newCutStandOn(t, pathBuild("7s"))
-	s.startAnsweringElsewhere(t, s.withEntries(twoLists()...)...)
-	stoppedHub := s.hubs[2]
+	s := newCutStandOn(t, frozenBuild())
+	s.startCutting(t, s.withEntries(twoLists()...)...)
+	stoppedHub, besideHub := s.serverWithoutSignIns(t)
+	s.sendFrom(t, besideHub)
+	var others []string
+	for _, hub := range s.hubs {
+		if hub != stoppedHub {
+			others = append(others, hub.Name())
+		}
+	}
 	t.Cleanup(func() { t.Logf("the log of %s:\n%s", stoppedHub.Name(), stoppedHub.Log()) })
 	type held struct {
 		pathSession
 		url, beside, token      string
 		conn, again             *nats.Conn
 		signedIn, signedInAgain time.Time
+		mailAgain               nativeMail
 	}
 	var sessions []*held
-	for transport, urls := range map[string][2]string{"tcp": {stoppedHub.URL(), s.hubs[0].URL()}, "websocket": {stoppedHub.WebSocketURL(), s.hubs[0].WebSocketURL()}} {
+	for transport, urls := range map[string][2]string{"tcp": {stoppedHub.URL(), besideHub.URL()}, "websocket": {stoppedHub.WebSocketURL(), besideHub.WebSocketURL()}} {
 		p := s.session(t, "ses_with_another_list_"+transport)
 		token, told, problem := p.token(t, s.brokers[0])
 		if told != "native" || problem != "" {
@@ -400,29 +410,43 @@ func TestAnotherListComesInWhileTheServerOfTheFirstOneStandsStill(t *testing.T) 
 	for _, session := range sessions {
 		session.token = session.tokenWithAnotherList(t, s.brokers[1], "projects")
 	}
-	for _, session := range sessions {
-		refusals := 0
-		in := testwait.UntilPolling(t, 100*time.Millisecond, "the other list of "+session.name+" to be let in", func() (time.Duration, bool) {
+	looks := map[string]*listLook{}
+	testwait.UntilPolling(t, 500*time.Millisecond, "the other list of each session to be let in", func() (int, bool) {
+		in := 0
+		for _, session := range sessions {
+			if session.again != nil {
+				in++
+				continue
+			}
 			asked := time.Now()
 			conn, err := session.signInAt(session.beside, session.token)
 			if err == nil {
-				conn.Close()
-				return asked.Sub(session.signedIn), true
+				t.Cleanup(conn.Close)
+				session.again, session.signedInAgain = conn, asked
+				if took := asked.Sub(session.signedIn); took < frozenLoginAndSpare {
+					t.Errorf("%s was let in with another list %s after its first login, want no sooner than %s", session.name, took, frozenLoginAndSpare)
+				}
+				continue
 			}
 			if !errors.Is(err, nats.ErrAuthorization) {
 				t.Fatalf("the sign-in of %s with another list ended with %v, want in or refused", session.name, err)
 			}
-			refusals++
-			return 0, false
-		})
-		t.Logf("%s is let in at %s with another list after %d refusals, %s after its first login", session.name, s.hubs[0].Name(), refusals, in.Round(time.Millisecond))
-		if in < shortLoginAndSpare {
-			t.Errorf("%s was let in with another list %s after its first login, want no sooner than %s", session.name, in, shortLoginAndSpare)
+			if look := s.lookOf(t, session.name); look != nil {
+				if first := looks[session.name]; first != nil && first.generation != look.generation {
+					t.Errorf("the look for %s became another one while its server stood still", session.name)
+				}
+				looks[session.name] = look
+			}
 		}
-	}
+		return in, in == len(sessions)
+	})
 	for _, session := range sessions {
-		session.signedInAgain = time.Now()
-		session.again = s.in(t, session.pathSession, session.beside, session.token)
+		t.Logf("%s is let in at %s with another list %s after its first login; the last look for it was %+v",
+			session.name, besideHub.Name(), session.signedInAgain.Sub(session.signedIn).Round(time.Millisecond), looks[session.name])
+		if look := looks[session.name]; look == nil || look.finished || !slices.Equal(look.second, others) {
+			t.Errorf("the last look for %s was %+v, want one that is not finished, with both answers of the two other servers alone", session.name, look)
+		}
+		session.mailAgain = s.nativeMail(t, session.pathSession, session.again)
 	}
 	requireStanding()
 	requireNoRow := func(when string) {
@@ -432,6 +456,13 @@ func TestAnotherListComesInWhileTheServerOfTheFirstOneStandsStill(t *testing.T) 
 		}
 	}
 	requireNoRow("once the other list is in")
+	for process, counts := range s.overdue(t) {
+		for reason, count := range counts {
+			if count != 0 {
+				t.Errorf("process %d counts %v ends as overdue for %s, want none for a look", process, count, reason)
+			}
+		}
+	}
 
 	wentOn := time.Now()
 	goOn()
@@ -444,6 +475,7 @@ func TestAnotherListComesInWhileTheServerOfTheFirstOneStandsStill(t *testing.T) 
 	testwait.Pause(time.Second)
 	for _, session := range sessions {
 		s.requireStays(t, session.again, session.signedInAgain, session.name)
+		session.mailAgain.requireFlows(t, session.name)
 		for process, broker := range s.brokers {
 			if cuts := recordsWith(broker.Log(), cutOfOne, map[string]any{"user": "session/" + session.name}); len(cuts) != 0 {
 				t.Errorf("auth process %d asked for the end of %s: %v, want the server alone to end the first connection", process, session.name, cuts)
