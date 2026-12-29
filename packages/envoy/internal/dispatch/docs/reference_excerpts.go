@@ -53,12 +53,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	blocks := offsetBlocks(rendered.offsets)
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered.tree),
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, rendered.offsets, rendered.tree, blockPointers(rendered.offsets, rendered.tree),
 		typedSources(ctx, tx, artifactID, rendered.tree, settled))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -100,18 +99,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
-}
-
-func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
-	blocks := make([]model.ArtifactBlock, len(offsets))
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{
-			ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To,
-			Attributes: offset.Attributes,
-		}
-	}
-	return blocks
+	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered.offsets, rendered.tree, settled, nil)
 }
 
 var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
@@ -171,7 +159,7 @@ func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, e
 	}, nil
 }
 
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	end, err := boundWholeVersionIndex(ctx, tx)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -206,7 +194,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	return changes, stated, endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
-func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) *pmdoc.Node {
+func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) *pmdoc.Node {
 	if tree != nil || len(blocks) == 0 || (!pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks)) {
 		return tree
 	}
@@ -219,7 +207,7 @@ func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []mode
 	return read
 }
 
-func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointer {
+func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer {
 	if len(blocks) == 0 || tree == nil || !pmdoc.HasLinkKinds() {
 		return nil
 	}
@@ -555,7 +543,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
-		markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.FromID)
+		markdown, blocks, hasState, err := s.indexedRead(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, undeferred, ctx.Err()
