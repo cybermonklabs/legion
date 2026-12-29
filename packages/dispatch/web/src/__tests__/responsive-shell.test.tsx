@@ -261,6 +261,8 @@ test("the issue page on a phone opens the bar with one tap of its own header", a
   try {
     const search = await screen.findByRole("button", { name: "Search and actions" });
     expect(search.getAttribute("aria-expanded")).toBe("false");
+    expect(search.getAttribute("title")).toBe("Search and actions");
+    expect(search.className).toContain("touch-floor:before:min-h-11");
     await user.click(search);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
   } finally {

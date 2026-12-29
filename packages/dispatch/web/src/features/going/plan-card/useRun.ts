@@ -137,7 +137,7 @@ export interface Phase {
 
 const PERSON_STOP = "STOPPED";
 
-const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
+export const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
 
 const HIDDEN_PLAN: EndWords = {
   action: "new",

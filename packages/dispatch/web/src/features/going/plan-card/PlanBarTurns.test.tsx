@@ -364,6 +364,37 @@ test("a person's own Stop before any change is drawn as a stop, not a failure, a
   }
 });
 
+test("a Stop before the server has named the run keeps the card and offers Continue", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    await held.promise;
+    return starts(body);
+  });
+  try {
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the card went away with the run that had no id yet");
+    expect(end.getAttribute("data-plan-end")).toBe("stopped");
+    expect(end.textContent).toContain("Stopped · nothing was changed");
+    expect(within(end).getByRole("button", { name: "Continue" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    held.resolve();
+    await flush();
+    await tick(300, 50);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toHaveLength(1);
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
 test("a run that failed is drawn as a failure", async () => {
   const bar = openBar();
   try {

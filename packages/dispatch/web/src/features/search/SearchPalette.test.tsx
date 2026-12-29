@@ -2687,7 +2687,9 @@ test("with the answer card preview on, the same question reads the capability an
   expect(on.note?.textContent).toBe("Answers are off on this Dispatch: it has no answering model.");
 });
 
-test("a server that plans changes but answers nothing draws no answer box at all", async () => {
+async function askAServerThatSays(
+  capabilityAnswer: Record<string, unknown>
+): Promise<{ card: HTMLElement | null; note: HTMLElement | null; slot: HTMLElement | null }> {
   const user = userOnFakeClock();
   window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
@@ -2695,15 +2697,18 @@ test("a server that plans changes but answers nothing draws no answer box at all
     answer: { configured: true, model: "stand-in" },
     can_change: true,
     model_configured: true,
+    ...capabilityAnswer,
   });
   const view = renderPalette({ queryClient: signedInClient() });
   try {
     await searchFor(user, "where does the astrolabe log stand");
     await tick(MEANING_PAUSE_MS);
     await settle();
-    expect(screen.queryByTestId("going-answer-slot")).toBeNull();
-    expect(screen.queryByTestId("going-answer")).toBeNull();
-    expect(screen.queryByTestId("going-cannot-answer")).toBeNull();
+    return {
+      card: screen.queryByTestId("going-answer"),
+      note: screen.queryByTestId("going-cannot-answer"),
+      slot: screen.queryByTestId("going-answer-slot"),
+    };
   } finally {
     window.localStorage.removeItem(ANSWER_CARD_KEY);
     search.mockRestore();
@@ -2711,6 +2716,19 @@ test("a server that plans changes but answers nothing draws no answer box at all
     view.unmount();
     view.queryClient.clear();
   }
+}
+
+test("a server that says nothing about answering still draws the answer card", async () => {
+  const said = await askAServerThatSays({});
+  expect(said.slot).not.toBeNull();
+  expect(said.note).toBeNull();
+});
+
+test("a server that says it answers nothing draws no answer box at all", async () => {
+  const said = await askAServerThatSays({ can_answer: false });
+  expect(said.slot).toBeNull();
+  expect(said.card).toBeNull();
+  expect(said.note).toBeNull();
 });
 
 test("the bar with no run keeps a Close for a reader with no keyboard", async () => {

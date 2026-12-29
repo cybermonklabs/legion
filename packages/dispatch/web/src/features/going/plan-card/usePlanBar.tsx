@@ -44,7 +44,7 @@ import {
   type KeptRun as StoredRun,
   subscribeKeptRuns,
 } from "./run-store";
-import { errorWords, type Run, type RunLocal, useRun } from "./useRun";
+import { errorWords, type Run, type RunLocal, STOPPED_BEFORE_CHANGES, useRun } from "./useRun";
 
 export const DO_OPTION_ID = "search-option-do";
 export const ASK_OPTION_ID = "search-option-ask";
@@ -113,6 +113,7 @@ interface Shown {
   readonly id: string | undefined;
   readonly opened: boolean;
   readonly retryKey: string | undefined;
+  readonly stopped: boolean;
   readonly ticket: Ticket;
   readonly turns: readonly string[];
 }
@@ -367,6 +368,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       id: undefined,
       opened: false,
       retryKey: undefined,
+      stopped: false,
       ticket,
       turns,
     });
@@ -483,6 +485,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     input.onReturn(shown.ticket.typed);
   };
 
+  const stopBeforeItStarts = () => {
+    if (shown === undefined) return;
+    const { ticket } = shown;
+    ticket.cancelled = true;
+    setShown((current) => (current?.ticket === ticket ? { ...current, stopped: true } : current));
+  };
+
   const open = (kept: StoredRun) => {
     setShown({
       choices: undefined,
@@ -492,6 +501,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       id: kept.id,
       opened: true,
       retryKey: undefined,
+      stopped: false,
       ticket: {
         cancelled: false,
         continues: undefined,
@@ -535,7 +545,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const onTop = doLeads ? row : (ask ?? (chosen === "ask" ? undefined : row));
   const unread = shown?.opened === true && shown.id !== undefined && run === undefined;
   const working =
-    shown !== undefined && !gone && !ended && (phase === "working" || phase === "landing");
+    shown !== undefined &&
+    !gone &&
+    !ended &&
+    !shown.stopped &&
+    (phase === "working" || phase === "landing");
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (inputMethodKey(event)) return shown !== undefined;
@@ -597,8 +611,26 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const { ticket, turns } = shown;
   const asked = ticket.words === "" ? (run?.words ?? "") : ticket.words;
   const everyTurn = turns.length > 1 ? turns.join("\n") : (run?.words ?? ticket.words);
-  const shownFailure =
-    startFailed !== undefined
+  const shownFailure = shown.stopped
+    ? {
+        action: {
+          label: ACTION_LABELS.continue,
+          run: () =>
+            start({
+              choices: shown.choices,
+              context: shown.context,
+              continues: ticket.continues,
+              earlier: shown.earlier,
+              line: ticket.line,
+              turns,
+              typed: ticket.typed,
+              words: ticket.words,
+            }),
+        },
+        own: true,
+        text: STOPPED_BEFORE_CHANGES,
+      }
+    : startFailed !== undefined
       ? {
           own: false,
           action: {
@@ -643,7 +675,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
               own: live.own,
               text: failure.text,
             };
-  const shownPhase: RunPhase = startFailed !== undefined || gone ? "failure" : phase;
+  const shownPhase: RunPhase =
+    shown.stopped || startFailed !== undefined || gone ? "failure" : phase;
   const notKept = notKeptWords(live.notKept);
   const model: RunModel = {
     approve,
@@ -714,7 +747,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     onKeyDown,
     stop:
       working && startFailed === undefined
-        ? () => (id === undefined ? leave() : live.stop())
+        ? () => (id === undefined ? stopBeforeItStarts() : live.stop())
         : undefined,
     view: (
       <RunView

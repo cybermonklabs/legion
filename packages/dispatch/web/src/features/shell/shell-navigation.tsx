@@ -23,8 +23,9 @@ export function ShellSearchButton({ className }: { className: string }): ReactNo
       aria-expanded={search.open}
       aria-haspopup="dialog"
       aria-label="Search and actions"
-      className={className}
+      className={`relative touch-floor:before:absolute touch-floor:before:top-1/2 touch-floor:before:left-1/2 touch-floor:before:size-full touch-floor:before:min-h-11 touch-floor:before:min-w-11 touch-floor:before:-translate-1/2 ${className}`}
       onClick={search.onOpen}
+      title="Search and actions"
       type="button"
     >
       <span>

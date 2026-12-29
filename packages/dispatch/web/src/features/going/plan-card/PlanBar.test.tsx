@@ -397,7 +397,37 @@ test("the done card names the change that was not made", async () => {
     expect(foot.textContent).toContain("Made 2 of 3 changes");
     const notMade = foot.querySelector("[data-plan-not-made]");
     expect(notMade?.textContent).toBe(
-      "Not made: Move “Export the board as CSV” DEMO-15. Ask for it again to make it."
+      "Not made: Move “Export the board as CSV” DEMO-15. Ask for it again to try it."
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the done card counts the changes that were not made", async () => {
+  const bar = openBar();
+  const approved = threeRows.map((row) => ({ ...row, state: "approved" as const }));
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
+    changePlan(approved, { state: "approved" })
+  );
+  try {
+    await planSeen(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    const landed = approved.map((row, at) =>
+      at === 1
+        ? { ...row, state: "done" as const }
+        : { ...row, reason: "The issue is closed", state: "failed" as const }
+    );
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(landed as PlanRow[], { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(planFoot().querySelector("[data-plan-not-made]")?.textContent).toBe(
+      "Not made, 2 changes: Set the priority of “Export the board as CSV” DEMO-15; Move “Export the board as CSV” DEMO-15. Ask for them again to try them."
     );
   } finally {
     bar.restore();

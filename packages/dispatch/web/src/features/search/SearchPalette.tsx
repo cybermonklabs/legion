@@ -180,6 +180,10 @@ function answersQuestions(capability: object | undefined): boolean {
   return capability !== undefined && "can_answer" in capability && capability.can_answer === true;
 }
 
+function answersRefused(capability: object | undefined): boolean {
+  return capability !== undefined && "can_answer" in capability && capability.can_answer === false;
+}
+
 const OPTION_SPACING = {
   head: "pt-2 pb-1 pointer-fine:min-h-0",
   line: "flex flex-col justify-center pt-0 pb-1 pointer-fine:min-h-0 touch-floor:pb-0",
@@ -1070,7 +1074,7 @@ function PaletteDialog({
   const leadActive = lead !== undefined && activeRow?.id === lead.id;
   const answerCardShown =
     answerAllowed &&
-    canAnswer &&
+    !answersRefused(capability) &&
     configured === true &&
     login !== undefined &&
     pausedAt !== undefined;
