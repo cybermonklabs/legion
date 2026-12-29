@@ -219,10 +219,7 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 func (s *Service) takenByRoom(room string, load *residentLoad) (taken, unstored int64) {
 	if state := s.lockExistingState(room); state != nil {
 		defer s.unlockState(room, state)
-		unstored = int64(state.queuedBytes)
-		for _, parked := range state.parked {
-			unstored += int64(len(parked.update))
-		}
+		unstored = int64(state.queuedBytes + state.parkedUnstored)
 	}
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()

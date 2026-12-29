@@ -39,6 +39,7 @@ type roomState struct {
 	idle              wakeSignal
 	parked            []parkedBytes
 	appendingParked   bool
+	parkedUnstored    int
 	shadow            *roomShadow
 	settle            clock.Timer
 	settleDue         time.Time
