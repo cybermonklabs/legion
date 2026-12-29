@@ -1,12 +1,20 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
-import type { AsOfRead, DispatchClient, DocumentArtifact, DocumentRead } from "../dispatch-http";
+import {
+  type AsOfRead,
+  type DispatchClient,
+  DispatchServiceError,
+  DispatchUnreachableError,
+  type DocumentArtifact,
+  type DocumentRead,
+} from "../dispatch-http";
 import {
   dispatchDocumentRef,
   dispatchIssueRef,
   type Owner,
   type ParsedDispatchRef,
 } from "../dispatch-owner";
+import { pathNamesNothingPattern } from "../go-space";
 import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
 import { ownerConflictProblems, refForOwner, resolveOwnerArguments } from "./check";
@@ -142,6 +150,7 @@ function resolvedDocument(
 interface SelectionPolicy {
   readonly read?: AsOfRead;
   readonly deleted?: boolean;
+  readonly preferLiveNames?: boolean;
   readonly retired?: boolean;
   readonly uploadName?: "create" | "replace";
 }
@@ -231,7 +240,13 @@ async function resolveDocumentSelection(
   client: DispatchClient,
   owner: Owner,
   selectors: readonly DocumentSelector[],
-  { read = {}, deleted = false, retired = false, uploadName }: SelectionPolicy = {},
+  {
+    read = {},
+    deleted = false,
+    preferLiveNames = owner.kind === "project" && !deleted,
+    retired = false,
+    uploadName,
+  }: SelectionPolicy = {},
   tool = "dispatch_doc_read"
 ): Promise<ResolvedArtifact> {
   const issue =
@@ -244,15 +259,18 @@ async function resolveDocumentSelection(
   let ordinary: Promise<readonly DocumentArtifact[]> | undefined;
   const filtered = new Map<string, Promise<readonly DocumentArtifact[]>>();
   let afterInventory: Promise<void> = Promise.resolve();
-  const all = (reference: string) => {
-    if (!liveProject) {
+  const all = (reference: string, includeDeleted = true) => {
+    if (owner.kind !== "project" || read.asOf !== undefined) {
       inventory ??= listWithDeleted(client, owner, read);
       return inventory;
     }
-    const known = filtered.get(reference);
+    const key = `${includeDeleted}:${reference}`;
+    const known = filtered.get(key);
     if (known !== undefined) return known;
-    const next = afterInventory.then(() => listWithDeleted(client, owner, read, reference));
-    filtered.set(reference, next);
+    const next = afterInventory.then(() =>
+      client.listProjectDocuments(owner.project, { reference, includeDeleted })
+    );
+    filtered.set(key, next);
     afterInventory = next.then(
       () => undefined,
       () => undefined
@@ -294,8 +312,9 @@ async function resolveDocumentSelection(
       );
       if (live !== undefined) return { found: listedDocument(live) };
     }
-    const named = () =>
-      readOneDocument(
+    let namedRead: Promise<FoundDocument | undefined> | undefined;
+    const named = () => {
+      namedRead ??= readOneDocument(
         (opts) =>
           owner.kind === "issue"
             ? client.getIssueArtifact(owner.issue, reference, opts)
@@ -303,35 +322,51 @@ async function resolveDocumentSelection(
         read,
         "named"
       );
+      return namedRead;
+    };
+    const preferLive = preferLiveNames && uploadName === undefined && kind === "bare";
+    const bareSlug = kind === "bare" && /^[a-z0-9-]+$/.test(reference);
     let routed: FoundDocument | undefined;
+    let namedFailure: unknown;
     if (kind === "slug") {
       routed = await named();
       if (routed?.artifact.slug === reference) return { found: routed };
-    }
-    const candidates = await all(reference);
-    const matches = candidates.filter(
-      (row) => row.slug === reference || (kind !== "slug" && row.name === reference)
-    );
-    // A bare selector may also match a retired slug. A new upload leaves that check to Dispatch.
-    if (
-      kind === "bare" &&
-      /^[a-z0-9-]+$/.test(reference) &&
-      !matches.some((row) => row.slug === reference)
-    ) {
-      routed = await named();
-      const row = routed?.artifact;
-      if (
-        row !== undefined &&
-        row.slug === reference &&
-        !matches.some((match) => match.id === row.id)
-      ) {
-        matches.push(row);
+    } else if (liveProject && preferLive && !bareSlug && !pathNamesNothingPattern.test(reference)) {
+      try {
+        routed = await named();
+      } catch (error) {
+        if (!(error instanceof DispatchServiceError || error instanceof DispatchUnreachableError)) {
+          throw error;
+        }
+        namedFailure = error;
       }
     }
-    const match = soleMatch(matches, selector, owner);
-    if (match !== undefined) {
-      return { found: routed?.artifact.id === match.id ? routed : listedDocument(match) };
+    for (const includeDeleted of preferLive ? [false, true] : [true]) {
+      const candidates = await all(reference, includeDeleted);
+      const matches = candidates.filter(
+        (row) =>
+          (includeDeleted || row.deleted_at === undefined) &&
+          (row.slug === reference || (kind !== "slug" && row.name === reference))
+      );
+      // A bare selector may also match a retired slug. A new upload leaves that check to Dispatch.
+      if (bareSlug && !candidates.some((row) => row.slug === reference)) {
+        routed = await named();
+        const row = routed?.artifact;
+        if (
+          row !== undefined &&
+          (includeDeleted || row.deleted_at === undefined) &&
+          row.slug === reference &&
+          !matches.some((match) => match.id === row.id)
+        ) {
+          matches.push(row);
+        }
+      }
+      const match = soleMatch(matches, selector, owner);
+      if (match !== undefined) {
+        return { found: routed?.artifact.id === match.id ? routed : listedDocument(match) };
+      }
     }
+    if (namedFailure !== undefined) throw namedFailure;
     if (uploadName !== undefined) {
       throw new DocumentNotFoundError(`No document matches "${reference}".`);
     }
@@ -340,7 +375,7 @@ async function resolveDocumentSelection(
       ordinary ??= client.listProjectDocuments(owner.project);
       hints = await ordinary;
     } else {
-      hints = candidates.filter((row) => row.deleted_at === undefined);
+      hints = (await all(reference)).filter((row) => row.deleted_at === undefined);
     }
     throw new DocumentNotFoundError(documentReferenceProblem(reference, hints, owner));
   };
@@ -530,6 +565,8 @@ export async function documentTargets(
       optionalString(args, "reply_to_ask") !== undefined);
   const policy: SelectionPolicy = {
     read,
+    preferLiveNames:
+      tool === "dispatch_doc_read" || tool === "dispatch_read" || tool === "dispatch_spec_form",
     retired:
       reading !== undefined ||
       retainedReply ||

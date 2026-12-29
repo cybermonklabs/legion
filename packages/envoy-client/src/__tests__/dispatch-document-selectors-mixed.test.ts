@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { checkDispatchCall } from "../dispatch-commands/check";
+import { resolveProjectDocument } from "../dispatch-commands/document-targets";
 import { readDocumentBlocks } from "../dispatch-execute";
-import { DispatchClient } from "../dispatch-http";
+import { DispatchClient, DispatchGatewayError } from "../dispatch-http";
 import { artifactBody } from "./dispatch-command-surface-responses";
 import { projectDocumentInventory } from "./dispatch-document-request";
 import {
-  type Row,
   alias,
   context,
   credential,
@@ -15,11 +15,18 @@ import {
   id,
   on,
   quote,
+  type Row,
   ref,
   run,
   third,
   url,
 } from "./dispatch-document-selectors.fixture";
+
+const referenceNotDeclared = {
+  code: "QUERY_KEY_UNKNOWN",
+  error: 'this route does not declare the query key "reference"',
+  key: "reference",
+};
 
 describe("mixed selectors", () => {
   test("a marked issue slug must not turn into a live UUID when posting a comment", async () => {
@@ -381,6 +388,142 @@ describe("mixed selectors", () => {
       expect(refusal).toMatch(/--artifact|dispatch:\/\//);
     }
   );
+
+  test("artifact-delete refuses a filename shared by live and deleted project documents", async () => {
+    const subject = fixture([
+      { owner: "DSP", id, slug: "live-md", name: "Shared.md", state: "live" },
+      { owner: "DSP", id: alias, slug: "deleted-md", name: "Shared.md", state: "marked" },
+    ]);
+    await expect(
+      run(subject, "dispatch_artifact_delete", { project: "DSP", artifact: "Shared.md" })
+    ).rejects.toThrow(
+      `"Shared.md" names 2 documents on project DSP: Shared.md (${id}), Shared.md (${alias})`
+    );
+    expectNoPayload(subject);
+  });
+
+  test.each([
+    ["a server that declares reference=", true],
+    ["a server that does not declare reference=", false],
+  ] as const)(
+    "doc-read chooses the live project namesake and artifact-restore selects the deleted slug on %s",
+    async (_server, declaresReference) => {
+      const subject = fixture(
+        [
+          { owner: "DSP", id: alias, slug: "deleted-md", name: "Shared.md", state: "marked" },
+          { owner: "DSP", id, slug: "live-md", name: "Shared.md", state: "live" },
+        ],
+        (path) =>
+          !declaresReference && path === "/api/v2/projects/DSP/artifacts"
+            ? Response.json(referenceNotDeclared, { status: 400 })
+            : undefined
+      );
+      const { text } = await run(subject, "dispatch_doc_read", {
+        project: "DSP",
+        artifact: "Shared.md",
+      });
+      expect(text).toContain(id);
+
+      await run(subject, "dispatch_artifact_restore", { project: "DSP", artifact: "deleted-md" });
+      expect(subject.writes).toEqual([{ path: `/api/v1/artifacts/${alias}/restores` }]);
+    }
+  );
+
+  test.each(["DSP", "DSP-1"])(
+    "an as-of document read chooses the live namesake on %s",
+    async (owner) => {
+      const subject = fixture([
+        { owner, id: alias, slug: "deleted-md", name: "Shared.md", state: "marked" },
+        { owner, id, slug: "live-md", name: "Shared.md", state: "live" },
+      ]);
+      const { text } = await run(subject, "dispatch_doc_read", {
+        ...on(owner),
+        artifact: "Shared.md",
+        as_of: cut,
+      });
+      expect(text).toContain(id);
+      expect(subject.payloads).toContain(
+        `/api/v1/artifacts/${id}/text?as_of=${encodeURIComponent(cut)}`
+      );
+    }
+  );
+
+  test.each([
+    ["ask", "Retained ask?"],
+    ["comment", "Retained comment."],
+  ])(
+    "a live %s link agrees with its redundant filename when a deleted document shares it",
+    async (kind, body) => {
+      const subject = fixture([
+        { owner: "DSP", id: alias, slug: "deleted-md", name: "Shared.md", state: "marked" },
+        { owner: "DSP", id, slug: "live-md", name: "Shared.md", state: "live" },
+      ]);
+      const { text } = await run(subject, "dispatch_read", {
+        ref: `${ref("DSP", "live-md")}/${kind}/${third}`,
+        artifact: "Shared.md",
+      });
+      expect(text).toContain(body);
+      expect(subject.payloads).toContain(`/api/v1/${kind}s/${third}`);
+    }
+  );
+
+  test("spec-form reads the live project document when a deleted document shares its filename", async () => {
+    const route = `/api/v1/artifacts/${id}/spec-form`;
+    const subject = fixture(
+      [
+        { owner: "DSP", id: alias, slug: "deleted-md", name: "Shared.md", state: "marked" },
+        { owner: "DSP", id, slug: "live-md", name: "Shared.md", state: "live" },
+      ],
+      (path) =>
+        path === route
+          ? Response.json({
+              artifact_id: id,
+              name: "Shared.md",
+              version: 1,
+              scope: "outside",
+              refuses_approval: false,
+              texts: { statement: 1 },
+              findings: [],
+              findings_total: 0,
+            })
+          : undefined
+    );
+    const { details } = await run(subject, "dispatch_spec_form", {
+      project: "DSP",
+      artifact: "Shared.md",
+    });
+    expect(details).toMatchObject({ project: "DSP", artifact: id, version: 1 });
+    expect(subject.payloads).toEqual([route]);
+  });
+
+  test("doc-read finds a project document whose display name cannot be a path segment", async () => {
+    const subject = fixture([{ owner: "DSP", id, slug: "dots-md", name: "...", state: "live" }]);
+    const { text } = await run(subject, "dispatch_doc_read", { project: "DSP", artifact: "..." });
+    expect(text).toContain(id);
+  });
+
+  test("project export lookup preserves a gateway refusal from the legacy inventory", async () => {
+    const subject = fixture(
+      [{ owner: "DSP", id, slug: "other-md", name: "brief-md", state: "live" }],
+      (path) => {
+        if (path === "/api/v2/projects/DSP/artifacts") {
+          return Response.json(referenceNotDeclared, { status: 400 });
+        }
+        if (path === "/api/v1/projects/DSP/artifacts") {
+          return new Response("Not found at the gateway.", { status: 404 });
+        }
+        return undefined;
+      }
+    );
+    const client = new DispatchClient(url, credential, subject.fetchImpl, { retryNoRoute: false });
+    const failure = resolveProjectDocument(client, "DSP", "brief-md");
+    await expect(failure).rejects.toBeInstanceOf(DispatchGatewayError);
+    await expect(failure).rejects.toMatchObject({
+      status: 404,
+      fromDispatch: false,
+      message: expect.stringContaining("Not found at the gateway."),
+    });
+  });
 
   test("the project canonical slug ignores a named route that returns the matching live ID", async () => {
     const subject = fixture(

@@ -91,6 +91,10 @@ function response(body: unknown, status = 200): Response {
   });
 }
 
+function liveProjectReference(project: string, reference: string, offset = 0): string {
+  return projectDocumentInventory(project, reference, offset).replace("&include_deleted=true", "");
+}
+
 function answering(body: unknown) {
   return async (_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
     new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
@@ -12770,6 +12774,9 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/projects/DSP/artifacts") {
         return projectDocumentPage(target, [projectPlan]);
       }
+      if (target.pathname === "/api/v1/projects/DSP/artifacts/plan.md") {
+        return response(projectPlan);
+      }
       if (target.pathname === "/api/v1/artifacts/artifact-91") return response(projectPlan);
       if (target.pathname + target.search === issueDocumentInventory) {
         return response(issueArtifacts);
@@ -13095,7 +13102,8 @@ describe("executeDispatchTool", () => {
     const result = await read({ project: "CORE", artifact: "garrett-reply-draft.md" });
     expect(result.text).toBe("# Garrett reply");
     expect(paths.splice(0)).toEqual([
-      projectDocumentInventory("CORE", "garrett-reply-draft.md"),
+      "/api/v1/projects/CORE/artifacts/garrett-reply-draft.md",
+      liveProjectReference("CORE", "garrett-reply-draft.md"),
       "/api/v1/artifacts/artifact-42/text",
       "/api/v1/artifacts/artifact-42/asks",
       "/api/v1/artifacts/artifact-42/comments",
@@ -13211,6 +13219,9 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const request = new URL(String(url));
       paths.push(request.pathname + request.search);
+      if (request.pathname === "/api/v1/projects/CORE/artifacts/notes.md") {
+        return response({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, 404);
+      }
       if (request.pathname === "/api/v2/projects/CORE/artifacts") {
         const rows =
           request.searchParams.get("issue") === "none"
@@ -13252,14 +13263,15 @@ describe("executeDispatchTool", () => {
     expect(result.details).toMatchObject({ project: "CORE", document: "CORE/notes-md" });
     expect(result.text).toBe("# Project notes");
     expect(paths).toEqual([
-      projectDocumentInventory("CORE", "notes.md"),
+      "/api/v1/projects/CORE/artifacts/notes.md",
+      liveProjectReference("CORE", "notes.md"),
       "/api/v1/artifacts/artifact-99/text",
       "/api/v1/artifacts/artifact-99/asks",
       "/api/v1/artifacts/artifact-99/comments",
     ]);
   });
 
-  test("rejects a filename shared by a live and a deleted unlinked project file", async () => {
+  test("reads the live file when a deleted unlinked project file shares its filename", async () => {
     const duplicateDoc = (id: string) => ({
       id,
       issue_key: null,
@@ -13271,32 +13283,45 @@ describe("executeDispatchTool", () => {
       primary: false,
       created_by: { kind: "user", id: "alice" },
       created_at: "2026-09-11T00:00:00Z",
-      versions: [],
+      versions: [{ number: 1, authors: [], named: false, created_at: "2026-09-11T00:00:00Z" }],
     });
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+    const live = duplicateDoc("artifact-a");
+    const deleted = { ...duplicateDoc("artifact-b"), deleted_at: "2026-09-12T00:00:00Z" };
+    const requests: string[] = [];
+    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const request = new URL(String(url));
+      requests.push(`${init?.method ?? "GET"} ${request.pathname}${request.search}`);
+      if (request.pathname === "/api/v1/projects/CORE/artifacts/notes.md") {
+        return response({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, 404);
+      }
       if (request.pathname === "/api/v2/projects/CORE/artifacts") {
-        const live = duplicateDoc("artifact-a");
-        const deleted = { ...duplicateDoc("artifact-b"), deleted_at: "2026-09-12T00:00:00Z" };
         return projectDocumentPage(request, [live, deleted]);
+      }
+      if (request.pathname === "/api/v1/artifacts/artifact-a") return response(live);
+      if (request.pathname === "/api/v1/artifacts/artifact-a/versions/1") {
+        return new Response("live notes", { headers: { "Content-Type": "text/plain" } });
       }
       throw new Error(`unexpected request: ${request.pathname}`);
     };
 
-    await expect(
-      executeDispatchTool({
-        tool: "dispatch_doc_read",
-        args: { project: "CORE", artifact: "notes.md" },
-        cwd: "/workspace",
-        host: "omp",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      })
-    ).rejects.toThrow(
-      '"notes.md" names 2 documents on project CORE: notes.md (artifact-a), notes.md (artifact-b). Use a full document ID or a dispatch:// document reference.'
-    );
+    const result = await executeDispatchTool({
+      tool: "dispatch_doc_read",
+      args: { project: "CORE", artifact: "notes.md" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(result.text).toBe("File notes.md: text/plain, version 1, 10 bytes.\n\nlive notes");
+    expect(result.details).toMatchObject({ project: "CORE", document: "CORE/artifact-a" });
+    expect(requests).toEqual([
+      "GET /api/v1/projects/CORE/artifacts/notes.md",
+      `GET ${liveProjectReference("CORE", "notes.md")}`,
+      "GET /api/v1/artifacts/artifact-a",
+      "GET /api/v1/artifacts/artifact-a/versions/1",
+    ]);
   });
 
   const projectDocument = (id: string, slug: string, name: string): Artifact => ({
@@ -13456,7 +13481,7 @@ describe("executeDispatchTool", () => {
     await expect(readDocument({ project: "GREF", artifact: "plan-v2" }, fetchImpl)).rejects.toThrow(
       `"plan-v2" names 2 documents on project GREF: plan v2 (${notesId}), plan-v2 (artifact-v2-2). Use a full document ID or a dispatch:// document reference.`
     );
-    expect(requests.splice(0)).toEqual([`GET ${projectDocumentInventory("GREF", "plan-v2")}`]);
+    expect(requests.splice(0)).toEqual([`GET ${liveProjectReference("GREF", "plan-v2")}`]);
     for (const [reference, id] of [
       ["plan v2", notesId],
       ["plan-v2-2", "artifact-v2-2"],
@@ -13504,7 +13529,7 @@ describe("executeDispatchTool", () => {
     await expect(readDocument({ project: "GREF", artifact: "plan-v2" }, fetchImpl)).rejects.toThrow(
       `${liveList} failed`
     );
-    expect(requests).toEqual([`GET ${projectDocumentInventory("GREF", "plan-v2")}`]);
+    expect(requests).toEqual([`GET ${liveProjectReference("GREF", "plan-v2")}`]);
   });
 
   test("a bare project ID reads its document though the project's list fails", async () => {
@@ -13566,9 +13591,7 @@ describe("executeDispatchTool", () => {
     await expect(readDocument({ project: "GREF", artifact: "diagram" }, project)).rejects.toThrow(
       '"diagram" names 3 documents on project GREF: Diagram notes (artifact-doc), diagram (artifact-image), diagram (artifact-file).'
     );
-    expect(projectRequests.splice(0)).toEqual([
-      `GET ${projectDocumentInventory("GREF", "diagram")}`,
-    ]);
+    expect(projectRequests.splice(0)).toEqual([`GET ${liveProjectReference("GREF", "diagram")}`]);
     expect((await readDocument({ ref: "dispatch://GREF/artifact/diagram" }, project)).text).toBe(
       "# artifact-doc"
     );
@@ -13608,7 +13631,10 @@ describe("executeDispatchTool", () => {
       ).rejects.toThrow(
         '"notes.md" names 2 documents on project GREF: notes.md (artifact-doc), notes.md (artifact-other). Use a full document ID or a dispatch:// document reference.'
       );
-      expect(requests).toEqual([`GET ${projectDocumentInventory("GREF", "notes.md")}`]);
+      expect(requests).toEqual([
+        "GET /api/v1/projects/GREF/artifacts/notes.md",
+        `GET ${liveProjectReference("GREF", "notes.md")}`,
+      ]);
     }
   });
 
@@ -13630,8 +13656,9 @@ describe("executeDispatchTool", () => {
     );
     await expect(refusal).rejects.toThrow("notes.md (file-199)");
     expect(requests).toEqual([
-      `GET ${projectDocumentInventory("GREF", "notes.md")}`,
-      `GET ${projectDocumentInventory("GREF", "notes.md", 199)}`,
+      "GET /api/v1/projects/GREF/artifacts/notes.md",
+      `GET ${liveProjectReference("GREF", "notes.md")}`,
+      `GET ${liveProjectReference("GREF", "notes.md", 199)}`,
     ]);
   });
 
@@ -13649,8 +13676,9 @@ describe("executeDispatchTool", () => {
       "this project's 201 documents include: runbook-md (Runbook), noise-199 (Noise 199), noise-198 (Noise 198), noise-197 (Noise 197), noise-196 (Noise 196), noise-195 (Noise 195), noise-194 (Noise 194), noise-193 (Noise 193); dispatch read --project GREF lists them all"
     );
     expect(requests).toEqual([
-      `GET ${projectDocumentInventory("GREF", "runbok")}`,
+      `GET ${liveProjectReference("GREF", "runbok")}`,
       "GET /api/v1/projects/GREF/artifacts/runbok",
+      `GET ${projectDocumentInventory("GREF", "runbok")}`,
       `GET ${projectDocumentInventory("GREF")}`,
       `GET ${projectDocumentInventory("GREF", undefined, 199)}`,
     ]);
@@ -13703,7 +13731,8 @@ describe("executeDispatchTool", () => {
       );
       expect(result.text).toContain("File stored.bin: text/plain, version 3");
       expect(requests).toEqual([
-        `GET ${projectDocumentInventory("GREF", "stored.bin")}`,
+        "GET /api/v1/projects/GREF/artifacts/stored.bin",
+        `GET ${liveProjectReference("GREF", "stored.bin")}`,
         "GET /api/v1/artifacts/uploaded",
         "GET /api/v1/artifacts/uploaded/versions/3",
       ]);
@@ -13740,7 +13769,7 @@ describe("executeDispatchTool", () => {
       `File converted.md: text/plain, version 1 of 2, 11 bytes.\nContent: sha256:${"a".repeat(64)}\n\nsaved bytes`
     );
     expect(requests).toEqual([
-      `GET ${projectDocumentInventory("GREF", "converted-md")}`,
+      `GET ${liveProjectReference("GREF", "converted-md")}`,
       "GET /api/v1/artifacts/converted",
       "GET /api/v1/artifacts/converted/versions/1",
     ]);
@@ -14648,7 +14677,7 @@ describe("executeDispatchTool", () => {
       "dispatch_read",
       "project",
       { project: "CORE", artifact: "runbook-md" },
-      projectDocumentInventory("CORE", "runbook-md"),
+      liveProjectReference("CORE", "runbook-md"),
       false,
     ],
     [
@@ -14882,9 +14911,18 @@ describe("executeDispatchTool", () => {
             request.startsWith("/api/v1/projects/CORE/artifacts") ||
             request.startsWith("/api/v2/projects/CORE/artifacts?")
         );
-        expect(metadata).toEqual([
-          form === "id" ? byId : projectDocumentInventory("CORE", artifactReference),
-        ]);
+        if (form === "id") {
+          expect(metadata).toEqual([byId]);
+        } else if (tool === "dispatch_read" || tool === "dispatch_doc_read") {
+          const inventory = liveProjectReference("CORE", artifactReference);
+          expect(metadata).toEqual(
+            form === "filename"
+              ? [`/api/v1/projects/CORE/artifacts/${artifactReference}`, inventory]
+              : [inventory]
+          );
+        } else {
+          expect(metadata).toEqual([projectDocumentInventory("CORE", artifactReference)]);
+        }
         paths.length = 0;
       }
     }
