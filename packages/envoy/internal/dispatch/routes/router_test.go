@@ -209,25 +209,16 @@ func (s *memoryPeopleStore) Membership(_ context.Context, email string) (auth.Pe
 	return membership, found, nil
 }
 
-func (s *memoryPeopleStore) Confirm(_ context.Context, email, refreshToken string) error {
+func (s *memoryPeopleStore) ConfirmJudged(_ context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
-	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
-	s.people[email] = person
-	return nil
-}
-
-func (s *memoryPeopleStore) ConfirmSubject(_ context.Context, email, subject, refreshToken string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	person := s.people[email]
-	if person.Subject != subject {
-		return nil
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken || person.Subject != judged.Subject {
+		return false, nil
 	}
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
 	s.people[email] = person
-	return nil
+	return true, nil
 }
 
 func (s *memoryPeopleStore) End(_ context.Context, email string) error {
@@ -301,7 +292,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	rig.people.sessions = rig.sessions
 	rig.people.now = rig.clock.Now
 	rig.membership = &identity.Membership{
-		People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule,
+		People: rig.people, SignIn: flow, Rule: rule,
 		Clock: clocktest.TimeoutsAtGiveUp(t, rig.clock),
 	}
 	rig.options = AppContextOptions{
@@ -2729,15 +2720,15 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	}
 }
 
-func (s *memoryPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
+func (s *memoryPeopleStore) EndJudged(ctx context.Context, email string, judged auth.PersonMembership) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	person, found := s.people[email]
-	if !found || person.Subject != subject {
+	person := s.people[email]
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken {
 		return false, nil
 	}
 	if s.sessions == nil {
-		return false, errors.New("memoryPeopleStore: EndSubject has no sessions to end")
+		return false, errors.New("memoryPeopleStore: EndJudged has no sessions to end")
 	}
 	if err := s.sessions.RevokeSessions(ctx, email); err != nil {
 		return false, err

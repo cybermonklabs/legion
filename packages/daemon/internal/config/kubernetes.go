@@ -241,9 +241,14 @@ type AgentSecretsConfig struct {
 	Audience           string
 	TokenExpirySeconds int
 	ExchangeAudience   string
+	LauncherService    string
 }
 
 const DefaultAgentSecretsAudience = "cipher"
+
+const DefaultLauncherService = "legion-daemon"
+
+var launcherServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
 
 const (
 	agentSecretsKey           = kubernetesKey + ".agent_secrets"
@@ -266,7 +271,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	if fields["operator"] != nil {
 		return nil, fmt.Errorf("%s.operator was removed (LEGION-664): the daemon logs in with its own ServiceAccount token (token_file), which no person approves, so it names no approver; delete the key", agentSecretsKey)
 	}
-	block := &AgentSecretsConfig{Audience: DefaultAgentSecretsAudience, TokenExpirySeconds: defaultTokenExpirySeconds}
+	block := &AgentSecretsConfig{Audience: DefaultAgentSecretsAudience, TokenExpirySeconds: defaultTokenExpirySeconds, LauncherService: DefaultLauncherService}
 	if block.URL, err = requiredString(fields["url"], agentSecretsKey+".url", ""); err != nil {
 		return nil, err
 	}
@@ -277,7 +282,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	if err := refuseNonASCIIHost(agentSecretsKey+".url host", u); err != nil {
 		return nil, err
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())) {
+	if u.Scheme != "https" && (u.Scheme != "http" || !ProxylessLoopback(u.Hostname())) {
 		return nil, fmt.Errorf("%s.url must use https unless the host is a loopback address", agentSecretsKey)
 	}
 	block.URL = strings.TrimSuffix(block.URL, "/")
@@ -301,6 +306,14 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 			return nil, fmt.Errorf("%s.token_expiry_seconds must be between %d and %d", agentSecretsKey, minTokenExpirySeconds, maxTokenExpirySeconds)
 		}
 		block.TokenExpirySeconds = *expiry
+	}
+	if service, err := optionalString(fields["launcher_service"], agentSecretsKey+".launcher_service"); err != nil {
+		return nil, err
+	} else if service != "" {
+		if !launcherServiceName.MatchString(service) {
+			return nil, fmt.Errorf("%s.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit, since the login also sends it as a host name", agentSecretsKey)
+		}
+		block.LauncherService = service
 	}
 	exchange, err := optionalString(fields["exchange_audience"], agentSecretsKey+".exchange_audience")
 	if err != nil {
@@ -392,12 +405,19 @@ func pluginUserinfoPastHost(u *url.URL) string {
 	return ""
 }
 
-func IsLoopbackHost(host string) bool {
+func isLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// ProxylessLoopback reports whether net/http sends a plain http request for host to this machine itself.
+// It sends one for a localhost not in lower case, or with a trailing dot, to HTTP_PROXY.
+func ProxylessLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 func isASCII(s string) bool {
@@ -1568,7 +1588,7 @@ func readNFSSource(value *yaml.Node, key string) (*corev1.NFSVolumeSource, error
 	if ip := net.ParseIP(server); ip != nil && ip.To4() != nil && strings.Contains(server, ":") {
 		return nil, fmt.Errorf("%s.server %q is an IPv4 address in IPv6 form, which the kubelet mounts unbracketed and mount.nfs cannot parse: write %s", key, server, ip.To4())
 	}
-	if IsLoopbackHost(server) || isUnspecifiedHost(server) {
+	if isLoopbackHost(server) || isUnspecifiedHost(server) {
 		return nil, fmt.Errorf("%s.server %s is the node itself or no address: the node's kubelet mounts the share, so name the server's own address", key, server)
 	}
 	exportPath, err := requiredString(fields["path"], key+".path", "")
@@ -2246,12 +2266,12 @@ func checkPodReachable(cfg Config) error {
 		return err
 	}
 	if cfg.AdvertiseHost != "" {
-		if IsLoopbackHost(cfg.Bind) {
+		if isLoopbackHost(cfg.Bind) {
 			return fmt.Errorf("bind %s is loopback, where no pod reaches the worker stream, whatever advertise_host names; bind 0.0.0.0 or the daemon host's own address when runtime is kubernetes", cfg.Bind)
 		}
 		key, host, why = "advertise_host", cfg.AdvertiseHost, "name the host pods reach it at when runtime is kubernetes"
 	}
-	if IsLoopbackHost(host) || isUnspecifiedHost(host) {
+	if isLoopbackHost(host) || isUnspecifiedHost(host) {
 		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://%s; %s",
 			key, host, net.JoinHostPort(host, strconv.Itoa(cfg.WorkerStreamPort)), why)
 	}
@@ -2272,7 +2292,7 @@ func checkPodReachable(cfg Config) error {
 		}
 		var why string
 		switch {
-		case IsLoopbackHost(host):
+		case isLoopbackHost(host):
 			why = "names a loopback host, which in a pod is the pod itself"
 		case isUnspecifiedHost(host):
 			why = "names the unspecified address, which is no host a pod can dial"

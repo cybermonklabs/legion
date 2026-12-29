@@ -9,10 +9,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestACallbacksHandBackAsTheStopEndsLandsBeforeTheStandbyTakesOver(t *testing.T) {
@@ -55,7 +56,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	if _, err := durable.subscribe(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder at %s: %v", wanted.DeliverSubject, err)
 	}
-	if _, err := client.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: wanted.DeliverSubject}
@@ -132,7 +133,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		if handBackAfterCreation(recorded.since(from)) {
 			delivered := uint64(0)
 			waitFor(t, func() bool {
-				if info, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable); err == nil {
+				if info, err := client.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err == nil {
 					delivered = info.Delivered.Consumer
 				}
 				return delivered >= 2

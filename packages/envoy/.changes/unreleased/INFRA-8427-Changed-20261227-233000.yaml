@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's write queue is a package of the platform (`internal/dispatch/platform/writequeue`)
+  and no longer part of the document service, and the asks a transaction has queued and not sent
+  are kept in `internal/dispatch/asks`. No answer, stored row or event changes.
+time: 2026-12-27T23:30:00Z
+custom:
+  Issue: INFRA-8427

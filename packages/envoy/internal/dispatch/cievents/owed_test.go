@@ -59,6 +59,83 @@ func TestALaneControlMarksEveryOpenHeadOwed(t *testing.T) {
 	}
 }
 
+func TestCIFinishingOnAMergedHeadWakesItsWaitingReview(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	const waiting = "GVUP-91"
+	const standing = "GVUP-92"
+	const submittedAfterCompletion = "GVUP-93"
+	h1, h2 := headSHA(91), headSHA(92)
+	record := func(issue, decision string, number int, generation *int64) {
+		t.Helper()
+		w.issue(issue)
+		w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, $2, $3, 'merged', $4)`,
+			testRepo, number, h2, issue)
+		w.exec(`
+			with slot as (
+				insert into workflow_task_slots (issue_key, task_key, task_id, attempt)
+				values ($1, 'review', 'review', gen_random_uuid())
+				returning issue_key, task_key, attempt
+			), attempt as (
+				insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+				select issue_key, attempt, task_key, 'review', gen_random_uuid(), 'GVUP', 'plan', 1, '{"role":"reviewer"}' from slot
+				returning issue_key, id
+			), launch as (
+				insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+				select issue_key, id, 1, 'review', 'step', 1, 1, 'reviewer-session', gen_random_uuid(),
+					jsonb_build_object('repository', $3::text, 'revision', $2::text, 'pull_request', $5::integer) from attempt
+				returning issue_key, run_id, launch
+			)
+			insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, review_check_generation)
+			select issue_key, run_id, launch, 'Authored pass', 'pass', $2, '{}', $4, $6 from launch`,
+			issue, h2, testRepo, decision, number, generation)
+	}
+	record(waiting, "waiting", 91, new(int64(0)))
+	record(standing, "pass", 92, new(int64(0)))
+	w.exec(`delete from check_states_owed`)
+	complete := func(id int64, head string, seq uint64) {
+		t.Helper()
+		ctx := t.Context()
+		tx, err := w.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		applied, err := CheckRunHandler().Apply(ctx, tx, runDelivery(t, id, id, head, "ci-ok", at(1), at(2), seq))
+		if err != nil || !applied.Changed || applied.SHA != head {
+			t.Fatalf("apply completed ci-ok at %s: %+v, %v", head, applied, err)
+		}
+		if err := MarkOwed(ctx, tx, []Applied{applied}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireDue := func(issue string, want bool) {
+		t.Helper()
+		var due bool
+		if err := w.pool.QueryRow(t.Context(), `select exists (
+			select 1 from workflow_review_checks_owed where issue_key = $1
+		)`, issue).Scan(&due); err != nil || due != want {
+			t.Fatalf("after discarding ordinary marks, exact-head review of %s is due=%t, want %t (%v)", issue, due, want, err)
+		}
+	}
+	complete(901, h1, 20)
+	requireDue(waiting, false)
+	complete(902, h2, 21)
+	w.exec(`delete from check_states_owed`)
+	requireDue(waiting, true)
+	requireDue(standing, false)
+	record(submittedAfterCompletion, "waiting", 93, nil)
+	w.exec(`delete from check_states_owed`)
+	requireDue(submittedAfterCompletion, true)
+	w.exec(`update workflow_run_reports r set review_check_generation = owed.generation
+		from workflow_review_checks_owed owed where r.id = owed.receipt`)
+	requireDue(waiting, false)
+	requireDue(submittedAfterCompletion, false)
+}
+
 func TestTheMarkingOfOpenHeadsReadsALinkOnlyInAPullRequestsOwnForm(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -66,6 +143,7 @@ func TestTheMarkingOfOpenHeadsReadsALinkOnlyInAPullRequestsOwnForm(t *testing.T)
 	w.mergedHead(testRepo, 92, headSHA(92), time.Now())
 	w.openHead("acme/..", 93, headSHA(93))
 	w.openHead("acme/renamed", 94, headSHA(94))
+	w.openHead("Acme/Gadgets", 95, headSHA(95))
 	want := map[string]int{}
 	for i, link := range []struct {
 		url   string
@@ -84,6 +162,7 @@ func TestTheMarkingOfOpenHeadsReadsALinkOnlyInAPullRequestsOwnForm(t *testing.T)
 		{"https://github.com/" + testRepo + "/pull/92", 0},
 		{"https://github.com/acme/../pull/93", 0},
 		{"https://github.com/acme/former-name/pull/94", 0},
+		{"https://github.com/acme/gadgets/pull/95", 1},
 	} {
 		key := fmt.Sprintf("GVUP-%d", 201+i)
 		w.issue(key)
