@@ -7,6 +7,9 @@ const socketDir = await mkdtemp(join(tmpdir(), "dispatch-recovery-"));
 const pointerFile = join(socketDir, hostAbiPointerFilename(process.pid));
 const threadId = "recovery-thread-1";
 
+let lookupCalls = 0;
+const lookupThreadsSeen = new Set<string>();
+
 const abiServer = await startHostAbiServer({
   hostPid: process.pid,
   socketDir,
@@ -15,15 +18,17 @@ const abiServer = await startHostAbiServer({
 
 abiServer.onMethod("ping", async () => "pong");
 abiServer.onMethod("lookup-thread", async (session) => {
-  if (session === threadId) {
-    return {
-      session_id: threadId,
-      codex_home: "/tmp/fake-codex-home",
-      cwd: "/tmp",
-      transcript_path: null,
-    };
+  lookupThreadsSeen.add(session as string);
+  if (session !== threadId) {
+    throw new Error(`lookup-thread called with unexpected thread: ${session}`);
   }
-  return null;
+  lookupCalls++;
+  return {
+    session_id: threadId,
+    codex_home: "/tmp/fake-codex-home",
+    cwd: "/tmp",
+    transcript_path: null,
+  };
 });
 abiServer.register({ session: threadId, major: 1, capabilities: ["dispatch"] });
 
@@ -51,6 +56,7 @@ const mcpInput = [
 ].join("\n");
 
 async function runOnce(label: string): Promise<{ text: string; exitCode: number }> {
+  const before = lookupCalls;
   const serverPath = join(import.meta.dir, "..", "dist", "dispatch-server.js");
   const child = Bun.spawn(["bun", serverPath], {
     env: { ...process.env, HOST_ABI_SOCKET: socketPath },
@@ -99,6 +105,7 @@ async function runOnce(label: string): Promise<{ text: string; exitCode: number 
   const stdout = chunks.join("");
   const lines = stdout.split("\n").filter((l) => l.trim().length > 0);
   let toolCallText = "";
+  let toolIsError: boolean | undefined;
   let initOk = false;
   for (const line of lines) {
     try {
@@ -109,14 +116,21 @@ async function runOnce(label: string): Promise<{ text: string; exitCode: number 
           isError?: boolean;
           serverInfo?: { name: string };
         };
+        error?: { code?: number; message: string };
       };
+      if (parsed.error) {
+        throw new Error(`[${label}] RPC error: ${parsed.error.message}`);
+      }
       if (parsed.id === 1 && parsed.result?.serverInfo) {
         initOk = true;
       }
-      if (parsed.id === 2 && parsed.result?.content?.[0]?.text) {
-        toolCallText = parsed.result.content[0].text;
+      if (parsed.id === 2) {
+        toolCallText = parsed.result?.content?.[0]?.text ?? "";
+        toolIsError = parsed.result?.isError;
       }
-    } catch {}
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("RPC error:")) throw e;
+    }
   }
 
   if (!initOk) {
@@ -125,10 +139,22 @@ async function runOnce(label: string): Promise<{ text: string; exitCode: number 
   if (toolCallText.length === 0) {
     throw new Error(`[${label}] tool call returned no response`);
   }
-  if (toolCallText.includes("not installed")) {
-    throw new Error(`[${label}] got "not installed" -- host-abi lookup failed`);
+  if (toolIsError === true) {
+    throw new Error(`[${label}] tool call returned isError: ${toolCallText}`);
   }
-  console.log(`[${label}] response preview: ${toolCallText.substring(0, 120)}`);
+  if (!toolCallText.includes("[exit")) {
+    throw new Error(`[${label}] response missing [exit marker: ${toolCallText.substring(0, 120)}`);
+  }
+  const after = lookupCalls;
+  if (after <= before) {
+    throw new Error(`[${label}] lookup-thread was not called (before=${before} after=${after})`);
+  }
+  if (lookupThreadsSeen.size !== 1 || !lookupThreadsSeen.has(threadId)) {
+    throw new Error(
+      `[${label}] lookup-thread called with unexpected threads: ${[...lookupThreadsSeen].join(", ")}`
+    );
+  }
+  console.log(`[${label}] ok: lookups=${after - before} response=${toolCallText.substring(0, 80)}`);
 
   return { text: toolCallText, exitCode };
 }
@@ -142,8 +168,12 @@ console.log("=== Run 2: restart + replay ===");
 const run2 = await runOnce("run2");
 if (run2.text.length === 0) throw new Error("run2: empty tool response");
 
+if (lookupCalls < 2) {
+  throw new Error(`expected at least 2 lookup-thread calls across both runs, got ${lookupCalls}`);
+}
+
 abiServer.unregister(threadId);
 await abiServer.stop();
 await rm(socketDir, { recursive: true });
 console.log("");
-console.log("PASS: kill recovery verified -- SIGTERM + restart + replay through host-abi");
+console.log(`PASS: kill recovery verified -- ${lookupCalls} lookup-thread calls, SIGTERM + restart + replay through host-abi`);

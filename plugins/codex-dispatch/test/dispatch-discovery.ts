@@ -5,6 +5,9 @@ import { hostAbiPointerFilename, startHostAbiServer } from "@legion/host-abi";
 
 const threadId = "discovery-thread-1";
 
+let lookupCalls = 0;
+const lookupThreadsSeen = new Set<string>();
+
 const root = await mkdtemp(join(tmpdir(), "dispatch-discovery-"));
 const envoyDir = join(root, "codex-envoy-test");
 const dispatchDir = join(root, "codex-dispatch-test");
@@ -19,15 +22,17 @@ const abiServer = await startHostAbiServer({
 
 abiServer.onMethod("ping", async () => "pong");
 abiServer.onMethod("lookup-thread", async (session) => {
-  if (session === threadId) {
-    return {
-      session_id: threadId,
-      codex_home: "/tmp/fake-codex-home",
-      cwd: "/tmp",
-      transcript_path: null,
-    };
+  lookupThreadsSeen.add(session as string);
+  if (session !== threadId) {
+    throw new Error(`lookup-thread called with unexpected thread: ${session}`);
   }
-  return null;
+  lookupCalls++;
+  return {
+    session_id: threadId,
+    codex_home: "/tmp/fake-codex-home",
+    cwd: "/tmp",
+    transcript_path: null,
+  };
 });
 abiServer.register({ session: threadId, major: 1, capabilities: ["dispatch"] });
 
@@ -111,6 +116,7 @@ if (stderrText.length > 0) {
 const stdout = chunks.join("");
 const lines = stdout.split("\n").filter((l) => l.trim().length > 0);
 let toolCallText = "";
+let toolIsError: boolean | undefined;
 let initOk = false;
 
 for (const line of lines) {
@@ -122,16 +128,17 @@ for (const line of lines) {
         isError?: boolean;
         serverInfo?: { name: string };
       };
-      error?: { message: string };
+      error?: { code?: number; message: string };
     };
+    if (parsed.error) {
+      throw new Error(`RPC error: ${parsed.error.message}`);
+    }
     if (parsed.id === 1 && parsed.result?.serverInfo) {
       initOk = true;
     }
-    if (parsed.id === 2 && parsed.result?.content?.[0]?.text) {
-      toolCallText = parsed.result.content[0].text;
-    }
-    if (parsed.error) {
-      throw new Error(`RPC error: ${parsed.error.message}`);
+    if (parsed.id === 2) {
+      toolCallText = parsed.result?.content?.[0]?.text ?? "";
+      toolIsError = parsed.result?.isError;
     }
   } catch (e) {
     if (e instanceof Error && e.message.startsWith("RPC error:")) throw e;
@@ -144,15 +151,25 @@ if (!initOk) {
 if (toolCallText.length === 0) {
   throw new Error("tool call returned no response -- discovery may have failed");
 }
-if (toolCallText.includes("not installed")) {
-  throw new Error('got "not installed" -- host-abi discovery did not find the sibling pointer');
+if (toolIsError === true) {
+  throw new Error(`tool call returned isError: ${toolCallText}`);
+}
+if (!toolCallText.includes("[exit")) {
+  throw new Error(`response missing [exit marker: ${toolCallText.substring(0, 120)}`);
+}
+if (lookupCalls === 0) {
+  throw new Error("lookup-thread was never called -- sibling discovery did not reach the server");
+}
+if (lookupThreadsSeen.size !== 1 || !lookupThreadsSeen.has(threadId)) {
+  throw new Error(
+    `lookup-thread called with unexpected threads: ${[...lookupThreadsSeen].join(", ")}`
+  );
 }
 
-console.log(`init=ok tool_response_length=${toolCallText.length}`);
-console.log(`response preview: ${toolCallText.substring(0, 120)}`);
+console.log(`ok: lookups=${lookupCalls} response=${toolCallText.substring(0, 80)}`);
 
 abiServer.unregister(threadId);
 await abiServer.stop();
 await rm(root, { recursive: true });
 
-console.log("PASS: sibling discovery verified -- dispatch found host-abi pointer in codex-envoy sibling without env overrides");
+console.log(`PASS: sibling discovery verified -- ${lookupCalls} lookup-thread call(s), dispatch found host-abi pointer in codex-envoy sibling without env overrides`);
