@@ -12,8 +12,7 @@ type serverRouteState struct {
 	routeIndexV2     []routeIndexV2Entry
 	openAPI          servedOpenAPI
 	capabilityRoutes []apiRoute
-	going            GoingCatalogue
-	goingV2          GoingCatalogue
 	referenceReads   *http.ServeMux
 	routeRegistries  routeRegistries
+
 }
