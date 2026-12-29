@@ -180,11 +180,16 @@ export default function ConversationTreeTab({
   const here =
     liveItem !== undefined ? (liveItem.parent ?? liveItem.id) : hereOf(tree, reader, maySettle);
 
+  /** The row keeper takes its anchor again after the tree's own scroll to a row, so a size change
+      that comes before that scroll's event keeps the row it scrolled to. */
+  const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
     const element = document.getElementById(rowDomId(id));
     if (element === null) return;
     element.focus({ preventScroll: true });
-    if (scroll) element.scrollIntoView({ block: "nearest" });
+    if (!scroll) return;
+    element.scrollIntoView({ block: "nearest" });
+    afterOwnScroll.current();
   }, []);
 
   const select = useCallback(
@@ -386,6 +391,7 @@ export default function ConversationTreeTab({
       anchor.current = id == null || top === undefined ? undefined : { id, top };
     },
   });
+  afterOwnScroll.current = keeper.current.record;
   if (list !== null) keeper.current.record();
   useLayoutEffect(() => {
     keeper.current.hold();

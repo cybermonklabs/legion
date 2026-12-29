@@ -416,6 +416,36 @@ test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waitin
     .toEqual([]);
 });
 
+// SLOW(>=2s): forty long posts seeded, then one page load at each of two widths.
+test("tree-touch-opens-here: a long tree opens with its 'you are here' row inside the window, at 800 and at 390 px", async ({
+  page,
+}) => {
+  const key = await newIssue("A long tree that opens where the reader is");
+  const words =
+    "A reader on a slow line keeps the words they typed, and the page keeps its place while the rest arrives, so nothing they read moves away from them.";
+  for (let index = 1; index <= 40; index += 1) {
+    await comment(key, `dispatch://${key}`, `Post ${index}. ${words}`);
+  }
+  const id = await ask(key, `dispatch://${key}`, "Which store keeps the order?");
+  for (const width of [800, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const here = rowOf(page, `ask/${id}`);
+    await expect(here).toHaveAttribute("data-tree-here", "");
+    await expect(here).toBeFocused();
+    await page.waitForTimeout(500);
+    const place = await here.evaluate((element) => ({
+      bottom: Math.round(element.getBoundingClientRect().bottom),
+      top: Math.round(element.getBoundingClientRect().top),
+      window: window.innerHeight,
+    }));
+    expect(
+      place.top >= 0 && place.top < place.window,
+      `at ${width} px the row where the reader is stands in the window: ${JSON.stringify(place)}`
+    ).toBe(true);
+  }
+});
+
 // SLOW(>=2s): one page load with a proposal that waits.
 test("tree-touch-acts: each act button has a hairline border; Accept takes the requirement colour, Reject the fail colour; a tap at the start of the words above them takes the row and accepts nothing", async ({
   page,
