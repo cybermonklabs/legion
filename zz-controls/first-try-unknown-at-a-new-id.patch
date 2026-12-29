@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/role_send_number.go b/packages/envoy/internal/dispatch/outbox/role_send_number.go
+index b91cda71910..1d33c99d37e 100644
+--- a/packages/envoy/internal/dispatch/outbox/role_send_number.go
++++ b/packages/envoy/internal/dispatch/outbox/role_send_number.go
+@@ -85,7 +85,7 @@ func (d Deps) takeNewID(ctx context.Context, send *chainSend, tooLarge bool) err
+ 					then held.publication_number_from else excluded.publication_number_from end,
+ 				payload_left_out = held.payload_left_out or excluded.payload_left_out
+ 			returning publication_number, coalesce(extract(epoch from publication_number_from - now()), 0)::float8, payload_left_out
+-		`, event.event.ID, role, send.dest.reason, event.placeOf(send.dest), tried, number+1, wait.Seconds(), tooLarge, event.earlierTrace).
++		`, event.event.ID, role, send.dest.reason, event.placeOf(send.dest), tried, number+1, wait.Seconds(), tooLarge, true).
+ 			Scan(&next.Number, &next.Wait, &next.PayloadLeftOut)
+ 	})
+ 	if err != nil {

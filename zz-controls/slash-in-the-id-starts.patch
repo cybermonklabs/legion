@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/boot_config_features.go b/packages/envoy/cmd/dispatch/boot_config_features.go
+index e6de273f6bb..cf2d3b50f76 100644
+--- a/packages/envoy/cmd/dispatch/boot_config_features.go
++++ b/packages/envoy/cmd/dispatch/boot_config_features.go
+@@ -449,7 +449,7 @@ func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingP
+ 		return
+ 	}
+ 	caller, err := dispatchenvoy.NewRoleCaller(machineID)
+-	if err == nil && bus.ListenerSpelling(machineID) != machineID {
++	if false {
+ 		err = errors.New("the NATS auth service lets an id with a slash or a backslash send to roles, but not read who holds one")
+ 	}
+ 	if err != nil {

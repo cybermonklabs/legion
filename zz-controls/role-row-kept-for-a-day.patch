@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/event_recipients_delete.go
++++ b/packages/envoy/internal/dispatch/store/event_recipients_delete.go
+@@ -11,7 +11,7 @@
+ // RoleRecipientRetention is how long a role's row stays after its event's publication, and after the last
+ // time that the event was kept again for the role. The row holds when the copy was first tried, and the
+ // newest publication id that a copy took. Envoy's last word on a copy can come 72 hours after it was sent.
+-const RoleRecipientRetention = 96 * time.Hour
++const RoleRecipientRetention = 25 * time.Hour
+ 
+ // newestEventBeforeSQL is the newest event created before $1, through events_created_at, at which
+ // each statement of DeleteUnlistedRecipients stops, so a pass with nothing to delete reads no row

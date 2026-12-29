@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/store/event_recipients_delete.go b/packages/envoy/internal/dispatch/store/event_recipients_delete.go
+index defb9459e92..a1b59f7e833 100644
+--- a/packages/envoy/internal/dispatch/store/event_recipients_delete.go
++++ b/packages/envoy/internal/dispatch/store/event_recipients_delete.go
+@@ -53,7 +53,7 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before, rolesBefo
+ 				   and e.created_at < $1
+ 				   and case when r.addressee_kind = 'role' then e.published_at < $3 and not exists (
+ 				         select from outbox_role_copy_expiries x
+-				         where x.event_id = r.event_id and x.role = ` + subjectnames.RoleClaimSQL(`'`+contracts.RoleTopicPrefix+`' || r.addressee`) + ` and (x.settled_at is null or x.settled_at >= $3)
++				         where x.event_id = r.event_id and x.role = ` + `r.addressee` + subjectnames.RoleClaimSQL(contracts.RoleTopicPrefix)[:0] + ` and (x.settled_at is null or x.settled_at >= $3)
+ 				       ) else e.published_at is not null end
+ 				 limit $2
+ 			)
