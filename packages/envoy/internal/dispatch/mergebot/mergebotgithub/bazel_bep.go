@@ -341,8 +341,8 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 			return "the Bazel summary contradicts the target outcomes in its event stream"
 		}
 	}
-	if staging && a.canonical.present && !a.buildSummary.present && build.Command != "" && tests.Command != "" {
-		return "the split Bazel archive is missing its build summary"
+	if staging && build.Command != "" && tests.Command != "" && (!a.canonical.present || !a.buildSummary.present) {
+		return "the split Bazel archive is missing a command summary"
 	}
 	if a.buildSummary.present && (a.buildSummary.Command != "build" || a.canonical.present && a.canonical.Command != "test") {
 		return "the split Bazel summaries name the wrong commands"

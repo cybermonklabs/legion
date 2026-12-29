@@ -332,7 +332,7 @@ func TestStagingBazelPeerEvidence(t *testing.T) {
 		unknown      bool
 	}{
 		{"historical test", oneJobTestBEP, nil, "//pkg:x_test", false},
-		{"successful build", oneJobTestBEP, []stagingZipMember{{"build.json", []byte(stagedBEP(success))}}, "//pkg:x_test", false},
+		{"successful build without summaries", oneJobTestBEP, []stagingZipMember{{"build.json", []byte(stagedBEP(success))}}, "//pkg:x_test", true},
 		{"historical build", failedBuildBEP, nil, "//:required", false},
 		{"test with own log", oneJobTestBEP, []stagingZipMember{testLog}, "//pkg:x_test", false},
 		{"incomplete summary", oneJobTestBEP, []stagingZipMember{testLog, {"ci-failed-targets.json", []byte(`{"version":1,"command":"test","exit_code":3}`)}}, "//pkg:x_test", true},
@@ -573,6 +573,8 @@ func TestBazelSplitSummaries(t *testing.T) {
 	}{
 		{"matching", build, test, false},
 		{"missing build summary", "", test, true},
+		{"missing test summary", build, "", true},
+		{"missing both summaries", "", "", true},
 		{"test outcome contradicts its event stream", build, strings.Replace(test, failedTest, `{"label":"//pkg:x_test","configuration":"k8","status":"PASSED"},{"label":"//pkg:other_test","configuration":"k8","status":"FAILED"}`, 1), true},
 		{"failed-target record names a different test", build, strings.Replace(test, `"failed_targets":[{"label":"//pkg:x_test"`, `"failed_targets":[{"label":"//pkg:other_test"`, 1), true},
 		{"different test configuration", build, strings.Replace(test, `"configuration":"k8"`, `"configuration":"arm64"`, 1), true},
@@ -592,15 +594,16 @@ func TestBazelSplitSummaries(t *testing.T) {
 		{"test exit disagrees", build, strings.Replace(test, `"exit_code":3`, `"exit_code":0`, 1), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			files := []stagingZipMember{
-				{"ci-failed-targets.json", []byte(tc.testRecord)},
-				{"ci-failed-targets-build.json", []byte(tc.buildRecord)},
-				{"build.json", []byte(stagedBEP(success))},
-				{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)},
+			var files []stagingZipMember
+			if tc.testRecord != "" {
+				files = append(files, stagingZipMember{"ci-failed-targets.json", []byte(tc.testRecord)})
 			}
-			if tc.buildRecord == "" {
-				files = append(files[:1], files[2:]...)
+			if tc.buildRecord != "" {
+				files = append(files, stagingZipMember{"ci-failed-targets-build.json", []byte(tc.buildRecord)})
 			}
+			files = append(files,
+				stagingZipMember{"build.json", []byte(stagedBEP(success))},
+				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
 			for range 2 {
 				archive := stagingZip(t, "bep.json", []byte(stream), files...)
 				cause := oneJobBEPFailures(t, archive).StagingCause(nil, nil)
@@ -969,6 +972,7 @@ func TestBazelArchiveBinding(t *testing.T) {
 	t.Run("unstamped test cannot borrow the build checkout identity", func(t *testing.T) {
 		const passedBuild = `{"started":{"command":"build"}}
 {"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}`
+		const record = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + group + `","termination":"exited","event_file":"complete",`
 		for _, withStamp := range []bool{false, true} {
 			test := wrongBase + "\n" + oneJobTestBEP
 			if withStamp {
@@ -976,6 +980,8 @@ func TestBazelArchiveBinding(t *testing.T) {
 			}
 			archive := stagingZip(t, "bep.json", []byte(test),
 				stagingZipMember{"build.json", []byte(wrongBase + "\n" + stampedBEP(passedBuild, head))},
+				stagingZipMember{"ci-failed-targets.json", []byte(record + `"command":"test","exit_code":3}`)},
+				stagingZipMember{"ci-failed-targets-build.json", []byte(record + `"command":"build","exit_code":0}`)},
 				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
 			reads := oneJobBEPReader(t, archive, []string{`{"name":"Build and test","status":"completed","conclusion":"failure"}`}, nil)
 			failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, HeadSHA: head, BaseSHA: group})
