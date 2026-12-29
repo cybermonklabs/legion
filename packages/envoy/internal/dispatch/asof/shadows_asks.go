@@ -54,6 +54,17 @@ func askCandidates(cut, scope string) string {
 			and a.created_at <= ` + cut + ` + ` + askCandidateMargin
 }
 
+// BlockAskCandidates selects, by the rows as they are now, the id of each ask whose block can have
+// stood at a past time in one of the documents that documents, a condition on the document d, names.
+// A read at the cut joins it to build those asks and no other, and tests what it built. An ask's row
+// names the document its block stands in now. A block moves only between documents of one issue, so
+// the select holds every ask of issue too, the key of the documents' issue, which matches none for
+// documents of no issue.
+func BlockAskCandidates(documents, issue string) string {
+	return `select a.id from public.asks a
+		where a.block_artifact_id = any(array(select d.id from public.artifacts d where ` + documents + `)) or a.issue_key = ` + issue
+}
+
 func ApprovalAsksNamingDocuments(ids string) string {
 	return `select e.payload->>'id' as candidate_id from events e
 		where e.type in ` + askStateList + `
