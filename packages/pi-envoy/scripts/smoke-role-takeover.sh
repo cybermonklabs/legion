@@ -23,7 +23,7 @@ refuse() {
 }
 
 note() {
-  printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"
+  printf '[%s] %s\n' "$(date -u +%H:%M:%S.%3NZ)" "$*"
 }
 
 now_ms() {
@@ -176,7 +176,7 @@ cleanup() {
   end_scenario
   local pid
   for pid in "${service_pids[@]:-}"; do stop_pid "$pid"; done
-  if ((passed == 1)); then
+  if ((passed == 1)) && [[ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
     rm -rf "$work"
   elif [[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
     local destination file relative retained=1
@@ -190,7 +190,7 @@ cleanup() {
           retained=0
         fi
       done < <(
-        find "$work" -maxdepth 1 -type f -name '*.out' -print0
+        find "$work" -maxdepth 1 -type f \( -name '*.out' -o -name '*.txt' -o -name '*.jsonl' \) -print0
         find "${work}/logs" "${work}/proxies" -type f -print0
       )
       if ((retained == 1)); then
@@ -215,9 +215,13 @@ host_bin=$(host_tools "${work}/host-bin" bun) || refuse "bun has no path of its 
 PATH="${host_bin}:${PATH}"
 
 wait_for() {
-  local seconds=$1
+  local seconds=$1 probe_started probe_status=0
   shift
-  poll_until "$seconds" 0.2 "$@"
+  probe_started=$(now_ms)
+  poll_until "$seconds" 0.2 "$@" || probe_status=$?
+  printf '%s %s probe-wait %s took %sms of %ss status %s\n' "$(now_ms)" "${current_row:-setup}" "$1" \
+    "$(($(now_ms) - probe_started))" "$seconds" "$probe_status" >>"${work}/logs/probe-waits.txt"
+  return "$probe_status"
 }
 
 row_count=0
