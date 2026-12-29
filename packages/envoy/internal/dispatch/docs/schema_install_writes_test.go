@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package docs
 
 import (
@@ -17,13 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A named version written after an edit, with an install between the edit's step and the
-// version's, stores the installed schema's whole rendering: the edit's anchor refresh, which runs
-// between them, leaves the schema the edit's document was written under as it was.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestANamedVersionAfterAnEditsAnchorRefreshAcrossAnInstallStoresTheInstalledSpelling(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -54,9 +49,6 @@ func TestANamedVersionAfterAnEditsAnchorRefreshAcrossAnInstallStoresTheInstalled
 	}
 }
 
-// An upload that an install overtakes answers and stores the installed schema's whole rendering of
-// the uploaded text, and the version queued after it holds that text.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -86,9 +78,6 @@ func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testi
 	}
 }
 
-// A seed whose version is queued after an install that leaves the seeded tree outside the schema
-// keeps the render stamp the seed's own step made.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestASeedsVersionQueuedAfterATighteningInstallKeepsTheSeedsStamp(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
@@ -120,10 +109,6 @@ func TestASeedsVersionQueuedAfterATighteningInstallKeepsTheSeedsStamp(t *testing
 	}
 }
 
-// A person's rebuild that drops an answered ask's block, overtaken by an install in which the
-// ask's type no longer waits, states no removal of the ask: the removal its first run staged under
-// the earlier schema goes with that run.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestARebuildAcrossAWaitingTypesInstallStatesNoRemovalItsFirstRunStaged(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
@@ -162,10 +147,6 @@ func TestARebuildAcrossAWaitingTypesInstallStatesNoRemovalItsFirstRunStaged(t *t
 	}
 }
 
-// An agent's edit that puts a list in a callout, overtaken after its change by an install whose
-// callouts hold paragraphs alone, answers the refusal the same edit gets after the install, never
-// an internal error.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnEditATighteningInstallOvertakesAfterItsChangeAnswersTheEditsOwnRefusal(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
@@ -195,10 +176,6 @@ func TestAnEditATighteningInstallOvertakesAfterItsChangeAnswersTheEditsOwnRefusa
 	}
 }
 
-// A person's room edit that drops an answered ask's block, versioned by an agent's named version
-// that an install in which the ask's type no longer waits overtakes, states no removal of the ask:
-// the version judges the room's removals inside its own step.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestANamedVersionAcrossAWaitingTypesInstallJudgesTheRoomsRemovalsInItsStep(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
@@ -246,5 +223,67 @@ func TestANamedVersionAcrossAWaitingTypesInstallJudgesTheRoomsRemovalsInItsStep(
 	}
 	if len(held) != 0 {
 		t.Errorf("the named version stated the removals %+v of an ask whose type no longer waits, want none", held)
+	}
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, id := newResidentReadService(t, calloutsDocument)
+	newRoomPeer(t, service, id, 1, reuseAlice, nil)
+	waitForLandedAppends(t, service, id)
+	checks := 0
+	service.OnWriteSchemaCheckForTest(func() {
+		checks++
+		if checks != 1 {
+			return
+		}
+		schema := installedSchema(t)
+		for index := range schema.Types {
+			if schema.Types[index].Name == "callout" {
+				schema.Types[index].Since = schema.Version
+				schema.Types[index].CreatableSince = schema.Version
+			}
+		}
+		if err := pmdoc.Install(schema); err != nil {
+			t.Errorf("install the schema that raises the callout's declared minimum: %v", err)
+		}
+	})
+	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+	var made stagedVersion
+	if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
+		tree := liveTree(t, service, id)
+		markdown, offsets, err := renderTreeWithOffsets(tree)
+		if err != nil {
+			return err
+		}
+		made, err = service.stageVersion(ctx, id, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil)
+		if err != nil {
+			return err
+		}
+		if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs)); err != nil {
+			return err
+		}
+		_, err = service.writeVersionTx(ctx, tx, id, made.rendered, reuseAgent, &versionWrite{
+			named: true, authors: []model.Actor{reuseAgent}, staged: &made,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("store the checked version after the next install: %v", err)
+	}
+	if checks != 2 || made.since != pmdoc.SchemaVersion() || made.stamp.Token == nil || made.stamp.Renderer == nil {
+		t.Fatalf("the version step made since %d, stamp %+v after %d checks, want the installed minimum and a stamp after two checks", made.since, made.stamp, checks)
+	}
+	var declared int
+	var token *string
+	var renderer *int
+	if err := service.store.Pool.QueryRow(t.Context(), `
+		select coalesce(`+versions.SchemaVersionOf("v")+`, 0), document_token, renderer_version
+		from artifact_versions v where artifact_id = $1 order by number desc limit 1
+	`, id).Scan(&declared, &token, &renderer); err != nil {
+		t.Fatalf("read the stored version's checked metadata: %v", err)
+	}
+	if declared != made.since || token == nil || renderer == nil || *token != *made.stamp.Token || *renderer != *made.stamp.Renderer {
+		t.Errorf("the version stored since %d, token %v, renderer %v, want checked since %d and stamp %+v", declared, token, renderer, made.since, made.stamp)
 	}
 }

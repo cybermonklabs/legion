@@ -83,6 +83,16 @@ The three share one module, which pins their dependency versions, and one image;
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
 
+- A schema-dependent document write step returns all of its decisions before it changes shared state.
+  `docs.UnderWriteSchema` checks the schema after the step and repeats the whole step once if an install overtook it, discarding the first result and its staged effects.
+  A second move returns a retryable 503 and stores none of the request.
+  The issue-create duplicate gate's judgment and its seed use the same checked schema.
+
+- The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
+  A settlement overtaken before its stamp keeps its pending row and schedules another pass without counting a failure.
+  After a stamp but without repairs, an overtaken version stores the stamp alone and schedules that pass.
+  A settlement that has already changed its room through repairs retries the version stage once more, then retains the ordinary abandon path if that stage is overtaken again, because another pass would not recreate the repair events.
+
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
   A mark that an earlier build wrote keeps its agent's id.
