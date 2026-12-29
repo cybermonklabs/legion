@@ -15,7 +15,7 @@ func TestABacklogOfTheRootStopsTheCheckerOfItsVerifyingChild(t *testing.T) {
 	rig := newWaitRig(t, claim.RoleTester)
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
-	rig.mergeChild()
+	takeMergeAndOpenCheck(t, rig, waitChild, waitChildNumber, waitChildMerge, headTwo)
 	if check := rig.check(waitChild); !check.Open() {
 		t.Fatalf("the child's check after its first read = %+v, want it open", check)
 	}
@@ -28,7 +28,7 @@ func TestABacklogOfTheRootStopsTheCheckerOfItsVerifyingChild(t *testing.T) {
 	}
 	before := checkerStops(t, rig.pool, waitChild)
 
-	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
+	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true})
 
 	if got := checkerStops(t, rig.pool, waitChild); got <= before {
 		t.Fatalf("releasing session ends of the verifying child's checker after the root's backlog = %d, want more than %d: a stop reaches every open descendant's local work", got, before)
@@ -38,7 +38,8 @@ func TestABacklogOfTheRootStopsTheCheckerOfItsVerifyingChild(t *testing.T) {
 func TestABacklogOfAVerifyingRootStopsItsOwnChecker(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
-	mergedRoot(t, rig)
+	rig.seedRoot(phase.Merging, "retro")
+	takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
 	if check := rig.check(waitRoot); !check.Open() {
 		t.Fatalf("the root's check after its first read = %+v, want it open", check)
 	}
@@ -51,7 +52,7 @@ func TestABacklogOfAVerifyingRootStopsItsOwnChecker(t *testing.T) {
 	}
 	before := checkerStops(t, rig.pool, waitRoot)
 
-	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
+	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true})
 
 	if got := checkerStops(t, rig.pool, waitRoot); got <= before {
 		t.Fatalf("releasing session ends of the verifying root's own checker after a person's backlog = %d, want more than %d: a stop reaches the issue's own local work", got, before)
