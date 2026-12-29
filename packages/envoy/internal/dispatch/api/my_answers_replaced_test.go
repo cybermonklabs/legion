@@ -61,7 +61,7 @@ func replacedMyAnswers(t *testing.T, served *server, login, query string) displa
 	if err != nil {
 		t.Fatalf("%s: read the replaced statement: %v", query, err)
 	}
-	response, err := served.collectMyAnswers(r, rows, limit, offset)
+	response, err := served.collectMyAnswers(r, rows, model.CanonicalLogin(caller.ID), limit, offset, true)
 	if err != nil {
 		t.Fatalf("%s: collect the replaced statement's rows: %v", query, err)
 	}
