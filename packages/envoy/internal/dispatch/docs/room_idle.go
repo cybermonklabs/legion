@@ -95,7 +95,7 @@ func (s *Service) keepOpen(state *roomState) {
 
 // idleLocked answers whether nothing is inside the open document but own, the write that asks for
 // its close; every other caller passes nil. A save that the document owes does not hold it: the
-// stored row that owes it outlives the document, and a closed issue's document never pays it.
+// stored row that owes it outlives the document, and the save opens the document again.
 func (s *Service) idleLocked(state *roomState, own *liveWrite) bool {
 	return len(state.parked) == 0 && s.idleButForParkedLocked(state, own)
 }

@@ -133,11 +133,12 @@ func TestAKeptDocumentOfAnOldHistoryIsNotUsed(t *testing.T) {
 		name     string
 		replace  func(t *testing.T, here agentDocument)
 		signaled bool
+		deletes  int64
 		want     string
 	}{
 		{name: "rebuilt", replace: rebuild, want: "An older copy holds the next edit."},
 		{name: "rebuilt_and_signaled", replace: rebuild, signaled: true, want: "An older copy holds the next edit."},
-		{name: "deleted_and_restored", want: "One place holds the next edit.", replace: func(t *testing.T, here agentDocument) {
+		{name: "deleted_and_restored", deletes: 1, want: "One place holds the next edit.", replace: func(t *testing.T, here agentDocument) {
 			t.Helper()
 			markDeletedAndRestored(t, here.onAnotherServer(t).handler, here.database, here.artifactID, 1)
 		}},
@@ -157,6 +158,7 @@ func TestAKeptDocumentOfAnOldHistoryIsNotUsed(t *testing.T) {
 			here.mustEdit(t, agent, "One place is open.", editedOnce)
 			awaitSettledDocuments(t, here.database)
 			row.replace(t, here)
+			here.deletes = row.deletes
 			here.requireOpen(t, "of the old history", true, "before the next edit")
 			here.parkEditAt(t, docs.PauseBeforeLock)
 			here.parkEditAt(t, docs.PauseAfterCommit)

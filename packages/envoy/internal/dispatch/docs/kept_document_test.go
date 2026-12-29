@@ -259,6 +259,8 @@ func TestAWriteThatRebuiltPublishesNothingOfTheOldHistory(t *testing.T) {
 		}
 	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
+		// The rebuild reads the edit's row in this transaction, so the row must not wait for the commit.
+		ledgerFrom(ctx).writes.Seal()
 		if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "More text."}}, editingAgent, nil); err != nil {
 			return err
 		}

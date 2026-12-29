@@ -23,6 +23,7 @@ type agentDocument struct {
 	database   *store.Store
 	documents  *docs.Service
 	artifactID string
+	deletes    int64
 }
 
 func newAgentDocument(t *testing.T) agentDocument {
@@ -56,6 +57,9 @@ func (d agentDocument) edit(t *testing.T, session, find, with string, preconditi
 	}
 	if precondition != nil {
 		body["precondition"] = precondition
+	}
+	if d.deletes != 0 {
+		body["delete_count"] = d.deletes
 	}
 	return sessionRequest(t, d.handler, http.MethodPost, "/api/v1/artifacts/"+d.artifactID+"/edits", body)
 }
