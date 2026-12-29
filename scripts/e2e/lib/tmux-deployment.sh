@@ -17,38 +17,37 @@ drop_role_environment() {
   [ "${#role_environment_dropped[@]}" = 0 ] || unset "${role_environment_dropped[@]}"
 }
 
+require_postgres() {
+  local LC_ALL=C
+  # Each reader of the DSN decodes its query differently, and legion-testpg decodes %2F alone, so no
+  # encoding of another character reaches all of them.
+  [[ $work =~ ^/[A-Za-z0-9/._-]+$ ]] ||
+    fail "the run's directory $work cannot be part of a PostgreSQL URL: set TMPDIR to an absolute path of letters, digits, / . _ and - alone"
+  command -v psql >/dev/null || fail "psql is required: it creates the dispatch database on the run's cluster and reads the daemon's database there"
+  "$root/packages/daemon/docker/legion-testpg" check >/dev/null ||
+    fail "legion-testpg check found no PostgreSQL to start the run's private cluster with (above): a Legion pod has one under /usr/lib/postgresql; elsewhere, set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
+}
+
+# legion-testpg checks no password, so over TCP any account of the machine could write the databases
+# a run's verdict is read from. The cluster listens on a socket alone, in a directory only this user
+# can enter: legion-testpg would make that directory with the caller's umask.
 start_postgres() {
-  if command -v docker >/dev/null; then
-    start_docker_postgres
-    rig_postgres="container $pg_container"
-    return 0
-  fi
   testpg_dir=$work/testpg
-  port_pg=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') ||
-    fail "python3 could not pick a loopback port for legion-testpg's cluster"
-  pg_url="postgres://${deployment_tag//-/_}@127.0.0.1:$port_pg"
+  mkdir -m 0700 "$testpg_dir" || fail "could not make $testpg_dir for the run's Postgres"
+  pg_url="postgres://${deployment_tag//-/_}@"
+  pg_query="host=$testpg_dir/sockets&port=5432"
   # shellcheck disable=SC2094 # legion-testpg writes this log in place; nothing here reads it
-  LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$evidence/logs/postgres.log" LEGION_TEST_PG_DSN="$pg_url/legion?sslmode=disable" \
-    legion-testpg ensure >>"$evidence/logs/postgres.log" 2>&1 ||
+  LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$evidence/logs/postgres.log" LEGION_TEST_PG_DSN="$(pg_dsn legion)" \
+    "$root/packages/daemon/docker/legion-testpg" ensure >>"$evidence/logs/postgres.log" 2>&1 ||
     fail "legion-testpg could not serve the run's Postgres from $testpg_dir; see $evidence/logs/postgres.log"
-  psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c 'create database dispatch' >>"$evidence/logs/postgres.log" 2>&1 ||
-    fail "could not create the dispatch database on legion-testpg's cluster; see $evidence/logs/postgres.log"
-  rig_postgres="legion-testpg's cluster in $testpg_dir as ${deployment_tag//-/_}"
+  psql -X -w -tAq "$(pg_dsn legion)" -c 'create database dispatch' >>"$evidence/logs/postgres.log" 2>&1 ||
+    fail "could not create the dispatch database on the run's cluster; see $evidence/logs/postgres.log"
+  rig_postgres="legion-testpg's cluster as ${deployment_tag//-/_}, on the socket in $testpg_dir/sockets alone"
 }
 
 start_nats() {
   local nats_version
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
-  if command -v docker >/dev/null; then
-    # shellcheck source-path=SCRIPTDIR source=nats-image.sh
-    . "$root/scripts/e2e/lib/nats-image.sh"
-    docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
-    port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
-    [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
-    until_true "$rig_service_wait" "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
-    rig_nats="container $nats_container ($nats_image)"
-    return 0
-  fi
   nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
     fail "go list could not read the nats-server version packages/envoy/go.mod pins"
   [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
@@ -63,12 +62,8 @@ start_nats() {
 }
 
 stop_rig_services() {
-  if command -v docker >/dev/null; then
-    docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
-    return 0
-  fi
   if [ -n "$testpg_dir" ]; then
-    LEGION_TESTPG_DIR="$testpg_dir" legion-testpg stop >>"$evidence/logs/postgres.log" 2>&1 ||
+    LEGION_TESTPG_DIR="$testpg_dir" "$root/packages/daemon/docker/legion-testpg" stop >>"$evidence/logs/postgres.log" 2>&1 ||
       printf "legion-testpg could not stop the run's Postgres in %s; see %s\n" "$testpg_dir" "$evidence/logs/postgres.log" >&2
   fi
   stop_tree "$nats_pid" || true
@@ -146,7 +141,7 @@ start_listener() {
   ENVOY_API_TOKEN="$token" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$deployment_tag-$$" NATS_URLS="nats://$nats_host:$port_nats" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
@@ -170,7 +165,7 @@ cp -- "$GIT_SSL_CAINFO" "$1" && shift 2 && exec "$@"' sh "$airlock_bundle" "$wor
   fi
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
+    -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     LEGION_BUN_PATH="$realbin/bun" "$@" \
     "${daemon[@]}"
@@ -331,7 +326,7 @@ pane_watcher() {
 }
 unchecked_launches() {
   local inc
-  for inc in $(jq -R -r 'fromjson? | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log"); do
+  for inc in $(jq -R -r 'fromjson? | objects | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log"); do
     grep -qF "$inc " "$evidence/pane-endpoints-checked.txt" || printf '%s\n' "$inc"
   done
 }

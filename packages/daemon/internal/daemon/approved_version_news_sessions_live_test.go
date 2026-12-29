@@ -41,7 +41,7 @@ const (
 
 var sessionsPlanOnly = flag.Bool("part-two-plan", false, "print the plan of part two's runs the pick makes, and make none of them")
 
-const sessionsDefaultModel = "claude-opus-5-5"
+const sessionsDefaultModel = "claude-opus-5-6"
 
 const sessionsThinking = "xhigh"
 
@@ -528,7 +528,7 @@ func (r *sessionsRun) quiet(member *sessionsMember, role claim.Role, since *time
 	r.t.Helper()
 	held := r.claim(r.token(member, role))
 	switch {
-	case held.State == string(supervise.StateWorking) || held.Pending != nil:
+	case claimHeldIn(held, supervise.StateWorking, nil) || held.Pending != nil:
 		*since = time.Time{}
 	case since.IsZero():
 		*since = time.Now()

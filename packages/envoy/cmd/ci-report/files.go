@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/internal/gitblob"
 )
 
 func filesAt(dir, commit string) (notes.Set, error) {
@@ -43,7 +44,7 @@ func filesAt(dir, commit string) (notes.Set, error) {
 	}
 
 	var set notes.Set
-	var names, blobs []string
+	var names, paths, blobs []string
 	var refusals []error
 	var listed int64
 	for _, entry := range strings.Split(strings.TrimSuffix(string(listing), "\x00"), "\x00") {
@@ -67,7 +68,7 @@ func filesAt(dir, commit string) (notes.Set, error) {
 		if err := notes.CheckSize(path, size); err != nil {
 			refusals = append(refusals, err)
 		}
-		names, blobs, listed = append(names, name), append(blobs, fields[2]), listed+size
+		names, paths, blobs, listed = append(names, name), append(paths, path), append(blobs, fields[2]), listed+size
 	}
 	if err := notes.CheckSet(dir, len(names), listed); err != nil {
 		return set, &notes.SizeRefusal{Held: len(names), Problems: []error{err}}
@@ -76,7 +77,7 @@ func filesAt(dir, commit string) (notes.Set, error) {
 		return set, &notes.SizeRefusal{Held: len(names), Problems: refusals}
 	}
 
-	contents, err := readBlobs(blobs)
+	contents, err := gitblob.Read(runGit, paths, blobs)
 	if err != nil {
 		return set, fmt.Errorf("cannot be read: %w", err)
 	}
@@ -111,31 +112,6 @@ func treeAt(commit, at string) (string, error) {
 		return "", fmt.Errorf("is a %s at %s, not a directory", kind, commit)
 	}
 	return fields[2], nil
-}
-
-func readBlobs(shas []string) ([][]byte, error) {
-	if len(shas) == 0 {
-		return nil, nil
-	}
-	out, err := runGit(strings.NewReader(strings.Join(shas, "\n")+"\n"), "cat-file", "--batch")
-	if err != nil {
-		return nil, err
-	}
-	contents := make([][]byte, 0, len(shas))
-	for _, sha := range shas {
-		header, rest, ok := bytes.Cut(out, []byte("\n"))
-		fields := strings.Fields(string(header))
-		if !ok || len(fields) != 3 || fields[0] != sha || fields[1] != "blob" {
-			return nil, fmt.Errorf("git cat-file --batch answered %q for the blob %s", header, sha)
-		}
-		size, err := strconv.Atoi(fields[2])
-		if err != nil || size < 0 || size >= len(rest) || rest[size] != '\n' {
-			return nil, fmt.Errorf("git cat-file --batch answered a blob %s of size %q and %d bytes", sha, fields[2], len(rest))
-		}
-		contents = append(contents, rest[:size:size])
-		out = rest[size+1:]
-	}
-	return contents, nil
 }
 
 func runGit(stdin io.Reader, args ...string) ([]byte, error) {

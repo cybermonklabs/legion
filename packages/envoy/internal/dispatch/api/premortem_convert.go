@@ -42,6 +42,7 @@ type PremortemReport struct {
 	Lens             PremortemLens     `json:"lens"`
 	Risks            []PremortemRisk   `json:"risks"`
 	Summary          string            `json:"summary"`
+	sends            docs.RoomSyncSends
 }
 
 type PremortemDocument struct {
@@ -448,13 +449,6 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			if !ok || kind != refs.BlockNodeKind {
 				continue
 			}
-			unseen, err := farEndUnseen(ctx, q, kind, id)
-			if err != nil {
-				return nil, nil, err
-			}
-			if unseen {
-				continue
-			}
 			target := refs.Target{Kind: kind, ID: id}
 			named[address] = target
 			if !slices.Contains(targets, target) {
@@ -520,20 +514,20 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	if err := lockReasoningOwners(ctx, tx, key, checks); err != nil {
-		return PremortemReport{}, nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
+	err := lockReasoningOwners(ctx, tx, key, checks)
+	if err == nil {
+		_, _, err = issueStatus(ctx, key, lockedOwnerRead(tx))
 	}
-	_, _, err := issueStatus(ctx, key, lockedOwnerRead(tx))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
 	}
 	if err != nil {
-		return PremortemReport{}, nil, fmt.Errorf("read the issue %s: %w", key, err)
+		return PremortemReport{}, nil, fmt.Errorf("lock and read the issue %s and the documents of the checks its map names: %w", key, err)
 	}
 	source, err := readPremortemSource(ctx, tx, key, slug)
 	if err != nil {
@@ -565,7 +559,6 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
 	}
-	reader := proving.Recorded()
 	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries)
 	if err != nil {
 		return PremortemReport{}, nil, err
@@ -604,15 +597,15 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	}
 
 	lens := refs.StoreRef(graphstore.KindLens, lensID)
-	convert := func(q pgx.Tx) (model.Event, error) {
+	convert := func(q pgx.Tx) (docs.Retirement, error) {
 		retired, err := retireConvertedDocument(ctx, q, source, key, lensID, lens, at, recorded)
 		if err != nil {
-			return model.Event{}, err
+			return docs.Retirement{}, err
 		}
 		if _, err := writeReasoningNodes(ctx, q, reasoningWrite{
 			reasoningCaller: reasoningCaller{proving: proving, recorded: recorded}, issue: key, at: at, nodes: nodes,
 		}); err != nil {
-			return model.Event{}, err
+			return docs.Retirement{}, err
 		}
 		return retired, nil
 	}
@@ -637,24 +630,24 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	if err != nil {
 		return PremortemReport{}, nil, refusedPrevention(err, document, preventions)
 	}
-	report.Lens.Address, report.Document.MovedTo = &lens, &lens
+	report.Lens.Address, report.Document.MovedTo, report.sends = &lens, &lens, retired.Sends
 	report.Summary = fmt.Sprintf("Converted %s (version %d) into the pre-mortem lens %s under %s, with %d risks; "+
 		"the document is retired and its address moves to the lens.", source.address, source.version, lens, key, len(report.Risks))
-	return report, []model.Event{retired}, nil
+	return report, []model.Event{retired.Event}, nil
 }
 
-func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (model.Event, error) {
+func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
 	if err := writeReasoningPointer(ctx, tx, reasoningPointer{issue: key, action: pointerAppend, pointer: graphstore.Tuple{
 		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
 		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
-		return model.Event{}, err
+		return docs.Retirement{}, err
 	}
 	retirement, err := docs.RetireDocument(ctx, tx, source.id, actor, "converted into the pre-mortem lens "+lens)
 	if err != nil {
-		return model.Event{}, fmt.Errorf("retire %s: %w", source.address, err)
+		return docs.Retirement{}, fmt.Errorf("retire %s: %w", source.address, err)
 	}
-	return retirement.Event, nil
+	return retirement, nil
 }
 
 func refusedPrevention(err error, document premortem, preventions map[int]premortemPrevention) error {
@@ -751,7 +744,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, caller.reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *artifactDeletedRefusal
@@ -784,6 +777,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ctx, events...)
+	s.deps.Docs.CountRoomSyncSends(report.sends)
 	shapeBuilt(wantsDisplayTrees(r), report.shape)
 	if !report.DryRun {
 		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)

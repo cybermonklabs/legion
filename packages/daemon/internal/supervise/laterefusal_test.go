@@ -18,9 +18,11 @@ func TestARefusalLandingWhileTheClaimRelaunchesClearsTheMark(t *testing.T) {
 		name    string
 		expires int
 		end     func(h *harness)
+		before  Budgets
 	}{
-		{name: "the process dies after the wait runs out", expires: 1, end: func(h *harness) { h.observe(runtime.Gone) }},
-		{name: "the third expiry retires and relaunches", expires: 3},
+		{name: "the process dies after the wait runs out", expires: 1, end: func(h *harness) { h.observe(runtime.Gone) },
+			before: Budgets{LaunchFailures: 1, Deaths: 1, PromptFailures: 1}},
+		{name: "the third expiry retires and relaunches", expires: 3, before: Budgets{PromptRetires: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -45,8 +47,17 @@ func TestARefusalLandingWhileTheClaimRelaunchesClearsTheMark(t *testing.T) {
 			if p := h.pending(); p.DeliveredAt.IsZero() {
 				t.Fatalf("pending before the refusal = %+v, want the given-up prompt's mark standing", p)
 			}
+			if got := h.claim().Budgets; got != tc.before {
+				t.Fatalf("budgets before the refusal = %+v, want %+v", got, tc.before)
+			}
 
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: marking.DeliveryID, Error: "the model provider refused the request"})
+			after := tc.before
+			after.PromptFailures = 0
+			h.wantBudgets(after)
+			if stored := h.store.load(testToken).Budgets; stored != after {
+				t.Fatalf("stored budgets after the refusal = %+v, want %+v: the answer ends the run of silent prompt failures", stored, after)
+			}
 			h.conn.FailPrompt(errBoom)
 			h.reach(StateReady)
 
@@ -226,14 +237,14 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			id := h.pending().ID
 			h.store.fail("RetireDelivery", failure)
-			_ = h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
+			_ = h.handle(RequestEnd{Claim: testToken})
 			return id
 		}},
 		{name: "suspended, replayed", unawaited: true, hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			id := h.pending().ID
 			h.store.fail("RetireDelivery", failure)
-			_ = h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
+			_ = h.handle(RequestEnd{Claim: testToken})
 			return id
 		}},
 		{name: "idle", hold: func(h *harness, failure error) string {
@@ -543,25 +554,36 @@ func TestALateAcknowledgementOfARetiredTaskRecordsNothing(t *testing.T) {
 	}
 }
 
-func TestAReplayedRefusalOfAnUnconfirmedTaskKeepsItsWait(t *testing.T) {
+func TestAReplayedRefusalOfTheAcknowledgedPromptChargesNothingPastItsWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		refusal   string
 		outcome   runtime.Outcome
 		streaming bool
+		send      func(acked string) string
+		stands    bool
 		charged   int
+		counted   int
 	}{
-		{name: "the agent refused the work", refusal: "the model provider refused the request", outcome: runtime.OutcomePromptRefused, charged: 1},
-		{name: "the agent is in a turn of its own", refusal: busyWords, outcome: runtime.OutcomeAgentBusy, charged: 0},
+		{name: "the agent refused the work", refusal: "the model provider refused the request", outcome: runtime.OutcomePromptRefused,
+			counted: 1},
+		{name: "the agent is in a turn of its own", refusal: busyWords, outcome: runtime.OutcomeAgentBusy},
 		{name: "the agent is in a turn of its own, its refusal carrying no code and the agent streaming when asked",
-			refusal: busyWords, outcome: runtime.OutcomeUnrecognised, streaming: true, charged: 0},
+			refusal: busyWords, outcome: runtime.OutcomeUnrecognised, streaming: true},
+		{name: "the refusal names another send of the task, so the acknowledged prompt's wait stands",
+			refusal: "the model provider refused the request", outcome: runtime.OutcomePromptRefused,
+			send: func(string) string { return "another send of the task" }, stands: true, charged: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-			d := h.wantPrompts(1)[0].DeliveryID
+			first := h.wantPrompts(1)[0]
+			d, send := first.DeliveryID, first.SendID
+			if tc.send != nil {
+				send = tc.send(send)
+			}
 			charged := h.claim().Budgets
 			replacement := reconnect(h, false)
 			if prompts := replacement.Prompts(); len(prompts) != 0 {
@@ -569,15 +591,18 @@ func TestAReplayedRefusalOfAnUnconfirmedTaskKeepsItsWait(t *testing.T) {
 			}
 			replacement.SetStreaming(tc.streaming)
 
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: tc.refusal, Outcome: tc.outcome, Replayed: true,
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, SendID: send, Error: tc.refusal, Outcome: tc.outcome, Replayed: true,
 				ConnSequence: replacement.Sequence()})
-			if p := h.pending(); p.ID != d || !p.DeliveredAt.IsZero() || h.claim().Budgets != charged {
-				t.Fatalf("after the replayed refusal: pending %+v budgets %+v, want %s kept, its mark cleared, nothing charged",
-					p, h.claim().Budgets, d)
+			if p := h.pending(); p.ID != d || p.DeliveredAt.IsZero() != !tc.stands || h.claim().Budgets != charged {
+				t.Fatalf("after the replayed refusal: pending %+v budgets %+v, want %s kept, its mark standing %t, nothing charged",
+					p, h.claim().Budgets, d, tc.stands)
 			}
 			h.advance(2 * testRPC)
 			if got := h.claim().Budgets.PromptFailures; got != charged.PromptFailures+tc.charged {
 				t.Fatalf("after the turn wait: %d prompt failures, want %d", got, charged.PromptFailures+tc.charged)
+			}
+			if p := h.pending(); p.AnsweredFailures != tc.counted {
+				t.Fatalf("after the turn wait the task counts %d answered failures, want %d", p.AnsweredFailures, tc.counted)
 			}
 		})
 	}

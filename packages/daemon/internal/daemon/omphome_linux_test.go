@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -55,7 +56,7 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 		t.Fatal(err)
 	}
 	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
-	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin)
+	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin())
 	if remaining <= 0 {
 		t.Fatal("the proof deadline expired before the supervisor started")
 	}
@@ -91,27 +92,32 @@ func superviseOmpProof() error {
 }
 
 func drainOmpProofChildren(deadline time.Time) error {
-	for {
-		pid, err := unix.Wait4(-1, nil, unix.WNOHANG|unix.WALL, nil)
-		switch {
-		case errors.Is(err, unix.ECHILD):
-			return nil
-		case errors.Is(err, unix.EINTR):
-			continue
-		case err != nil:
-			return err
+	var failed error
+	if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+		for {
+			pid, err := unix.Wait4(-1, nil, unix.WNOHANG|unix.WALL, nil)
+			switch {
+			case errors.Is(err, unix.ECHILD):
+				return true
+			case errors.Is(err, unix.EINTR):
+				continue
+			case err != nil:
+				failed = err
+				return true
+			}
+			if !time.Now().Before(deadline) {
+				return false
+			}
+			if pid != 0 {
+				continue
+			}
+			failed = killOmpProofChildren()
+			return failed != nil
 		}
-		if !time.Now().Before(deadline) {
-			return errors.New("the proof still owns children after shutdown")
-		}
-		if pid != 0 {
-			continue
-		}
-		if err := killOmpProofChildren(); err != nil {
-			return err
-		}
-		time.Sleep(10 * time.Millisecond)
+	}) {
+		return errors.New("the proof still owns children after shutdown")
 	}
+	return failed
 }
 
 func killOmpProofChildren() error {
@@ -257,6 +263,7 @@ func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 	if err != nil {
 		return nil, err
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	want := []byte("HOME=" + home)
 	var held []heldProcess
 	for _, entry := range entries {
@@ -288,18 +295,12 @@ func hasEnvPair(environ, want []byte) bool {
 }
 
 func pidfdExitedBy(fd int, deadline time.Time) bool {
-	for {
+	exited := false
+	testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
 		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 		n, err := unix.Poll(fds, 0)
-		if err == nil && n > 0 && fds[0].Revents&unix.POLLIN != 0 {
-			return true
-		}
-		if err != nil && !errors.Is(err, unix.EINTR) {
-			return false
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		exited = err == nil && n > 0 && fds[0].Revents&unix.POLLIN != 0
+		return exited || err != nil && !errors.Is(err, unix.EINTR)
+	})
+	return exited
 }

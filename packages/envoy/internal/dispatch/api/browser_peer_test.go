@@ -148,11 +148,16 @@ func (p *syncedPeer) reconnect(t *testing.T) {
 
 func (p *syncedPeer) closeAndWait(t *testing.T) {
 	t.Helper()
+	p.close()
+	p.awaitLetGo(t)
+}
+
+func (p *syncedPeer) awaitLetGo(t *testing.T) {
+	t.Helper()
 	p.mu.Lock()
 	socketID := p.socketID
 	p.mu.Unlock()
-	p.close()
-	testwait.Receive(t, "the document server to let go of the browser peer's closed connection", p.sockets.done(socketID))
+	testwait.Receive(t, "the document server to let go of the browser peer's connection", p.sockets.done(socketID))
 }
 
 func (p *syncedPeer) close() {

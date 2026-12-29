@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net"
 	"net/url"
@@ -53,19 +52,20 @@ const (
 )
 
 type Config struct {
-	Revision         string
-	SourceDigest     [sha256.Size]byte
-	Project          string
-	Port             int
-	Bind             string
-	AdvertiseHost    string
-	PostgresDSN      string
-	ConfigFile       string
-	StateDir         string
-	Runtime          Runtime
-	AdmissionCap     int
-	AdmissionP0Bound *int
-	FactScope        string
+	Revision                string
+	SourceDigest            [sha256.Size]byte
+	Project                 string
+	Port                    int
+	Bind                    string
+	TLSCertFile, TLSKeyFile string
+	AdvertiseHost           string
+	PostgresDSN             string
+	ConfigFile              string
+	StateDir                string
+	Runtime                 Runtime
+	AdmissionCap            int
+	AdmissionP0Bound        *int
+	FactScope               string
 
 	DaemonURL               string
 	OmpInvocation           string
@@ -95,8 +95,6 @@ type Config struct {
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
 
-	GitHubGraphQLShare float64
-
 	OperatorTokenFile          string
 	StateTokenFile             string
 	EnvoyURL                   string
@@ -116,31 +114,32 @@ type Config struct {
 	Linger                      time.Duration
 	ProductionCheckBound        time.Duration
 	PodUpdateGrace              time.Duration
-	StalledTreeNotice           time.Duration
-	WorkerSilence               time.Duration
-	WorkerBackground            time.Duration
+	GoalCheckInterval           time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
 	ControllerWakeInterval      time.Duration
-	BlockerMergeEndsWait        bool
 	ControllerLaunch            ControllerLaunch
 	ControllerP0                bool
-	ControllerTurnBound         time.Duration
 	ControllerSessionMaxAge     time.Duration
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	CodexIssues                 []string
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
-	WorkerStallBackstops        map[claim.Role]time.Duration
-	StallLimits                 StallLimits
 	RepositoryRenames           ghrepo.Renames
 	PrepushRepositories         []string
 	LeakCheck                   leakguard.Setting
 	ConsumerNames               consumernames.Mode
+	ScopedNATSIntake            bool
 	Hooks                       []Hook
 	Warnings                    []string
+}
+
+// APITLSRequested treats a partial pair as TLS so the daemon cannot fall back to plaintext.
+func (c *Config) APITLSRequested() bool {
+	return c.TLSCertFile != "" || c.TLSKeyFile != ""
 }
 
 const (
@@ -151,26 +150,18 @@ const (
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
 
-	DefaultGitHubGraphQLShare = 0.5
-	MinGitHubGraphQLShare     = 0.01
-
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
 
-	defaultWorkerSilence = 30 * time.Minute
-	minWorkerSilence     = 6 * time.Minute
+	DefaultGoalCheckInterval = time.Hour
+	defaultPodUpdateGrace    = 30 * time.Minute
 
-	defaultWorkerBackground = 4 * time.Hour
-
-	defaultPodUpdateGrace = 30 * time.Minute
-
-	defaultControllerTurnBound     = 90 * time.Minute
 	defaultControllerSessionMaxAge = 72 * time.Hour
 )
 
 var tossedKeys = map[string]string{
 	"worker_cap":                 "the running-worker cap no longer exists (LEGION-208 Requirement 8)",
-	"worker_idle_retire_seconds": `an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)`,
+	"worker_idle_retire_seconds": `an idle window retires no worker and releases no pod: an admitted issue keeps its pod and its workers until a person or the controller changes the issue's status`,
 	"resync_interval_seconds":    `the mirror of Dispatch and GitHub as truth, and resync's drift healing, no longer exist (LEGION-208 Design, "Ported, and tossed")`,
 	"max_recursion_depth":        "no agent starts a worker or an architect: the daemon starts every phase worker and every child's architect, one per issue, and the admission cap bounds how many issues run, so there is no spawn recursion to bound",
 }
@@ -182,7 +173,16 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"github_graphql_share":       "the daemon reads no pull request's merge state from GitHub, so no GraphQL query of it is paced; remove github_graphql_share from legion.yaml",
+	"blocker_merge_ends_wait":    "the daemon reads no blocker's pull requests from GitHub, so a blocked_by link waits for its blocker to be done; remove blocker_merge_ends_wait from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
+	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
+
+	"worker_stall_backstop_hours":   "the daemon ends no worker's turn for the time since its last step: a worker's status comes from its process, its turns and its transcript; remove worker_stall_backstop_hours from legion.yaml",
+	"controller_turn_bound_minutes": "the daemon ends no turn of the controller for its length: the controller's status comes from its process, its turns and its transcript; remove controller_turn_bound_minutes from legion.yaml",
+	"worker_silence_minutes":        "the daemon lists no worker as silent for the time since its last step; remove worker_silence_minutes from legion.yaml",
+	"worker_background_hours":       "the daemon lists no worker as silent for how long its background work runs; remove worker_background_hours from legion.yaml",
+	"stalled_tree_notice_hours":     "the daemon tells the controller of no tree for the time it has been quiet; remove stalled_tree_notice_hours from legion.yaml",
 }
 
 var migrationKeys = map[string]string{
@@ -192,7 +192,6 @@ var migrationKeys = map[string]string{
 	"repos":             "repos was replaced by projects",
 	"app_logins":        "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes",
 	"worker_budget":     "worker_budget was replaced by worker_cap",
-	"roles":             "roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml",
 }
 
 const gatesMergeMessage = "gates.merge is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes"
@@ -210,14 +209,14 @@ type fileConfig struct {
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
+	TLSCertFile      *string
+	TLSKeyFile       *string
 	OmpInvocation    *string
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
-
-	BlockerMergeEndsWait *bool
 
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
@@ -241,28 +240,25 @@ type fileConfig struct {
 	Linger                      *time.Duration
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
-	StalledTreeNotice           *time.Duration
-	WorkerSilence               *time.Duration
-	WorkerBackground            *time.Duration
-	ControllerTurnBound         *time.Duration
+	GoalCheckInterval           *time.Duration
 	ControllerSessionMaxAge     *time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
 	Controller                  *string
 	ConsumerNames               *string
+	ScopedNATSIntake            *bool
 	ControllerP0                *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
 	Counts                      map[string]int
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	CodexIssues                 []string
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
-	WorkerStallBackstops        map[claim.Role]time.Duration
 	RepositoryRenames           []ghrepo.Rename
 	LeakCheck                   *fileLeakCheck
-	GitHubGraphQLShare          *float64
 	Hooks                       *[]Hook
 	PrepushRepositories         []string
 	Warnings                    []string
@@ -349,17 +345,20 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 		return file, nil
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		key, value := root.Content[i].Value, root.Content[i+1]
+		keyNode, value := root.Content[i], root.Content[i+1]
+		key := keyNode.Value
 		var err error
 		descriptor, modelled := topLevelByName[key]
 		switch {
+		case key == codexIssuesKey && (keyNode.Kind != yaml.ScalarNode || keyNode.Tag != "!!str"):
+			return fileConfig{}, fmt.Errorf("%s must be a literal key", key)
 		case modelled:
 			err = descriptor.Read(value, key, &file)
 		case warnedKeys[key] != "":
 			file.Warnings = append(file.Warnings,
 				fmt.Sprintf("setting %s changes nothing: %s", key, warnedKeys[key]))
 		default:
-			err = classify(root.Content[i])
+			err = classify(keyNode)
 		}
 		if err != nil {
 			return fileConfig{}, err
@@ -440,32 +439,35 @@ func memberField(key, name, place string) string {
 	return key + "." + name
 }
 
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, error) {
+func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, []string, error) {
 	if value.Tag == "!!null" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if value.Kind == yaml.ScalarNode {
 		switch value.Value {
 		case "tmux":
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		case "kubernetes":
-			return nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+			return nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
 		}
-		return nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
+		return nil, nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
 	}
 	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux")
 	if value.Kind != yaml.MappingNode || len(value.Content) != 2 {
-		return nil, nil, shape
+		return nil, nil, nil, shape
 	}
 	switch value.Content[0].Value {
 	case "kubernetes":
 		k, err := readKubernetes(value.Content[1])
-		return k, nil, err
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return k, nil, retiredKubernetesWarnings(value.Content[1]), nil
 	case "tmux":
 		t, err := readTmux(value.Content[1])
-		return nil, t, err
+		return nil, t, nil, err
 	}
-	return nil, nil, shape
+	return nil, nil, nil, shape
 }
 
 func readString(value *yaml.Node, key string) (*string, error) {
@@ -839,10 +841,6 @@ func readUnit(value *yaml.Node, key string, unit time.Duration, most int) (*time
 	return &duration, nil
 }
 
-func readMinutesOrOff(value *yaml.Node, key string) (*time.Duration, error) {
-	return readUnitOrOff(value, key, time.Minute, maxTimerMinutes)
-}
-
 func readHoursOrOff(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnitOrOff(value, key, time.Hour, maxTimerSeconds/3600)
 }
@@ -858,20 +856,6 @@ func readUnitOrOff(value *yaml.Node, key string, unit time.Duration, most int) (
 		return nil, fmt.Errorf("%w, or 0 to turn the rule off", err)
 	}
 	return duration, nil
-}
-
-func readShare(value *yaml.Node, key string) (*float64, error) {
-	if value.Tag == "!!null" {
-		return nil, nil
-	}
-	var read float64
-	if (value.Tag != "!!int" && value.Tag != "!!float") || value.Decode(&read) != nil {
-		return nil, fmt.Errorf("%s must be a number", key)
-	}
-	if math.IsNaN(read) || math.IsInf(read, 0) || read < MinGitHubGraphQLShare || read > 1 {
-		return nil, fmt.Errorf("%s must be at least %v and at most 1", key, MinGitHubGraphQLShare)
-	}
-	return &read, nil
 }
 
 func validURL(value, key string) (*url.URL, error) {
@@ -932,16 +916,12 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Runtime:                 Runtime{Name: defaultRuntimeName},
 		AdmissionCap:            defaultAdmissionCap,
 		WorkerWakesPerMinute:    defaultWorkerWakesPerMinute,
-		GitHubGraphQLShare:      DefaultGitHubGraphQLShare,
 		EnvoyURL:                defaultEnvoyURL,
 		Gates:                   Gates{Design: DesignGateRootIssues.Steps()},
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          defaultPodUpdateGrace,
-		StalledTreeNotice:       6 * time.Hour,
-		WorkerSilence:           defaultWorkerSilence,
-		WorkerBackground:        defaultWorkerBackground,
-		ControllerTurnBound:     defaultControllerTurnBound,
+		GoalCheckInterval:       DefaultGoalCheckInterval,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
 		Warnings:                file.Warnings,
 	}
@@ -1061,15 +1041,8 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.WorkerWakesPerMinute < 0 {
 		return Config{}, errors.New("worker_wakes_per_minute must be 0 (the pacing off) or a positive integer")
 	}
-	if file.ControllerTurnBound != nil {
-		cfg.ControllerTurnBound = *file.ControllerTurnBound
-	}
 	if file.ControllerSessionMaxAge != nil {
 		cfg.ControllerSessionMaxAge = *file.ControllerSessionMaxAge
-	}
-
-	if file.GitHubGraphQLShare != nil {
-		cfg.GitHubGraphQLShare = *file.GitHubGraphQLShare
 	}
 
 	if err := resolveStage2(file, configDir, &cfg); err != nil {
@@ -1083,23 +1056,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
-	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
-	if err := checkSlackChannels(cfg); err != nil {
-		return Config{}, err
-	}
 	if file.Capabilities != nil {
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
+	cfg.CodexIssues = file.CodexIssues
 	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
 	if err := checkRoleConfigFiles(cfg); err != nil {
-		return Config{}, err
-	}
-	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
-	if err := checkStallBackstops(cfg); err != nil {
-		return Config{}, err
-	}
-	if err := checkWorkerSilence(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := checkMemory(cfg); err != nil {
@@ -1118,6 +1081,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveConsumerNames(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	if file.ScopedNATSIntake != nil {
+		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
+	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -1126,6 +1092,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
 	if err := checkDeploymentRoleKeys(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.CheckCodex(); err != nil {
 		return Config{}, err
 	}
 	if cfg.Runtime.Name == "kubernetes" {
@@ -1218,40 +1187,6 @@ func checkTmuxProviderKeyNames(file fileConfig) error {
 	return nil
 }
 
-func checkSlackChannels(cfg Config) error {
-	if cfg.ControllerLaunch == ControllerLaunchDaemon && cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.AgentSecrets != nil {
-		return nil
-	}
-	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
-		if len(cfg.Projects[key].SlackChannels) > 0 {
-			return fmt.Errorf("%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", projectField(key, cfg.Projects[key]))
-		}
-	}
-	return nil
-}
-
-func durationShown(d time.Duration, name string) string {
-	if text := d.String(); !tokenShaped(text) {
-		return text
-	}
-	return name
-}
-
-func keyWithDuration(key string, d time.Duration) string {
-	if text := d.String(); !tokenShaped(text) {
-		return key + " (" + text + ")"
-	}
-	return key
-}
-
-func checkWorkerSilence(cfg Config) error {
-	if cfg.WorkerSilence >= minWorkerSilence {
-		return nil
-	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn",
-		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
-}
-
 func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	cfg.DaemonURL = fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
 	if file.DaemonURL != nil {
@@ -1260,6 +1195,16 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 			return err
 		}
 		cfg.DaemonURL = normalized
+	}
+	if (file.TLSCertFile == nil) != (file.TLSKeyFile == nil) {
+		return errors.New("tls_cert_file and tls_key_file must be set together")
+	}
+	if file.TLSCertFile != nil {
+		if !strings.HasPrefix(cfg.DaemonURL, "https://") {
+			return errors.New("tls_cert_file and tls_key_file require an https:// daemon_url")
+		}
+		cfg.TLSCertFile = underConfig(*file.TLSCertFile, configDir)
+		cfg.TLSKeyFile = underConfig(*file.TLSKeyFile, configDir)
 	}
 
 	if file.OmpInvocation != nil {

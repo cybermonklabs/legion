@@ -43,7 +43,6 @@ const v1ConditionalProject = "CONDVONE"
 type v1ConditionalRig struct {
 	handler  http.Handler
 	database *store.Store
-	routes   []apiRoute
 	listener *fakeListener
 	broker   *tourSecretsBroker
 	issue    string
@@ -59,8 +58,8 @@ func newV1ConditionalRig(t *testing.T, withBroker bool) *v1ConditionalRig {
 		rig.broker.answer(http.MethodGet, "/v1/pending", http.StatusOK, map[string]any{"pending": []any{}})
 		options.agentSecretsURL = rig.broker.server.URL
 	}
-	handler, database, _, served := newRegisteredTestServer(t, options)
-	rig.handler, rig.database, rig.routes = handler, database, served.routes()
+	handler, database, _, _ := newRegisteredTestServer(t, options)
+	rig.handler, rig.database = handler, database
 	rig.issue = createTestIssue(t, handler, v1ConditionalProject, "An issue of alice's")
 	awaitSettledDocuments(t, database)
 	return rig
@@ -96,8 +95,7 @@ type v1ConditionalReadRow struct {
 	otherReader string
 }
 
-func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
-	t.Parallel()
+func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []apiRoute) {
 	openAnAsk := func(t *testing.T, rig *v1ConditionalRig) { rig.openAskForAlice(t, "Which way first?") }
 	openAnotherAsk := func(t *testing.T, rig *v1ConditionalRig) { rig.openAskForAlice(t, "Which way next?") }
 	registerSecond := func(_ *testing.T, rig *v1ConditionalRig) {
@@ -165,17 +163,17 @@ func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
 			if row.seed != nil {
 				row.seed(t, rig)
 			}
-			index := slices.IndexFunc(rig.routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == row.route })
+			index := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == row.route })
 			if index < 0 {
 				t.Fatalf("the server mounts no %s", row.route)
 			}
-			if route := rig.routes[index]; route.Version != apiV1 || !route.tagsItsAnswers() {
+			if route := routes[index]; route.Version != apiV1 || !route.tagsItsAnswers() {
 				t.Fatalf("%s is no /api/v1 read the conditional-read layer serves, so the row reads no layer", row.route)
 			}
 			read := func(login string, gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 				return listRead(t, rig.handler, row.target, listReadOptions{login: login, gzip: gzip, etag: ifNoneMatch})
 			}
-			if !requireConditionalReads(t, rig.routes[index], func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+			if !requireConditionalReads(t, routes[index], func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 				return read("alice", gzip, ifNoneMatch)
 			}) {
 				t.Fatalf("UNKNOWN: GET %s answered no JSON, so its reads prove nothing of the layer", row.target)

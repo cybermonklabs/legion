@@ -9,6 +9,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), willNotTake func(context.Context) bool) (T, error) {
@@ -17,28 +20,39 @@ func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), 
 		if !isNoStreamResponse(err) || willNotTake(ctx) {
 			return value, err
 		}
-		if nearEnd(ctx) || pause(ctx, noStreamPause(sent, rand.Int64N)) != nil || nearEnd(ctx) {
+		if nearEnd(ctx) || noStreamClockOf(ctx).Sleep(ctx, noStreamPause(sent, rand.Int64N)) != nil || nearEnd(ctx) {
 			return value, err
 		}
 	}
+}
+
+type noStreamClockKey struct{}
+
+func noStreamClockOf(ctx context.Context) clock.Clock {
+	if c, ok := ctx.Value(noStreamClockKey{}).(clock.Clock); ok {
+		return c
+	}
+	return clock.Real()
 }
 
 func isNoStreamResponse(err error) bool {
 	return errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
 }
 
-const noStreamMargin = 100 * time.Millisecond
+// NoStreamMargin is the time a key-value write keeps between the end of each send and its caller's
+// deadline: its first send ends that long before the caller's deadline.
+const NoStreamMargin = 100 * time.Millisecond
 
 func nearEnd(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return true
 	}
 	deadline, ok := ctx.Deadline()
-	return ok && time.Until(deadline) < noStreamMargin
+	return ok && time.Until(deadline) < NoStreamMargin
 }
 
 func noStreamPause(sent int, draw func(n int64) int64) time.Duration {
-	return promptRedialWait(sent, draw)
+	return natsconn.PromptRedialWait(sent, draw)
 }
 
 func streamGone(ctx context.Context, owner *Client, read func() error, listed func(context.Context) (bool, error)) bool {

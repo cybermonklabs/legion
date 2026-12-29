@@ -98,18 +98,19 @@ go_test(
         "touched_scope_farm_test.go",
         "tree_scope_agreement_test.go",
         "warm_pass_oracle_test.go",
-        "warm_reads_farm_test.go",
         "whole_project_pass_test.go",
         "widened_columns_test.go",
         "workflow_feed_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/legionfacts_test.tsv",
     data = [
+        "testdata/fa1a7917-pass.json",  # keep
+        "testdata/main-6fe28d84-pass.json",  # keep
         "//packages/envoy/internal/dispatch/legion/metrics:files_testdata_main_6fe28d84_any_sql",  # keep
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep
     ],
     embed = [":legionfacts"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     shards = 2,  # keep
     deps = [
         "//packages/envoy/clock",

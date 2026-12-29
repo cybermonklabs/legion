@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -35,7 +37,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	client := connectWebhookBus(t, uri)
-	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1))
+	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
@@ -43,7 +45,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		t.Fatalf("the CI store's cache: %v", err)
 	}
 	head := contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: repairHeldCommit}
-	if err := store.Record(testwait.Context(t), contracts.CIObservation{
+	if _, err := store.Record(testwait.Context(t), contracts.CIObservation{
 		Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
 		AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, SuiteID: "900",
 		Status: "completed", Conclusion: "success", StartedAt: "2026-12-20T01:00:00Z",

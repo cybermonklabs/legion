@@ -28,11 +28,14 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.writeHandlerError(w, r, restoreRefusal(artifact))
+}
+
+func restoreRefusal(artifact model.Artifact) error {
 	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+		return refusal
 	}
-	s.writeHandlerError(w, r, restoreNotAvailable(artifact))
+	return restoreNotAvailable(artifact)
 }
 
 func (s *server) beginRemovalWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, bool, bool) {
@@ -213,7 +216,8 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID); err != nil {
+	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -229,6 +233,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ctx, event)
+	s.deps.Docs.CountRoomSyncSends(sent)
 	if err := s.deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}

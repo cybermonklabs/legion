@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,13 +16,16 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,11 +38,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	s.env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "2s"
 	legacy := makeCIStateBucket(t, s.natsURL)
 	t.Cleanup(legacy.StopWatch)
-	if err := legacy.Record(t.Context(), contracts.CIObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: strconv.Itoa(bootReadsPulls[0].number), SHA: bootReadsH1,
-		CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), Status: "completed", Conclusion: "success",
-		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
-	}); err != nil {
+	if err := recordLegacyActionsRun(t.Context(), legacy, strconv.Itoa(bootReadsPulls[0].number), bootReadsH1, s.base); err != nil {
 		t.Fatalf("record a successful check in the listener's legacy CI store: %v", err)
 	}
 	legacyRun := bootReadsRunObject(bootReadsH1, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2,
@@ -108,18 +108,18 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	t.Cleanup(conn.Close)
 	wantVerify := func(want bool) {
 		t.Helper()
-		const stream = "KV_" + bus.CIStateBucket
+		const stream = "KV_" + cievidence.BucketName
 		if _, err := s.lane.js.StreamInfo(stream); err != nil {
 			t.Fatalf("read the legacy CI bucket's stream: %v", err)
 		}
 		bootReadsAwait(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
-			consumers, err := bus.ListConsumers(t.Context(), conn, stream)
+			consumers, err := envoybustest.ListConsumers(t.Context(), conn, stream)
 			if err != nil {
 				return err.Error(), false
 			}
 			found := false
 			for _, info := range consumers {
-				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+bus.CIStateBucket+".verify.*.*.*.*")
+				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*")
 			}
 			return fmt.Sprintf("verify-request consumer present=%t, want %t", found, want), found == want
 		})
@@ -200,7 +200,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
 	const ttl = 8 * time.Second
-	info, err := s.lane.js.StreamInfo("KV_" + bus.CIStateBucket)
+	info, err := s.lane.js.StreamInfo("KV_" + cievidence.BucketName)
 	if err != nil {
 		t.Fatalf("read the legacy CI bucket's stream: %v", err)
 	}
@@ -210,22 +210,18 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	if _, err := s.lane.js.UpdateStream(&config); err != nil {
 		t.Fatalf("shorten the legacy CI bucket's MaxAge: %v", err)
 	}
-	legacy := listenertest.OpenCIStore(t, conn, cistore.WithTTL(ttl))
+	legacy := cirecordtest.OpenStore(t, conn, cirecordtest.WithTTL(ttl), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	bucket := ciStateBucket(t, s.natsURL)
 	process := s.start("keyless login")
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	pull := bootReadsPulls[0]
 	number := strconv.Itoa(pull.number)
-	key := cistore.Key(bootReadsOwner, bootReadsName, number, pull.head)
+	key := cirecord.Key(bootReadsOwner, bootReadsName, number, pull.head)
 
 	ctx := t.Context()
 	record := func(t *testing.T) {
 		t.Helper()
-		if err := legacy.Record(ctx, contracts.CIObservation{
-			Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: pull.head,
-			CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), Status: "completed", Conclusion: "success",
-			ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		}); err != nil {
+		if err := recordLegacyActionsRun(ctx, legacy, number, pull.head, s.base); err != nil {
 			t.Fatalf("write the sole legacy CI record: %v", err)
 		}
 	}
@@ -302,4 +298,28 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	if err := s.database.Pool.QueryRow(ctx, `select count(*) from ci_reconcile_passes`).Scan(&reconciled); err != nil || reconciled != 0 {
 		t.Fatalf("CI reconcile on keyless login: %d passes, %v; want no passes", reconciled, err)
 	}
+}
+
+func recordLegacyActionsRun(ctx context.Context, legacy *cirecordtest.Store, number, head string, started time.Time) error {
+	suite := strconv.FormatInt(bootReadsSuiteU, 10)
+	observed := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := legacy.RecordSuiteEvent(ctx, contracts.SuiteEventObservation{
+		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, SuiteID: suite, Event: "pull_request",
+		Path: ".github/workflows/ci.yaml", RunID: strconv.FormatInt(bootReadsWorkflowU, 10), Attempt: 1,
+		RunStartedAt: started.Add(-time.Second).Format(time.RFC3339),
+	}); err != nil {
+		return err
+	}
+	if _, err := legacy.Record(ctx, contracts.CIObservation{
+		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
+		CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), SuiteID: suite, Status: "completed", Conclusion: "success",
+		ObservedAt: observed, StartedAt: started.Format(time.RFC3339), CompletedAt: started.Add(time.Minute).Format(time.RFC3339), RunAttempt: 1,
+	}); err != nil {
+		return err
+	}
+	_, err := legacy.Record(ctx, contracts.CIObservation{
+		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
+		SuiteID: suite, Status: "completed", Conclusion: "success", ObservedAt: observed, SuiteLatestRuns: 1,
+	})
+	return err
 }

@@ -1,0 +1,14 @@
+# nats-role-lease-held-overlap-exempt: the held exception takes every held entry that overlaps a key, the first form's rule, so a held allow wider than a key, the lease bucket's or every subject's, leaves the key with no deny.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-held
+--- a/packages/envoy/natsgrant/role_leases.go
++++ b/packages/envoy/natsgrant/role_leases.go
+@@ -44,7 +44,7 @@
+ 			if !SubjectsOverlap(entry, key) {
+ 				return false
+ 			}
+-			return !excepted || !insideKey(entry, key)
++			return !excepted
+ 		}
+ 		if slices.Contains(p.PublishDeny, key) {
+ 			continue

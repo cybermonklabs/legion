@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  `TestNoReaderBypassesTheSettingsTable` passes again: it knows the merge window's test harness, `mergewindowtest`, as test support, so the harness may import `storetest`.
+custom:
+  Issue: textcheck-names-mergewindowtest

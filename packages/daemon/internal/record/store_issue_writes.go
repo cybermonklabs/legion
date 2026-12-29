@@ -17,23 +17,28 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 	return err
 }
 
-func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) (string, error) {
+type StandingWrite struct {
+	GatewayKey string
+	OverMoved  bool
+}
+
+func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) (StandingWrite, error) {
 	if standing.Phase == "" {
-		return "", fmt.Errorf("put issue %s: the standing it is put at names no phase", issue.Key)
+		return StandingWrite{}, fmt.Errorf("put issue %s: the standing it is put at names no phase", issue.Key)
 	}
 	switch {
 	case issue.Repo == "":
-		return "", fmt.Errorf("record issue %s: repository is required", issue.Key)
+		return StandingWrite{}, fmt.Errorf("record issue %s: repository is required", issue.Key)
 	case issue.DefaultBranch == "":
-		return "", fmt.Errorf("record issue %s: default branch is required", issue.Key)
+		return StandingWrite{}, fmt.Errorf("record issue %s: default branch is required", issue.Key)
 	case issue.GitHubRepo == "":
-		return "", fmt.Errorf("record issue %s: GitHub's spelling of its repository is required", issue.Key)
+		return StandingWrite{}, fmt.Errorf("record issue %s: GitHub's spelling of its repository is required", issue.Key)
 	case !strings.EqualFold(issue.GitHubRepo, issue.Repo):
-		return "", fmt.Errorf("record issue %s: GitHub's spelling %s names another repository than %s", issue.Key, issue.GitHubRepo, issue.Repo)
+		return StandingWrite{}, fmt.Errorf("record issue %s: GitHub's spelling %s names another repository than %s", issue.Key, issue.GitHubRepo, issue.Repo)
 	case issue.Generation > maxInt64:
-		return "", fmt.Errorf("put issue %s: generation %d does not fit a bigint", issue.Key, issue.Generation)
+		return StandingWrite{}, fmt.Errorf("put issue %s: generation %d does not fit a bigint", issue.Key, issue.Generation)
 	case issue.NextChange > maxInt64 || issue.TreeGeneration > maxInt64 || issue.ReadmittedGeneration > maxInt64:
-		return "", fmt.Errorf("put issue %s: next change %d, tree generation %d or re-admitted generation %d does not fit a bigint",
+		return StandingWrite{}, fmt.Errorf("put issue %s: next change %d, tree generation %d or re-admitted generation %d does not fit a bigint",
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
 	noteIssueWrite(ctx, issue.Key)
@@ -71,7 +76,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	var childrenWaitPull PullRequestSnapshot
 	if wait := issue.ChildrenWait; wait != nil {
 		if owner := wait.Owner; owner.zero() || owner.issue != issue.Key || owner.generation != issue.Generation {
-			return "", fmt.Errorf("put issue %s at generation %d: its wait on its children holds the start of task %q of %q at generation %d, and a wait holds the start of a task of its own issue's generation alone",
+			return StandingWrite{}, fmt.Errorf("put issue %s at generation %d: its wait on its children holds the start of task %q of %q at generation %d, and a wait holds the start of a task of its own issue's generation alone",
 				issue.Key, issue.Generation, owner.id, owner.issue, owner.generation)
 		}
 		childrenWaitStart = nullableText(string(wait.Start))
@@ -107,60 +112,62 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	state := s.state.Load()
 	before, err := lockedIssueBeforeWrite(ctx, tx, issue.Key, state != nil)
 	if err != nil {
-		return "", fmt.Errorf("put issue %s: read the existing row: %w", issue.Key, err)
+		return StandingWrite{}, fmt.Errorf("put issue %s: read the existing row: %w", issue.Key, err)
 	}
 	writtenHigh := issue.StartsNow()
 	raiseGatewaySeq := before.existed && before.high != writtenHigh
-	args = append(args, raiseGatewaySeq)
+	written := StandingWrite{OverMoved: LeftWorkflowForGood(before.status) != LeftWorkflowForGood(issue.Status)}
+	args = append(args, raiseGatewaySeq, issue.TodoMoveSeq)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
 	if err != nil {
-		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
+		return StandingWrite{}, fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
-	var gatewayKey string
 	if (!before.existed && writtenHigh) || raiseGatewaySeq {
 		target := GatewayClass{Issue: issue.Key}
 		row, err := NewOutboxRow(GatewayClassKey(issue.Project, target), target, due)
 		if err != nil {
-			return "", fmt.Errorf("put issue %s: build its gateway-class row: %w", issue.Key, err)
+			return StandingWrite{}, fmt.Errorf("put issue %s: build its gateway-class row: %w", issue.Key, err)
 		}
 		if err := s.Enqueue(ctx, tx, row); err != nil {
-			return "", fmt.Errorf("put issue %s: queue its gateway-class row: %w", issue.Key, err)
+			return StandingWrite{}, fmt.Errorf("put issue %s: queue its gateway-class row: %w", issue.Key, err)
 		}
-		gatewayKey = row.Issue
+		written.GatewayKey = row.Issue
 	}
 	if state == nil {
-		return gatewayKey, nil
+		return written, nil
 	}
 	changes, err := issueChanges(before.observed, after)
 	if err != nil {
-		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
+		return StandingWrite{}, fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
 	if err := s.queueStateChange(ctx, tx, state, issue.Project, issue.Key, changes, due); err != nil {
-		return "", err
+		return StandingWrite{}, err
 	}
-	return gatewayKey, nil
+	return written, nil
 }
 
 type issueBeforeWrite struct {
 	existed  bool
 	high     bool
+	status   string
 	observed *IssueObservation
 }
 
 func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObserved bool) (issueBeforeWrite, error) {
 	var priority, resolvedPriority *int
 	var resolvedKnown bool
+	var status string
 	var observed *IssueObservation
 	var err error
 	if withObserved {
 		var obs IssueObservation
-		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority from issues where key = $1 for update", key)
-		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority)
+		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority, status from issues where key = $1 for update", key)
+		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority, &status)
 		observed = &obs
 	} else {
-		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority from issues where key = $1 for update", key).
-			Scan(&priority, &resolvedKnown, &resolvedPriority)
+		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority, status from issues where key = $1 for update", key).
+			Scan(&priority, &resolvedKnown, &resolvedPriority, &status)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueBeforeWrite{}, nil
@@ -171,7 +178,7 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 	own, _ := DispatchPriority(priority)
 	resolved, _ := DispatchPriority(resolvedPriority)
 	high := (Issue{Priority: own, Resolved: Resolved{Priority: resolved, Known: resolvedKnown}}).StartsNow()
-	return issueBeforeWrite{existed: true, high: high, observed: observed}, nil
+	return issueBeforeWrite{existed: true, high: high, status: status, observed: observed}, nil
 }
 
 func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
@@ -183,20 +190,121 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	return nil
 }
 
+// ForgetTodoMove leaves the issue's current todo with no proven move (todo_move_seq 0), which the
+// upsert's greatest() cannot do while the issue stays at todo, so its next listing reads that move
+// from the issue's Dispatch event log.
+func (s *Postgres) ForgetTodoMove(ctx context.Context, tx pgx.Tx, key string) error {
+	tag, err := tx.Exec(ctx, "update issues set todo_move_seq = 0 where key = $1 and todo_move_seq <> 0", key)
+	if err != nil {
+		return fmt.Errorf("forget the move back to todo of %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// MarkStopped records which issue stopped each target that has no stop source yet. It names no
+// actor: such a stop reads as one no session made (StopActorUnnamed).
+func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
+	return s.MarkStoppedBy(ctx, tx, keys, by, StopActorUnnamed)
+}
+
+// MarkStoppedBy records which issue stopped each target that has no stop source yet, and who made
+// that stop (StopActor). A target a session's stop already holds, that a stop by anyone else reaches,
+// loses the session's name, so that session alone cannot clear it (ResumeOwnStop).
+func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error) {
+	rows, err := tx.Query(ctx, `update issues set stopped_by = $2, stop_actor = $3, stop_seq = 0
+		where key = any($1::text[]) and stopped_by = '' returning key`, keys, by, actor)
+	if err != nil {
+		return nil, fmt.Errorf("mark %d issues stopped by %s (%q): %w", len(keys), by, actor, err)
+	}
+	changed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the issues %s's stop marked: %w", by, err)
+	}
+	noteRowsWritten(ctx, rows.CommandTag())
+	held := actor
+	if SessionStop(actor) {
+		held = StopActorDispatch
+	}
+	tag, err := tx.Exec(ctx, `update issues set stop_actor = $3
+		where key = any($1::text[]) and stopped_by <> '' and stop_actor like 'session:%' and stop_actor <> $2`, keys, actor, held)
+	if err != nil {
+		return nil, fmt.Errorf("take a session's name off the stops %s's stop reached: %w", by, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return changed, nil
+}
+
+// ResumeStopped clears the stop of the explicitly resumed issue, and with it the sequence of the
+// event that held it (HoldStopSeq).
+func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
+	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_seq = 0, stop_actor = '' where key = $1 and stopped_by <> ''`, key)
+	if err != nil {
+		return nil, fmt.Errorf("clear the stop source of %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	return []string{key}, nil
+}
+
+// HoldStopSeq records seq, the sequence in key's own Dispatch event log of the stop event of by that
+// holds key, while by holds it: by's own stop event where key is by, else key's own issue.stopped
+// notice of by's stop. It never lowers the sequence it holds. A todo of key clears the hold only
+// when it is later than that event (record.Issue.TodoClearsHold).
+func (s *Postgres) HoldStopSeq(ctx context.Context, tx pgx.Tx, key, by string, seq int64) (bool, error) {
+	if seq <= 0 {
+		return false, fmt.Errorf("record the stop of %s by %s: the event carries no sequence of %s's own log", key, by, key)
+	}
+	tag, err := tx.Exec(ctx, `update issues set stop_seq = $3 where key = $1 and stopped_by = $2 and stop_seq < $3`, key, by, seq)
+	if err != nil {
+		return false, fmt.Errorf("record the stop of %s by %s at its own %d: %w", key, by, seq, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return tag.RowsAffected() != 0, nil
+}
+
+// ResumeOwnStop clears the stop of key only when key's own stop holds it and actor made that stop:
+// a session resumes only the child it stopped itself, never a stop that reached the child from above
+// it or that a person, the controller or Dispatch's read made (R35, R36).
+func (s *Postgres) ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string) ([]string, error) {
+	if !SessionStop(actor) {
+		return nil, nil
+	}
+	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_actor = ''
+		where key = $1 and stopped_by = $1 and stop_actor = $2`, key, actor)
+	if err != nil {
+		return nil, fmt.Errorf("clear %s's own stop of %s: %w", actor, key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	return []string{key}, nil
+}
+
+// IssueStop reads which issue's stop holds key and who made that stop; both are empty when no stop
+// holds it.
+func (s *Postgres) IssueStop(ctx context.Context, tx pgx.Tx, key string) (by, actor string, err error) {
+	err = tx.QueryRow(ctx, `select stopped_by, stop_actor from issues where key = $1`, key).Scan(&by, &actor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read the stop of %s: %w", key, err)
+	}
+	if by == "" {
+		actor = ""
+	}
+	return by, actor, nil
+}
+
 func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into issue_holds (issue, held_at) values ($1, $2)
 		on conflict (issue) do update set held_at = excluded.held_at`, key, at); err != nil {
 		return fmt.Errorf("mark the hold of %s begun at %s: %w", key, at, err)
 	}
-	return nil
-}
-
-func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error {
-	tag, err := tx.Exec(ctx, "update issues set tree_stalled_told_at = $2 where key = $1", root, at)
-	if err != nil {
-		return fmt.Errorf("mark the tree of %s told stalled at %s: %w", root, at, err)
-	}
-	noteRowsWritten(ctx, tag)
 	return nil
 }
 

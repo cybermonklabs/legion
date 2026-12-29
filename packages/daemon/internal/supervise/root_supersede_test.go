@@ -50,15 +50,15 @@ var holdings = []holding{
 			h.t.Fatalf("the task after its send = %+v with prompts %v awaiting a result, want it sent and acknowledged",
 				p, h.outstanding())
 		}
-		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: h.token, Reason: "the tree of LEGION-208 lingers"})
+		h.wantState(StateQueued)
 	}},
 }
 
 func bringUp(h *harness) {
 	h.t.Helper()
-	if h.state() == StateSuspended {
-		h.must(RequestRuleResume{Claim: h.token, Reason: "the tree runs again"})
+	if h.state() == StateQueued {
+		h.must(RequestSpawn{Claim: h.token})
 	}
 	h.relaunched()
 }
@@ -196,7 +196,7 @@ func unheardRootTask(t *testing.T, task RequestDeliver) *harness {
 	h.token = rootToken
 	hears := false
 	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return hears, nil }
-	if err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(rootClaim())
@@ -222,7 +222,7 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := unheardRootTask(t, held)
-			if err := h.m.StartedBy(h.ctx, 15, c.task, nil); err != nil {
+			if err := h.m.StartedBy(h.ctx, 15, c.task); err != nil {
 				t.Fatalf("record the start: %v", err)
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -288,7 +288,7 @@ func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := unheardRootTask(t, wake)
-			if err := h.m.StartedBy(h.ctx, c.task.Row, &c.task, nil); err != nil {
+			if err := h.m.StartedBy(h.ctx, c.task.Row, &c.task); err != nil {
 				t.Fatalf("record the start: %v", err)
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
