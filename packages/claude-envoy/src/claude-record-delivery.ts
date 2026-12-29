@@ -101,6 +101,7 @@ const RECORDS_CLOSE_MS = 50
 /** How long a stopped session's records stay open for an answer: a side question can take 5 minutes, and its post one more. */
 const LATE_ANSWER_MS = 6 * 60_000
 const ANSWER_SAVE_MS = 5_000
+const SAVE_AT_STOP_MS = 1_000
 const INBOX_LIMIT = 50
 const ROW_TAGS_MAX = 1_000
 
@@ -267,6 +268,7 @@ export function createClaudeRecordRuntime(
   const lifetime = new AbortController()
   const { signal } = lifetime
   const rowWaits = new AbortController()
+  const stopping = Promise.withResolvers<void>()
   const projected = projectRecords(binding, [])
   if (projected.kind !== "found") throw new Error("the empty record projection is unavailable")
   const empty = projected.value
@@ -531,7 +533,10 @@ export function createClaudeRecordRuntime(
       woken.resolve()
       if (undisplayed.size > 0) void runtime.displaysConfirmed().catch(() => undefined)
     },
-    endRowWaits: () => rowWaits.abort(),
+    endRowWaits: () => {
+      rowWaits.abort()
+      stopping.resolve()
+    },
     endWaitOfLost(later) {
       const { isLost } = options
       if (isLost === undefined) return
@@ -600,7 +605,11 @@ export function createClaudeRecordRuntime(
       const saving = append([{ ...record("owed", { identity, debt }), required: false }])
       answersUntilRecorded(delivery, saving)
       const saveMs = options.answerSaveMs ?? ANSWER_SAVE_MS
-      await Promise.race([saving, delay(saveMs, undefined, { ref: false, signal })])
+      await Promise.race([
+        saving,
+        delay(saveMs, undefined, { ref: false, signal }),
+        stopping.promise.then(() => settledWithin(saving, SAVE_AT_STOP_MS)),
+      ])
       return await sendOwed(delivery, { ...debt, mode: identity.person?.mode }, post, false)
     },
     answerAgain: (delivery, owed, post) => sendOwed(delivery, owed, post, true),

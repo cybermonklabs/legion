@@ -180,15 +180,18 @@ test("a Codex session whose follows cannot be read opens no relay, and shows eac
   ])
 })
 
-async function codexWithHeldSave(held: "completion" | "owed") {
+async function codexWithHeldSave(held: "completion" | "owed", { thenSilent = false } = {}) {
   const order: string[] = []
   const release = Promise.withResolvers<void>()
   const machine = await codexThatOpens(async (open) => {
     const opened = await open()
-    if (opened.kind !== "found") return opened
+    if (opened.kind !== "found" || order.length > 0) return opened
     const { records, view } = opened.value
     const append: DeliveryRecords["append"] = async (address, batch) => {
-      if (!batch.some(({ kind }) => kind === held)) return await records.append(address, batch)
+      if (!batch.some(({ kind }) => kind === held)) {
+        if (thenSilent && order.length > 0) return await new Promise<never>(() => undefined)
+        return await records.append(address, batch)
+      }
       order.push("the save began")
       await release.promise
       const saved = await records.append(address, batch)
@@ -210,13 +213,39 @@ test("a stop of a Codex session waits for an answer whose save is not done, post
   const stopped = session.end().then(() => {
     isEnded = true
   })
-  await pass(2_000)
+  await pass(900)
   expect({ isEnded, tries: standIn.tries }).toEqual({ isEnded: false, tries: [] })
 
   release()
   await turnsUntil("the session's end", () => isEnded)
   await stopped
   expect(standIn.tries).toHaveLength(1)
+  expect(await machine.completions()).toEqual(["answered-command"])
+})
+
+test("a stop of a Codex session posts an answer whose save does not come in time, and the next session sends the same one", async () => {
+  const { machine, order, release } = await codexWithHeldSave("owed", { thenSilent: true })
+  const standIn = directReplyStandIn(() => "stored", "/compact")
+  const posts = heldResponses(standIn, REPLIES_PATH)
+  posts.release()
+  const session = await start(machine, posts.standIn)
+  session.relay(post("/compact"))
+  await passUntil("the save of the answer", () => order.length > 0)
+  const began = Date.now()
+  await passThrough("the session's end", session.end())
+  expect(standIn.tries).toHaveLength(1)
+  expect(Date.now() - began).toBeLessThanOrEqual(3_000)
+
+  release()
+  await turnsUntil("the late save", () => order.length > 1, throughTheLock)
+  expect(order[1]).toBe("committed")
+  jest.useRealTimers()
+  const next = await start(machine, posts.standIn)
+  const answers = next.relay(post("/compact"), 1, 2)
+  await passUntil("the relay's done", () => answers().includes("done"))
+  expect(standIn.tries).toHaveLength(2)
+  expect(standIn.tries[1]).toEqual(standIn.tries[0])
+  expect(new Set(posts.keys).size).toBe(1)
   expect(await machine.completions()).toEqual(["answered-command"])
 })
 
