@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 
+import rights
 import toolchain
 from run_edits import LAKE, Lane, Program, built, by_module, named
 
@@ -315,6 +316,11 @@ def look_meanwhile(what, act, step, **more):
     return Case(what, files(**{"Garden/Look.lean": text}) | there, [("it happens", again)], lake=False, **more)
 
 
+def forms(has_right, others=False):
+    return lambda one: rights.make(one.tree, has_right, others)
+
+
+READING = ("Garden.A", "Garden.B", *(f"Garden.{name}" for name, form in rights.FORMS.items() if form.is_read))
 two_changes = lambda path, first, second: [(f"{path} is another one", write(path, second)), ("and as it was", write(path, first))]
 
 CASES = {
@@ -390,6 +396,41 @@ CASES = {
         first=[mode("say.sh", 0o755)],
         never=("Garden.Run", "Garden.Start"),
         kept={"nothing changes": ("Garden.A", "Garden.B", "Garden.Read", "Garden.Try")},
+        rights=True,
+    ),
+    "forms-taken": Case(
+        "modules use a right in each way that Lean has, and lose it",
+        files(**rights.sources()),
+        [("nothing changes", forms(True)), ("the rights are gone", forms(False)), ("and are as they were", forms(True))],
+        first=[forms(True)],
+        kept={"nothing changes": READING},
+        rights=True,
+    ),
+    "forms-given": Case(
+        "modules lack a right in each way that Lean has, and get it",
+        files(**rights.sources()),
+        [("nothing changes", forms(False)), ("the rights come", forms(True)), ("and go", forms(False))],
+        first=[forms(False)],
+        kept={"nothing changes": READING},
+        rights=True,
+    ),
+    "forms-of-others": Case(
+        "modules use a right in each way that Lean has, and everybody else loses theirs",
+        files(**rights.sources()),
+        [("nobody else may do a thing", forms(True, others=True))],
+        first=[forms(True)],
+        kept={"nobody else may do a thing": READING},
+        rights=True,
+    ),
+    "source-shut": Case(
+        "nobody may read a source for a while",
+        files(),
+        [
+            ("nobody may read it", mode("Garden/A.lean", 0o000)),
+            ("and its owner may", mode("Garden/A.lean", 0o644)),
+            ("nobody may search its directory", mode("Garden", 0o600)),
+            ("and its owner may again", mode("Garden", 0o755)),
+        ],
         rights=True,
     ),
     "rights-of-a-directory": Case(
@@ -836,6 +877,13 @@ CASES = {
         first=[mode("seeds", 0o111)],
         rights=True,
     ),
+    "unlocked-and-added-meanwhile": look_meanwhile(
+        "a directory may be read, and then it gets another entry, after a module tried to open it",
+        TRY('IO.FS.Handle.mk "seeds" .read'),
+        lambda one: (mode("seeds", 0o755)(one), time.sleep(0.05), write("seeds/pea", "")(one)),
+        first=[mode("seeds", 0o111)],
+        rights=True,
+    ),
     "rights-meanwhile": look_meanwhile(
         "nobody may write a file any more, after a module opened it to read and to write, and its text stays as it was",
         OPEN("notes.txt", "readWrite"),
@@ -1009,7 +1057,10 @@ def main():
     controls = dict(options.control)
     options.programs = {name: [*LAKE[name], "lake", "build", "-v"] for name in options.lake if name != "none"} | dict(options.program) | controls
     work = pathlib.Path(options.work).resolve()
-    shutil.rmtree(work, ignore_errors=True)
+    if work.exists():
+        # a run before can have left directories in which nobody may do a thing
+        subprocess.run(["chmod", "-R", "u+rwX", work], check=True)
+        shutil.rmtree(work)
     work.mkdir(parents=True)
     if unknown := set(options.cases) - CASES.keys():
         sys.exit(f"there is no case {sorted(unknown)}")
