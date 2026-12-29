@@ -1009,8 +1009,12 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 // GitHub and stores it, with its jobs once GitHub answers it completed. A delivery handled before
 // (a take-over's replay of the stream, or a redelivery) reads nothing from GitHub when main's read
 // of it could write nothing, whatever GitHub answers (workflowDeliveryHandled), and answers wrote,
-// as its first handling did, so a deploy's completion is still recorded from the store. Any other
-// delivery reads the run, and its jobs once GitHub answers it completed, as main's does.
+// as its first handling did, so a deploy's completion is still recorded from the store. A delivery
+// that wrote the run's row and no jobs, of a run whose stored jobs are final, reads the run once:
+// it is handled unless GitHub answers a later attempt than the stored one, which it then handles
+// as main does (UpsertRunJobs refuses that attempt's listing under the stored attempt with the
+// retryable ErrRunAttemptMoved, so the delivery stays owed until the store holds that attempt).
+// Any other delivery reads the run, and its jobs once GitHub answers it completed, as main's does.
 func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
@@ -1025,7 +1029,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		return false, fmt.Errorf("%w %q: %w", errWorkflowRunID, payload["run_id"], err)
 	}
 	eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
-	handled, err := workflowDeliveryHandled(ctx, pool, repoFull, runID, eventAttempt)
+	handled, finalAttempt, err := workflowDeliveryHandled(ctx, pool, repoFull, runID, eventAttempt)
 	if err != nil {
 		return false, fmt.Errorf("read whether the delivery of run %d was handled before: %w", runID, err)
 	}
@@ -1036,6 +1040,9 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	fetched, err := FetchWorkflowRun(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
+	}
+	if finalAttempt > 0 && (fetched.RunAttempt == nil || *fetched.RunAttempt <= finalAttempt) {
+		return true, nil
 	}
 
 	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
@@ -1067,18 +1074,23 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 }
 
 // workflowDeliveryHandled is whether a read of run runID of repo for the workflow delivery in ctx,
-// of eventAttempt, can write nothing, whatever GitHub answers. Only a delivery that wrote the run's
-// row before can be handled: it claimed effectRun (every release claims it with the row), so
-// UpsertRun writes no row for it, and main's read of it can write only the run's jobs. A delivery
-// that wrote no row (its read failed, or GitHub answered the run unfinished) reads the run, as
-// main's does: GitHub may answer a later attempt that Dispatch never heard of, and UpsertRun writes
-// it.
+// of eventAttempt, can write nothing, whatever GitHub answers, and, when the answer decides it,
+// the stored attempt whose final jobs a read of GitHub's same or older attempt cannot change
+// (finalAttempt > 0). Only a delivery that wrote the run's row before can be handled: it claimed
+// effectRun (every release claims it with the row), so UpsertRun writes no row for it, and main's
+// read of it can write only the run's jobs. A delivery that wrote no row (its read failed, or
+// GitHub answered the run unfinished) reads the run, as main's does: GitHub may answer a later
+// attempt that Dispatch never heard of, and UpsertRun writes it.
 //
-// A delivery that wrote the row is handled when it can write no jobs either: it wrote them
-// (effectRunJobs), the store holds no row of the run to write them against, or the store holds
-// final jobs for its attempt or a later one (trackedRun.finalFor). Main writes a listing only under
-// the attempt the store holds (UpsertRunJobs): a listing of that attempt, completed, holds the jobs
-// its final proof holds, and one of a later attempt GitHub re-ran is refused (ErrRunAttemptMoved).
+// A delivery that wrote the row is handled when it can write no jobs: it wrote them
+// (effectRunJobs), or the store holds no row of the run to write them against. When the store
+// holds final jobs for its attempt or a later one (trackedRun.finalFor), the delivery reads the
+// run: main writes a listing only under the attempt the store holds (UpsertRunJobs), so a listing
+// of that attempt, completed, holds the jobs its final proof holds, and the delivery is handled.
+// A later attempt GitHub re-ran is refused (ErrRunAttemptMoved), an error the intake retries, and
+// main's retry writes that attempt's jobs once its own delivery stored its row, even when that
+// delivery's jobs listing failed; so that delivery is handled as main's.
+//
 // A delivery that wrote the row and no jobs is not handled otherwise. A deploy run's jobs record
 // its production deploy whatever its row holds (productionDeployCandidatesQuery). A
 // pull-request-checks run's jobs are read once its row is completed (measures.PRChecksDay,
@@ -1087,26 +1099,32 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 // lost the run's completed delivery, the repeat of a delivery that wrote no jobs is what writes
 // them, at one read of the run and, once GitHub answers it completed, of its jobs, as main's repeat
 // does. A delivery with no delivery id was never recorded as handled.
-func workflowDeliveryHandled(ctx context.Context, pool *store.Pool, repo string, runID int64, eventAttempt int) (bool, error) {
+func workflowDeliveryHandled(ctx context.Context, pool *store.Pool, repo string, runID int64, eventAttempt int) (handled bool, finalAttempt int, err error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
-		return false, nil
+		return false, 0, nil
 	}
 	var wrote, jobs bool
 	if err := pool.QueryRow(ctx, `select
 			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $2),
 			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $3)`,
 		delivery, effectRun, effectRunJobs).Scan(&wrote, &jobs); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if !wrote || jobs {
-		return wrote, nil
+		return wrote, 0, nil
 	}
 	stored, err := storedRunJobs(ctx, pool, repo, runID)
 	if err != nil {
-		return false, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
+		return false, 0, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
 	}
-	return !stored.tracked || stored.finalFor(eventAttempt), nil
+	if !stored.tracked {
+		return true, 0, nil
+	}
+	if stored.finalFor(eventAttempt) {
+		return false, stored.attempt, nil
+	}
+	return false, 0, nil
 }
 
 const maxCommitPages = 5
