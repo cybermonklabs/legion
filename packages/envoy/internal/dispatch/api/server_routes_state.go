@@ -9,6 +9,7 @@ type serverRouteState struct {
 	routeIndex      []routeIndexEntry
 	routeIndexV2    []routeIndexV2Entry
 	openAPI         servedOpenAPI
+	openAPIV2Handler http.HandlerFunc
 	referenceReads  *http.ServeMux
 	routeRegistries routeRegistries
 }
