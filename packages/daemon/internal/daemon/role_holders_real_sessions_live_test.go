@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -66,7 +65,6 @@ type rhrRun struct {
 	faultMu              sync.Mutex
 	fault                *rhrFault
 	puts                 []rhrPut
-	starts               *rhrStartWatch
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
@@ -167,8 +165,11 @@ func newRHRRun(t *testing.T) *rhrRun {
 	rt.dispatchURL, rt.dispatchTokenFile = r.dispatch.base, r.cfg.DispatchTokenFile
 	rt.overlays = func(token claim.Token) []string { return overlays[token] }
 	r.rt = rt
-	r.gate = &rhrGatedRuntime{localRuntime: rt, gates: map[claim.Token]chan struct{}{}}
+	r.gate = &rhrGatedRuntime{localRuntime: rt, gates: map[claim.Token]chan struct{}{}, prefixes: map[string]chan struct{}{}}
 	r.gate.hold(r.seededTokens()...)
+	if r.mode == "" {
+		r.gate.holdPrefix(r.taskPrefix(r.startedIssue()))
+	}
 
 	r.seed()
 	if r.mode == "" {
@@ -382,8 +383,9 @@ func (r *rhrRun) writeProfile(work, home, profile string) map[claim.Token][]stri
 
 type rhrGatedRuntime struct {
 	*localRuntime
-	mu    sync.Mutex
-	gates map[claim.Token]chan struct{}
+	mu       sync.Mutex
+	gates    map[claim.Token]chan struct{}
+	prefixes map[string]chan struct{}
 }
 
 func (g *rhrGatedRuntime) hold(tokens ...claim.Token) {
@@ -393,6 +395,14 @@ func (g *rhrGatedRuntime) hold(tokens ...claim.Token) {
 		if _, held := g.gates[token]; !held {
 			g.gates[token] = make(chan struct{})
 		}
+	}
+}
+
+func (g *rhrGatedRuntime) holdPrefix(prefix string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, held := g.prefixes[prefix]; !held {
+		g.prefixes[prefix] = make(chan struct{})
 	}
 }
 
@@ -407,9 +417,23 @@ func (g *rhrGatedRuntime) open(tokens ...claim.Token) {
 	}
 }
 
+func (g *rhrGatedRuntime) openPrefix(prefix string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if gate, held := g.prefixes[prefix]; held {
+		close(gate)
+		delete(g.prefixes, prefix)
+	}
+}
+
 func (g *rhrGatedRuntime) wait(ctx context.Context, token claim.Token) error {
 	g.mu.Lock()
 	gate, held := g.gates[token]
+	for prefix, byPrefix := range g.prefixes {
+		if !held && strings.HasPrefix(string(token), prefix) {
+			gate, held = byPrefix, true
+		}
+	}
 	g.mu.Unlock()
 	if !held {
 		return nil
@@ -574,9 +598,6 @@ func rhrGet(client *http.Client, url, bearer string, into any) (int, string, err
 		return 0, err.Error(), err
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
-	if strings.Contains(url, "/legion/v1/operator/") {
-		request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
-	}
 	response, err := client.Do(request)
 	if err != nil {
 		return 0, err.Error(), err
@@ -1234,145 +1255,58 @@ func (r *rhrRun) endByStop() {
 	r.kept(r.t1, session, 5*time.Second, "after the tester's stop")
 }
 
-type rhrFreshStart struct {
-	issue, session string
-	put            rhrAccess
-	unlisted       []rhrPair
+func (r *rhrRun) startedIssue() string {
+	return r.bulk[len(r.bulk)-1]
 }
 
-type rhrStartWatch struct {
-	mu      sync.Mutex
-	fresh   map[claim.Token]rhrFreshStart
-	judged  map[claim.Token]bool
-	stop    chan struct{}
-	done    chan struct{}
-	stopped sync.Once
-}
-
-func (w *rhrStartWatch) end() {
-	w.stopped.Do(func() { close(w.stop) })
-	<-w.done
-}
-
-func (w *rhrStartWatch) seen() map[claim.Token]rhrFreshStart {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return maps.Clone(w.fresh)
-}
-
-func (w *rhrStartWatch) isJudged(token claim.Token) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.judged[token]
-}
-
-func rhrOperatorClaims(d *daemon) ([]api.OperatorClaim, bool) {
-	var list api.OperatorClaims
-	status, _, err := rhrGet(d.client, d.base+"/legion/v1/operator/claims", testOperatorToken, &list)
-	return list.Claims, status == http.StatusOK && err == nil
-}
-
-func (r *rhrRun) watchStarts(since time.Time) {
-	seeded := r.seededTokens()
-	d := r.d
-	w := &rhrStartWatch{fresh: map[claim.Token]rhrFreshStart{}, judged: map[claim.Token]bool{}, stop: make(chan struct{}), done: make(chan struct{})}
-	r.starts = w
-	r.t.Cleanup(w.end)
-	go func() {
-		defer close(w.done)
-		tick := time.NewTicker(250 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			select {
-			case <-w.stop:
-				return
-			case <-tick.C:
-			}
-			published := map[string]rhrAccess{}
-			for _, l := range rhrRolePuts(r.accessLog(since)) {
-				if issue, _ := rhrRolePutIssue(l.path); l.status == http.StatusOK {
-					if _, named := published[issue]; !named {
-						published[issue] = l
-					}
-				}
-			}
-			claims, ok := rhrOperatorClaims(d)
-			if !ok {
-				continue
-			}
-			read := map[claim.Token][]rhrPair{}
-			for _, c := range claims {
-				_, put := published[c.Issue]
-				if c.Role == claim.RoleController || c.Issue == "" || !put || slices.Contains(seeded, c.Token) || w.isJudged(c.Token) {
-					continue
-				}
-				var set struct {
-					Holders []rhrPair `json:"holders"`
-				}
-				if status, _, err := rhrGet(r.dispatch.client, r.dispatch.base+"/api/v2/issues/"+c.Issue+"/role-holder-session-set", r.dispatch.token, &set); status == http.StatusOK && err == nil {
-					read[c.Token] = set.Holders
-				}
-			}
-			if len(read) == 0 {
-				continue
-			}
-			again, ok := rhrOperatorClaims(d)
-			if !ok {
-				continue
-			}
-			w.mu.Lock()
-			for _, c := range again {
-				got, was := read[c.Token]
-				if !was {
-					continue
-				}
-				w.judged[c.Token] = true
-				if !rhrNames(got, c.Session) {
-					w.fresh[c.Token] = rhrFreshStart{issue: c.Issue, session: c.Session, put: published[c.Issue], unlisted: rhrSort(got)}
-				}
-			}
-			w.mu.Unlock()
-		}
-	}()
+func (r *rhrRun) taskPrefix(issue string) string {
+	token, err := claim.AgentToken(r.project, issue, claim.Agent("task-0"))
+	if err != nil {
+		r.t.Fatalf("the token of a task claim on %s: %v", issue, err)
+	}
+	return strings.TrimSuffix(string(token), "0")
 }
 
 func (r *rhrRun) daemonStartedRole() {
-	var started api.OperatorClaim
-	var fresh rhrFreshStart
-	r.await("a claim the daemon's own task roster started, whose session a read of Dispatch's set made after a role-holder PUT of its issue since the boot did not name, beside another live session of its role", 3*time.Minute, func() bool {
-		seen := r.starts.seen()
+	issue := r.startedIssue()
+	prefix := r.taskPrefix(issue)
+	var held api.OperatorClaim
+	r.await("the task roster's start of a task claim on "+issue+", held at the runtime since the proof began", 3*time.Minute, func() bool {
 		for _, c := range r.d.claims() {
-			f, watched := seen[c.Token]
-			if !watched || c.Session == "" || !r.inLiveState(c) {
-				continue
-			}
-			if slices.ContainsFunc(r.live(c.Issue), func(p rhrPair) bool { return p.Role == string(c.Role) && p.Session != c.Session }) {
-				started, fresh = c, f
+			if strings.HasPrefix(string(c.Token), prefix) {
+				held = c
 				return true
 			}
 		}
 		return false
 	})
-	r.starts.end()
-	r.note("the daemon started %s of %s by itself, the proof seeded no claim of that token; after Dispatch logged PUT %s %d at %s, a read of the set named %v and not the claim's session (%q at that read); the claim now runs in session %s",
-		started.Token, started.Issue, fresh.put.path, fresh.put.status, fresh.put.at.UTC().Format(time.RFC3339Nano), fresh.unlisted, fresh.session, started.Session)
-	r.converge(started.Issue, 90*time.Second)
-	whole := r.listed(started.Issue)
-	sameRole := 0
-	for _, p := range whole {
-		if p.Role == string(started.Role) {
-			sameRole++
+	r.note("the daemon started %s of %s by itself, the proof seeded no claim of that token; its start is held at the runtime: %s, session %q",
+		held.Token, issue, held.State, held.Session)
+	r.check(held.Session == "", "%s: the held task claim %s holds session %q before its start was let go", issue, held.Token, held.Session)
+	r.await("no role-holder publication of "+issue+" left in the outbox", 2*time.Minute, func() bool {
+		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue) == 0
+	})
+	r.converge(issue, 60*time.Second)
+	_, before, body := r.holders(issue)
+	r.note("%s before the start is let go: no publication of it is queued, and Dispatch lists %v (%s)", issue, before, body)
+	r.check(len(before) == 1 && before[0].Role == string(held.Role),
+		"%s: before the task claim's start is let go Dispatch lists %v, want the one session of the issue's seeded %s", issue, before, held.Role)
+	opened := time.Now()
+	r.gate.openPrefix(prefix)
+	r.awaitReady(held.Token)
+	started := r.claim(held.Token)
+	want := rhrSort(append(slices.Clone(before), rhrPair{string(started.Role), started.Session}))
+	r.converge(issue, 90*time.Second)
+	whole := r.listed(issue)
+	r.check(slices.Equal(whole, want),
+		"%s: after the task claim it started readied, Dispatch lists %v, want %v: the set before its start and its session %s beside the other session of its role", issue, whole, want, started.Session)
+	var puts []string
+	for _, l := range rhrRolePuts(r.accessLog(opened)) {
+		if put, _ := rhrRolePutIssue(l.path); put == issue {
+			puts = append(puts, fmt.Sprintf("+%s %d", l.at.Sub(opened).Round(time.Millisecond), l.status))
 		}
 	}
-	r.check(rhrNames(whole, started.Session) && sameRole >= 2,
-		"%s: Dispatch lists %v, want the session %s of the %s the daemon started beside the other session of its role", started.Issue, whole, started.Session, started.Role)
-	var later []string
-	for _, l := range rhrRolePuts(r.accessLog(fresh.put.at)) {
-		if issue, _ := rhrRolePutIssue(l.path); issue == started.Issue && l.at.After(fresh.put.at) {
-			later = append(later, fmt.Sprintf("+%s %d", l.at.Sub(fresh.put.at).Round(time.Millisecond), l.status))
-		}
-	}
-	r.note("%s: role-holder PUTs of the issue after that PUT: %s", started.Issue, strings.Join(later, "; "))
+	r.note("%s: role-holder PUTs of the issue since its start was let go: %s", issue, strings.Join(puts, "; "))
 }
 
 func (r *rhrRun) enqueueFailsAtReady() {
@@ -1575,7 +1509,6 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.dispatch.start()
 	queuedBefore := r.count(`select count(*) from outbox where kind = 'role_holders_publish'`)
 	booted := r.boot()
-	r.watchStarts(booted)
 	r.note("daemon booted again at %s on the same port; %d role_holders_publish rows were in the outbox before the boot", booted.UTC().Format(time.RFC3339Nano), queuedBefore)
 	r.doneApplied(yDone, y.Token, 150*time.Second)
 	r.doneApplied(zDone, z.Token, 150*time.Second)
@@ -1918,7 +1851,10 @@ func (r *rhrRun) sameSessionRelaunch(issue string) {
 		answered <- fmt.Sprintf("%d %.200s", status, body)
 	}()
 	want := []rhrPair{{string(claim.RolePlanner), c.Session}}
-	listed := r.holdsWithin(15*time.Second, func() bool { return slices.Equal(r.listed(issue), want) })
+	listed := r.holdsWithin(15*time.Second, func() bool {
+		status, got, _ := r.holders(issue)
+		return status == http.StatusOK && slices.Equal(got, want)
+	})
 	stored, storedSession := r.storedState(c.Token)
 	_, held, body := r.holders(issue)
 	r.note("the retry's start held at the runtime: the store holds %s with session %q; Dispatch lists %v (%s)", stored, storedSession, held, body)
