@@ -623,7 +623,7 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 			return pmdoc.BlockWriting{}, nil, err
 		}
 		caller, _ := ctx.Value(pointerCallerKey{}).(model.Actor)
-		return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), pointers, caller)
+		return refs.BlockTargets(ctx, tx, artifactID, address, offsets, pointers, caller)
 	}); err != nil {
 		return err
 	}
@@ -1404,22 +1404,44 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 }
 
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
-	markdown, blocks, _, err := s.textWithBlocksAndState(ctx, artifactID)
-	return markdown, blocks, err
+	read, tree, err := s.readDocument(ctx, artifactID)
+	switch {
+	case err != nil:
+		return "", nil, err
+	case read != nil:
+		return read.markdown, slices.Clone(read.blocks), nil
+	case tree == nil:
+		return "", nil, nil
+	}
+	return documentBlocks(tree)
 }
 
-func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, hasState bool, err error) {
+func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
 		return "", nil, false, err
 	case read != nil:
-		return read.markdown, slices.Clone(read.blocks), true, nil
+		return read.markdown, artifactBlockOffsets(read.blocks), true, nil
 	case tree == nil:
 		return "", nil, false, nil
 	}
-	markdown, blocks, err = documentBlocks(tree)
-	return markdown, blocks, err == nil, err
+	rendered, err := renderDocumentTree(tree)
+	if err != nil {
+		return "", nil, false, err
+	}
+	return rendered.markdown, rendered.offsets, true, nil
+}
+
+func artifactBlockOffsets(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
+	if blocks == nil {
+		return nil
+	}
+	offsets := make([]pmdoc.BlockOffset, len(blocks))
+	for index, block := range blocks {
+		offsets[index] = pmdoc.BlockOffset{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Attributes: block.Attributes}
+	}
+	return offsets
 }
 
 func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error) {
@@ -1510,6 +1532,7 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 
 type renderedDocument struct {
 	markdown string
+	offsets  []pmdoc.BlockOffset
 	blocks   []model.ArtifactBlock
 	token    string
 	tokenErr error
@@ -1556,7 +1579,7 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 		}
 		blocks[index].Table = table
 	}
-	return renderedDocument{markdown: markdown, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr}, nil
+	return renderedDocument{markdown: markdown, offsets: offsets, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr}, nil
 }
 
 func blockTable(rows []pmdoc.TableRow) *model.BlockTable {
