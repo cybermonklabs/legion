@@ -34,13 +34,14 @@ const (
 
 // UndeliveredSend is a send to a role that ended with no session known to have taken it, as the
 // comment that Dispatch writes about it tells it. Whoever reads the comment's issue or document reads
-// the comment, so What, Role and Reason are each empty where they would tell of another project.
+// the comment, so What, Role, SentTo and Reason are each empty where they would tell of another project.
 type UndeliveredSend struct {
 	// What names what was sent, in Markdown: an event by its type and what it is about, a post by its
 	// reference. Where it is empty the comment tells of an event, and of nothing else that it knows.
 	What string
 	// Role is empty for a role of another project.
 	Role    string
+	SentTo  string
 	Arrival Arrival
 	Began   SendBegan
 	// Stopped is when Dispatch stopped.
@@ -65,6 +66,9 @@ func (s UndeliveredSend) Comment() string {
 	}
 	if s.What == "" {
 		return outcome + inTheLog
+	}
+	if s.SentTo != "" {
+		outcome += "Session `" + s.SentTo + "` was sent it. "
 	}
 	comment := outcome + fmt.Sprintf("%s, and Dispatch stopped at %s", s.Began, model.CommentTime(s.Stopped))
 	if s.Reason != "" {

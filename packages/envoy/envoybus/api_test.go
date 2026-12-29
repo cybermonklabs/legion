@@ -25,7 +25,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
 		"Replies", "Replies.Dropped", "Replies.Read",
 		"RepliesConfirmed", "RepliesNotConnected", "RepliesPending", "RepliesRefused", "ReplyState",
-		"RoleService", "RoleService.AwaitReplies", "RoleService.Close", "RoleService.MaxPayload", "RoleService.ReplyState", "RoleService.Request", "RoleService.WasConfirmed",
+		"RoleService", "RoleService.AwaitReplies", "RoleService.Close", "RoleService.Holders", "RoleService.MaxPayload", "RoleService.Read", "RoleService.ReplyState", "RoleService.Request", "RoleService.WasConfirmed",
 		"RoleServiceAnswer", "RoleServiceAnswer.Body", "RoleServiceAnswer.Headers", "RoleServiceAnswer.ReplySubject", "RoleServiceAnswer.Subject",
 		"RoleServiceOption",
 		"RoomDrops", "RoomDrops.Channel", "RoomDrops.Queue", "RoomDrops.Unverified",
