@@ -100,6 +100,7 @@ type overrides struct {
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	passedStartStop         func(ctx context.Context, row record.OutboxRow)
 	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
+	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
@@ -225,6 +226,7 @@ type plan struct {
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	passedStartStop         func(ctx context.Context, row record.OutboxRow)
 	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
+	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
@@ -322,6 +324,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		release:    &projectRelease{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		beforeStartRecord:       o.beforeStartRecord,
+		beforeStartCut:          o.beforeStartCut,
 		outboxLaneCount:         o.outboxLaneCount,
 		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
