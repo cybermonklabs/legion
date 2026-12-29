@@ -18,10 +18,6 @@ func (c *Client) checkSend(msg *nats.Msg) error {
 	return payloadTooLarge(int64(MessageBytes(msg)), c.payloadLimit())
 }
 
-func (c *Client) checkSessionCopy(msg *nats.Msg) error {
-	return tooLargeLeaving(native.OriginHeaderRoomBytes, int64(MessageBytes(msg)), c.payloadLimit())
-}
-
 func windowSendTooLarge(msg *nats.Msg, laterCopy bool, limit int64) error {
 	room := int64(0)
 	if !laterCopy && leavesOriginRoom(msg.Subject) {
@@ -67,14 +63,11 @@ func readPayloadLimit(ctx context.Context, conn *nats.Conn) (int64, bool) {
 }
 
 func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
-	return c.tooLargeUnder(item, StoredMsgID(item))
+	return c.TooLargeToPublishAs(item, StoredMsgID(item))
 }
 
-func (c *Client) TooLargeToPublishByKey(item contracts.Envelope) error {
-	return c.tooLargeUnder(item, KeyedMsgID(item, item.Topic))
-}
-
-func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
+// TooLargeToPublishAs refuses item where its own publish on its topic, stored under msgID, would be too large.
+func (c *Client) TooLargeToPublishAs(item contracts.Envelope, msgID string) error {
 	size, maxPayload, measured := c.measured(item)
 	if !measured {
 		return nil
@@ -89,11 +82,15 @@ func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
 // native.OriginHeaderRoomBytes free under the server's max payload: the size check of a publisher's copy
 // for one session or for a role.
 func (c *Client) SessionCopyTooLarge(item contracts.Envelope, msgID string) error {
+	return c.sessionCopyTooLarge(item, msgIDHeader(msgID))
+}
+
+func (c *Client) sessionCopyTooLarge(item contracts.Envelope, header nats.Header) error {
 	size, maxPayload, measured := c.measured(item)
 	if !measured {
 		return nil
 	}
-	return tooLargeLeaving(native.OriginHeaderRoomBytes, size+int64(MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})), maxPayload)
+	return tooLargeLeaving(native.OriginHeaderRoomBytes, size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
 }
 
 func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {

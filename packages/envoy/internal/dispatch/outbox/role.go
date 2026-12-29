@@ -46,7 +46,7 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 //   - service is the copy's send through Envoy's role service, set wherever Deps.RoleSender is and
 //     none of skip and err holds;
 //   - keptFor names a role no claim holds, whose copy is kept on that role's kept lane for the
-//     holder that claims it next (keptOrSkipped, send), and is empty for every other forward;
+//     holder that claims it next (keepOrSkip, send), and is empty for every other forward;
 //   - skip names why the destination counts as reached with nothing sent: the holder is the
 //     event's own actor (the listener's echo skip), or the role token is one no claim can name,
 //     which is kept for nobody;
@@ -276,33 +276,29 @@ func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]rol
 // Every forward carries resolvedAt, the time the resolution was made: a live holder's send is
 // fenced by it (forward), and the batch's record dates the role's claim by it (deliveredGraph).
 func forwardOf(project, role string, item contracts.Envelope, resolution roles.Resolution, err error, resolvedAt time.Time) *roleForward {
-	if err != nil {
-		return &roleForward{project: project, holder: resolution.Holder, heldState: heldStateUnresolved, resolvedAt: resolvedAt,
-			err: fmt.Errorf("resolve the role's holder: %w", err)}
-	}
 	holder := resolution.Holder
-	switch resolution.State {
-	case roles.Unclaimed:
-		return keptOrSkipped(project, role, "the role has no claim", resolvedAt)
-	case roles.Lapsed:
-		if resolution.LastSeen == 0 {
-			return &roleForward{project: project, holder: holder, heldState: heldStateUndated, resolvedAt: resolvedAt, err: fmt.Errorf(
-				"the role's holder %s has no session record and nothing dates it", holder)}
-		}
-		if resolution.HolderState == session.Gone {
-			return keptOrSkipped(project, role, "the role's holder is gone", resolvedAt)
-		}
-		return &roleForward{project: project, holder: holder, heldState: string(resolution.HolderState), resolvedAt: resolvedAt, err: fmt.Errorf(
-			"the role's holder %s is %s: it has not heartbeated since %s",
-			holder, resolution.HolderState, time.UnixMilli(resolution.LastSeen).UTC().Format(time.RFC3339))}
+	forward := &roleForward{project: project, holder: holder, resolvedAt: resolvedAt}
+	switch {
+	case err != nil:
+		forward.heldState, forward.err = heldStateUnresolved, fmt.Errorf("resolve the role's holder: %w", err)
+	case resolution.State == roles.Unclaimed:
+		forward.keepOrSkip(role, "the role has no claim")
+	case resolution.State == roles.Lapsed && resolution.LastSeen == 0:
+		forward.heldState = heldStateUndated
+		forward.err = fmt.Errorf("the role's holder %s has no session record and nothing dates it", holder)
+	case resolution.State == roles.Lapsed && resolution.HolderState == session.Gone:
+		forward.keepOrSkip(role, "the role's holder is gone")
+	case resolution.State == roles.Lapsed:
+		forward.heldState = string(resolution.HolderState)
+		forward.err = fmt.Errorf("the role's holder %s is %s: it has not heartbeated since %s",
+			holder, resolution.HolderState, time.UnixMilli(resolution.LastSeen).UTC().Format(time.RFC3339))
+	case item.SourceSession != "" && item.SourceSession == holder:
+		forward.skip = "the role's holder is the event's actor"
 	}
-	if item.SourceSession != "" && item.SourceSession == holder {
-		return &roleForward{project: project, holder: holder, skip: "the role's holder is the event's actor", resolvedAt: resolvedAt}
-	}
-	return &roleForward{project: project, holder: holder, resolvedAt: resolvedAt}
+	return forward
 }
 
-// keptOrSkipped is how a role route no live holder can take reaches the role's next holder: a
+// keepOrSkip is how a role route no live holder can take reaches the role's next holder: a
 // keep of the copy on the role's kept lane, which the holder that claims the role next inside the
 // copy's hour is handed (cmd/listener/role_keep.go), and which the listener's walk drops at the end
 // of that hour, or inside it when the role's live holder does not take its delivery mode, with an
@@ -316,12 +312,14 @@ func forwardOf(project, role string, item contracts.Envelope, resolution roles.R
 // claim can ever name (roles.Valid, the pattern POST /v1/roles/set refuses), since a copy kept
 // under such a token waits for a claim that cannot be made and expires unread. That is the rule
 // the listener's own keep follows (keepForNextHolder), which the two writers of a role's kept
-// lane must agree on. resolvedAt is the resolution's time, which the forward carries (forwardOf).
-func keptOrSkipped(project, role, skipped string, resolvedAt time.Time) *roleForward {
+// lane must agree on.
+func (f *roleForward) keepOrSkip(role, skipped string) {
+	f.holder = ""
 	if !roles.Valid(role) {
-		return &roleForward{project: project, skip: skipped, resolvedAt: resolvedAt}
+		f.skip = skipped
+		return
 	}
-	return &roleForward{project: project, keptFor: role, resolvedAt: resolvedAt}
+	f.keptFor = role
 }
 
 func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {

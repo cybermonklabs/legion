@@ -39,7 +39,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 			return decodeBody[model.Comment](t, response).ID
 		}
 	}
-	for i, tc := range []struct {
+	for _, tc := range []struct {
 		name, want string
 		post       func(t *testing.T, handler http.Handler) (id string)
 		onMessage  bool
@@ -63,27 +63,21 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 			return requireCreatedMessage(t, postAgentMessage(t, handler, "s1", map[string]any{"body": "Can this ship?", "delivery": "steer"}, "alice")).ID
 		}},
 	} {
-		forms := []subjectnames.SessionCopyForm{true}
-		if i == 0 {
-			forms = []subjectnames.SessionCopyForm{false, true}
-		}
-		for _, form := range forms {
-			t.Run(fmt.Sprintf("%s, the form %t", tc.name, form), func(t *testing.T) {
-				t.Parallel()
-				listener, sends := partyListener(t)
-				testcleanup.Add(t, listener.Close)
-				handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true, sessionCopyForm: form})
-				id := tc.post(t, handler)
-				if tc.onMessage {
-					if attempt := settledMessageDelivery(t, database, id, 1); attempt.State != model.DeliveryStateSent {
-						t.Fatalf("the message's attempt settled %#v, want it sent", attempt)
-					}
-				} else if attempts := settledCommentDeliveries(t, database, id); len(attempts) != 1 || attempts[0].State != model.DeliveryStateSent {
-					t.Fatalf("the mention's attempts settled %#v, want one sent", attempts)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener, sends := partyListener(t)
+			testcleanup.Add(t, listener.Close)
+			handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true, sessionCopyForm: true})
+			id := tc.post(t, handler)
+			if tc.onMessage {
+				if attempt := settledMessageDelivery(t, database, id, 1); attempt.State != model.DeliveryStateSent {
+					t.Fatalf("the message's attempt settled %#v, want it sent", attempt)
 				}
-				requireSentProject(t, sends(), form, tc.want)
-			})
-		}
+			} else if attempts := settledCommentDeliveries(t, database, id); len(attempts) != 1 || attempts[0].State != model.DeliveryStateSent {
+				t.Fatalf("the mention's attempts settled %#v, want one sent", attempts)
+			}
+			requireSentProject(t, sends(), true, tc.want)
+		})
 	}
 }
 

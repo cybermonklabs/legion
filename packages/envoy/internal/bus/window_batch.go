@@ -127,8 +127,22 @@ func (w *window) payloadLimit() int64 {
 	return limit
 }
 
-func (w *window) checkSend(msg *nats.Msg, laterCopy bool) error {
-	refused := windowSendTooLarge(msg, laterCopy, w.payloadLimit())
+func (w *window) pinFitting(msg *nats.Msg, laterCopy bool) error {
+	limit := w.payloadLimit()
+	if err := w.checkSend(msg, laterCopy, limit); err != nil {
+		return err
+	}
+	if err := w.pinToSend(); err != nil {
+		return unsentBy(err)
+	}
+	if pinned := w.payloadLimit(); pinned != limit {
+		return w.checkSend(msg, laterCopy, pinned)
+	}
+	return nil
+}
+
+func (w *window) checkSend(msg *nats.Msg, laterCopy bool, limit int64) error {
+	refused := windowSendTooLarge(msg, laterCopy, limit)
 	if refused == nil {
 		return nil
 	}

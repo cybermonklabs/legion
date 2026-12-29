@@ -159,7 +159,8 @@ type RequestOptions struct {
 // bytes with the reply the send carries (a publish's acknowledgement inbox, a Request's own inbox)
 // and the decimal digits of the message's own sizes. Last comes a message past the max payload,
 // headers included: the client's limit until the window pins its connection, then the limit the
-// window read on that connection, to which it holds each later send (window.checkSend). A copy for
+// window read on that connection, to which it holds the send that pinned it and each later one
+// (window.pinFitting). A copy for
 // one session or for a role's kept lane, in a fast batch too, must leave
 // native.OriginHeaderRoomBytes of that limit free, unless it is a later copy
 // (RequestOptions.LaterCopy). A message refused there once the pinned connection has ended answers
@@ -296,7 +297,7 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err != nil {
 		return nil, err
 	}
-	if err := w.checkSend(msg, false); err != nil {
+	if err := w.pinFitting(msg, false); err != nil {
 		return nil, err
 	}
 	return w.writeMessage(msg)
@@ -330,9 +331,6 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 }
 
 func (w *window) writeMessage(msg *nats.Msg) (func() error, error) {
-	if err := w.pinToSend(); err != nil {
-		return nil, unsentBy(err)
-	}
 	written, err := w.admit()
 	if err != nil {
 		return nil, unsentBy(err)
@@ -565,11 +563,8 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err := w.client.lineFits(msg, inboxReply); err != nil {
 		return nil, err
 	}
-	if err := w.checkSend(msg, opts.LaterCopy); err != nil {
+	if err := w.pinFitting(msg, opts.LaterCopy); err != nil {
 		return nil, err
-	}
-	if err := w.pinToSend(); err != nil {
-		return nil, unsentBy(err)
 	}
 	ended := w.lifeEnded()
 	msg.Reply = w.conn.NewInbox()

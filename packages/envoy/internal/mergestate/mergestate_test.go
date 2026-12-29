@@ -565,7 +565,7 @@ func TestTheQueueGoesOnBehindACopyItsFormCannotName(t *testing.T) {
 	}
 }
 
-func TestAnUnnameableCopyLogsErrorOnlyOnceRemovedFromTheQueue(t *testing.T) {
+func TestAnUnnameableCopyLogsOneErrorOnceRemovedFromTheQueue(t *testing.T) {
 	t.Parallel()
 	const session = "ses:unnameable"
 	b := &failMarkBucket{memBucket: newMemBucket()}
@@ -601,6 +601,7 @@ func TestAnUnnameableCopyLogsErrorOnlyOnceRemovedFromTheQueue(t *testing.T) {
 		return n
 	}
 
+	queued, _ := readRecord(t, b.memBucket, testPR)
 	b.fail = true
 	for range 2 {
 		if err := l.PublishPending(context.Background()); err == nil {
@@ -619,6 +620,19 @@ func TestAnUnnameableCopyLogsErrorOnlyOnceRemovedFromTheQueue(t *testing.T) {
 	}
 	if got := countErrors(); got != 1 {
 		t.Errorf("removal logged %d ERROR lines, want 1:\n%s", got, logs.String())
+	}
+	_, revision, err := b.Get(Key(testPR))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.publishQueued(queued); err != nil {
+		t.Fatal(err)
+	}
+	if got := countErrors(); got != 1 {
+		t.Errorf("another listener that read the queue before the removal took the lines to %d, want 1:\n%s", got, logs.String())
+	}
+	if _, after, err := b.Get(Key(testPR)); err != nil || after != revision {
+		t.Errorf("that listener took the record from revision %d to %d (%v), want no write", revision, after, err)
 	}
 	if r, _ := readRecord(t, b.memBucket, testPR); r.Pending != nil || len(r.Queued) != 0 {
 		t.Errorf("record still owes %+v and queues %+v, want nothing left", r.Pending, r.Queued)

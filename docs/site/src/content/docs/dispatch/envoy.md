@@ -659,7 +659,8 @@ With it, the listener stores the message on Dispatch's own subject for the sessi
 Without it, the listener stores the message on the session's inbox, `notifications.agent.<session_id>`.
 The message id is the same on both subjects, so the stream stores a message and its repeat once, whichever subject each one names.
 The listener answers `400` naming `project` to every other caller that sets the field, to a source other than `dispatch`, and to a value that is neither `_` nor a project key.
-A listener whose NATS user may not publish under `notifications.dispatch.` refuses such a send with `403` and stores nothing.
+A listener whose NATS user may not publish under `notifications.dispatch.` answers `403` to such a send and stores no copy on the session's inbox instead.
+A role message whose target no longer holds the role is still kept for the role's next holder, or handed to its Legion daemon.
 
 An issue's topic, a session's inbox and a role's lane each have a second form that names the
 project too: `notifications.dispatch.issue.<PROJECT>.<KEY>.>`, `notifications.agent.<PROJECT>.<session_id>`

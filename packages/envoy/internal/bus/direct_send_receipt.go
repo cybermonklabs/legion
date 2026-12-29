@@ -94,13 +94,17 @@ func (p DirectSendPublication) valid() bool {
 
 // PublishEnrolledDirectSend stores item on subject under msgID, which preserves the Send's existing
 // deduplication. The headers locate the origin and advertise the receiving epoch; neither is proof
-// of authenticated ingress.
+// of authenticated ingress. It refuses a copy that leaves less than native.OriginHeaderRoomBytes free
+// with those headers.
 func (c *Client) PublishEnrolledDirectSend(ctx context.Context, subject string, item contracts.Envelope, msgID string, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
 	header := nats.Header{}
 	header.Set(FirstHandlingHeader, epoch)
 	header.Set(directSendAttemptHeader, strconv.Itoa(send.Attempt))
 	header.Set(directSendMessageHeader, send.MessageID)
 	header.Set(directSendEventHeader, item.EventID)
+	if err := c.sessionCopyTooLarge(item, withMsgID(header, msgID)); err != nil {
+		return StoredAck{}, err
+	}
 	return c.publishAckOnAs(ctx, subject, item, true, header, msgID)
 }
 

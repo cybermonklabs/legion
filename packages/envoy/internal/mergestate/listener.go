@@ -413,17 +413,24 @@ func (l *Listener) queueCopies(p PullRequest, event Event, sessions []string) (R
 func (l *Listener) publishQueued(r Record) error {
 	for _, delivery := range r.Queued {
 		event, session := delivery.Event, delivery.Session
-		unnamed, err := l.publishCopy(r.PullRequest, event, session)
-		if err != nil {
-			return fmt.Errorf("copy the merge state of %s/%s#%s to %s: %w", r.Owner, r.Repo, r.Number, session, err)
+		subject, unnamed := l.copySubject(r.PullRequest, session)
+		if unnamed == nil {
+			if err := l.publishCopy(subject, Copy(r.PullRequest, event, session)); err != nil {
+				return fmt.Errorf("copy the merge state of %s/%s#%s to %s: %w", r.Owner, r.Repo, r.Number, session, err)
+			}
 		}
+		removed := false
 		if _, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+			removed = current.queues(event.Head, session)
+			if !removed && slices.Contains(current.Delivered[event.Head], session) {
+				return ErrUnchanged
+			}
 			current.recordDelivery(event.Head, session)
 			return nil
 		}); err != nil {
 			return err
 		}
-		if unnamed != nil {
+		if unnamed != nil && removed {
 			l.log().Error("merge state copy not stored: its session's merge-state form cannot name it",
 				slog.String("pull_request", r.Owner+"/"+r.Repo+"#"+r.Number), slog.String("session_id", session),
 				slog.String("head", event.Head), slog.String("error", unnamed.Error()))
@@ -432,18 +439,20 @@ func (l *Listener) publishQueued(r Record) error {
 	return nil
 }
 
-func (l *Listener) publishCopy(p PullRequest, event Event, session string) (unnamed, err error) {
-	item := Copy(p, event, session)
+func (l *Listener) copySubject(p PullRequest, session string) (string, error) {
 	if l.Forms == nil {
-		return nil, l.Publisher.Publish(item)
+		return "", nil
 	}
-	subject, err := native.MergeStateSubject(p.Owner, p.Repo, p.Number, session)
-	if err != nil {
-		return err, nil
+	return native.MergeStateSubject(p.Owner, p.Repo, p.Number, session)
+}
+
+func (l *Listener) publishCopy(subject string, item contracts.Envelope) error {
+	if subject == "" {
+		return l.Publisher.Publish(item)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bus.PublishBound)
 	defer cancel()
-	return nil, l.Forms.PublishStoredAs(ctx, subject, item, bus.StoredMsgID(item))
+	return l.Forms.PublishStoredAs(ctx, subject, item, bus.StoredMsgID(item))
 }
 
 func (l *Listener) Run(ctx context.Context) {

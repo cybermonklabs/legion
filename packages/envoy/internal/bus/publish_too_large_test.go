@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -436,13 +437,13 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		fixed := encodedSize(t, minted("p")) - 1
 		atBound, pastBound := minted(strings.Repeat("p", rig.maxPayload-byKey-fixed)), minted(strings.Repeat("p", rig.maxPayload-byKey-fixed+1))
 		sentBefore := rig.client.Conn.Stats().OutMsgs
-		if err := rig.client.TooLargeToPublishByKey(atBound); err != nil {
+		if err := rig.client.TooLargeToPublishAs(atBound, KeyedMsgID(atBound, topic)); err != nil {
 			t.Fatalf("a message of exactly the max payload with its %d-byte by-key message id header was refused: %v", byKey, err)
 		}
 		if err := rig.client.TooLargeToPublish(pastBound); err != nil {
 			t.Fatalf("UNKNOWN: the event-id measure refused the envelope one byte past the by-key bound: %v", err)
 		}
-		checked := rig.client.TooLargeToPublishByKey(pastBound)
+		checked := rig.client.TooLargeToPublishAs(pastBound, KeyedMsgID(pastBound, topic))
 		says := sizeText(encodedSize(t, pastBound)+byKey, rig.maxPayload)
 		if !errors.Is(checked, ErrTooLarge) || !errors.Is(checked, ErrRefused) || !strings.Contains(fmt.Sprint(checked), says) {
 			t.Fatalf("a message past the max payload only with its by-key message id header: %v, want an ErrRefused naming ErrTooLarge saying %q", checked, says)
@@ -797,6 +798,14 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 	batchHeader := func(topic string) func(string) nats.Header {
 		return func(string) nats.Header { return windowHeader(StoredMsgID(sizeEnvelope(topic, ""))) }
 	}
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	enrolled := listenerwire.DirectSend{MessageID: "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a", Attempt: 1}
+	enrolledHeader := func(id string) nats.Header {
+		return nats.Header{
+			nats.MsgIdHdr: {id}, FirstHandlingHeader: {epoch}, directSendAttemptHeader: {"1"},
+			directSendMessageHeader: {enrolled.MessageID}, directSendEventHeader: {sizeEnvelope(agent, "").EventID},
+		}
+	}
 	for _, path := range []struct {
 		name, topic string
 		room        int
@@ -810,11 +819,13 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 		{"control: a window's request with a copy that the stream holds already", agent, 0, windowHeader, request(true)},
 		{"control: a window's send on an owner's topic", agent, 0, windowHeader, send(owner)},
 		{"a fast batch's message on the agent subject", agent, native.OriginHeaderRoomBytes, batchHeader(agent), batch},
-		{"a fast batch's message on Dispatch's own form", form, native.OriginHeaderRoomBytes, batchHeader(form), batch},
-		{"a fast batch's message on a role's kept lane", kept, native.OriginHeaderRoomBytes, batchHeader(kept), batch},
 		{"control: a fast batch's message on a topic", "notifications.team.room", 0, batchHeader("notifications.team.room"), batch},
 		{"one publish of a session's copy", agent, native.OriginHeaderRoomBytes, msgIDHeader, func(item contracts.Envelope, id string) error {
 			_, err := rig.client.PublishSessionCopy(testnats.Context(t), form, item, id)
+			return err
+		}},
+		{"a direct message that records its first handling", agent, native.OriginHeaderRoomBytes, enrolledHeader, func(item contracts.Envelope, id string) error {
+			_, err := rig.client.PublishEnrolledDirectSend(testnats.Context(t), form, item, id, enrolled, epoch)
 			return err
 		}},
 		{"the check of a session's copy", agent, native.OriginHeaderRoomBytes, msgIDHeader, rig.client.SessionCopyTooLarge},

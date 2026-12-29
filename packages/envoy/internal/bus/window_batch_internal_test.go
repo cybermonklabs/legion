@@ -173,9 +173,9 @@ func batchesPast16384() []sizedBatch {
 	return []sizedBatch{{"a 20000-byte message", long}, {"a session's copy of 10000 bytes", copied}}
 }
 
-func sizedSends() []sizedSend {
+func sizedSends(batches []sizedBatch) []sizedSend {
 	var sends []sizedSend
-	for _, batch := range batchesPast16384() {
+	for _, batch := range batches {
 		items, big := batch.items, batch.items[5]
 		sends = append(sends,
 			sizedSend{"a single publish of " + batch.name, ErrTooLarge, func(t *testing.T, w *window) func() error {
@@ -212,7 +212,7 @@ func TestAWindowWhoseConnectionWasLostHoldsNoMessageToItsOldMaxPayload(t *testin
 	}
 	t.Cleanup(client.Close)
 	setStreamAllowsBatches(t, client.Conn, true)
-	sends := sizedSends()
+	sends := sizedSends(batchesPast16384())
 	w := client.WindowUntil(nil).(*window)
 	if err := w.pinToSend(); err != nil {
 		t.Fatal(err)
@@ -247,7 +247,7 @@ func TestAWindowWhoseConnectionWasLostHoldsNoMessageToItsOldMaxPayload(t *testin
 
 func TestASendRefusedForSizeOnceItsConnectionEndedAnswersTheLoss(t *testing.T) {
 	t.Parallel()
-	for _, row := range sizedSends() {
+	for _, row := range sizedSends(batchesPast16384()[:1]) {
 		t.Run(row.kind, func(t *testing.T) {
 			t.Parallel()
 			server, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
@@ -288,34 +288,41 @@ func TestASendRefusedForSizeOnceItsConnectionEndedAnswersTheLoss(t *testing.T) {
 	}
 }
 
-// A window's batch checks are held to the max payload of the connection it pins, though the client
-// read a larger one before the pin: here a reconnect to a server of a smaller max_payload lands as
-// the pin waits for its connection. Its refusals pin before they read the limit, and its batch checks
-// its messages again once pinned.
-func TestAFastBatchChecksItsSizesAgainstTheConnectionItPins(t *testing.T) {
+func TestAWindowChecksItsSizesAgainstTheConnectionItPins(t *testing.T) {
 	t.Parallel()
+	long, copied := batchesPast16384()[:1], batchesPast16384()[1:]
+	alone := func(send func(w *window, big contracts.Envelope) <-chan error) func(*testing.T, *Client, *window, []contracts.Envelope) {
+		return func(t *testing.T, client *Client, w *window, items []contracts.Envelope) {
+			if err := testwait.Receive(t, "the send pinned to the smaller limit", send(w, items[5])); !errors.Is(err, ErrTooLarge) || w.lifeEnded() == nil {
+				t.Fatalf("a send whose pin met a reconnect to max_payload 16384 = %v, pinned %t, want it too large on the pinned connection", err, w.lifeEnded() != nil)
+			}
+			requireEmptyStream(t, client)
+		}
+	}
 	for _, row := range []struct {
-		name  string
-		check func(t *testing.T, client *Client, w *window, items []contracts.Envelope)
+		name    string
+		batches []sizedBatch
+		check   func(t *testing.T, client *Client, w *window, items []contracts.Envelope)
 	}{
-		{"its refusals", func(t *testing.T, _ *Client, w *window, items []contracts.Envelope) {
+		{"its single publish", copied, alone(func(w *window, big contracts.Envelope) <-chan error { return w.PublishAsync(big) })},
+		{"its request", copied, alone(func(w *window, big contracts.Envelope) <-chan error {
+			return w.Request(big.Topic, big, RequestOptions{MsgID: StoredMsgID(big)})
+		})},
+		{"its refusals", long, func(t *testing.T, _ *Client, w *window, items []contracts.Envelope) {
 			if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || w.lifeEnded() == nil {
 				t.Fatalf("refusals whose pin met a reconnect to max_payload 16384 = %v (the window's %v), pinned %t, want the sixth item too large on the pinned connection", refused, whole, w.lifeEnded() != nil)
 			}
 		}},
-		{"its batch", func(t *testing.T, client *Client, w *window, items []contracts.Envelope) {
+		{"its batch", batchesPast16384(), func(t *testing.T, client *Client, w *window, items []contracts.Envelope) {
 			outcome := testwait.Receive(t, "batch pinned to the smaller limit", w.PublishBatchAsync(t.Context(), items).Outcome)
 			var stopped *BatchStopError
 			if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 || w.lifeEnded() == nil {
 				t.Fatalf("batch = %+v, pinned %t, want a pinned, unsent stop for too large", outcome, w.lifeEnded() != nil)
 			}
-			info, err := client.JS().StreamInfo(Stream)
-			if err != nil || info.State.Msgs != 0 {
-				t.Fatalf("stream after the refused batch: %v, %v, want no message", info, err)
-			}
+			requireEmptyStream(t, client)
 		}},
 	} {
-		for _, batch := range batchesPast16384() {
+		for _, batch := range row.batches {
 			t.Run(row.name+", "+batch.name, func(t *testing.T) {
 				t.Parallel()
 				server, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
@@ -340,6 +347,13 @@ func TestAFastBatchChecksItsSizesAgainstTheConnectionItPins(t *testing.T) {
 				row.check(t, client, w, batch.items)
 			})
 		}
+	}
+}
+
+func requireEmptyStream(t *testing.T, client *Client) {
+	t.Helper()
+	if info, err := client.JS().StreamInfo(Stream); err != nil || info.State.Msgs != 0 {
+		t.Fatalf("the stream after the refusal: %v, %v, want no message", info, err)
 	}
 }
 

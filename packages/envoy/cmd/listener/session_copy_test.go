@@ -392,7 +392,7 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 	if item.Topic != agent || stored[0].Header.Get(natsgo.MsgIdHdr) != bus.KeyedMsgID(item, agent) {
 		t.Errorf("the copy has the topic %s and the message id %s, want the agent subject's", item.Topic, stored[0].Header.Get(natsgo.MsgIdHdr))
 	}
-	if lines := linesIn(rig.harness.logs.String(), "", map[string]any{"level": "WARN", "session_id": target, "event_id": item.EventID}); len(lines) != 1 {
+	if lines := linesIn(rig.harness.logs.String(), "listener send stays on the session's agent subject: Dispatch's form cannot name the session", map[string]any{"level": "WARN", "session_id": target, "event_id": item.EventID}); len(lines) != 1 {
 		t.Errorf("the listener logged %d WARN lines that name the session and event %s, want one", len(lines), item.EventID)
 	}
 }

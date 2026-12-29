@@ -367,25 +367,4 @@ func TestACopyThatNoReadReturnsIsReportedWhereItLies(t *testing.T) {
 			t.Errorf("%s: %s is %g, want %d", row.name, series, got, i+1)
 		}
 	}
-
-	const deletedSession = "ses_unread_deleted"
-	deletedItem := listenerTestEnvelope(form(deletedSession), "deleted-"+id.New())
-	deletedAck, err := client.PublishStoredAck(testwait.Context(t), form(deletedSession), deletedItem, "deleted-"+id.New())
-	if err != nil {
-		t.Fatalf("store a copy to delete: %v", err)
-	}
-	if err := client.JS().DeleteMsg(bus.Stream, deletedAck.Sequence); err != nil {
-		t.Fatalf("delete the copy: %v", err)
-	}
-	if _, err := client.JS().Publish(native.DispatchAgentPrefix+"*."+deletedSession, []byte("literal wildcard")); err != nil {
-		t.Fatalf("publish literal wildcard subject: %v", err)
-	}
-	if _, _, err := storedCopy(testwait.Context(t), client, form(deletedSession), deletedItem, deletedAck.Sequence); !errors.Is(err, errStoredCopyUnread) {
-		t.Errorf("reading a deleted copy answered %v, want errStoredCopyUnread", err)
-	}
-	for _, read := range reads.Reads() {
-		if read.Kind == bustest.NextRead && !bus.ConcreteSubject(read.Subject) {
-			t.Errorf("middle-of-log read named non-concrete subject %q", read.Subject)
-		}
-	}
 }

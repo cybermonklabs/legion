@@ -6,8 +6,9 @@ body: |-
   inbox, `notifications.agent.<session>`. The message id stays the same, so a message that is sent again
   after an upgrade is stored once. A send without the field is stored as before. Every other caller that
   sets it, and a value that is no project key, gets `400`. A listener whose NATS user may not publish
-  under `notifications.dispatch.` answers `403` and stores nothing: the listener that Dispatch sends
-  through needs Dispatch's NATS user.
+  under `notifications.dispatch.` answers `403` and stores no copy on the inbox instead, so the
+  listener that Dispatch sends through needs Dispatch's NATS user. A role message whose target no
+  longer holds the role is still kept for the role, also by such a listener.
   `ENVOY_GITHUB_MERGE_STATE_FORM=on` has the webhook listener store each merge-state copy on
   `notifications.github._._.merge_state.<session>.<owner>.<repo>.<number>`. It is off unless you set it.
   Set it only when every listener that serves sessions, edges included, delivers that subject, and when
