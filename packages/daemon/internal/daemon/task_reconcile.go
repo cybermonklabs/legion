@@ -240,6 +240,13 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			err = q.applyStopReached(ctx, hint)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
+		case hint.Kind == "issue.closed" && hint.ParentChanged && snapshot.Parent == nil && snapshot.Status == record.DoneStatus:
+			var fact intake.DispatchIssue
+			change, fact, err = intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+			if err == nil {
+				err = q.applyTaskCloseFact(ctx, snapshot, hint.Event, fact)
+			}
+			verifyParent = false
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot)

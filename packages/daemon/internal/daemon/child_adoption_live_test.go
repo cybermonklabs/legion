@@ -57,6 +57,7 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r.step("ancestry-held-root-queues-once-its-parent-leaves", r.ancestryHeldRootQueuesOnceItsParentLeaves)
 	r.step("a-root-that-ran-keeps-queueing", r.aRootThatRanKeepsQueueing)
 	r.step("ancestry-held-root-queues-once-a-recorded-ancestor-leaves", r.ancestryHeldRootQueuesOnceARecordedAncestorLeaves)
+	r.step("ancestry-held-root-queues-when-its-parent-closes-and-leaves", r.ancestryHeldRootQueuesWhenItsParentClosesAndLeaves)
 }
 
 func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
@@ -669,6 +670,28 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() 
 	r.note("read back: the daemon records no %s", p)
 }
 
+func (r *childAdoptionLive) ancestryHeldRootQueuesWhenItsParentClosesAndLeaves() {
+	p, h := r.key(25), r.key(26)
+	r.frees(r.key(20), r.key(19), "the root admitted after its recorded ancestor moved")
+	r.board.place(p, "backlog", r.tree, false)
+	r.note("the Dispatch stand-in shows %s backlog under %s; the daemon has no event of it", p, r.tree)
+	r.publishIssue(h, "todo", p, true)
+	r.note("drove %s labelled todo under %s: an issue.updated envelope", h, p)
+	r.recordedAsAncestryHeld(h)
+	r.ancestryHeldWithASlotFree(h)
+	if r.recorded(p) != nil {
+		r.t.Fatalf("the daemon records %s before the close, want it unrecorded", p)
+	}
+
+	eventID := r.publishIssue(p, record.DoneStatus, "", false)
+	r.note("drove %s's ordinary close and move to no parent as one issue.closed envelope", p)
+	r.takesTheFreeSlot(h)
+	if reads := r.board.idReadsOf(eventID); !slices.Equal(reads, []liveDispatchIDRead{{Issue: p, ID: eventID}}) {
+		r.t.Fatalf("the worker read close-and-parent event %d of %s as %v, want one read of the stored event", eventID, p, reads)
+	}
+	r.note("read back: the worker fetched the close-and-parent event %d once", eventID)
+}
+
 func (r *childAdoptionLive) recordedAsAncestryHeld(key string) record.Issue {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the daemon's record of "+key, func() bool { return r.recorded(key) != nil })
@@ -746,12 +769,12 @@ func (r *childAdoptionLive) publishIssue(key, status, parent string, handed bool
 
 func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) int64 {
 	r.t.Helper()
-	raw, id := r.storeIssueUpdate(actor, key, status, parent, handed)
-	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("dispatch-%d", id), string(raw))
+	raw, id, kind := r.storeIssueUpdate(actor, key, status, parent, handed)
+	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(raw))
 	return id
 }
 
-func (r *childAdoptionLive) storeIssueUpdate(actor map[string]string, key, status, parent string, handed bool) (json.RawMessage, int64) {
+func (r *childAdoptionLive) storeIssueUpdate(actor map[string]string, key, status, parent string, handed bool) (json.RawMessage, int64, string) {
 	r.t.Helper()
 	b := r.board
 	b.mu.Lock()
@@ -762,9 +785,14 @@ func (r *childAdoptionLive) storeIssueUpdate(actor map[string]string, key, statu
 	if exists {
 		seq = b.lastSeq(key) + 1
 	}
+	kind := "issue.updated"
 	var changed []string
 	if issue.status != status {
 		changed = append(changed, "status")
+		if status == record.DoneStatus {
+			kind = "issue.closed"
+			changed = append(changed, "closed_at")
+		}
 	}
 	if issue.parent != parent {
 		changed = append(changed, "parent")
@@ -782,13 +810,18 @@ func (r *childAdoptionLive) storeIssueUpdate(actor map[string]string, key, statu
 	eventID := b.nextEventIDLocked()
 	payload := b.issueBody(key)
 	payload["changed"] = changed
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	if kind == "issue.closed" {
+		payload["closed_at"] = at
+		payload["close"] = map[string]any{"disposition": "ordinary", "actor": actor}
+	}
 	raw, err := json.Marshal(map[string]any{
-		"id": eventID, "issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
-		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": payload,
+		"id": eventID, "issue_key": key, "project": r.cfg.Project, "seq": seq, "type": kind,
+		"actor": actor, "notify": true, "created_at": at, "payload": payload,
 	})
 	if err != nil {
 		r.t.Fatalf("encode the Dispatch update of %s at %d: %v", key, seq, err)
 	}
 	b.putEvent(key, eventID, raw)
-	return raw, eventID
+	return raw, eventID, kind
 }

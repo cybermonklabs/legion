@@ -18,6 +18,7 @@ For each update it publishes, the driver advances the Dispatch issue's row and e
 | `ancestry-held-root-queues-once-its-parent-leaves` | Detaching an unrecorded ancestor removes the live tree from the waiting root's chain. The root keeps its own tree, takes a free slot, and gets its own architect. The ancestor stays unrecorded. |
 | `a-root-that-ran-keeps-queueing` | A root with an existing workflow lifecycle takes a free slot in its own tree even though its Dispatch parent sits under the live tree. |
 | `ancestry-held-root-queues-once-a-recorded-ancestor-leaves` | Detaching a recorded ancestor frees the held root to take a slot in its own tree with its own architect. The intermediate ancestor stays unrecorded. |
+| `ancestry-held-root-queues-when-its-parent-closes-and-leaves` | One ordinary `issue.closed` event closes and detaches an unrecorded ancestor. Its queued descendant stays in its own tree, removes the old live tree from its chain, takes a free slot, and gets its own architect. The worker reads the stored close event once. |
 
 Run the Bazel target or supply a loopback PostgreSQL address to the script directly.
 The caller supplies [loopback PostgreSQL](lib/loopback-dsn.md), and the direct script exits 2 during prerequisites if the address is outside loopback.
