@@ -226,7 +226,7 @@ func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer issueWriter, inpu
 	if err := requireActiveTaskIssue(ctx, tx, input.TeamIssue); err != nil {
 		return "", err
 	}
-	team, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, writer.callerProject), tx, input.TeamIssue)
+	team, err := workflowstore.ReadTaskWorkflow(ctx, tx, input.TeamIssue)
 	if err != nil {
 		return "", err
 	}

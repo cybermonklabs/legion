@@ -28,6 +28,10 @@ type dependencyResultsReader struct {
 	active    map[DependencyNode]bool
 	blockers  map[string]resolvedTaskDependencies
 	legacy    map[string]map[string]legacyBlockerBasis
+	// onlyVisible leaves out the issues that the caller may not see, for a read whose results are
+	// answered as they are. A task's readiness counts every issue: without the hidden ones a task
+	// that needs their work would never start.
+	onlyVisible bool
 }
 
 type legacyBlockerBasis struct {
@@ -73,9 +77,17 @@ func (w *TaskWorkflow) UnresolvedAdmissionBlockers(ctx context.Context, q store.
 
 type dependencyVisibilityKey struct{}
 
-// WithDependencyVisibility scopes result reads to the projects the caller may access.
+// WithDependencyVisibility scopes what an answer names of other issues' results to the projects
+// the caller may access. It changes no task's readiness and no stored input.
 func WithDependencyVisibility(ctx context.Context, visible func(project string, private bool) bool) context.Context {
 	return context.WithValue(ctx, dependencyVisibilityKey{}, visible)
+}
+
+func (r *dependencyResultsReader) reads(ctx context.Context, issue string) (bool, error) {
+	if !r.onlyVisible {
+		return true, nil
+	}
+	return r.visible(ctx, issue)
 }
 
 func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bool, error) {
@@ -403,8 +415,8 @@ func (r *dependencyResultsReader) workflow(ctx context.Context, issue string) (*
 	if workflow, ok := r.workflows[issue]; ok {
 		return workflow, nil
 	}
-	visible, err := r.visible(ctx, issue)
-	if err != nil || !visible {
+	reads, err := r.reads(ctx, issue)
+	if err != nil || !reads {
 		return nil, err
 	}
 	workflow, err := readTaskWorkflowFacts(ctx, r.q, issue)
@@ -598,8 +610,8 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 		if err != nil {
 			return nil, err
 		}
-		visible, err := r.visible(ctx, owner)
-		if err != nil || !visible {
+		reads, err := r.reads(ctx, owner)
+		if err != nil || !reads {
 			return nil, err
 		}
 	}
@@ -760,6 +772,7 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 		return nil, err
 	}
 	reader := newDependencyResultsReader(q)
+	reader.onlyVisible = true
 	owner, err := reader.workflow(ctx, parent)
 	if err != nil || owner == nil || !owner.Plan.TaskForm() {
 		return nil, err
@@ -821,8 +834,8 @@ func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue strin
 	if result, read := r.closed[issue]; read {
 		return result, nil
 	}
-	visible, err := r.visible(ctx, issue)
-	if err != nil || !visible {
+	reads, err := r.reads(ctx, issue)
+	if err != nil || !reads {
 		return nil, err
 	}
 	rows, err := r.q.Query(ctx, `

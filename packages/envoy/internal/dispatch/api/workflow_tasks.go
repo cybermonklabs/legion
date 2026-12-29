@@ -260,7 +260,7 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	workflow, err := readTaskWorkflowForWrite(taskDependencyContext(ctx, writer.callerProject), tx, key)
+	workflow, err := readTaskWorkflowForWrite(ctx, tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -549,7 +549,6 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 	if err != nil {
 		return err
 	}
-	ctx = taskDependencyContext(ctx, writer.callerProject)
 	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := taskSourceScope(ctx, tx, writer, target.issue); err != nil {
 			return err
@@ -662,7 +661,7 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
+	ctx := write.request.Context()
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
@@ -816,7 +815,7 @@ func requireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 }
 
 func (s *server) bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
-	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
+	ctx := write.request.Context()
 	workflow, err := readTaskWorkflowForWrite(ctx, write.tx, write.issue)
 	if err != nil {
 		return nil, err
@@ -1300,7 +1299,7 @@ type taskReportWrite struct {
 }
 
 func (s *server) taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
-	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
+	ctx := write.request.Context()
 	workflow, err := readTaskWorkflowForWrite(ctx, write.tx, write.issue)
 	if err != nil {
 		return nil, err
