@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -659,28 +660,50 @@ type raceOutcome struct {
 	err     error
 }
 
+// swapGate ends the swaps at a moment the case chooses: once shut returns, no swap is under way
+// and none starts, since a swap holds the gate from its decision to its last step.
+type swapGate struct {
+	mu   sync.Mutex
+	shut bool
+}
+
+func (g *swapGate) close() {
+	g.mu.Lock()
+	g.shut = true
+	g.mu.Unlock()
+}
+
+func (g *swapGate) closed() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.shut
+}
+
+// swap runs fn unless the gate is shut, and says whether it ran.
+func (g *swapGate) swap(fn func()) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.shut {
+		return false
+	}
+	fn()
+	return true
+}
+
 // raceTheSwaps swaps each subdirectory for a link to its target as soon as a removal has taken a
 // child out of it, the moment raceTheSwap waits for. It sleeps until the watch reports that
 // removal rather than polling: a poller that spins is what a loaded machine takes the processor
 // from, and on GitHub's runners its gaps between looks were most of the swap's step, up to 17 ms
-// of a 45 ms window. It swaps nothing once stop is closed, since the sweep has then returned and
-// a swap would land after every removal. It closes the watch's descriptor.
-func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, stop <-chan struct{}, done chan<- raceOutcome) {
+// of a 45 ms window. It swaps nothing once gate is shut, which the case does when the sweep
+// returns. It closes the watch's descriptor.
+func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, gate *swapGate, done chan<- raceOutcome) {
 	out := raceOutcome{swapped: map[string]bool{}}
 	defer func() { done <- out }()
 	defer func() { _ = unix.Close(fd) }()
-	stopped := func() bool {
-		select {
-		case <-stop:
-			return true
-		default:
-			return false
-		}
-	}
 	events := make([]byte, 4096)
 	ready := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	for len(watched) > 0 && time.Now().Before(deadline) && !stopped() {
-		// An event ends the wait at once; the bound only lets the loop see stop.
+	for len(watched) > 0 && time.Now().Before(deadline) && !gate.closed() {
+		// An event ends the wait at once; the bound only lets the loop see the gate shut.
 		n, err := unix.Poll(ready, 10)
 		if err != nil && err != unix.EINTR {
 			out.err = fmt.Errorf("poll the watch: %w", err)
@@ -709,11 +732,12 @@ func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, stop <
 				continue
 			}
 			delete(watched, wd)
-			if stopped() {
+			if !gate.swap(func() {
+				if os.Rename(sub.path, sub.path+".real") == nil {
+					out.swapped[sub.path] = os.Symlink(sub.target, sub.path) == nil
+				}
+			}) {
 				return
-			}
-			if os.Rename(sub.path, sub.path+".real") == nil {
-				out.swapped[sub.path] = os.Symlink(sub.target, sub.path) == nil
 			}
 		}
 	}
@@ -723,7 +747,7 @@ func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, stop <
 // one deleter for all of them, where raceSwaps starts one for each trial of each target. A target
 // whose swap did not land inside its victim's removal is raced again in the next sweep, until it
 // has had tries trials.
-func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at time.Time, sweep func(targets []string)) {
+func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at time.Time, sweep func(targets []string, swept func())) {
 	t.Helper()
 	landed, trials := make([]int, len(targets)), make([]int, len(targets))
 	began := time.Now()
@@ -748,11 +772,17 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 			break
 		}
 		fd, watched := watchRacedSubs(t, subs)
-		stop, done := make(chan struct{}), make(chan raceOutcome, 1)
-		go raceTheSwaps(fd, watched, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), stop, done)
-		sweep(raced)
-		close(stop)
-		got := <-done
+		gate, done := &swapGate{}, make(chan raceOutcome, 1)
+		go raceTheSwaps(fd, watched, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), gate, done)
+		// The swaps end when the sweep returns, before the case reads its bait back: a swap after
+		// that would land after every removal of the sweep.
+		var got raceOutcome
+		endSwaps := sync.OnceFunc(func() {
+			gate.close()
+			got = <-done
+		})
+		sweep(raced, endSwaps)
+		endSwaps()
 		if got.err != nil {
 			t.Fatalf("the race's watch failed at sweep %d, which raced the swaps to %s; this says nothing of the window: %v", sweeps+1, strings.Join(raced, ", "), got.err)
 		}
@@ -788,14 +818,15 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 }
 
 // sweepsRacing returns the sweep raceSwapsInOneSweep runs: one deleter, started by launch, for every
-// victim of the sweep, and the bait read back after it.
-func sweepsRacing(t *testing.T, f *trimFixture, launch trimDeleteLauncher, planted map[string][]baitFile, deletions *int, microVM bool) func([]string) {
+// victim of the sweep, and the bait read back after it, once the swaps have ended.
+func sweepsRacing(t *testing.T, f *trimFixture, launch trimDeleteLauncher, planted map[string][]baitFile, deletions *int, microVM bool) func([]string, func()) {
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
-	return func(targets []string) {
+	return func(targets []string, swept func()) {
 		tr := f.trimmer()
 		tr.removals = startRemover(&pidGuard{}, microVM, launch)
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
+		swept()
 		*deletions += out.deletions
 		for under, bait := range planted {
 			assertBaitHeld(t, bait, fmt.Sprintf("a removal recursed through a link, which a role left where a subdirectory of an entry stood, into %s; the sweep raced the swaps to %s", under, strings.Join(targets, ", ")))
