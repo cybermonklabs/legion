@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { A, B, bench, C, openLost, SESSION, TRY_AGAIN } from "../../test/native/session-mail/bench";
+import {
+  A,
+  at,
+  B,
+  bench,
+  C,
+  openLost,
+  SESSION,
+  TRY_AGAIN,
+} from "../../test/native/session-mail/bench";
 
 const BASE = { log_id: "log-1", list_seq: 3n };
 const WHOLE = { whole: true, base: BASE, add: [A, B, C] };
@@ -127,6 +136,95 @@ const ORDERS = [
       const base = { log_id: "log-1", list_seq: 6n };
       expect(await program.list({ base })).toEqual({ status: "no_list" });
       expect(service.moment().log.last).toBe(6n);
+    },
+  },
+  {
+    name: "a topic is not taken off at the number of a list that both stores lost",
+    start:
+      "At time 1800000000000 save both stores after list 1 follows ACME-1. Add ACME-2 as list 2, and let a heartbeat name it as read by fan-out.",
+    events:
+      "Restore both stores to list 1 with the same ids, deny ACME-1 with no_right and heartbeat. Send saved ACME-1 on base log-1/2. Grow the log to 2 and heartbeat again.",
+    wants:
+      "The first heartbeat names list 1 with list_read false, gaps true and nothing in taken_off, and the log stays at 1. The answer is no_list, and one open_start gap tells the loss of ACME-2. Only the last heartbeat takes ACME-1 off, in list 3.",
+    calls:
+      "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
+    play: async () => {
+      const { service, program } = bench();
+      const first = await program.signIn();
+      const { log, records } = service.moment();
+      const { list: base } = await program.stored({ start: false, base: first, add: [B] });
+      expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: true });
+      service.restore({ log, records });
+      service.topic(A, { refused: "no_right" });
+      expect(await program.known()).toEqual(
+        expect.objectContaining({
+          list_seq: 1n,
+          list_read: false,
+          gaps: true,
+          taken_off: new Map(),
+        })
+      );
+      expect(await program.list({ start: false, base, saved: [A] })).toEqual({ status: "no_list" });
+      expect(service.gaps(SESSION)).toEqual([openLost(0)]);
+      expect(service.moment().log.last).toBe(1n);
+      service.growLog(2n);
+      expect((await program.known()).list_seq).toBe(3n);
+      expect(service.list(SESSION)?.topics).toEqual([]);
+    },
+  },
+  {
+    name: "a copy under another identity that is passed over still holds its number",
+    start:
+      "At time 1800000000000 save the log after list 1 follows ACME-1 and hold fan-out back, so only the records know a later list. Add ACME-2 as list 2 and save the records.",
+    events:
+      "Restore the log with its id and the records as records-2, deny ACME-1 with no_right and heartbeat twice. Grow the log to 2 and heartbeat again.",
+    wants:
+      "The first two heartbeats name list 1 and a gap and take nothing off, and the log stays at 1. The third takes ACME-1 off in list 3, never in list 2.",
+    calls:
+      "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
+    play: async () => {
+      const { service, program } = bench();
+      const first = await program.signIn();
+      const { log } = service.moment();
+      service.holdFanout(true);
+      await program.stored({ start: false, base: first, add: [B] });
+      const { records } = service.moment();
+      service.restore({ log, records }, { records: "records-2" });
+      service.topic(A, { refused: "no_right" });
+      expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: true });
+      expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: true });
+      expect(service.moment().log.last).toBe(1n);
+      service.growLog(2n);
+      expect((await program.known()).list_seq).toBe(3n);
+    },
+  },
+  {
+    name: "a gap of fan-out holds the number of the log that it names",
+    start:
+      "At time 1800000000000 sign in with ACME-1 at log-1/1 and save the log. Grow it to 9, store a gap of fan-out that names 9, and confirm it with place 1.",
+    events:
+      "Restore the log with its id. Add ACME-2 on base log-1/1 now, with the log grown to 3, and with the log grown to 9.",
+    wants:
+      "The first two hear unavailable, and the log stays at 1 and at 3. The third is stored as list 10.",
+    calls:
+      "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
+    play: async () => {
+      const { service, program } = bench();
+      const base = await program.signIn();
+      const { log } = service.moment();
+      service.growLog(9n);
+      service.storeGap(SESSION, { last_lost_log_seq: 9n });
+      const { gaps } = await program.page();
+      await program.receipt({ place: at(1, 9), gaps });
+      service.restore({ log });
+      const change = { start: false, base, add: [B] };
+      expect(await program.list(change)).toEqual(TRY_AGAIN);
+      expect(service.moment().log.last).toBe(1n);
+      service.growLog(3n);
+      expect(await program.list(change)).toEqual(TRY_AGAIN);
+      expect(service.moment().log.last).toBe(3n);
+      service.growLog(9n);
+      expect((await program.stored(change)).list.list_seq).toBe(10n);
     },
   },
   {
