@@ -22,7 +22,7 @@ func seedOwnerToRepair(t *testing.T, ctx context.Context, db *Store, document st
 	execFixture(t, ctx, db, "seed a document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1::text::uuid, 'LABL', 'doc-' || left($1::text, 1), 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
 	execFixture(t, ctx, db, "seed its windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		select 'document_block', $1 || '#b' || lpad(n::text, 2, '0'), 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from generate_series(1, $2::int) n`, document, windows)
+		select 'document_block', $1 || '#b' || lpad(n::text, greatest(2, length(n::text)), '0'), 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from generate_series(1, $2::int) n`, document, windows)
 	withoutTriggers(t, ctx, db, `update embeddings set model = 'second' where split_part(id, '#', 1) = '`+document+`'`)
 	execFixture(t, ctx, db, "queue its repair alone", `with gone as (delete from meaning_vectors_owner_repairs where owner_id = $1)
 		insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at) values ('document_block', $1, clock_timestamp())`, document)
@@ -178,8 +178,9 @@ func TestAnInterruptedRepairGoesOnAndDropsNoLaterEntry(t *testing.T) {
 	if copies := copiesOf(t, db, repairedDocument, "second"); copies == 0 || copies == 10 {
 		t.Errorf("the interrupted repair left %d of 10 copies repaired, want a part", copies)
 	}
+	repair := claimedRepair(t, ctx, db)
 	execFixture(t, ctx, db, "queue the owner again", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
-	repairRun(t, db, 1, 1)
+	finishTurn(t, ctx, db, repair)
 	if left := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); left != 1 {
 		t.Errorf("once the owner is repaired %d entries are queued, want the one that was queued meanwhile", left)
 	}
@@ -374,7 +375,7 @@ func TestAnOwnerWithManyEntriesHoldsUpNoOther(t *testing.T) {
 	}{
 		{"an owner under an open write", "0", "", true, 1, 0, MeaningVectorOwnerRepairBatch},
 		{"an owner whose repair fails", "0", "raise exception 'this vector cannot be copied';", false, 2, 1, MeaningVectorOwnerRepairBatch},
-		{"an owner that needs more than its turn", "0.6", "", false, 2, 0, MeaningVectorOwnerRepairBatch - 1},
+		{"an owner that needs more than its turn", "0.6", "", false, 2, 0, 0},
 	} {
 		t.Run(owner.name, func(t *testing.T) {
 			t.Parallel()
