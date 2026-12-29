@@ -275,6 +275,84 @@ func TestAnEventReusesNoReadOfAnIssueThatItsRepositoryIDHoldsNoMore(t *testing.T
 	}
 }
 
+// Release 59.2.3 and those before it stamp a row whose read GitHub failed with their own rule, so
+// such a row looks judged.
+func TestAMergedParentPullRequestThatAnOlderReleaseStampedAfterAFailedReadIsReadOnce(t *testing.T) {
+	t.Parallel()
+	const pull, head = "GET /repos/" + parentRepo + "/pulls/73", "7373737373737373737373737373737373737373"
+	const olderRule = 18
+	for _, tc := range []struct {
+		name           string
+		refused, again bool
+	}{
+		{name: "GitHub answers"},
+		{name: "GitHub refuses the pull request", refused: true},
+		{name: "the older release fails a read once more beside this one", again: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			now := time.Now()
+			storeParentRow(t, ctx, pool, 73, head, issue, now.Add(-2*time.Hour))
+			stampedByTheOlderRelease := func(at time.Time) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', issue_key = null, attribution_complete = false, attribution_rule = $1,
+					pull_repository_id = null, pull_request_id = null, read_inputs_digest = '', checked_at = $2 where number = 73`, olderRule, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stampedByTheOlderRelease(now.Add(-2 * time.Hour))
+			seedProjectRepositoryID(t, ctx, pool, deliveryProject, forkRepo, testRepositoryID(forkRepo))
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			var reads atomic.Int32
+			merged := parentPullJSON(73, "the work", "topic", head, "closed")
+			merged["merged"], merged["merged_at"], merged["merge_commit_sha"] = true, "2026-12-14T00:00:00Z", arrivingBase
+			fake.handle(pull, func(w http.ResponseWriter, _ *http.Request) {
+				reads.Add(1)
+				if tc.refused {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				mustEncode(t, w, merged)
+			})
+			fake.handle(pull+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": issue + ": the work"}}})
+			})
+			reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+			pass := func(step string, at time.Time, wantReads int32) {
+				t.Helper()
+				if err := reconcile.ReadParentPullRequests(ctx, at); err != nil {
+					t.Fatal(err)
+				}
+				if got := reads.Load(); got != wantReads {
+					t.Errorf("after %s GitHub was asked %d times for the pull request, want %d", step, got, wantReads)
+				}
+				row := readHead(t, ctx, pool, parentRepo, 73)
+				if row.attributionRule != AttributionRuleVersion {
+					t.Errorf("after %s the row stands at rule %d, want %d", step, row.attributionRule, AttributionRuleVersion)
+				}
+				var pullRequestID int64
+				if err := pool.QueryRow(ctx, `select coalesce(pull_request_id, 0) from pull_request_heads where number = 73`).Scan(&pullRequestID); err != nil {
+					t.Fatal(err)
+				}
+				if credited := !tc.refused; (creditedTo(row.IssueKey) == issue) != credited || (pullRequestID != 0) != credited {
+					t.Errorf("after %s the row is credited to %q with pull request id %d, want both only from an answered read", step, creditedTo(row.IssueKey), pullRequestID)
+				}
+			}
+			pass("the first pass", now, 1)
+			pass("a pass at the same moment", now, 1)
+			later := now.Add(ParentPullRequestReadEvery + time.Minute)
+			pass("a pass a period on", later, 1)
+			if tc.again {
+				stampedByTheOlderRelease(later)
+				pass("a pass a period after the older release's failed read", later.Add(ParentPullRequestReadEvery+time.Minute), 2)
+			}
+		})
+	}
+}
+
 // The pass reads a merged pull request of a fork's parent again only while its row asks for it, so
 // a read that GitHub did not answer whole must not count as the one that the row waited for.
 func TestAMergedParentPullRequestWhoseReadFailsIsJudgedOnALaterPass(t *testing.T) {
