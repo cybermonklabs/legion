@@ -93,7 +93,7 @@ export function PopoverTrigger<Payload = unknown>({
 export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "finalFocus"> &
   Pick<
     BasePopover.Positioner.Props,
-    "side" | "align" | "sideOffset" | "alignOffset" | "anchor" | "collisionAvoidance"
+    "side" | "align" | "sideOffset" | "alignOffset" | "anchor" | "collisionAvoidance" | "sticky"
   > & {
     className?: string;
     container?: PortalContainer | null;
@@ -113,6 +113,7 @@ export function PopoverPopup({
   alignOffset,
   anchor,
   collisionAvoidance,
+  sticky,
   onKeyDown,
   ...props
 }: PopoverPopupProps) {
@@ -136,6 +137,7 @@ export function PopoverPopup({
         anchor={anchor}
         collisionPadding={8}
         collisionAvoidance={collisionAvoidance}
+        sticky={sticky}
         className={placement.layer}
         onFocusCapture={leave && leaveByTab}
       >
