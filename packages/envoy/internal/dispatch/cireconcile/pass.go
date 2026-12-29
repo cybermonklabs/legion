@@ -367,36 +367,31 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 // headWriteTimeout is the longest that one head's records are written under its lock. The next pass writes what is left.
 const headWriteTimeout = time.Minute
 
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context)) (wrote bool, err error) {
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context)) (bool, error) {
+	tx, err := r.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
+		return false, err
+	}
 	limit := cmp.Or(r.headWriteLimit, headWriteTimeout)
-	err = r.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "ci-head-records", Subject: refs.PullRequestHeadLockArg(repo, number),
-		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			return delivery.LockPullRequestHead(ctx, tx, repo, number)
-		},
-		Work: func(ctx context.Context, tx pgx.Tx) error {
-			defer rollbackOnItsOwnContext(ctx, tx)
-			if err := store.AllowIdle(ctx, tx, limit); err != nil {
-				return err
-			}
-			if current, err := check(tx); err != nil || !current {
-				return err
-			}
-			if err := store.LiftHold(tx); err != nil {
-				return err
-			}
-			if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
-				hooks.headLocked(repo, number, sha)
-			}
-			wrote = true
-			_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
-				write(ctx)
-				return ctx.Err()
-			})
-			return nil
-		},
+	if err := store.AllowIdle(ctx, tx, limit); err != nil {
+		return false, err
+	}
+	current, err := check(tx)
+	if err != nil || !current {
+		return false, err
+	}
+	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
+		hooks.headLocked(repo, number, sha)
+	}
+	_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
+		write(ctx)
+		return ctx.Err()
 	})
-	return wrote, err
+	return true, nil
 }
 
 const headLockRelease = 2 * time.Second

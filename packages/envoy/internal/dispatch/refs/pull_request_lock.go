@@ -35,3 +35,8 @@ func LockPullRequestHeads(ctx context.Context, tx pgx.Tx, repo string, numbers [
 	}
 	return store.LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, args)
 }
+
+var PullRequestHeadsLock = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct ` + PullRequestHeadLockKey + ` as key
+		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
