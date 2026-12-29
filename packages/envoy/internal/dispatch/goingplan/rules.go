@@ -185,7 +185,6 @@ func valueProblem(field toolspec.ToolField, value any) string {
 		if size, err = number.Float64(); err != nil {
 			return "is outside the numeric range"
 		}
-		// The registered issue operations take integer values for their numeric fields.
 		if _, err := number.Int64(); err != nil {
 			return "must be an integer"
 		}

@@ -1506,7 +1506,7 @@ export class DispatchClient {
     this.#fetch = Object.assign(
       async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
         try {
-          return await fetchImpl(input, { ...init, redirect: "manual" });
+          return await fetchImpl(input, { ...init, redirect: "manual", keepalive: false });
         } catch (error) {
           const tunnel = tunnelRefusal(error);
           if (tunnel !== undefined) throw tunnel;
@@ -3838,7 +3838,6 @@ export class DispatchClient {
         headers: requestHeaders(requested, presented, this.#userAgent),
         signal: bound,
         ...(body === undefined ? {} : { body: body.content }),
-        keepalive: false,
       });
       moved();
       const { status, statusText, headers, body: stream } = answer;

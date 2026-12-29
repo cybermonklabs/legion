@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/dispatchwire/github"
 )
 
 const statesLandStack = "merge-bot-land"
@@ -19,7 +20,7 @@ func init() {
 }
 
 func startStatesLand(r *statesProof) {
-	broker := ciphertest.NewMergeBotAccountSessionRig(r.t)
+	broker := ciphertest.NewProcessAccountSessionRig(r.t, github.BrokerAccount)
 	broker.Upstream(strings.TrimPrefix(r.github.url, "http://"), http.HandlerFunc(r.github.serve))
 	r.land = newStatesLandGitHub(r, broker)
 	r.github.land = r.land

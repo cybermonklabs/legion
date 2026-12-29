@@ -176,7 +176,7 @@ func serveExpiryPermitAuthority(t *testing.T, ctx context.Context, client *bus.C
 		}
 		if err != nil {
 			code := "failed"
-			if errors.Is(err, store.ErrControllerDeliveryMember) || errors.Is(err, store.ErrControllerDeliveryPending) || errors.Is(err, store.ErrControllerDeliveryStale) {
+			if errors.Is(err, store.ErrControllerDeliveryMember) {
 				code = "ineligible"
 			}
 			return bus.ControllerDeliveryAnswer{Code: code, Error: err.Error()}

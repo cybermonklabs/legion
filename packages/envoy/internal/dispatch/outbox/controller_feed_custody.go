@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const controllerFeedCheckInterval = 5 * time.Minute
@@ -37,11 +39,24 @@ func controllerFeedPlacementOf(event *batchEvent) *controllerFeedPlacement {
 		return nil
 	}
 	for _, send := range event.sends {
-		if send.state == reached && send.dest.forward != nil && send.dest.forward.holder != "" && send.dest.forward.keptFor == "" {
-			return &controllerFeedPlacement{holder: send.dest.forward.holder, at: send.dest.forward.resolvedAt}
+		if forward := send.dest.forward; send.state == reached && forward != nil && forward.keptFor == "" &&
+			(forward.service != nil || forward.holder != "") {
+			placement := controllerFeedPlacementFor(event.event, forward)
+			return &placement
 		}
 	}
 	return nil
+}
+
+func controllerFeedPlacementFor(event model.Event, forward *roleForward) controllerFeedPlacement {
+	if forward.service == nil {
+		return controllerFeedPlacement{holder: forward.holder, at: forward.resolvedAt}
+	}
+	placement := controllerFeedPlacement{at: event.CreatedAt.Truncate(time.Millisecond)}
+	if answer := forward.service.answered.Load(); answer != nil && answer.Outcome == rolesend.Delivered && native.ValidSubjectToken(answer.Holder) {
+		placement.holder = answer.Holder
+	}
+	return placement
 }
 
 func observeAcceptedControllerFeeds(ctx context.Context, deps Deps, items []*batchEvent) {
@@ -199,7 +214,9 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 			}
 		}
 	}
-	forward := eventRoleForward(model.ControllerFeedEventType, debt.id.Role, item, roleResolution{resolution: resolution, at: resolvedAt})
+	deps := o.deps
+	deps.holdDeadline = hold.Deadline
+	forward := eventRoleForward(deps, event.event, debt.id.Role, item, roleResolution{resolution: resolution, at: resolvedAt})
 	if forward.err != nil || forward.skip != "" {
 		return previous, time.Time{}, nil
 	}
@@ -207,24 +224,31 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	if err != nil || !accepted.IsZero() {
 		return previous, accepted, err
 	}
-	sender := o.deps.Publisher.WindowUntil(hold.Deadline)
-	err = awaitAnswer(ctx, forward.forward(o.deps, sender, item))
-	if errors.Is(err, bus.ErrRefused) {
+	sender := deps.Publisher.WindowUntil(hold.Deadline)
+	err = awaitAnswer(ctx, forward.send(ctx, deps, sender, item, nil))
+	if _, final := endedForGood(err); errors.Is(err, bus.ErrRefused) && !final {
 		manifest, feed, manifestErr := contracts.DispatchControllerFeedManifest(item)
 		if manifestErr != nil {
 			return previous, time.Time{}, manifestErr
 		}
 		if feed {
-			err = awaitAnswer(ctx, forward.forward(o.deps, sender, manifest))
+			err = awaitAnswer(ctx, forward.send(ctx, deps, sender, manifest, nil))
 		}
 	}
 	if err != nil {
 		return previous, time.Time{}, err
 	}
-	return controllerFeedPlacement{holder: resolution.Holder, at: resolvedAt}, time.Time{}, nil
+	placement := controllerFeedPlacementFor(event.event, forward)
+	if placement.holder == "" {
+		return previous, time.Time{}, nil
+	}
+	return placement, time.Time{}, nil
 }
 
 func retainedControllerFeed(ctx context.Context, lane controllerFeedLane, ids []bus.ControllerFeedID, holder string, since time.Time) (bool, error) {
+	if holder == "" {
+		return false, nil
+	}
 	subject := contracts.LegacyAgentSubject(holder)
 	message, err := lane.FirstStoredMessageSince(ctx, subject, since)
 	for err == nil {

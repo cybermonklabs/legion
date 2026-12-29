@@ -249,6 +249,23 @@ func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) 
 	})
 }
 
+func (j namedRequests) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	ctx, cancel := j.servedContext(opts)
+	defer cancel()
+	return namedCall(j, ctx, func() (servedStream, error) { return readStreamServed(ctx, j.conn, stream) })
+}
+
+func (j namedRequests) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if !settings.allowBatched && !settings.allowAtomic {
+		return j.UpdateStream(cfg, opts...)
+	}
+	ctx, cancel := j.servedContext(opts)
+	defer cancel()
+	return namedCall(j, ctx, func() (*nats.StreamInfo, error) {
+		return updateStreamWithServedSettings(ctx, j.conn, cfg, settings)
+	})
+}
+
 func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOpt) (T, error)) (T, error) {
 	ctx := requestContext(opts)
 	if ctx.Done() != nil && ctx.Err() == nil {
