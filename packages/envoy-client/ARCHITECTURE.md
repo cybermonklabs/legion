@@ -40,10 +40,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - One function, `sendDispatchAnswer` (`src/host/dispatch-answer.ts`), sends the answer to a side question and the outcome of a command on every host with records.
   While Dispatch does not answer, or does not accept the session's sign-in, it sends the same text again until the session ends, and the message's frame stays open.
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
-  Two second requests are left to the client: one with a renewed sign-in, and one while Dispatch still works on a request with the same key.
+  Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
   Where Dispatch refuses the answer for good, the agent gets a notice with the text, and the host records the outcome only once a kill cannot lose that notice.
   If an earlier try may have stored the answer, the notice says so and tells the agent to read the conversation first.
+  After a restart the host no longer knows of that try, so its notice gives only the refusal.
   Claude Code and Codex take a notice before it is on disk, so there the record waits for the notice's own row in the conversation.
   Oh My Pi writes a notice's row after it took the notice too, so there the plugin first saves the notice as an entry of the journal that also holds the record.
   A notice names the attempt that it is about and its recipient, so a restart finds its row and shows it no second time.
