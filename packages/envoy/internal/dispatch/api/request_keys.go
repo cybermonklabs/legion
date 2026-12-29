@@ -841,7 +841,7 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 		return keyExpired
 	case held.digest != digest:
 		return keyReused
-	case held.status != nil && *held.status/100 == 2 && !held.succeeded():
+	case held.problem != nil && held.atSuccessStatus():
 		return keyAnswered
 	case route.resumes:
 		return held.resumedState()
@@ -873,8 +873,12 @@ func (held heldRequestKey) resumedState() keyState {
 	}
 }
 
+func (held heldRequestKey) atSuccessStatus() bool {
+	return held.status != nil && *held.status/100 == 2
+}
+
 func (held heldRequestKey) succeeded() bool {
-	return held.status != nil && *held.status/100 == 2 && held.problem == nil
+	return held.atSuccessStatus() && held.problem == nil
 }
 
 func (held heldRequestKey) storedSuccess() []byte {

@@ -900,7 +900,7 @@ func operationCodes(p Policy, facts RouteFacts) []apicode.Code {
 			apicode.RequestBodyUnreadable)
 	}
 	if facts.Problem {
-		codes = slices.Concat(codes, handlerRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})
+		codes = slices.Concat(codes, handlerOnlyRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})
 		if p.Caller.Kind.facts().noCredential {
 			codes = append(codes, apicode.Unauthorized)
 		}

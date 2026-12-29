@@ -26,7 +26,11 @@ func routeOwnRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 }
 
 func handlerRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
-	codes := routeOwnRefusalCodes(p, facts)
+	return append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
+}
+
+func handlerOnlyRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
+	var codes []apicode.Code
 	if p.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
