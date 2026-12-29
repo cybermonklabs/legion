@@ -311,18 +311,15 @@ func awaitTime(t *testing.T, at time.Time) {
 	})
 }
 
-func (p pathSession) admittedInTime(t *testing.T, in signedIn, unread float64) bool {
+func (p pathSession) admittedInTime(t *testing.T, in signedIn, unread float64, held time.Duration) bool {
 	t.Helper()
+	const tokenLimit = time.Second
 	if in.err == nil {
 		t.Cleanup(in.conn.Close)
 		return true
 	}
-	limit := time.Second
-	if p.refusedUnread(t, unread) {
-		limit = hubPathLimit
-	}
-	if in.took < limit {
-		t.Fatalf("the held sign-in ended after %s with %v, want a login: the auth service waits for %s", in.took, in.err, limit)
+	if !p.missedItsPath(t, unread, in.took-held) && in.took < tokenLimit {
+		t.Fatalf("the held sign-in ended after %s with %v, want a login: the auth service waits for %s", in.took, in.err, tokenLimit)
 	}
 	t.Logf("the held sign-in took %s and got no login (%v): once more with a new session", in.took, in.err)
 	return false
@@ -364,7 +361,7 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 			awaitTime(t, fromPathEnds.Add(-life).Truncate(time.Second).Add(time.Second))
 			close(read.goOn)
 			in := testwait.Receive(t, "the end of the held sign-in", signing)
-			if !p.admittedInTime(t, in, unread) {
+			if !p.admittedInTime(t, in, unread, 0) {
 				return "the sign-in was held too long", false
 			}
 			if got, err := pathOf(in.conn, p.name); err != nil || got != "legacy" {
@@ -381,12 +378,13 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 		testwait.UntilPolling(t, pathAskEvery, "a sign-in that is held into the second after its request", func() (string, bool) {
 			p, token, unread := begun(t)
 			read := reads.hold("a.active from oauth_access_tokens a")
-			next := awaitEndOfSecond(t)
+			next, began := awaitEndOfSecond(t), time.Now()
 			signing := p.signInMeanwhile(token)
 			testwait.Receive(t, "the sign-in to read its token", read.process)
 			awaitTime(t, next)
+			held := time.Since(began)
 			close(read.goOn)
-			if in := testwait.Receive(t, "the end of the held sign-in", signing); !p.admittedInTime(t, in, unread) {
+			if in := testwait.Receive(t, "the end of the held sign-in", signing); !p.admittedInTime(t, in, unread, held) {
 				return "the sign-in was held too long", false
 			}
 			login := wire.login(t, s, p.name, 2)

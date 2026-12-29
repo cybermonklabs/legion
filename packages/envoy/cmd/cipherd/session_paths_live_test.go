@@ -356,6 +356,15 @@ func (s *pathStand) refusedUnread(t *testing.T, before float64) bool {
 	return testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool { return s.unreadPaths(t) > before })
 }
 
+func (p pathSession) missedItsPath(t *testing.T, before float64, waited time.Duration) bool {
+	t.Helper()
+	missed := p.refusedUnread(t, before)
+	if missed && waited < hubPathLimit {
+		t.Fatalf("%s was refused path_try_again after %s, before a read of its path could run out of its time", p.name, waited)
+	}
+	return missed
+}
+
 func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nats.Conn {
 	t.Helper()
 	var conn *nats.Conn
@@ -366,11 +375,8 @@ func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nat
 			return true
 		}
 		took := time.Since(began)
-		if !p.refusedUnread(t, unread) {
+		if !p.missedItsPath(t, unread, took) {
 			t.Fatalf("%s was refused at the hub: %v", p.name, err)
-		}
-		if took < hubPathLimit {
-			t.Fatalf("%s was refused path_try_again after %s, before a read of its path could run out of its time", p.name, took)
 		}
 		t.Logf("%s signs in again: the auth service refused it path_try_again after %s", p.name, took)
 		return false
@@ -506,7 +512,13 @@ func (p pathSession) program(t *testing.T, client *cipherclient.Client, options 
 		return nil
 	}
 	options = append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), keptOnceIn, option)
-	return p.letIn(t, func() (*nats.Conn, error) { return nats.Connect(p.hub, options...) })
+	return p.letIn(t, func() (*nats.Conn, error) {
+		conn, err := nats.Connect(p.hub, options...)
+		if err != nil {
+			keeper.Failed(err)
+		}
+		return conn, err
+	})
 }
 
 func awaitBackOn(t *testing.T, conn *nats.Conn, session, want string) {
