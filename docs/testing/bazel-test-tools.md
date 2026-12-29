@@ -88,6 +88,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
   The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
+  Pull-request CI runs this medium test separately when the affected-target selection includes it.
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
 
@@ -95,9 +96,12 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also the packages its target names and its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
   Each action zeroes the time field of every Go index entry, which only go's test-result expiry reads, so its output does not depend on when it ran.
   `go_stdlib`'s action also gives go a fixed `GOROOT`, `/proc/self/fd/9`, and sets the sources' modification times to 0, because go's package index is keyed by both, so two builds write the same files.
-  `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to the packages under `tools/moves` and `go_stdlib_cgo`'s to those under `tools/models`, and `bazel/go/internal/seedcache/BUILD.bazel` makes `seedcache` visible to both; a test elsewhere first widens both.
+  `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to its declared consumers, including `//packages/pi-legion:__pkg__`, and `go_stdlib_cgo`'s to the packages under `tools/models`; `bazel/go/internal/seedcache/BUILD.bazel` grants the corresponding access to `seedcache`.
+  A test in another package first widens both visibility lists.
   `go_stdlib`'s action runs `go build` on the packages that `//bazel/tools:go_stdlib_cache` names and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
+  It also runs `go test -c` once on a standard package: the first `go test` of a fixture builds the packages of the test's own main program and vets every dependency, which took over 5 s on CI's four cores.
   A test compiles each other standard package that its temporary module imports: when a new fixture imports an expensive one, add its import path to that target.
+  The action also builds `crypto/sha256`, `encoding/json` and `go/parser` with `-trimpath`, since go keeps such builds under cache keys of their own: where a new fixture builds with that flag, add its import to that line instead.
   The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`; `GOCACHEPROG` is split by go's `cmd/internal/quoted.Split` rules, so a path holding both quote characters is refused.
   It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
   go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
@@ -180,9 +184,6 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `model_tools` sets `QUINT_HOME` to the runfiles directory containing the pinned Quint evaluator and Apalache.
   The `model_quint_home` target exposes `apalache/lib/apalache.jar` under Apalache's versioned directory as a Bazel symlink to the declared archive member, so the model checker reads it without a second copy.
-
-The session topic analyzer reads the generated agent prefix from `packages/envoy/internal/contracts/topicprefix`.
-Keep the prefix separate so changes to listener wire types do not invalidate every target that runs the analyzer.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` from runfiles and puts the declared tools' directories first on `PATH`.
 `with_tools_test` drops each tool-provided variable from the target's `env_inherit` so the caller's value cannot replace the declared runfile.
