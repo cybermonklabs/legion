@@ -45,5 +45,21 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection." +
 				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
+		{Name: roleDeliverySetting, Default: "`" + roleDeliveryListener + "`", Required: "no",
+			Description: "How Dispatch sends a comment, a message or an event to a role: `listener` through the Envoy listener and the notification stream, or `service` through Envoy's role service, on a NATS connection of its own. `service` needs `ENVOY_MACHINE_ID`, and it refuses startup beside `DISPATCH_NATS_DISABLED=1`." +
+				" At `service` a message that the role service does not take waits and is tried again; it never goes to the listener instead. " +
+				"Dispatch then logs `dispatch outbox: role sends wait`, and at ERROR `dispatch outbox: role sends are not taken`, with its reason: for a right that the deployment lacks at once, and for a service that does not answer after five minutes. " +
+				"Any other value refuses startup, `config check` and `migrate`."},
+		{Name: machineIDSetting, Required: "no",
+			Description: "The id of this Dispatch in the NATS auth service, as its `dispatch/<id>/*` entry in `BROKER_NATS_SERVICES` writes it. Dispatch reads it at `DISPATCH_ROLE_DELIVERY=service` alone, and there it is required: " +
+				"it asks the role service on `envoy.roles.v1.send.dispatch.<id>` and takes the answers under `_INBOX_envoy.dispatch.<id>.roles`. " +
+				"An unset id, or one that holds a dot, a wildcard or a space, then refuses startup, `config check` and `migrate`."},
 	},
 })
+
+const (
+	roleDeliverySetting  = "DISPATCH_ROLE_DELIVERY"
+	roleDeliveryListener = "listener"
+	roleDeliveryService  = "service"
+	machineIDSetting     = "ENVOY_MACHINE_ID"
+)
