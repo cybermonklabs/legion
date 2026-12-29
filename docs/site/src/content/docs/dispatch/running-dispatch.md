@@ -842,6 +842,17 @@ labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the ha
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
 
+`envoy_dispatch_overload_refusals_total` counts each answer in which the server refused work to stay within a limit, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
+An answer counts once, however many of its parts were refused.
+`EDIT_QUEUE_FULL` is a write that waited as long as a request may for other writes of its issue, document or project, or that found 32 others waiting for it, or a conditional edit that found the queue of such edits on its document full.
+A series appears at the first refusal, so a server that serves `envoy_dispatch_owner_turn_wait_bound_seconds` and no `EDIT_QUEUE_FULL` series has refused no write in this way.
+
+`envoy_dispatch_owner_turn_wait_bound_seconds` is that limit, 10 seconds, from the server's start.
+Four more series show how writes wait for their turn, labelled `writer`: `request` for a request that has committed nothing yet, which alone has the limit, `committed` for one that has, and `server` for the server's own writes.
+`envoy_dispatch_owner_turn_wait_seconds` is a histogram of the time from a write's start to its turn, also labelled `outcome`: `granted`, `expired` for a wait past the limit, `full` for too many waiting, or `failed`.
+`envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
+`envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight.
+
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
