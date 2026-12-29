@@ -27,6 +27,7 @@ const (
 	changeClaimPause   = time.Second
 	changeEndTime      = 10 * time.Second
 	changeRowTime      = time.Minute
+	changeReaderPause  = 2 * time.Second
 	changeLongestPause = 5 * time.Second
 
 	changeOnlyReply    = "I can only make changes for now. Say what to change."
@@ -117,18 +118,28 @@ type changeWork struct {
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(process, changeRunTime)
+	bounded, cancel := context.WithTimeout(process, changeRunTime)
+	ctx, stop := context.WithCancelCause(bounded)
 	var holding sync.WaitGroup
 	defer holding.Wait()
 	defer cancel()
+	defer stop(nil)
 	holding.Go(func() { a.holdChange(ctx, cancel, instance, run) })
 	w := &changeWork{a: a, run: run}
+	if len(run.Rows) == 0 {
+		holding.Go(func() { w.watchReader(ctx, stop) })
+	}
 	for _, saved := range run.History {
 		w.step = max(w.step, saved.Step)
 	}
 	state, err := w.do(ctx)
-	if process.Err() != nil || errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, errChangeWaits) {
+	var ended *agentwire.Error
+	lost := errors.As(context.Cause(ctx), &ended)
+	if process.Err() != nil || !lost && errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, errChangeWaits) {
 		return
+	}
+	if lost && err != nil {
+		err = ended
 	}
 	if errors.Is(err, errRowsUnwritten) {
 		a.s.log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
@@ -174,6 +185,35 @@ func (a *AgentListener) holdChange(ctx context.Context, cancel context.CancelFun
 			return
 		}
 	}
+}
+
+func (w *changeWork) watchReader(ctx context.Context, stop context.CancelCauseFunc) {
+	defer w.a.s.surviveChange("check what the person of a command-bar run may see", w.run.ID, func() {})
+	for pauseFor(ctx, changeReaderPause) == nil {
+		if refusal := w.readerLost(ctx); refusal != nil {
+			stop(refusal)
+			return
+		}
+	}
+}
+
+func (w *changeWork) readerLost(ctx context.Context) *agentwire.Error {
+	caller, refusal := w.a.authorizeCall(ctx, agentwire.CallRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken})
+	switch {
+	case refusal != nil && refusal.Code == agentwire.CodeGrantEnded:
+		return refusal
+	case refusal != nil:
+		return nil
+	}
+	hidden, err := w.a.s.hiddenSources(ctx, goingVisibilityActor(caller.actor), w.sources.all())
+	if err != nil && ctx.Err() == nil {
+		w.a.s.log().Warn("dispatch: read what the person of a command-bar run may see", "run", w.run.ID, "error", err)
+	}
+	if len(hidden) == 0 {
+		return nil
+	}
+	ended := goingGrantEnded{Reason: goingGrantSourceLost}
+	return &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: ended.Error(), Reason: ended.Reason}
 }
 
 func (w *changeWork) request(kind string) agentwire.CallRequest {

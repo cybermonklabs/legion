@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -318,6 +319,12 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
+	s.whileCallerResolves(func(check *http.Request) error {
+		return s.callerStillResolves(check.WithContext(context.WithValue(check.Context(), resolvedCallerKey{}, nil)))
+	}, nil, s.followGoingRunEvents)(w, r)
+}
+
+func (s *server) followGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return

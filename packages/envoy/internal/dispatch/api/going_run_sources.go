@@ -258,6 +258,15 @@ func (l *goingSourceList) wantsSaving() bool {
 	return l.saved == nil || len(l.unsaved) != 0
 }
 
+func (l *goingSourceList) all() goingSources {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	all := make(goingSources, len(l.saved)+len(l.unsaved))
+	maps.Copy(all, l.saved)
+	maps.Copy(all, l.unsaved)
+	return all
+}
+
 func (l *goingSourceList) take() (json.RawMessage, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
