@@ -280,6 +280,66 @@ test("a message whose picture list is malformed keeps its [image] text and reads
   }
 });
 
+test("a command's row, drawn by its kind, shows its result's picture under its output when opened", async () => {
+  const user = userEvent.setup();
+  const read = servePieces();
+  try {
+    render(
+      <Harness
+        messages={thread([
+          {
+            kind: "message",
+            message: {
+              at: 20,
+              id: "a20",
+              parts: [
+                {
+                  argsText: '{"command":"shoot"}',
+                  kind: "execute",
+                  toolCallId: "call-1",
+                  toolName: "bash",
+                  type: "tool-call",
+                  view: { command: "shoot --png", kind: "execute" },
+                },
+              ],
+              role: "assistant",
+              streaming: false,
+            },
+            seq: 3,
+            v: 1,
+          },
+          {
+            kind: "tool-result",
+            result: {
+              at: 21,
+              images: [shownPng],
+              isError: false,
+              output: "Wrote shot.png\n[image]",
+              status: "completed",
+              toolCallId: "call-1",
+              toolName: "bash",
+            },
+            seq: 4,
+            v: 1,
+          },
+        ])}
+      />
+    );
+    const row = screen.getByTestId("agent-tool-call");
+    expect(row.dataset.kind).toBe("execute");
+    expect(read).not.toHaveBeenCalled();
+    await user.click(within(row).getByTestId("agent-tool-header"));
+    expect(
+      await within(row).findByRole("img", {
+        name: `PNG from the conversation, ${PNG_BYTES.length} B`,
+      })
+    ).toBeTruthy();
+    expect(within(row).getByTestId("agent-terminal-output").textContent).toBe("Wrote shot.png");
+  } finally {
+    read.mockRestore();
+  }
+});
+
 test("a tool result's picture shows when its row is opened, in place of its [image] line", async () => {
   const user = userEvent.setup();
   const read = servePieces();
