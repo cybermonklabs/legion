@@ -2070,6 +2070,10 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
+	{job: jobVersionPass, wait: 2 * time.Second, seed: (*workerAloneRig).seedVersionPass, check: workerAloneSQL(`select exists (
+		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
+		where a.slug = 'version-pass' and v.number = 1 and v.markdown is null and f.text_form = 2
+			and artifact_version_text(v.artifact_id, v.number) = 'The older version.')`)},
 	{job: jobHNSWFreeze, check: (*workerAloneRig).checkHNSWFreeze, unitTests: []string{
 		"TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
 		"TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
@@ -2207,7 +2211,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, pushSenderEnv(t, r.push))
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
-		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
+		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
 	} {
 		env[name] = "2s"
 	}
@@ -2647,6 +2651,11 @@ func (r *workerAloneRig) seedCompaction() {
 
 func (r *workerAloneRig) checkCompaction() {
 	r.waitSQL(`select count(*) = 1 and coalesce(max(version) = $2, false) from doc_updates where artifact_id = $1`, r.compaction, r.compactionHead)
+}
+
+func (r *workerAloneRig) seedVersionPass() {
+	id := r.seedDocument("version-pass", "The older version.")
+	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
 }
 
 func (r *workerAloneRig) seedEditNotice() {
