@@ -7,4 +7,8 @@ export const CONTROL_TARGET =
 
 export const CONTROL_ROW = "flex flex-nowrap items-center gap-2 md:any-pointer-coarse:gap-4";
 
+export const CONTROL_CLEARANCE = "any-pointer-coarse:gap-y-5";
+
+export const CONTROL_WRAP = `flex flex-wrap items-center gap-x-2 md:any-pointer-coarse:gap-x-4 ${CONTROL_CLEARANCE}`;
+
 export const CHOICE = `${CONTROL_TARGET} inline-flex min-h-9 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-sm wrap-anywhere text-text md:min-h-7`;

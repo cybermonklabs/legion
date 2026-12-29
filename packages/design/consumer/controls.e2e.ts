@@ -750,3 +750,77 @@ for (const scheme of SCHEMES) {
     ).toBeGreaterThanOrEqual(3);
   });
 }
+
+test.describe("a small button beside its neighbours", () => {
+  test.use({ hasTouch: true });
+
+  for (const width of [1280, 390]) {
+    test(`no press area reaches past its control at ${width} px`, async ({ page }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      const seen = await page.evaluate(() => {
+        const frame = document.querySelector('[data-row="small-neighbours"]');
+        if (frame === null) return null;
+        const areaOf = (node: Element) => {
+          const box = node.getBoundingClientRect();
+          const before = getComputedStyle(node, "::before");
+          const grown = before.position === "absolute";
+          const width = Math.max(box.width, grown ? Number.parseFloat(before.width) || 0 : 0);
+          const height = Math.max(box.height, grown ? Number.parseFloat(before.height) || 0 : 0);
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          return {
+            left: x - width / 2,
+            right: x + width / 2,
+            top: y - height / 2,
+            bottom: y + height / 2,
+          };
+        };
+        const meets = (
+          one: DOMRect | ReturnType<typeof areaOf>,
+          other: DOMRect | ReturnType<typeof areaOf>
+        ) =>
+          Math.min(one.right, other.right) - Math.max(one.left, other.left) > 0.5 &&
+          Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top) > 0.5;
+        const controls = [...frame.querySelectorAll("button")];
+        const neighbours = [
+          ...controls.map((node) => ({
+            what: `the face of ${(node.textContent ?? "").trim()}`,
+            node,
+          })),
+          ...[...frame.querySelectorAll("[data-scroller]")].map((node) => ({
+            what: "the scrolling box",
+            node,
+          })),
+          ...[...frame.querySelectorAll("[data-words]")].map((node) => ({
+            what: "the words",
+            node,
+          })),
+        ];
+        const faults: string[] = [];
+        const faces: string[] = [];
+        for (const control of controls) {
+          const area = areaOf(control);
+          const name = (control.textContent ?? "").trim();
+          faces.push(`${name} ${control.getBoundingClientRect().height.toFixed(0)}`);
+          for (const neighbour of neighbours) {
+            if (neighbour.node === control) continue;
+            const box = neighbour.node.getBoundingClientRect();
+            if (meets(area, box))
+              faults.push(
+                `${name}'s press area reaches over ${neighbour.what} by ${(
+                  Math.min(area.bottom, box.bottom) - Math.max(area.top, box.top)
+                ).toFixed(1)} px`
+              );
+          }
+        }
+        return { faces, faults, wrapped: controls.length };
+      });
+      expect(seen, "the page draws no neighbour cases").not.toBeNull();
+      console.log(`NEIGHBOURS at ${width} px: faces ${seen?.faces.join(", ")}`);
+      expect(seen?.faults ?? []).toEqual([]);
+      expect(seen?.wrapped).toBe(4);
+    });
+  }
+});
