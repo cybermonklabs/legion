@@ -47,6 +47,7 @@ import {
   heldNotifier,
   noInterest,
   optionsWithoutRecords,
+  optionsWithRecords,
   recordingClient,
   sessionOptions,
   settled,
@@ -204,7 +205,7 @@ test("a relay frame that reaches the session once its stop began is refused as s
 
     expect(nats.repliesOn("_INBOX.late")).toEqual(["received", "refused:shutdown", "nak"])
     expect(nats.repliesOn("_INBOX.writing")).toEqual(
-      optionsOn === sessionOptions
+      optionsOn === optionsWithRecords
         ? ["received", "refused:shutdown", "nak"]
         : ["received", expect.stringMatching(/^refusal:taken:\d+:\d+:1:shutdown$/), "done"],
     )

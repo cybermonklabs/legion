@@ -83,6 +83,7 @@ import {
   type OptionsOn,
   openDelivery,
   optionsWithoutRecords,
+  optionsWithRecords,
   recordingClient,
   sessionOptions,
   settledWithState,
@@ -364,7 +365,7 @@ async function savedBy(optionsOn: OptionsOn, stateDirectory: string, sessionId: 
 }
 
 function turnName(optionsOn: OptionsOn, message: string, event: string): string {
-  return optionsOn === sessionOptions ? event : message
+  return optionsOn === optionsWithRecords ? event : message
 }
 
 async function queueRunsDry(channel: ChannelSession, recordsClosed: boolean): Promise<void> {
@@ -642,7 +643,7 @@ for (const first of ["Send", "card"] as const) {
     const firstWriteId = first === "Send" ? turnName(optionsOn, FIRST_SEND, firstEvent) : firstEvent
     const messageIds = first === "Send" ? [FIRST_SEND, SECOND_SEND] : [SECOND_SEND]
     const bothWrites = [firstWriteId, turnName(optionsOn, SECOND_SEND, "evt-second")]
-    const isAdmittedAtOnce = first === "Send" && optionsOn === sessionOptions
+    const isAdmittedAtOnce = first === "Send" && optionsOn === optionsWithRecords
     try {
       const firstStoredAt = relayed(
         nats,
@@ -1407,7 +1408,7 @@ test("a returned Send's card names its Dispatch message, and no other card names
       ]),
     ).toEqual([
       ["evt-42", undefined, undefined],
-      ["evt-returned", FIRST_SEND, optionsOn === sessionOptions ? FIRST_SEND : undefined],
+      ["evt-returned", FIRST_SEND, optionsOn === optionsWithRecords ? FIRST_SEND : undefined],
       ["evt-copy", undefined, undefined],
     ])
     expect(writes[1]?.content).toContain("Run the migration")
@@ -2048,7 +2049,7 @@ for (const stop of ["shutdown", "a return to the same session id"] as const) {
         expect(nats.repliesOn("_INBOX.6")).toEqual(["received"])
       }
       secondWrite.resolve()
-      await queueRunsDry(channel, stop === "shutdown" && optionsOn === sessionOptions)
+      await queueRunsDry(channel, stop === "shutdown" && optionsOn === optionsWithRecords)
       expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
       expect((await savedBy(optionsOn, stateDirectory, recipient)).handled).toEqual([
         handledAttemptKey(FIRST_SEND, 1),
@@ -2098,7 +2099,7 @@ test("shutdown unregisters while Dispatch holds an accept and starts no queued w
 
     accept.resolve()
     firstWrite.resolve()
-    await queueRunsDry(channel, optionsOn === sessionOptions)
+    await queueRunsDry(channel, optionsOn === optionsWithRecords)
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
     expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
     await waitFor(async () => replies.length === 1, "the accepted send's moved reply")

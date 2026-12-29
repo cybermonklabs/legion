@@ -124,7 +124,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy of the same words names it.
   Corrected words are a message of their own, with an input UUID of their own.
   So the bridge knows the copies as one message: a later one takes the place of one that still waits there or that Claude Code has not confirmed yet, and is refused once Claude Code confirmed one.
-  A Stop calls no message withdrawn that Claude Code may have.
+  A Stop calls no message withdrawn that Claude Code has or can have had.
+  Where an earlier copy is on record and its row is missing, that copy can have run, so a Stop of the later copy says that the outcome is not known.
+  Only a bridge that still knows the earlier copy can say that it did not run; a terminal session has the record alone.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.

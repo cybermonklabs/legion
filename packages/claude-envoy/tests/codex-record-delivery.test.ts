@@ -586,7 +586,6 @@ test.each([false, true])(
     if (managed) {
       const context = await run.postToolUse(env)
       expect(context).toContain(`(message ${FIRST_SEND}, attempt 1):\nShip it.`)
-      await run.confirmHookTakes()
       journal.append(hookContextRow(context))
     } else {
       const queued = await run.nextRun()

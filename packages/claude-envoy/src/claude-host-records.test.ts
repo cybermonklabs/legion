@@ -37,6 +37,12 @@ const identity: HandledIdentity = {
   wordsDigest: digestOfWords(JSON.stringify([null, "exact words"])),
 }
 const card = "envoy:\n  id: mail-a\n  from: sender\n  message: exact words"
+const olderIdentity: HandledIdentity = {
+  ...identity,
+  eventId: "mail-b",
+  wordsDigest: digestOfWords(JSON.stringify([null, "older words"])),
+}
+const olderCard = "envoy:\n  id: mail-b\n  from: sender\n  message: older words"
 const user = (uuid: string, content: string, extra: object = {}) =>
   JSON.stringify({
     type: "user",
@@ -194,6 +200,22 @@ test("queue-only and forged marks do not recover completed mail", async () => {
   expect((await records.findRow(binding, identity)).kind).toBe("found")
 })
 
+async function expectNeitherShownAgain(
+  records: ReturnType<typeof createClaudeHostRecords>,
+): Promise<void> {
+  const coordinator = createDeliveryCoordinator({ records })
+  for (const copied of [identity, olderIdentity]) {
+    const { effect } = coordinator.deliver({
+      binding,
+      identity: copied,
+      effect() {
+        throw new Error(`${copied.eventId} was shown again`)
+      },
+    })
+    expect((await effect).kind).toBe("conversation")
+  }
+}
+
 test("marked fork and deleted records expose exact historical rows for import", async () => {
   const paths = await setup()
   const original = createClaudeHostRecords({ binding, ...paths })
@@ -211,17 +233,33 @@ test("marked fork and deleted records expose exact historical rows for import", 
   expect(rows.value).toHaveLength(1)
   expect(rows.value[0]?.identity.eventId).toBe("mail-a")
   const fork = await setup()
-  await writeFile(fork.transcriptPath, user("old", prepared.value))
+  await writeFile(
+    fork.transcriptPath,
+    chained(user("old", prepared.value), user("older", olderCard)),
+  )
   const forked = createClaudeHostRecords({ binding, ...fork })
   const imported = await forked.listLegacyRows(new Map())
   if (imported.kind !== "found") throw new Error(JSON.stringify(imported))
-  expect(imported.value).toHaveLength(1)
+  expect(imported.value).toHaveLength(2)
   expect((await forked.read(binding)).kind).toBe("absent")
+  const stateDirectory = join(fork.configDir, "state")
+  const takeover = await takeOverClaudeRecords({ binding, records: forked, stateDirectory })
+  expect(takeover.kind).toBe("found")
+  await expectNeitherShownAgain(forked)
 })
 
 test("a card that a fork brings after its records began counts while it is in the conversation, and one written later or left by a rewind does not", async () => {
-  const source = createClaudeHostRecords({ binding, ...(await setup()), now: () => 5 })
-  const marked = await source.prepareCard(identity, card)
+  const sourceBinding = {
+    sessionId: "0c3b6f6e-0000-4000-8000-000000000002",
+    journalId: "journal-b",
+  }
+  const { sessionId } = sourceBinding
+  const source = createClaudeHostRecords({
+    binding: sourceBinding,
+    ...(await setup()),
+    now: () => 5,
+  })
+  const marked = await source.prepareCard({ ...identity, sessionId }, card)
   if (marked.kind !== "found") throw new Error(JSON.stringify(marked))
   const paths = await setup()
   await unlink(paths.transcriptPath)
@@ -236,12 +274,17 @@ test("a card that a fork brings after its records began counts while it is in th
   await writeFile(
     paths.transcriptPath,
     chained(
-      user("start", "Begin.", at(-2_000)),
-      user("inherited", marked.value, at(-1_000)),
+      user("start", "Begin.", at(-3_000)),
+      user("inherited", marked.value, at(-2_000)),
+      user("inherited-older", olderCard, at(-1_000)),
       user("own-prompt", "Go on.", at(5_000)),
     ),
   )
-  expect((await fork.findRow(binding, identity)).kind).toBe("found")
+  const copies = () =>
+    Promise.all(
+      [identity, olderIdentity].map(async (each) => (await fork.findRow(binding, each)).kind),
+    )
+  expect(await copies()).toEqual(["found", "found"])
   const other = { ...identity, wordsDigest: digestOfWords("other words") }
   expect((await fork.findRow(binding, other)).kind).toBe("absent")
 
@@ -249,7 +292,13 @@ test("a card that a fork brings after its records began counts while it is in th
     paths.transcriptPath,
     user("rewound", "Go another way.", { ...at(6_000), parentUuid: "start" }),
   )
-  expect((await fork.findRow(binding, identity)).kind).toBe("absent")
+  expect(await copies()).toEqual(["absent", "absent"])
+
+  await appendFile(
+    paths.transcriptPath,
+    user("back", "Go on after all.", { ...at(7_000), parentUuid: "own-prompt" }),
+  )
+  await expectNeitherShownAgain(fork)
 })
 
 test("person attribution persists before bytes and matches UUID rather than words", async () => {
