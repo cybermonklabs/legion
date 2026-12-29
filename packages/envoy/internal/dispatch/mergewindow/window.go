@@ -519,9 +519,6 @@ func (w *window) holder(i int) bool {
 	return w.priority[i] == rankEligible && w.readyOnDefault(i)
 }
 
-// stackUnread is whether pull request i is a layer of a stack whose run its stack does not show
-// now: the merge bot leaves it out with its stack not read, so it holds nothing, and what it would
-// hold is not judged (unread).
 func (w *window) stackUnread(i int) bool {
 	return len(w.chain[i]) > 1 && w.stackRun(i) == nil
 }
@@ -596,9 +593,6 @@ func (w *window) joinsStack(i, q int) bool {
 	return slices.ContainsFunc(w.atHead[w.prs[i].Head], func(m int) bool { return m != i && w.stackMates(m, q) })
 }
 
-// stackMates is whether pull requests i and j are layers of one stack as their stacks show it
-// now: one GitHub stack read now at both heads (nativeStack), or one's validated stack run
-// (stackRun) lands the other.
 func (w *window) stackMates(i, j int) bool {
 	if a, ok := w.nativeStack(i); ok {
 		if b, ok := w.nativeStack(j); ok && a == b {

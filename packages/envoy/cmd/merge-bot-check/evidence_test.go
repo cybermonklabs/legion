@@ -81,8 +81,6 @@ func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 	}
 }
 
-// A run whose answer carries no run_attempt has no attempt goal can read: an error naming it, never
-// a read of some attempt.
 func TestGoalEvidenceRefusesARunWithNoAttempt(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,10 +108,6 @@ func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 	}
 }
 
-// A landing's failed target that failed to build for a cause of infrastructure, or with no log
-// line, shows no failure main's record can hold, as FindCause names no member from it: the goal
-// reads it as unread, whatever input keys main's record holds. The same target failing on its
-// action's own error, with its log line, reads as the known failure it is.
 func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name, class, log string

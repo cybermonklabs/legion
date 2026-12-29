@@ -479,9 +479,6 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 	})
 }
 
-// A repair answer moves no quiet period of its own beyond what its run or suite changes, and a job's
-// or a dropped run's note changes no snapshot: the notes hold a head back or let it go, and move
-// nothing the settlement names.
 func TestANoteMovesNoSnapshot(t *testing.T) {
 	t.Parallel()
 	r, h := newMissedRig(t), missedHead(20)
@@ -535,10 +532,6 @@ func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) 
 	}
 }
 
-// When the verdict App is GitHub Actions (WithVerdictApp), the webhook route records none of its
-// suites (contracts.VerdictAppsOwnSuite), so the whole-suite rule skips its runs: a head whose
-// Actions run names a suite the record lacks settles. With Legion's own verdict App, the same head
-// is held as "run's suite missing", as without the option.
 func TestTheVerdictAppsRunsNeedNoSuite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

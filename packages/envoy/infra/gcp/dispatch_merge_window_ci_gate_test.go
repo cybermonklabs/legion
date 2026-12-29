@@ -7,10 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// mergeWindowCIGateRepos renders DISPATCH_MERGE_WINDOW_CI_GATE only where it names a repository:
-// the names in name order, joined by commas. Each is one of mergeWindowRepos, compared as Dispatch
-// compares them, without case, and named once; anything else, a gate with no merge window among
-// it, is refused, as Dispatch would refuse to start on it, and nothing registers.
 func TestMergeWindowCIGateReposRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_WINDOW_CI_GATE"

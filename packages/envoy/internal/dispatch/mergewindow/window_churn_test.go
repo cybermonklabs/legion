@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A pass sends each request to the conflict worker with its own deadline, the moment it stops
-// waiting on the evaluator's clock, and keeps no error answer: the pull request whose question the
-// worker answered with the deadline's error is Not judged, and the next pass asks that question
-// again, and it alone.
 func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -96,12 +92,6 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	}
 }
 
-// A pass sends no request the worker cannot work on: the worker answers a request that reaches it
-// less than conflicts.DeadlineMargin before its deadline at once, with the deadline's error for
-// every question, so such a request would only mark its questions sent and move the next pass's
-// cursor past them unasked. The worker here answers the first request once the evaluator's clock
-// is 3 s before the pass's deadline: the pass, with 14 requests' worth of questions, sends no
-// request after the four already in flight.
 func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	t.Parallel()
 	t.Run("large_question_model", checkChurnQuestionCount)

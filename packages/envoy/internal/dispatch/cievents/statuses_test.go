@@ -89,12 +89,6 @@ func statusesOf(head Head, context string) []cievidence.Status {
 	return statuses
 }
 
-// The newest status of each context is kept in every state, pending included, and with no creator
-// (plan D17; INFRA-7179 v29 dropped the creator): success, then a newer pending; an older failure
-// leaves pending; at an equal created_at the higher id wins; newer statuses whose sender is ghost or
-// absent replace it the same way. ci_commit_statuses has no creator column. Mutants:
-// terminal-only (the pending is dropped; fails); the id tie-break dropped (the equal-time success
-// does not replace; fails); a delivery's sender served as the creator (fails at the first).
 func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithNoCreator(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -169,14 +163,6 @@ func mergeGroupRun(t *testing.T, pool *store.Pool, run, suite int64, sha string,
 	applyEach(t, pool, msg)
 }
 
-// A status context last stored before the greatest gap_to of the recorded lane gaps reads as an
-// incomplete read at an open pull request's current head and at a merge-group head (a merge_group
-// workflow run stored in the last 30 days), and not at a former head, a merged head, or a head whose
-// merge-group run is older than 30 days (plan D5). A newer delivery of that
-// context, or an answer for it, stored after the gap clears it; an answer for another context of the
-// head clears nothing for it (red team round 4, R4-2). Mutants: the gap rule removed (fails); the
-// rule kept to open pull requests' current heads (the merge-group head's context is not touched;
-// fails); the greatest gap_to read as the last row's (fails at the second gap row).
 func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -225,16 +211,6 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 	}
 }
 
-// A status marker is an incomplete read of its context (plan D5): a marker of ci/legacy stores the
-// context body_omitted with no status, and Touched("ci/legacy") names the marker's gap; a held
-// success of a context is kept in the record under a later marker, for the repair to compare with,
-// but Read serves no status of it while the marker's gap stands (Verification v19 c-one-writer (5)),
-// nor after an answer with no status of the context or a failed answer; another context is
-// untouched; a later delivery, or an answer begun after the marker that holds the context's status,
-// clears the mark. GitHub's GraphQL read of one context gives no status id: such an answer at the
-// held status's created_at, begun at the marker, is the newer read and keeps the held id (plan §5).
-// Mutants: the marker dropped (the context reads whole; fails); an answer with no id ordered by id
-// (the held success stays; fails); the held status served under its marker (fails).
 func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -317,8 +293,6 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	}
 }
 
-// A status answer the intake parked counts as a read of its context (plan D6, D7): RecordParkedRead
-// writes the context's read_at with read_status 0, and nothing for another context.
 func TestAParkedStatusAnswerIsRecordedAsAReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)

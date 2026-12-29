@@ -133,17 +133,6 @@ func (r Trial) String() string {
 	return fmt.Sprintf("%s %s, %s", r.Fault, r.Placement, r.Variant)
 }
 
-// trialSets are the trials of a case, fixed by its shape, so that no case shrinks its own set:
-//
-//	shape           trials
-//	after-landing   each lasting fault at both placements, and the transient fault, each with
-//	                Envoy's code and its control, and the faulted read: 11
-//	before-landing  each lasting fault after the reads, and the transient fault, each with Envoy's
-//	                code and its control, and the faulted read: 7
-//
-// No block holds the subject until the first record lands, so a lasting fault before the second
-// writer's reads would land only once the first record had, and the trial would run the
-// after-landing order under the before-landing name.
 func trialSets(shape Shape) []Trial {
 	var trials []Trial
 	placements := []Placement{BeforeReads, AfterReads}
@@ -255,13 +244,6 @@ type Expectation struct {
 	NoRead string
 }
 
-// expectations are c's expectations: its own, of its planted controls, and each harm of Envoy's
-// code that declared (asks.Declared) declares for its row, by label and writer both, its owner and
-// its shape. The judge takes the writer from c, so a declaration of another program's row of the
-// same label never reaches c. They refuse a case that names no shape, or no outcome of its owner's
-// or no source for it, and an expectation of no trial of the case, of a harm that is none of
-// harmNames, or of a control that shows none and harms both; each refusal is a *finding that names
-// the rule it breaks.
 func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, error) {
 	refuse := func(id rule, format string, args ...any) (map[Trial]Expectation, error) {
 		return nil, &finding{rule: id, text: fmt.Sprintf(format, args...)}
@@ -435,18 +417,10 @@ type Outcome struct {
 	Answer   string `json:"answer,omitempty"`
 }
 
-// natsVersionEnv names the nats-server version the run's build links, which forced-order.sh sets
-// (ENVOY_FORCED_ORDER_NATS_VERSION): its test binary names the hooked copy's directory as
-// nats-server's replacement, so no version of it is read from the binary itself.
 const natsVersionEnv = "ENVOY_FORCED_ORDER_NATS_VERSION"
 
-// pseudoRevision is the tail of a Go pseudo-version, its commit's time and its 12-hex commit:
-// v2.15.4-0.20261220120000-0123456789ab, or v2.15.4-envoy.0.20261220120000-0123456789ab.
 var pseudoRevision = regexp.MustCompile(`[.-][0-9]{14}-([0-9a-f]{12})$`)
 
-// linkedCommit is the commit of a linked nats-server version, in the 7 hex digits a server's INFO
-// gives as git_commit: a build of a fork's commit is a pseudo-version. A release tag, or no version
-// at all, gives "": no commit is readable, so the build is listed nowhere.
 func linkedCommit(version string) string {
 	if m := pseudoRevision.FindStringSubmatch(version); m != nil {
 		return m[1][:7]
@@ -454,14 +428,10 @@ func linkedCommit(version string) string {
 	return ""
 }
 
-// runCommit is the commit of the nats-server this run links, as natsVersionEnv names it.
 func runCommit() string {
 	return linkedCommit(os.Getenv(natsVersionEnv))
 }
 
-// outcome is the record of c's run under run at head, before the run adds what it saw: the case's
-// row and its owner's named outcome, the trial, and the nats-server the run linked, by its version
-// and the commit runCommit reads, which the judge's rule of builds with the fix reads (fixedBuild).
 func (c Case) outcome(run Trial, head string) Outcome {
 	return Outcome{
 		Row: c.Row, Writer: c.Writer, Record: c.Record, Owner: c.Owner,
@@ -483,19 +453,6 @@ const (
 	BeforeLanding Shape = "before-landing"
 )
 
-// guardPrediction is what the guard of a writer that reads before it writes is predicted to do to
-// the harm of a case of shape, from the shape alone and a read of the guard's code, never a run of
-// it: the rows of main's writers run without the guard, so only a run of the guarded writers shows
-// their harm. The guard is ReadSubject and CreateIfAbsent
-// (packages/envoy/internal/bus/subject_guard.go at 040dbc861eb8f98f35c28c873ed454ad2210e9dc,
-// cybermonklabs/legion#11308): its filtered STREAM.INFO (line 156) lists the subject from the
-// store's subject index, a subject listed with no message it can read answers unreadable (127), and
-// CreateIfAbsent returns a read error before any write (228) and answers ErrSubjectExists over a
-// listed value (231). Neither fault point touches that index: MeasureBlockFault drops one block's
-// file, cache and per-subject state, and the transient fault fails one block's load inside
-// lastSeqLocked (testdata/hooked/v2.15.4/zz_measure_write.go). So a guard that reads after the
-// first record landed is predicted to find it, readable or not, under every fault and placement,
-// and write nothing; one that reads before it lands, to find the subject absent and write.
 func guardPrediction(shape Shape) string {
 	if shape == BeforeLanding {
 		return "predicted from the shape, not run: not closed by the guard: the second writer reads before the first record lands, so its guard finds the subject absent and writes; only its expected-last-subject-sequence check stands between the two writes"

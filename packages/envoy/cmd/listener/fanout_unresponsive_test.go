@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// envoy_fanout_unresponsive_skipped_total counts what its name and its help say: one for each
-// topic delivery the fan-out did not make because the session that follows the topic is past the
-// live window, so a message to two such sessions counts two. A session the same fan-out reaches
-// while it is live counts nothing, and neither does any session before it stopped answering.
-//
-// The sessions past the live window hold the record an earlier build left, with no consumer of
-// their own (registerFanoutTarget), which is what brings the durable's message to the fan-out at
-// all: a session whose consumer holds the message is acknowledged before the fan-out reads it
-// (durableNeedsDelivery).
 func TestFanoutSkipsOfAnUnresponsiveSessionAreCounted(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)

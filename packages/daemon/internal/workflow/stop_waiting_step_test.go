@@ -46,8 +46,6 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 	return pool, engine, root, apply
 }
 
-// y and d restarts them at their first steps: y still waits for busy agent k, while d's new
-// implementer starts without a wait or a daemon request for branch preparation.
 func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 	t.Parallel()
 	lateEnd := func(root record.Issue) intake.TaskJoined {

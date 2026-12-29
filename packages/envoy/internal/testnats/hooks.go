@@ -496,8 +496,6 @@ type Failure struct {
 	match   []Match
 	err     error
 	reached chan struct{}
-	// fired, event and disarmed are written under the Hooks' lock; event is read after reached is
-	// closed.
 	fired    bool
 	event    Event
 	disarmed bool

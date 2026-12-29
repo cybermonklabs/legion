@@ -61,10 +61,6 @@ func (s *statusFramePage) requireResyncedTo1(index int, why string) {
 	}
 }
 
-// The rows differ in what lands U: P from another page, P from another process's append that a
-// catch-up applies, and P from another page after the page reconnected, whose SyncStep2 carries U
-// while U waits unjudged. That SyncStep2's apply commits nothing, so it is decided at its end rather
-// than at its own commit (parked_resync.go, endFrame).
 func TestAGuardedInsertLaterAppliedIsAnsweredZeroThenTheResyncsOne(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"page", "catch-up", "page after a reconnect"} {

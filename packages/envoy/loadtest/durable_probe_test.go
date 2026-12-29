@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The probe stamps a marker's store wait at the commit of the row that holds it, not at the answer
-// of the look that found it: here the look answers 320 ms after the send, as when its batch waits
-// behind the database's load, and the store wait is still the 20 ms from the send to the row's
-// commit. A marker the look did not find stays pending until durableGiveUp after its send, and an
-// out-of-window marker that is found leaves pending with no store wait. Control: stamp the look's
-// answer (now) in settle, and this fails with marker 1 at 320 ms.
 func TestTheDurableProbeStampsEachMarkerAtItsRowsCommit(t *testing.T) {
 	t.Parallel()
 	sent := time.Date(2026, 12, 19, 5, 0, 0, 0, time.UTC)
@@ -54,10 +48,6 @@ func TestTheDurableProbeStampsEachMarkerAtItsRowsCommit(t *testing.T) {
 	}
 }
 
-// The probe must report each insert's PostgreSQL commit time even after its read was blocked
-// and after a rewrite changed the second row's xmin. Reading the row's current xmin instead
-// would report the rewrite's commit. The probe also refuses to start without commit tracking
-// or the trigger that preserves the insert's transaction ID.
 func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 	admin := os.Getenv("LEGION_TEST_PG_DSN")
 	required := os.Getenv("LOADTEST_PG_TESTS") == "required"

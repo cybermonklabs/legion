@@ -20,20 +20,6 @@ func originOf(t *testing.T, pool *store.Pool, sha, reason, name string) Gap {
 	return Gap{}
 }
 
-// The record keeps every gap a commit status holds, and marks each one whose only evidence is a
-// commit status (Gap.FromStatus), so the check selection can leave it out (Head.Checks) while the
-// merge window and the backfill read it: a status made before the lane's activation, the head held
-// as a whole by that status alone or by a hold the intake wrote when a status replaced one made
-// before, a status context stored from a marker, a status older than a recorded lane gap at an open
-// pull request's head, and a status whose repair gave up. A run made before the activation, or a
-// hold of another kind, holds the head for its own sake and stays unmarked. A head whose only facts
-// are commit statuses reads known (Head.Known) and status-only (Head.StatusOnly) until the record
-// holds a check run, a check suite or a workflow run of it.
-//
-// Mutants: no gap marked (every status gap reads as a check's); the head gap marked whatever held
-// it (the run made before reads as a status's); the intake's hold read whatever its cause (the
-// check-run hold reads as a status's); StatusOnly kept after a check run arrives, or not set by a
-// status alone.
 func TestTheRecordMarksEachGapACommitStatusAloneHolds(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {

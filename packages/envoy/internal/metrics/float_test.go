@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// A float gauge writes 0 until it is set, and then the value it was set to, exactly: a timestamp
-// in seconds with its fraction reads back as the float it was set to, as does a part of a second.
-// A nil float gauge takes a set and stores nothing, as a nil Gauge does.
 func TestAFloatGaugeWritesItsValue(t *testing.T) {
 	t.Parallel()
 	r := New()

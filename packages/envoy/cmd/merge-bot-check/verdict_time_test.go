@@ -1052,9 +1052,6 @@ func TestVerdictIssueAssociationRewindsBothSidesOfAMoveOnce(t *testing.T) {
 	}
 }
 
-// TestVerdictTimeReadsUnknownWhereTheRecordCannotSay holds the check to UNKNOWN, not a verdict, on
-// the pass fixture with one reading taken away: an issue's pull request that was not read, and a
-// ruleset version that holds no state.
 func TestVerdictTimeReadsUnknownWhereTheRecordCannotSay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -115,10 +115,6 @@ func stopMoveListener(t *testing.T, listener *listenertest.Listener, publisher *
 	})
 }
 
-// A rolling replacement reads the old process holding the machine's binding before it binds.
-// Every relay its first gain starts counts a binding move, including a session registered through
-// the replacement before its bind, which the old holder relays meanwhile. A later registration
-// starts no gain relay and counts no further move.
 func TestARunTheBindingGainStartsCountsABindingMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -184,8 +180,6 @@ func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing
 	requireProcessMoves(t, d, 0, 2)
 }
 
-// A reconnect while the new process's first bind is held preserves the older session's consumer.
-// With no holder seen at the bind, its earlier creation still counts one binding move.
 func TestAnOlderSessionThatReconnectsBeforeTheFirstBindCountsAMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -212,10 +206,6 @@ func TestAnOlderSessionThatReconnectsBeforeTheFirstBindCountsAMove(t *testing.T)
 	requireProcessMoves(t, d, 0, 1)
 }
 
-// Two processes start unbound after an earlier holder ended. A new session registered at the
-// second has a consumer newer than the first process's start, with no deliveries; the first
-// process's first bind sees no holder and counts no move for it. The earlier session is a positive
-// control: its older consumer counts one move.
 func TestANewSessionOfASecondUnboundProcessCountsNoMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -237,9 +227,6 @@ func TestANewSessionOfASecondUnboundProcessCountsNoMove(t *testing.T) {
 	requireProcessMoves(t, e, 0, 0)
 }
 
-// A first bind of a replacement counts the older session once. Deleting its durable makes the
-// real health monitor lose and rebuild the binding in the same process. The new gain starts a
-// new relay, proved by its run-identified request; it counts no second binding move.
 func TestASameProcessRebindCountsNoBindingMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

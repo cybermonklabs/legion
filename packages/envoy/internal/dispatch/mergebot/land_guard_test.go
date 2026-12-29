@@ -29,13 +29,6 @@ func recordedWaits(t *testing.T, r *stagingRig) mergebot.LandingWait {
 	return group.Waits
 }
 
-// Land mode posts no merge-bot check, in its landing or in its start sweep, and merges nothing
-// while the rules GitHub applies to main, as the window last read them, still hold a merge_queue
-// rule, do not require merge-bot, take it from another App, or are not read: the passed staging
-// stays in flight, and the group the bot records says ruleset_not_cut_over. Each case's head-3
-// holds a success the journal does not hold, which the start sweep posts failure on once it may.
-// Once the rules are cut over, the same staging lands, and the next group waits for nothing. The
-// control, with the rules cut over from the first step, lands at once.
 func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T) {
 	cutOverBut := func(edit func(*mergewindow.BranchRules)) mergewindow.BranchRules {
 		rules := cutOverRules()

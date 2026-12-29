@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 )
 
-// An inventory accepts bounded labels and explicitly opted-in whole labels, and refuses missing,
-// duplicate or unbounded selected metrics. Maximum gauges must match their histograms' label
-// schemas as sets, not declaration order. All checks use metrics registered on real registries.
 func TestTheInventoryRejectsMissingOrUnboundedSeries(t *testing.T) {
 	t.Parallel()
 	r := metrics.New()

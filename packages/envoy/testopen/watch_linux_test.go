@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// A watch answers no open until the path is opened, then one open, then none again: a stat, a
-// read of the directory beside it and a rename of another file there open nothing it watches. A
-// watched path that is removed makes the watch blind, and it says so, naming the path, rather
-// than answering no open; it keeps saying so after.
 func TestAWatchSeesOpensAndSaysWhenItGoesBlind(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -80,9 +76,6 @@ func TestADirectoryWatchCountsOnlyOpensOfTheDirectory(t *testing.T) {
 	}
 }
 
-// A watched path whose file is moved away, and a new file then made and opened at that path, makes
-// the watch blind, since it follows the moved file: it says so, naming the path, rather than
-// answering no open for the new file's open.
 func TestAWatchOfAMovedPathSaysItCannotSeeTheNewFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

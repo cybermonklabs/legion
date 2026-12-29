@@ -51,9 +51,6 @@ func newFormsDrain(queue refs.OwedQueue) *formsDrain {
 	return &formsDrain{queue: queue, liveAhead: newFormsLiveAhead()}
 }
 
-// formsDuty is what the forms duty keeps across its ticks: the drains a tick runs one by one,
-// each bounded by its batches alone, and the one source rule's own step, which a tick runs last
-// under one budget (oneSourceWork).
 type formsDuty struct {
 	drains []*formsDrain
 	// kept for one release: one-source-ref-repair
@@ -70,12 +67,6 @@ type oneSourceWork struct {
 	seeder          *oneSourceSeeder
 }
 
-// newFormsDuty is the forms duty's state at a process's start: the drains of the queues a tick
-// runs one by one, in that order - the forms queue, the live queue of the Decisions page's
-// reading, the store forms queue, the result forms queue, and that page's bootstrap queue, which
-// only its seed migration writes - and the one source rule's step, whose live queue, seed and
-// bootstrap queue a tick runs last on one budget. The duty stops reading a bootstrap queue once a
-// pass finds it empty.
 func newFormsDuty() *formsDuty {
 	// kept for one release: decisions-ref-repair
 	seed := newFormsDrain(refs.RefsDecisionsFormsSeedOwed)
@@ -104,7 +95,6 @@ func newFormsDuty() *formsDuty {
 	}
 }
 
-// refsFormsTick runs the forms drains followed by the one-source step.
 func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Duration {
 	wait := BlockIndexReconcileInterval
 	for _, drain := range duties.drains {
@@ -161,7 +151,6 @@ func (s *Service) oneSourcePass(ctx context.Context, w *oneSourceWork, budget ti
 	return more
 }
 
-// formsDrainPass runs one queue's pass and returns whether it left work and its elapsed time.
 func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain, budget time.Duration, clk clock.Clock) (bool, time.Duration) {
 	tick, spent, err := s.reconcileRefsForms(ctx, drain.queue, drain.cursor, drain.liveAhead, budget, clk)
 	if ctx.Err() != nil {

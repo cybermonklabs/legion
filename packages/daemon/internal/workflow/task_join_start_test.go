@@ -488,7 +488,6 @@ func TestAHeldIssueBranchImplementerGetsPreparationWithoutLosingItsBrief(t *test
 	})
 }
 
-// A plan with one implementation task still assigns it the issue's branch.
 func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

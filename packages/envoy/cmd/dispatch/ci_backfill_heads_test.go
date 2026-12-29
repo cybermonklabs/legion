@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The full run lists the merged heads the repair owes: a pull request merged in the last 30 days by
-// coalesce(merged_at, event_at), as ci_repair_needs takes it. A merged row with no merged_at,
-// merged 2 days ago by its event, is listed; one whose event is 31 days old is not. Mutant: merged
-// heads selected by merged_at alone (the first is left out; fails).
 func TestTheFullRunListsAMergedHeadByItsEventWhereItHasNoMergedAt(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)

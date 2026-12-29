@@ -12,7 +12,6 @@ import (
 	"testing"
 )
 
-// TestMakeRefPlan uses a small independent sample, not the production capture.
 func TestMakeRefPlan(t *testing.T) {
 	seed := seedFile{Issues: []seedIssue{
 		{Key: "LGA-2", Project: "LGA"}, {Key: "LGB-2", Project: "LGB"},
@@ -72,8 +71,6 @@ func TestMakeRefPlan(t *testing.T) {
 	}
 }
 
-// TestRefWriterAuthorBytes pins the padding: a version row's author list must encode to the bytes
-// production's does, or the answers are smaller than production's.
 func TestRefWriterAuthorBytes(t *testing.T) {
 	for w := range refWriterPool {
 		b, err := json.Marshal([]refActor{refWriter(w)})
@@ -86,11 +83,6 @@ func TestRefWriterAuthorBytes(t *testing.T) {
 	}
 }
 
-// TestRefSeedTakesALandedWriteAsMade: a write of the reference seed that landed before its answer
-// was lost (409 KEY_COMMITTED) made its version, so the seed counts it and goes on to the next
-// write; a refusal still stops the seed. The read of the document's token before each later
-// version (refDocumentToken) is keyless, and the fake answers it as Dispatch does, so keys holds
-// the keyed writes alone.
 func TestRefSeedTakesALandedWriteAsMade(t *testing.T) {
 	p := refPlan{
 		targets: []refTarget{{n: 0, issue: "LGB-1", versions: 3, writers: []int{0}, order: []int{0, 0, 0}}},
@@ -147,11 +139,6 @@ func TestRefSeedTakesALandedWriteAsMade(t *testing.T) {
 	}
 }
 
-// TestRefSeedReadsBackTheDocumentALandedFirstVersionMade: a first version that landed with no
-// answer to give (409 KEY_COMMITTED) made the document, but no earlier version gave its id, so the
-// seed reads the issue's documents back and takes the id of the one with the target's name. The
-// later versions read their base from that document. The fake lists another document first, and
-// answers a token read of no other id, so the seed can only go on with the id of the right name.
 func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 	p := refPlan{
 		targets: []refTarget{{n: 0, issue: "LGB-1", versions: 3, writers: []int{0}, order: []int{0, 0, 0}}},
@@ -202,7 +189,6 @@ func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 	}
 }
 
-// A committed middle version gives no ID; the following write still uses the first document.
 func TestRefSeedGoesOnPastALandedVersionToTheDocumentItAlreadyKnows(t *testing.T) {
 	p := refPlan{
 		targets: []refTarget{{n: 0, issue: "LGB-1", versions: 3, writers: []int{0}, order: []int{0, 0, 0}}},

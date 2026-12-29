@@ -191,8 +191,6 @@ func onlyKeys(t *testing.T, what string, object any, keys ...string) {
 	}
 }
 
-// The backfill's Job never runs it a second time: backoffLimit is 0, set and not left to
-// Kubernetes' default of 6, and the pod's restartPolicy is Never.
 func TestTheBackfillJobNeverRestarts(t *testing.T) {
 	job := renderBackfillJob(t, backfillDeployment, "--steady-hour", "acme=5400")
 	if kind := jsonAt(job, "kind"); kind != "Job" {
@@ -213,13 +211,6 @@ func TestTheBackfillJobNeverRestarts(t *testing.T) {
 	}
 }
 
-// The Job reaches the database, NATS and GitHub as the deployed app does, and takes nothing else
-// of it: from the app's Deployment it takes the service account, the pod's security context, the
-// Cloud SQL Auth Proxy sidecar as deployed and not seed-stat, the app container's image and
-// security context, the entries of the settings the backfill reads as the app declares them (a
-// value from a Secret stays a reference to it), and the NATS credential's mount and volume; the
-// run's arguments are the filter's. Control: the Job manifest this filter replaced, which took
-// every setting from one Secret by envFrom, fails each of these.
 func TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone(t *testing.T) {
 	args := []string{"--steady-hour", "acme=5400", "--steady-hour", "beta=120", "--hours", "00-06"}
 	job := renderBackfillJob(t, backfillDeployment, args...)
@@ -259,13 +250,6 @@ func TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone(t *testin
 	sameJSON(t, "the volumes", jsonAt(pod, "volumes"), []any{jsonNamed(jsonAt(app, "volumes"), "nats-token")})
 }
 
-// The Job carries every setting the backfill reads: from a Deployment whose app container sets
-// each variable of the settings table, the filter takes a set of them, and a run whose settings
-// hold that set alone ends with exit 0 on the backfill's rig. A read of any other setting is a
-// lookup of a name the run's settings do not hold, which panics (settingValues.lookup), so a
-// setting the command reads and the filter drops fails the test by name. The run's arguments are
-// the test's own: TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone holds the
-// Job's.
 func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 	var env []any
 	for _, row := range settings() {

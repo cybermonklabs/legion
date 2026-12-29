@@ -217,8 +217,6 @@ func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *
 	}
 }
 
-// (storeParkedEntry, AppendParkedUpdate): they wait for an edit the room has not received, and they
-// can as well build on an update the gate refused. storeParkedEntry reads the instance's mark before it
 func TestParkedBytesWhileTheRefusedAppendIsHeldStoreNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	const waiting = crdt.ClientID(8)

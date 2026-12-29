@@ -67,10 +67,6 @@ func send(t *testing.T, e *engine.Engine, st *store.Store, from, to engine.Key, 
 	}
 }
 
-// A message whose sender committed and whose wake was lost with its engine is delivered once by
-// the next engine's pump. A third engine's pump then delivers a later message to the same key and
-// does not deliver the first again: a pump delivers a key's messages in order, so the later one
-// comes after any earlier one still there.
 func TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)
@@ -120,10 +116,6 @@ func TestAnOutboxOutageDelaysNoMessage(t *testing.T) {
 	})
 }
 
-// A timer whose engine stopped before it fell due is delivered once by the next engine, and not
-// before it is due. That engine then delivers a later message to the same key and does not deliver
-// the timer again: a pump delivers a key's messages in order, so the later one comes after the
-// timer if it were still there.
 func TestADueTimerIsDeliveredOnceAcrossACrash(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null, at timestamptz not null default clock_timestamp())`)

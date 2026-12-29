@@ -90,9 +90,6 @@ func rigBroker(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
 	}})
 }
 
-// The window's label writer adds and removes merge-window:held through the airlock proxy with the
-// token of GITHUB_MERGE_WINDOW_LABEL, answers the labels GitHub holds after each write, and answers
-// a removal of a label the pull request does not hold as mergewindow.ErrHeldLabelAbsent.
 func TestMergeWindowLabelsWriteThroughTheLabelProfile(t *testing.T) {
 	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
 	_, stand, broker := labelRig(t)
@@ -118,10 +115,6 @@ func TestMergeWindowLabelsWriteThroughTheLabelProfile(t *testing.T) {
 	}
 }
 
-// A gated window needs the profile served: a deployment with no broker, and a broker that refuses
-// GITHUB_MERGE_WINDOW_LABEL, stop the start naming what is missing; a broker that serves it does
-// not. With no gated repository the start asks the broker nothing, and with no broker either there
-// is no writer.
 func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
 	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
 	if _, err := newMergeWindowLabels(t.Context(), nil, brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err == nil ||
@@ -145,10 +138,6 @@ func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
 	}
 }
 
-// The window's label writes are the window's calls to GitHub: each one counts on the process's
-// Counter (envoy_dispatch_github_requests_total and the rate reading) under the caller kind of
-// its context, the window's, and under the installation of App 5341240, whose token the profile
-// holds, as the merge bot's writes through the broker do.
 func TestMergeWindowLabelsCountAsTheWindowsGitHubCalls(t *testing.T) {
 	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
 	_, _, broker := labelRig(t)
@@ -185,12 +174,6 @@ func TestMergeWindowLabelsCountAsTheWindowsGitHubCalls(t *testing.T) {
 	})
 }
 
-// No error of a label write carries a credential of its grant, where the airlock proxy repeats the
-// placeholder, the proxy password and the Basic credential in a refusal, in a server error or in a
-// status line the client cannot read (echoingProxy): the add and the remove alike. Only the 4xx
-// refusal is a write the window journals as not made (mergewindow.ErrHeldLabelNotWritten); after a
-// server error or an unreadable answer GitHub may have made it. The control: each error says a
-// credential was taken out of it, so the proxy's echo reached it.
 func TestMergeWindowLabelWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
@@ -243,9 +226,6 @@ func TestMergeWindowLabelWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	}
 }
 
-// A label write is certainly not made where GitHub refused it with a 4xx other than 408, and where
-// the shared rate limit held it, so it was never sent; after a 408, which GitHub can answer once it
-// made the write, a server error or any other error, GitHub may have made it.
 func TestMergeWindowLabelWriteNotMadeIsARefusalOrAHeldLimit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

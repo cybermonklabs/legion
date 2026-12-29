@@ -57,10 +57,6 @@ func submitInOrder(t *testing.T, e *engine.Engine, n int, build func(i int) engi
 	}
 }
 
-// Three keys get forty tasks each from forty goroutines in a known order, on four workers. On each
-// key no two tasks' runs overlap and the runs follow the order of submission, and no key ever runs
-// on two workers. Each task stays in its body until every task the engine started has entered its
-// own, so a second task the engine started on a held key enters before the first one leaves.
 func TestOneTaskPerKeyRunsAtATime(t *testing.T) {
 	t.Parallel()
 	const perKey = 40

@@ -222,17 +222,6 @@ func TestSetRatesAtMovesTheSharedBucketAndItsRefusal(t *testing.T) {
 	}
 }
 
-// TestPerSecondKeepsAnExactRate exercises a rate no whole nanosecond interval can represent, 2,800
-// a second: refilled at its rounded-down Every, 357,142 ns, a bucket gains about 1.1 requests more
-// over the 500 seconds here and allows one request past a second's count. A new keyed bucket, the
-// shared bucket, and a rate change of each (SetRatesAt) keep the exact rate. A request passes
-// only when both buckets allow it, so a row holds one bucket to the rate with the other unlimited,
-// and is the one that fails when that bucket gains the extra request: the keyed bucket alone, the
-// shared bucket alone, and both. Key a's bucket exists before a change, so the change itself
-// moves that bucket's rate rather than a bucket made after it.
-//
-// Controls: SetRatesAt moving key a's bucket to every(address.Every), and the keyed row's change
-// fails; moving the shared bucket to every(sharedLimit.Every), and the shared row's change fails.
 func TestPerSecondKeepsAnExactRate(t *testing.T) {
 	limit, unlimited := PerSecond(2800, 22400), PerSecond(0, 22400)
 	for _, row := range []struct {
@@ -274,12 +263,6 @@ func TestPerSecondKeepsAnExactRate(t *testing.T) {
 	}
 }
 
-// TestATakeStampedBeforeTheLastTakeRefillsNoTimeTwice pins the bucket against the order in which
-// concurrent callers reach its lock. Each caller reads the clock before it takes the lock (the
-// broker's refuseAccountAddress passes time.Now() to AllowAt), so a take can carry a stamp before
-// the bucket's last update. Such a take spends one request and leaves that update where it is:
-// moving it back to the take's stamp refills the time between the two stamps again at the next
-// take. The introspection bucket is 2,800 a second for each process.
 func TestATakeStampedBeforeTheLastTakeRefillsNoTimeTwice(t *testing.T) {
 	t.Run("one take stamped before the last", func(t *testing.T) {
 		limit := Limit{Every: time.Second, Burst: 60}

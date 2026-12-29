@@ -148,12 +148,6 @@ func (r *laneRig) wantState(what, want string) string {
 	return out
 }
 
-// An activation of generation 1 with a valid evidence record is published once, applied by the
-// intake and read back: one row whose digest is the request's, and status reads the lane active.
-// The same command again finds its row and publishes nothing; an activation of generation 2 while
-// active is refused before it is published.
-// Mutants: the command stubbed to succeed (no row; fails); the check that skips the op order (the
-// activation of generation 2 is published; fails).
 func TestCILaneActivationAppliesOnceAndARepeatPublishesNothing(t *testing.T) {
 	rig := newLaneRig(t)
 	evidence := rig.evidenceFile(laneEvidence())
@@ -191,10 +185,6 @@ func TestCILaneActivationAppliesOnceAndARepeatPublishesNothing(t *testing.T) {
 	rig.wantPublished("after activate generation 2 while active", 1)
 }
 
-// Status reads the lane not active before any control; a suspension of generation 2 after the
-// activation applies and status reads it suspended; an activation of generation 3, its evidence on
-// standard input, applies and status reads it active again, every row newest first.
-// Mutant: the command stubbed to succeed (status reads no state; fails).
 func TestCILaneSuspensionThenActivationEachApply(t *testing.T) {
 	rig := newLaneRig(t)
 	var out, errOut bytes.Buffer
@@ -229,10 +219,6 @@ func TestCILaneSuspensionThenActivationEachApply(t *testing.T) {
 	}
 }
 
-// An evidence record the contract refuses (contracts.CILaneControl.Validate) is refused before
-// anything is published: a terminating replica, a replica that does not copy, an endpoint that
-// names no replica, a receiver with no replicas.
-// Mutant: the command stubbed to succeed (exit 0; fails).
 func TestCILaneRefusesEvidenceOfTheWrongShape(t *testing.T) {
 	rig := newLaneRig(t)
 	for _, tc := range []struct {
@@ -259,11 +245,6 @@ func TestCILaneRefusesEvidenceOfTheWrongShape(t *testing.T) {
 	}
 }
 
-// A control whose generation the lane does not take next is refused before it is published: a
-// suspension while nothing is active, generation 1 again under another id, a skipped generation
-// (5), and a suspension under the id of the applied activation.
-// Mutants: the command stubbed to succeed (each exits 0; fails); the retry that accepts a different
-// digest at the same generation (generation 1 again under another id exits 0; fails).
 func TestCILaneRefusesAStaleOrSkippedGeneration(t *testing.T) {
 	rig := newLaneRig(t)
 	if code, out, errOut := rig.lane("", "suspend", "--generation", "1", "--id", "susp-1"); code != 2 {
@@ -292,12 +273,6 @@ func TestCILaneRefusesAStaleOrSkippedGeneration(t *testing.T) {
 	rig.wantRows("after the refused controls", laneActivation(1, "act-1", laneEvidence()))
 }
 
-// A competing control of the same generation, applied by the intake between the command's check
-// and its publish, leaves the command's own control parked as poison: the read-back finds the
-// parked copy and the command exits 3 with its reason and error text.
-// Mutants: the command stubbed to succeed (exit 0; fails); the read-back that succeeds once the CI
-// cursor passes the message (exit 0; fails); the read-back that accepts another digest at the
-// generation (exit 0; fails).
 func TestCILaneReadBackReportsTheIntakesParkedControl(t *testing.T) {
 	rig := newLaneRig(t)
 	evidence := rig.evidenceFile(laneEvidence())

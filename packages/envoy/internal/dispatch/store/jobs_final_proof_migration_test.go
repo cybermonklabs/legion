@@ -55,11 +55,6 @@ func deliveryRunsChangedIgnoresProof(t *testing.T, store *Store) bool {
 	return strings.Contains(body, "'jobs_final_attempt'")
 }
 
-// TestAJobsFinalProofDownMigrationWhoseVersionDeleteFailsChangesNothing: run statement by statement,
-// as psql runs it with autocommit, a down migration whose delete of its version row fails leaves
-// both proof columns, the version row and the up file's delivery_runs_changed(). A release that
-// carries the migration then still finds the columns its jobs queries name, rather than a recorded
-// version whose columns are gone, and its proof writes still log no delivery change.
 func TestAJobsFinalProofDownMigrationWhoseVersionDeleteFailsChangesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -92,9 +87,6 @@ func TestAJobsFinalProofDownMigrationWhoseVersionDeleteFailsChangesNothing(t *te
 	}
 }
 
-// TestTheJobsFinalProofDownMigrationDropsItsColumnsAndItsVersion: run statement by statement, the
-// down migration drops both proof columns and deletes the version row, so the next migrate applies
-// the migration again and the columns are back.
 func TestTheJobsFinalProofDownMigrationDropsItsColumnsAndItsVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

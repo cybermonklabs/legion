@@ -299,12 +299,6 @@ func windowTestPushEnvelope(t *testing.T, branch, before, after, forced string) 
 	return envelope
 }
 
-// A repair pass whose read of the queue finds the base moved writes no record of a lost base move
-// where a push event applied the move while the queue was read: the confirmed record of a forced
-// push stays confirmed, and an ordinary push leaves no record.
-//
-// Fails where the repair writes its record on the base it read before the query
-// (markWindowLostBaseMove without its check under the base lock).
 func TestARepairWritesNoLostBaseMoveOverAPushAppliedDuringItsRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

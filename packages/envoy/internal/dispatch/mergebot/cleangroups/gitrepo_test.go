@@ -335,9 +335,6 @@ func TestParseMergeTreeRefusesAMessageLongerThanTheAnswer(t *testing.T) {
 	}
 }
 
-// #2 merged round 1's chain head with its own version of f. Over that chain the planner would
-// test #2's version, but #2's squash onto the default branch merges over its fork from it, where
-// the chain's f and #2's conflict: #2 waits for the chain to land.
 func TestACandidateThatMergedTheChainWaitsForItToLand(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -658,9 +655,6 @@ func TestAnAmbiguousTransitiveForkNamesTheBranchToMerge(t *testing.T) {
 	}
 }
 
-// #2 merged its landed lower layer's squash with a resolution of its own. Its squash onto the
-// default branch merges over its fork from it, where the landed f and #2's conflict: #2 waits for
-// the base to land rather than ride with a resolution its squash cannot make.
 func TestALandedBranchLayerWithItsOwnResolutionWaitsForTheBaseToLand(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -697,10 +691,6 @@ func TestAStackLayerDoesNotLoseItsResolutionWhenTheStackBaseConflicts(t *testing
 	}
 }
 
-// #3 reverts both of its lower heads' changes. With both lower layers still active it rides; once
-// either has landed in a synthetic base, #3's squash onto the default branch merges over their
-// fork from it, where the revert is no change, so it would keep the landed version: #3 waits for
-// the base to land.
 func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -769,9 +759,6 @@ func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
 	}
 }
 
-// #4 holds its landed lower layer #1 and that layer's later amendment #2, and changes src/f
-// again. Its squash onto the default branch merges over its fork from it, where the landed src/f
-// and #4's conflict: #4 waits for the base to land.
 func TestALandedStackLayerWaitsForTheBaseToLand(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -949,9 +936,6 @@ func TestAChainMoveTakesTheNextRoundOverAHigherRankLeftover(t *testing.T) {
 	}
 }
 
-// #5 sits on its lower layers' landed squashes. Where its f is the base's, the squash keeps it and
-// #5 rides with it; where #5 changes f again after the landed amendment, its squash onto the
-// default branch conflicts there, and #5 waits for the base to land.
 func TestAStackedSquashInTheSharedForkIsNotFoldedAgain(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1259,9 +1243,6 @@ func TestAnUpperLayerKeepsItsRestorationAfterMainRevertedALandedLower(t *testing
 	}
 }
 
-// #3, on the active #2, holds the landed #1, which reverted #2's f. The planner folds #2 in below
-// #3 and tests the revert, but #3's squash onto the default branch, after #2's, merges over their
-// fork from it, where the revert is no change: #3 waits for the base to land, and #2 rides.
 func TestASyntheticForkStillFoldsAnActiveAncestorOfALandedHead(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1286,9 +1267,6 @@ func TestASyntheticForkStillFoldsAnActiveAncestorOfALandedHead(t *testing.T) {
 	assertHeldForSquash(t, got, 3, "f")
 }
 
-// #2 is active on the landed #1 and reverts #1's f; #3 is on #2. #3 is refused as a mixed stack,
-// and #2's squash onto the default branch merges over its fork from it, where the revert is no
-// change, so #2 waits for the base to land too.
 func TestAnActiveLowerOnALandedHeadWaitsForTheBaseToLand(t *testing.T) {
 	t.Parallel()
 	for _, shape := range []string{"branches", "held heads"} {
@@ -1370,9 +1348,6 @@ func assertMixedStackRefusal(t *testing.T, got Grouping, upper, active, landed i
 	}
 }
 
-// #2 holds #1's head and #3 holds #2's, each changing f again. Over the synthetic base #1 rides,
-// but #2's squash onto the default branch after #1's merges over their fork from it, where #1's f
-// and #2's conflict: #2 waits for the base to land, and #3 waits for #2.
 func TestSyntheticFoldAppliesEveryActiveAncestorBeforeItsDescendants(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1498,9 +1473,6 @@ func TestHistoricalActiveLowerWithMultipleMainForksRequiresAnUpdate(t *testing.T
 	}
 }
 
-// #2 sits on the squash of #1, which the landed #9 reverted in the base; #3 is on #2 from an older
-// revision. #2's squash onto the default branch merges over main, where #1's x is #2's change, so
-// it would restore what #9 reverted: #2 waits for the base to land, and #3 waits for #2.
 func TestHistoricalActiveLowerOnSyntheticBaseRequiresAnUpdate(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1533,9 +1505,6 @@ func TestHistoricalActiveLowerOnSyntheticBaseRequiresAnUpdate(t *testing.T) {
 	}
 }
 
-// #2 is on the landed #1 and shares two forks with the base, so it must merge the base once that
-// has landed. Merging the chain instead does not let it ride: its squash onto the default branch
-// still merges over its fork from that branch, where #1's f and #2's conflict.
 func TestLandedStackWithMultipleChainForksRequiresTheCurrentBase(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1595,13 +1564,6 @@ func TestExplicitMainForkAvoidsAConflictFromMultipleChainForks(t *testing.T) {
 	assertExplicitPlanKeepsChainAndCandidate(t, r, main, base, head)
 }
 
-// #1 merged two commits the base reaches only through a later merge: another pull request's
-// branch after it merged an earlier chain, and a newer chain's commit. Those two are its merge
-// bases with the base, and git merges #1 over them. #2 is #1's merge with an edit of a of its own.
-// A squash onto the default branch merges over the fork from that branch, which credits #1 with
-// the chains' change of a, so #1 rides only where its squash makes the tree git's merge makes: not
-// where the chain changed a again, which the squash conflicts in, nor where the chain reverted a,
-// which the squash would restore. #2's squash conflicts in a in every case.
 func TestACandidateWithSeveralSharedForksMergesOverThemAll(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1665,14 +1627,6 @@ func TestACandidateWithSeveralSharedForksMergesOverThemAll(t *testing.T) {
 	}
 }
 
-// A candidate's revert across its shared forks is a change of its own. git's merge over the forks
-// conflicts where the chain changed the same lines again, and a merge over the main fork, where the
-// revert is no change, would drop it. In the first case the candidate reverts a, which its two
-// shared forks agree on and the chain changed again. In the others it takes one fork's side of f,
-// where the forks conflict with each other, and also keeps the main fork's q, which the other fork
-// changed and the chain kept, or the main fork's a, which the other fork changed and the chain
-// changed again; or it takes the other fork's side of f, where the chain took the main fork's.
-// No candidate may ride with the chain's version.
 func TestARevertAcrossSharedForksIsNotDropped(t *testing.T) {
 	t.Parallel()
 	assertConflict := func(t *testing.T, r *repo, main, base, head string, files []string) {
@@ -1767,9 +1721,6 @@ func TestARevertAcrossSharedForksIsNotDropped(t *testing.T) {
 	}
 }
 
-// The candidate's own merge writes a version of the file neither parent has: other bytes, or the
-// same bytes as one parent in another mode, under a path that may hold a newline. That merge is an
-// edit, so git's conflict over the two forks stands.
 func TestAMergeThatWritesItsOwnVersionIsAnEdit(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, path, earlier, mode string }{
@@ -1806,11 +1757,6 @@ func TestAMergeThatWritesItsOwnVersionIsAnEdit(t *testing.T) {
 	}
 }
 
-// The default branch took a landed group as squash commits, the last with the tree the group's
-// chain tested (oldStage), and the chain went on from that tested commit: the base holds the
-// default branch's tree but not its tip. Merged over its fork from the default branch, a candidate
-// on that tip conflicts in f, which the chain changed again. The planner lands the rounds on a
-// bridge, the base's tree on the parents base and the tip, over which it merges cleanly.
 func TestPlanBridgesAChainThatHoldsTheDefaultBranchTipsTree(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1854,8 +1800,6 @@ func TestPlanBridgesAChainThatHoldsTheDefaultBranchTipsTree(t *testing.T) {
 	}
 }
 
-// A default branch tip whose tree no commit of the base's history has holds a change the chain
-// never tested, which a bridge of the base's tree would drop: the planner refuses it.
 func TestPlanRefusesAChainThatLacksTheDefaultBranchTipsTree(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1873,12 +1817,6 @@ func TestPlanRefusesAChainThatLacksTheDefaultBranchTipsTree(t *testing.T) {
 	}
 }
 
-// A bridge can change a candidate's merge base. On a staging commit whose tree the default
-// branch's tip has, the candidate's fork with the bridge is that staging commit, while its squash
-// onto the default branch merges over their older fork. There f, which the candidate reverts and the
-// default branch changed again, keeps the default branch's version, so the tree tested over the
-// bridge is not the tree the squash makes: the candidate must not ride. Nor may it ride in a later
-// plan on the first plan's chain head, which holds the default branch's tip and needs no bridge.
 func TestABridgedCandidateWhoseSquashDiffersDoesNotRide(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1916,11 +1854,6 @@ func TestABridgedCandidateWhoseSquashDiffersDoesNotRide(t *testing.T) {
 	held(t, again)
 }
 
-// A pull request retargeted to the default branch after its lower layer landed still holds the
-// lower layer's head, so it takes the stack path over the landed layer. Its squash merges over
-// its fork from the default branch all the same, and keeps the default branch's f where the
-// planner, over its fork from the bridge, would test the revert to root: the layer must not ride,
-// with or without the record of the landed lower layer.
 func TestALayerOverALandedLowerIsCheckedAsItsSquash(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1949,12 +1882,6 @@ func TestALayerOverALandedLowerIsCheckedAsItsSquash(t *testing.T) {
 	}
 }
 
-// Over a bridge a stacked layer lands after the layer below it, retargeted to the default branch,
-// so its squash merges over its fork from the default branch, not over the lower layer's head. #2
-// reverts x, which its lower layer #1 changed: over #1's head the revert is #2's change, while over
-// the default branch's tip it is no change and the squash keeps #1's x. #2 must not ride with the
-// revert the squash would drop. #3, on the same lower layer, adds a file of its own, which both
-// merges keep: it rides.
 func TestABridgedStackLayerWhoseSquashDiffersDoesNotRide(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)

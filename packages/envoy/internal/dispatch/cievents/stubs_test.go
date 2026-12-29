@@ -56,9 +56,6 @@ func jobDeliveryOf(t *testing.T, id, run int64, attempt int, sha, status string,
 	}), seq)
 }
 
-// A queued check run, a workflow run in progress and a repair answer of a queued suite store whole
-// rows under the stub migration's checks: none is a stub and none is refused. Mutant: a check that
-// names started_at, completed_at or run_started_at (each store refused; fails).
 func TestQueuedAndInProgressObjectsStoreAfterTheStubMigration(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -84,10 +81,6 @@ func TestQueuedAndInProgressObjectsStoreAfterTheStubMigration(t *testing.T) {
 	}
 }
 
-// GitHub's 403 to the read of a missing attempt leaves a stub of the attempt with read status 403;
-// its 404 then makes the stub gone. The same holds for need 8's read of a workflow run whose attempt
-// the read names none of: its stub is at attempt 0. Mutant: an answer with no row dropped (no stub;
-// fails).
 func TestA403OrA404ForAMissingAttemptIsRecordedOnItsStub(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -107,9 +100,6 @@ func TestA403OrA404ForAMissingAttemptIsRecordedOnItsStub(t *testing.T) {
 	}
 }
 
-// A delivery of a workflow run's attempt deletes the run's attempt-0 stub, which need 8's read left,
-// so the suite reads as holding its workflow run. Mutant: that delete left out (the stub kept;
-// fails).
 func TestStoringAnAttemptDeletesTheRunsAttemptZeroStub(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -128,10 +118,6 @@ func TestStoringAnAttemptDeletesTheRunsAttemptZeroStub(t *testing.T) {
 	}
 }
 
-// A delivery of a later attempt keeps a lower attempt's stub, need 7's read of a missing attempt:
-// the run holds fewer than maxAttempts attempts, so none is below the newest it keeps, and attempt
-// 1 is not read again. Mutant: every attempt below the lowest stored one deleted (the stub gone;
-// fails).
 func TestStoringAnAttemptKeepsALowerAttemptsStub(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -147,9 +133,6 @@ func TestStoringAnAttemptKeepsALowerAttemptsStub(t *testing.T) {
 	}
 }
 
-// A suite GitHub answers 404 to is gone, and its names read the gone gap; a check_suite delivery of
-// it then clears gone, and the gap with it. A run answered 404 and then answered 200 by the backfill
-// is the same. Mutant: gone kept on a delivery (the names stay gapped; fails).
 func TestADeliveryOrA200AnswerClearsGone(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -183,10 +166,6 @@ func TestADeliveryOrA200AnswerClearsGone(t *testing.T) {
 	}
 }
 
-// A workflow job keeps its row once completed, a day later and after a newer delivery of an older
-// status, and the record places its check run in the job's attempt. Mutants: the row deleted on
-// completion (no placement; fails); a queued delivery after the completion taking the row back
-// (fails).
 func TestJobRowsArePermanentAndPlaceRunsInTheirAttempt(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -213,8 +192,6 @@ func TestJobRowsArePermanentAndPlaceRunsInTheirAttempt(t *testing.T) {
 	}
 }
 
-// A run answer too large to keep is recorded as a read, its state as it was. Mutant: a too-large
-// answer dropped (no read recorded; the run read every pass; fails).
 func TestATooLargeAnswerIsRecordedAsARead(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)

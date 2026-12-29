@@ -85,7 +85,6 @@ func TestAnObsoletePreparationResultDoesNotRepeatACarriedStart(t *testing.T) {
 	}
 }
 
-// Once a legacy wait is ready, its step still cannot take a busy agent.
 func TestACarriedStartWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

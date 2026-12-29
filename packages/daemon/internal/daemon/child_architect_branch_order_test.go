@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A child's first architect start waits while its tree is parked. Re-admission lets that same
-// start launch the architect without reading or writing a GitHub ref.
 func TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)

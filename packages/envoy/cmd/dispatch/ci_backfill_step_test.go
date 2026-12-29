@@ -71,56 +71,6 @@ func countsOf(line backfillLastLine) stepCounts {
 	}
 }
 
-// The backfill step of c-one-writer (5), INFRA-7179 Verification v22: `envoy-dispatch ci-backfill`
-// on a database and a fake GitHub of its own, the lane's activations recorded through the CI intake,
-// over thirteen heads.
-//
-//   - B1, an open head with no row, whose status list holds no status; B2, an open head with rows
-//     and one gap (a completed suite with one run of two), whose list holds a status of a context
-//     the record lacks; B3, whole but for one status context that a recorded lane gap makes an
-//     incomplete read, GitHub's newest of it the one the record holds; B4, whole with no status; B5, of a pull request merged 31 days before, with no
-//     row; B7, an open head whole until a second lane gap withholds a newer status of its context.
-//     Every fact of B1-B4 and B7 has a GitHub time 5 minutes 30 seconds to 6 minutes after the
-//     activation's stored time, and so do the fake's answers for them.
-//   - B6, a merge-group head that is no pull request's, whose contexts are an incomplete read after
-//     the first lane gap; a status GitHub created before the first activation that the intake
-//     applied after it; and a status GitHub created 5:45 after the first activation that the intake
-//     applied after the second lane gap and before the second activation.
-//   - B8, open at the activation, holding an older success the intake applied from a delivery after
-//     it; its status list holds that context's newer failure, created before the activation, on
-//     page 1 and a failure of a context the record lacks on page 2. B9 is like B8, its list 11 full
-//     pages. B10, pushed before the activation, and B11, whose pull request Dispatch first records
-//     after it, each hold an older success created before the activation and applied after it,
-//     GitHub's newest of the context a failure created before it.
-//   - B12, first pushed after the activation, every fact 4 to 5 minutes after it. B13, pushed before
-//     the activation, holds only another App's suite created before it and that suite's runs,
-//     started more than 5 minutes after it.
-//
-// Before either run B8-B13 read not whole, B6's second context by the activation rule. The
-// --statuses-only run reads only the status lists of the open heads whose record holds a row and
-// reads not whole: B2's listed status then has a row and B3's context reads complete, while B8-B13
-// stay not whole. A second lane gap then makes B7's context incomplete. The full run reads B1, B2,
-// B3, B7, B8 (its list to its end), B9 (10 pages, not the 11th) and B10-B13, never B4, B5 or B6;
-// then each head but B9 reads whole, each context as GitHub's newest status. After
-// a suspension and a second activation B6's third context reads incomplete by the rule, and a third
-// full run reads every open head again, B4 among them, never B5 or B6. Each row a run adds or
-// rewrites holds one of that run's own lane messages (backfill:<kind>:…), and every call counts
-// under ci_backfill.
-//
-// Mutants (each fails): the rule applied after the first activation alone, so the second marks
-// nothing and the third run reads no head, B4 among them; a cover of any activation counted after
-// the second, so the third run skips B8 and B10-B13; the eighth head's list read ended once its held
-// contexts were seen; a cover published by --statuses-only, so B8 and B10 read whole after it; a
-// cover published after the 10-page cut, so B9 reads whole; a status list read to an eleventh page;
-// the rule's time taken from the first activation, so B6's third context reads complete and B4
-// whole after the second; a status's apply time taken as its GitHub time, so B8-B11 read whole
-// before either run; a margin of no time, so B12 reads whole before the full run; the open heads
-// Dispatch held at the activation taken as the rule, so B11 reads whole before the full run; a full
-// run of the heads with no row alone; --statuses-only skipping B3, whose context a lane gap made
-// incomplete; a full run of B4, which is whole; B5, merged 31 days before, read; merge-group heads
-// listed, so B6 is read; a full run skipping heads whose only gaps are lane gaps (B3, B7); an answer
-// equal to the held status ending no incomplete read (B3); no activation rule at a merge-group head
-// (B6's second context).
 func TestTheBackfillStep(t *testing.T) {
 	start := time.Now().UTC().Truncate(time.Second)
 	rig := newBackfillRig(t, start)

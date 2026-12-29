@@ -13,11 +13,6 @@ const statusDeliveryBody = `{"id":4242,"sha":"abc123","name":"octo-org/octo-repo
 	`"created_at":"2026-12-19T05:02:00Z","target_url":"https://example.invalid/x","description":"ok","branches":[],` +
 	`"sender":{"login":"bot-a[bot]","id":5},"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`
 
-// The status messages a build with no status handler parked (W2-E1's and W2-E2's, which park each
-// one no_handler) are applied once by this build's handler at its bind: the context is stored at
-// the parked message's own position, the parked row is deleted, and a
-// copy of the delivery fetched afterwards is refused as already applied (plan W2-E3, D6). Mutant: the
-// status handler not registered (the parked row stays and no context is stored; fails).
 func TestStatusMessagesParkedBeforeThisBuildAreAppliedOnce(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})

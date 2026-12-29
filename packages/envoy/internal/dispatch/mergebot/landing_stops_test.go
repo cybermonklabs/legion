@@ -109,12 +109,6 @@ func (s stagingRead) Staging(context.Context, string, uuid.UUID) (mergebot.Stagi
 	return mergebot.Staging{}, false, s.err
 }
 
-// GitHub's auto-merge merged #2 on the bot's success post, whose answer was lost, so the landing
-// made no merge call for it. The sweep after the landing stops finds the merge done, counts it as
-// the bot's own (found_done), and then reads the staging for the run #2's trailers should name. Its
-// squash commit holds no trailer, so the bot says so at Info. The read comes after the
-// confirmation: a read that fails, or a staging the store no longer holds, confirms the merge all
-// the same, and the bot logs once that it could not judge the trailers, with no line per layer.
 func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 	for _, read := range []string{"read", "read fails", "staging gone"} {
 		t.Run(read, func(t *testing.T) {

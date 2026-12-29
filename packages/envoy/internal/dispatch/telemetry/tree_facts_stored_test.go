@@ -45,10 +45,6 @@ func statementOf(t *testing.T, migration []string, marker string) string {
 	return found[0]
 }
 
-// The migration stores its first snapshot with the refresh's own query: the INSERT's query, from its
-// WITH RECURSIVE on, is the text of the refreshable view's query, so a read right after the
-// migration answers as a refresh would. Control: the comparison finds a query that differs by one
-// character.
 func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testing.T) {
 	t.Parallel()
 	text, err := telemetry.SchemaFiles.ReadFile(treeFactsStoredSchema)
@@ -77,22 +73,6 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 	}
 }
 
-// The stored views answer as the live views of 20261222030200_tree_facts do, made again in the
-// control database from that migration's text, over the same facts once a refresh has stored them:
-// events.issue_root_paths in both scopes, through events.issue_roots and events.issue_roots_public
-// too, every column and its type, for each project of the fixture and one issue at a time, at every
-// time a fact of the fixture changes the trees, a millisecond before it, before, between and after
-// them all, and at the first and the last instant a DateTime64(3) holds; and events.first_starts. The fixture holds an issue whose parent moves to a
-// private project, which itself moves under a public one; a history-only issue; an event whose
-// history copy names another issue; an event id written in the history load and the live table with
-// different parents, and one written twice in the live table (the later write wins: Decision 3); a
-// parent removed; an issue filed before its parent exists; a cycle; a chain past 32 links; an issue
-// whose key's prefix is not its project; a fact in the future; and first starts from the history
-// load, from two disagreeing copies of one event, and of no tree. One issue's read reads the stored
-// table: a planted whole snapshot changes its answer, and a planted partial snapshot does not. A
-// fact written after the newest snapshot reaches the stored views at the next refresh. With no whole
-// snapshot left, every read fails and says so, one that filters by project and issue too, through
-// either login and either public view.
 func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	store := migratedStore(t)
 	holdTreeFactsRefresh(t, store)
@@ -354,18 +334,6 @@ VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
 	})
 }
 
-// A reader the store's roles do not cover reads the stored views right with ClickHouse's query
-// condition cache on: a login of readonly = 1, as a team's dashboard login is, with direct grants on
-// the two public views and no Legion role, reads (1) a snapshot that replaced one it read before, from
-// the same merged part of events.tree_fact_rows whose granule the earlier read found no matching row
-// in, and (2) a project made public after a read that found its rows private, from the same snapshot,
-// through events.issue_roots_public and events.first_starts_public; and (3) a tree changed by a fact,
-// after a refresh, as the live view gives it; and (4) no read of the views takes a granule from the
-// cache: a read repeated three times finds no entry (QueryConditionCacheHits 0), since each read
-// of events.tree_fact_rows requires a snapshot of the last day by now64, a condition ClickHouse
-// does not keep. Controls: the login reads with the cache on and readonly = 1, the read before each
-// change looked the cache up (its QueryConditionCacheMisses), and the admin login's read of the same
-// rows by a condition with no now64, repeated, finds its entry.
 func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
 	store := migratedStore(t)
 	holdTreeFactsRefresh(t, store)

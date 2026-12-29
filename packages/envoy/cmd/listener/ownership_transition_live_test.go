@@ -20,12 +20,6 @@ import (
 
 const ownershipEvidenceWait = pacedSessionAckWait + 5*time.Second
 
-// A loss followed by a gain before the relay loop drains still ends the lost binding's relays.
-// The package rows cover returned runs and repeated callbacks. The executable row holds the loop
-// while both real health/rebound callers run, with the relay log on; its per-run request trace is
-// checked against an independent core subscription, including an empty renewal and a canceled
-// initial request, and its relay log records against the metrics and the trace: each old relay
-// ends once naming binding_lost, and the new relay's start carries the rebind's bind id.
 func TestOwnershipLossThenGainBeforeLoopDrainEndsTheOldRelay(t *testing.T) {
 	t.Parallel()
 	t.Run("package timing rows", ownershipTimingRows)

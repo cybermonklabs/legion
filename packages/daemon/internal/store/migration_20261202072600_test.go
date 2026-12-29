@@ -32,8 +32,6 @@ var kindsBeforeTaskCopies = []string{
 	"close_read", "close_wait_publish", "merge_read",
 }
 
-// Check the kind constraints at each historical boundary: a later migration could
-// re-admit a kind TaskCopies accidentally left out and hide the failure.
 func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

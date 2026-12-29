@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// loader. The older plan: a implements, and its own tester attests it; b implements and needs a;
-// c uses an externally prepared pull request to test b. So b's read finds a and its step 2
-// attestation at a's head. The walk waits until b's read is answered and none is queued, so the
-// old read cannot write its answer again. It stops the daemon, rewrites b's stored read without
-// the compared inputs, reads that row back, then boots the daemon and walks to the end.
 func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

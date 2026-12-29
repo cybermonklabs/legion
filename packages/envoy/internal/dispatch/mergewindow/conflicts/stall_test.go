@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAStalledLazyFetchFailsWithinTheStallBound: two questions about one head, whose landing on the
-// base merges the contents of s.txt and so starts a lazy fetch of the head's s.txt, which the origin
-// holds and answers nothing to (mergewindowtest.StallingOrigin), as GitHub answered the merge
-// window's four requests at a new base on 2026-12-22. The worker, whose stall bound is one second
-// (conflicts.SetStallBound), answers both within a few seconds, each with an error: the fetch gave
-// up, the landing's flight let both questions go, and neither error is kept. Once the origin serves
-// the blob, the same questions land the head again and are answered clean. With no stall bound the
-// request waits on the held fetch for as long as its caller does.
 func TestAStalledLazyFetchFailsWithinTheStallBound(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -70,15 +62,6 @@ func TestAStalledLazyFetchFailsWithinTheStallBound(t *testing.T) {
 	}
 }
 
-// TestAComparisonRequestAnswersByItsDeadline: a comparison request of three questions, the second of
-// whose step-2 merge of the base with its protected head starts a lazy fetch the origin holds, is
-// answered once the worker's clock, a clocktest.Fake, reaches the request's deadline less the
-// margin, before the deadline itself. The test moves the fake there only once the other two
-// questions' answers have counted and the origin holds the fetch. Those two have the answers a
-// request with no deadline gets, and the held question has an error answer that names the
-// deadline, which the worker keeps no answer for: once the origin serves the blob, the next request
-// asks git again and gets its answer. With no deadline the request waits on the held fetch, and
-// answers none of the three.
 func TestAComparisonRequestAnswersByItsDeadline(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -159,12 +142,6 @@ func TestAComparisonRequestAnswersByItsDeadline(t *testing.T) {
 	}
 }
 
-// TestADeadlineKeepsEachAnswerItsSubBatchFinished: with one comparison slot, a request's two
-// questions are one sub-batch. The first needs no file contents and is answered at once; the second's
-// step-2 merge starts a lazy fetch the origin holds. Once the first answer has counted, the test
-// moves the worker's clock, a clocktest.Fake, to the request's deadline less the margin: the
-// response has the first question's clean answer, finished before the deadline though its
-// sub-batch was not, and an error that names the deadline for the second.
 func TestADeadlineKeepsEachAnswerItsSubBatchFinished(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -229,12 +206,6 @@ func TestADeadlineKeepsEachAnswerItsSubBatchFinished(t *testing.T) {
 	}
 }
 
-// TestAMergeThatStalledOnceIsMergedAgain is the incident's shape at one worker: three subjects ask
-// about one protected head, as every subject asks about a member of a group in flight, so their
-// questions share one step-2 merge of the base with that head, whose lazy fetch of the head's s.txt
-// the origin holds the first time and serves after. With a one-second stall bound the held fetch
-// gives up, and the merge's flight runs once more, for the question that ran it and for each that
-// waited on it, inside the request's deadline: every question is answered clean.
 func TestAMergeThatStalledOnceIsMergedAgain(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)

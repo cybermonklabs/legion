@@ -793,13 +793,6 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 	})
 }
 
-// The trusted App's run of the approval check held Unresolved reads unread, never the pass a read
-// stored: after a complete pass stored run 801's success at #8's head, the App's delivery of 801 as
-// a failure leaves the record two completed states of the run that differ (cievidence.CompareRun),
-// so the window reads the approval check as unread and does not admit #8; once a read of the run
-// settles it as a success, the stored success counts again. #8's only approval is the check, so
-// no read of the window comes between. Mutant: the run's last stored conclusion read as the
-// approval, the unread rule of windowApprovalCheck removed (#8 admitted on the success; fails).
 func TestAnUnresolvedApprovalCheckRunReadsUnread(t *testing.T) {
 	t.Parallel()
 	check := windowTestApprovalCheck
