@@ -199,10 +199,11 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		}
 	})
 
-	t.Run("(c) a held cancel lands on no connection the pool hands out", func(t *testing.T) {
-		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+	t.Run("(c) a cancel taken after its statement ended keeps the connection and ends no later statement", func(t *testing.T) {
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
 		pool := abortPool(t, database, proxy.Carries(4))
 		warmConnections(t, pool.pool, 4)
+		before := pool.pool.Stat().NewConnsCount()
 		lockerHold := holdAbortRow(t, watch, 1)
 		const lockerMarker, sleeperMarker, nextMarker = "abort row c locker", "abort row c sleeper", "abort row c next"
 		statement := func(sql string) func(ctx context.Context) error {
@@ -224,7 +225,6 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		for _, request := range slices.Concat(lockers, sleepers) {
 			request.End()
 		}
-		abortedAt := slices.MinFunc(lockers, func(a, b *aborttest.Request) int { return a.Ended().Compare(b.Ended()) }).Ended()
 		held := map[uint32]aborttest.HeldCancel{}
 		for range 4 {
 			cancel := testwait.Receive(t, "each aborted statement's cancel at the proxy", proxy.Held)
@@ -238,21 +238,9 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if err := lockerHold.Rollback(ctx); err != nil {
 			t.Fatalf("let row 1 go: %v", err)
 		}
-		for _, request := range lockers {
-			if err := request.Answer(t, "a statement that waited for row 1"); err != nil {
-				t.Logf("a statement that ended on its own once row 1 was let go answered %v", err)
-			}
+		for _, backend := range lockerBackends {
+			awaitIdle(t, watch, backend)
 		}
-		lockersEnded := time.Now()
-		for _, backend := range sleeperBackends {
-			proxy.Forward(t, held[backend])
-		}
-		for _, request := range sleepers {
-			if err := request.Answer(t, "a sleep its forwarded cancel ended"); !cancelRequested(err) {
-				t.Fatalf("a sleep whose cancel the proxy forwarded answered %v, want the 57014 of a cancel request", err)
-			}
-		}
-
 		nextHold := holdAbortRow(t, watch, 2)
 		type next struct {
 			backend uint32
@@ -271,34 +259,48 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				answered <- next{backend: conn.Conn().PgConn().PID(), err: err}
 			}()
 		}
-		awaitRunning(t, watch, nextMarker, true, 4)
-		if left := pgxCancelGuard + 50*time.Millisecond - time.Since(lockersEnded); left > 0 {
-			testwait.Span(t, left, "pgx's CancelRequestContextWatcherHandler hands a connection back 100 ms after its cancel's answer, and nothing the test reads shows that span passing, so each held cancel waits past it before it is forwarded")
-		}
-		forwarded := time.Now()
-		for _, backend := range lockerBackends {
+		testwait.Span(t, 150*time.Millisecond, "pgx's CancelRequestContextWatcherHandler hands a connection back 100 ms after its statement ends, and nothing the test reads shows that span passing, so each held cancel waits past it before it is forwarded")
+		for _, backend := range slices.Concat(lockerBackends, sleeperBackends) {
 			proxy.Forward(t, held[backend])
-			took := time.Since(abortedAt)
-			if took >= AbortedStatementBound {
-				t.Fatalf("a held cancel completed %s after its request was aborted, want inside the %s abort bound: the server closes the connection past it, so the row would meet a retired connection", took, AbortedStatementBound)
+		}
+		for _, request := range lockers {
+			if err := request.Answer(t, "a statement that ended with its result before the server took its cancel"); err != nil {
+				t.Errorf("a statement that ended with its result before the server took its cancel answered %v, want its result", err)
 			}
-			t.Logf("backend %d's held cancel completed %s after the earliest original abort, inside %s", backend, took.Round(time.Millisecond), AbortedStatementBound)
 		}
-		gap := forwarded.Sub(lockersEnded)
-		t.Logf("the held cancels of the statements that ended on their own reached Postgres %s after those statements ended, while every connection the pool handed out ran its next statement", gap.Round(time.Millisecond))
-		if gap <= pgxCancelGuard {
-			t.Fatalf("the held cancels were forwarded %s after their statements ended, want more than pgx's %s", gap, pgxCancelGuard)
+		for _, request := range sleepers {
+			if err := request.Answer(t, "a sleep its forwarded cancel ended"); !cancelRequested(err) {
+				t.Errorf("a sleep whose cancel the proxy forwarded answered %v, want the 57014 of a cancel request", err)
+			}
 		}
+		testwait.Until(t, "each next statement to wait for row 2 or to answer", func() (int, bool) {
+			var waiting int
+			if err := watch.QueryRow(ctx, `
+				select count(*) from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid() and strpos(query, $1) > 0 and `+lockwaittest.Waiting, nextMarker).Scan(&waiting); err != nil {
+				t.Fatalf("read the next statements: %v", err)
+			}
+			settled := waiting + len(answered)
+			return settled, settled == 4
+		})
+		testwait.Span(t, 200*time.Millisecond, "nothing shows a signal that never comes, so each next statement waits for row 2 past the time a late one would take")
 		if err := nextHold.Rollback(ctx); err != nil {
 			t.Fatalf("let row 2 go: %v", err)
 		}
 		for range 4 {
 			got := testwait.Receive(t, "a next statement", answered)
 			if got.err != nil {
-				t.Errorf("a next statement on backend %d (a backend of a statement that ended on its own: %t) answered %v, want none: a cancel the connection's earlier statement left reached it",
+				t.Errorf("a next statement on backend %d (a backend of a statement that ended on its own: %t) answered %v, want its result: a cancel the connection's earlier statement left reached it",
 					got.backend, slices.Contains(lockerBackends, got.backend), got.err)
 			}
 		}
+		if after := pool.pool.Stat().NewConnsCount(); after != before {
+			t.Errorf("the pool dialed %d connections after the aborts, want none: the server took each cancel within the bound", after-before)
+		}
+	})
+
+	t.Run("(i) a cancel the server takes after its statement's own result keeps the connection of a pool of one", func(t *testing.T) {
+		keepsItsOnlyConnection(t, database, nil, func(proxy *aborttest.CancelProxy) func(*pgxpool.Config) { return proxy.Carries(1) }, "abort row i")
 	})
 
 	t.Run("(c) a statement another session cancels while the server's cancel is held keeps no connection", func(t *testing.T) {
@@ -334,8 +336,8 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		requireNoSecondCancel(t, proxy)
 	})
 
-	t.Run("(c) a statement timeout while the server's cancel is held keeps no connection", func(t *testing.T) {
-		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+	t.Run("(i) a statement that ends on its own timeout keeps its connection once the server takes its cancel", func(t *testing.T) {
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
 		pool := abortPool(t, database, proxy.Carries(1))
 		warmConnections(t, pool.pool, 1)
 		before := pool.pool.Stat().NewConnsCount()
@@ -358,28 +360,23 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if held.PID != backend {
 			t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, backend)
 		}
+		awaitIdle(t, watch, backend)
+		proxy.Forward(t, held)
 		err := request.Answer(t, "the statement's own timeout")
 		pgErr, ok := errors.AsType[*pgconn.PgError](err)
 		if !ok || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
 			t.Fatalf("the statement answered %v, want statement_timeout's 57014", err)
 		}
-		if took := time.Since(request.Ended()); took >= AbortedStatementBound {
-			t.Fatalf("the statement answered after %s, want its timeout inside the abort bound", took)
+		if next := backendRunning(t, pool.pool); next != backend {
+			t.Errorf("the next statement ran on backend %d, want %d, whose statement timed out before the server took its cancel", next, backend)
 		}
-		requireNotParked(t, pool.pool)
-		proxy.Forward(t, held)
-		next := backendRunning(t, pool.pool)
-		if next == backend {
-			t.Errorf("the next statement ran on timed-out backend %d, want a new connection", next)
+		if after := pool.pool.Stat().NewConnsCount(); after != before {
+			t.Errorf("the pool dialed %d connections after the statement's timeout, want none", after-before)
 		}
-		if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
-			t.Errorf("the pool dialed %d connections after the statement's timeout, want 1", after-before)
-		}
-		requireNoSecondCancel(t, proxy)
 	})
 
 	t.Run("(d) an aborted connection whose cancel is refused closes at once", func(t *testing.T) {
-		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
 		pool := abortPool(t, database, proxy.Carries(1))
 		warmConnections(t, pool.pool, 1)
 		before, accepted := pool.pool.Stat().NewConnsCount(), proxy.AcceptedCount()
@@ -422,7 +419,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	})
 
 	t.Run("(e) an aborted connection whose cancel is held past the bound closes within it", func(t *testing.T) {
-		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
 		pool := abortPool(t, database, proxy.Carries(1))
 		warmConnections(t, pool.pool, 1)
 		before := pool.pool.Stat().NewConnsCount()
@@ -518,8 +515,12 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			})
 		}
 
+		t.Run("TLS ("+mode.name+"): a cancel the server takes after its statement's own result keeps the connection of a pool of one", func(t *testing.T) {
+			keepsItsOnlyConnection(t, database, serverTLS, overTLS, "abort row i over TLS, "+mode.name)
+		})
+
 		t.Run("TLS ("+mode.name+"): an aborted connection whose cancel is held past the bound closes within it", func(t *testing.T) {
-			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, serverTLS, AbortedStatementBound)
+			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, serverTLS, AbortedStatementBound)
 			pool := abortPool(t, database, overTLS(proxy))
 			warmConnections(t, pool.pool, 1)
 			before := pool.pool.Stat().NewConnsCount()
@@ -563,7 +564,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			requireNoSecondCancel(t, proxy)
 		})
 
-		t.Run("TLS ("+mode.name+"): a statement another session cancels while the server's cancel is held keeps no connection", func(t *testing.T) {
+		t.Run("TLS ("+mode.name+"): a statement another session cancels keeps its connection once the server takes its own cancel", func(t *testing.T) {
 			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, serverTLS, AbortedStatementBound)
 			pool := abortPool(t, database, overTLS(proxy))
 			warmConnections(t, pool.pool, 1)
@@ -582,23 +583,23 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			if _, err := watch.Exec(ctx, `select pg_cancel_backend($1)`, backend); err != nil {
 				t.Fatalf("cancel backend %d from another session: %v", backend, err)
 			}
+			awaitIdle(t, watch, backend)
+			proxy.Forward(t, held)
 			if err := request.Answer(t, "the sleep another session cancelled"); !cancelRequested(err) {
 				t.Fatalf("the sleep another session cancelled answered %v, want the 57014 of a cancel request", err)
 			}
-			requireNotParked(t, pool.pool)
-			next := backendRunning(t, pool.pool)
-			if next == backend {
-				t.Errorf("the next statement ran on backend %d, the one whose cancel the proxy still holds, want a new connection", next)
+			if next := backendRunning(t, pool.pool); next != backend {
+				t.Errorf("the next statement ran on backend %d, want %d, whose statement another session cancelled before the server took its own cancel", next, backend)
 			}
-			if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
-				t.Errorf("the pool dialed %d connections after the abort, want 1 in place of the one whose cancel was never delivered", after-before)
+			if after := pool.pool.Stat().NewConnsCount(); after != before {
+				t.Errorf("the pool dialed %d connections after the abort, want none", after-before)
 			}
-			requireNoSecondCancel(t, proxy)
 		})
+
 	}
 
 	t.Run("an abort near the GitHub GraphQL slot's lock leaves no kept connection holding it", func(t *testing.T) {
-		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
 		pool := abortPool(t, database, proxy.Carries(1))
 		slots, err := pool.githubGraphQLPool(false)
 		if err != nil {
@@ -627,13 +628,14 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if err := request.Answer(t, "the slot's aborted wait"); err == nil {
 			t.Fatal("the slot's aborted wait answered no error")
 		}
+		proxy.Forward(t, testwait.Receive(t, "pgx's own cancel of the cut connection", proxy.Held))
 		for _, holding := range aborttest.KeptLockHolders(t, slots, watch) {
 			t.Errorf("backend %d holds an advisory lock and the pool kept it (the lock was granted to backend %d)", holding, holder)
 		}
 	})
 
-	t.Run("a slot lock granted during a held cancel closes without an unlock warning", func(t *testing.T) {
-		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+	t.Run("a slot lock granted while its cancel is held past the bound closes without an unlock warning", func(t *testing.T) {
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
 		pool := abortPool(t, database, proxy.Carries(1))
 		slots, err := pool.githubGraphQLPool(false)
 		if err != nil {
@@ -686,6 +688,46 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		release()
 		if lines := logs.String()[logStart:]; strings.Contains(lines, "dispatch: release the GitHub GraphQL slot") {
 			t.Errorf("the ordinary slot release logged a warning:\n%s", lines)
+		}
+	})
+
+	t.Run("a slot lock granted before the server takes its cancel is released on the kept connection", func(t *testing.T) {
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
+		pool := abortPool(t, database, proxy.Carries(1))
+		slots, err := pool.githubGraphQLPool(false)
+		if err != nil {
+			t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
+		}
+		warmConnections(t, slots, 1)
+		gate := proxy.HoldLockResult()
+		before := slots.Stat().NewConnsCount()
+		logs := captureLogs(t)
+		request := aborttest.Serve(t, func(ctx context.Context) error {
+			release, err := pool.TakeGraphQLSlot(ctx, 7289, false)
+			if err == nil {
+				release()
+			}
+			return err
+		})
+		backend := testwait.Receive(t, "the slot's granted lock result", gate.Granted)
+		request.End()
+		held := testwait.Receive(t, "the slot lock's held cancel", proxy.Held)
+		if held.PID != backend {
+			t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, backend)
+		}
+		gate.Release()
+		proxy.Forward(t, held)
+		if err := request.Answer(t, "the granted slot's release"); err != nil {
+			t.Fatalf("the slot's lock statement answered %v, want it to finish before its cancel", err)
+		}
+		if holders := aborttest.AdvisoryLockHolders(t, watch); slices.Contains(holders, backend) {
+			t.Errorf("backend %d still holds the slot's lock after its release", backend)
+		}
+		if lines := logs.Lines("dispatch: release the GitHub GraphQL slot"); lines != "" {
+			t.Errorf("the granted slot's release logged a warning:\n%s", lines)
+		}
+		if next := backendRunning(t, slots); next != backend || slots.Stat().NewConnsCount() != before {
+			t.Errorf("the next statement ran on backend %d and the slot pool dialed %d connections, want the kept backend %d and none", next, slots.Stat().NewConnsCount()-before, backend)
 		}
 	})
 
@@ -780,13 +822,57 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	}
 }
 
+func keepsItsOnlyConnection(t *testing.T, database *Store, serverTLS *tls.Config, route func(*aborttest.CancelProxy) func(*pgxpool.Config), marker string) {
+	t.Helper()
+	watch := database.Pool
+	proxy := aborttest.NewCancelProxy(t, watch.Config().ConnConfig, aborttest.RelayCancelClose, serverTLS, AbortedStatementBound)
+	pool := abortPool(t, database, route(proxy))
+	warmConnections(t, pool.pool, 1)
+	before := pool.pool.Stat().NewConnsCount()
+	hold := holdAbortRow(t, watch, 1)
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		_, err := pool.Exec(ctx, "select id from abort_rows where id = 1 for update /* "+marker+" */")
+		return err
+	})
+	backend := awaitRunning(t, watch, marker, true, 1, request)[0]
+	request.End()
+	held := testwait.Receive(t, "the statement's cancel at the proxy", proxy.Held)
+	if held.PID != backend {
+		t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, backend)
+	}
+	if err := hold.Rollback(context.Background()); err != nil {
+		t.Fatalf("let row 1 go: %v", err)
+	}
+	awaitIdle(t, watch, backend)
+	type next struct {
+		backend uint32
+		err     error
+	}
+	answered := make(chan next, 1)
+	go func() {
+		var got next
+		got.err = pool.pool.QueryRow(context.Background(), `select pg_backend_pid() from pg_sleep(0.3)`).Scan(&got.backend)
+		answered <- got
+	}()
+	proxy.Forward(t, held)
+	if err := request.Answer(t, "the statement that ended before its cancel did"); err != nil {
+		t.Errorf("the statement that ended with its result before its cancel did answered %v, want its result", err)
+	}
+	if got := testwait.Receive(t, "the next statement", answered); got.err != nil || got.backend != backend {
+		t.Errorf("the next statement answered %v on backend %d, want its result on backend %d", got.err, got.backend, backend)
+	}
+	if after := pool.pool.Stat().NewConnsCount(); after != before {
+		t.Errorf("the pool dialed %d connections after the abort, want none", after-before)
+	}
+}
+
 // TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel: a statement that ends with its result
-// before its cancel is taken, whether the cancel's dial is refused or the cancel is held until
-// after that result, leaves a connection the abort does not keep. Its backend ends within the
-// bound, the pool parks nothing, and nothing writes to the connection again, so the server sends
-// no second cancel: not its release, not an acquire a second later, before which pgxpool pings a
-// connection it parked, and not a rollback, on a context that never ends, of a transaction pgx
-// opened or of one Pool.Begin opened.
+// and whose cancel the server does not take within the bound, because the cancel's dial is refused,
+// its connection is reset or it is held past the bound, leaves a connection the abort does not
+// keep. Its backend ends with the bound, the pool parks nothing, and nothing writes to the
+// connection again, so the server sends no second cancel: not its release, not an acquire a second
+// later, before which pgxpool pings a connection it parked, and not a rollback, on a context that
+// never ends, of a transaction pgx opened or of one Pool.Begin opened.
 //
 //nolint:paralleltest // a refused cancel closes within 1 s of the abort, a held one within AbortedStatementBound and 1 s, and no second cancel comes for 1 s after: the parallel tests' load could break either.
 func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
@@ -833,13 +919,19 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 	}
 	released := everyUse[0]
 
-	closesItOnce := func(t *testing.T, serverTLS *tls.Config, route func(*aborttest.CancelProxy) func(*pgxpool.Config), refused bool, marker string, after afterTheAbort) {
+	type cancelFate int
+	const (
+		heldPastTheBound cancelFate = iota
+		refused
+		reset
+	)
+	closesItOnce := func(t *testing.T, serverTLS *tls.Config, route func(*aborttest.CancelProxy) func(*pgxpool.Config), fate cancelFate, marker string, after afterTheAbort) {
 		t.Helper()
-		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, serverTLS, AbortedStatementBound)
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, serverTLS, AbortedStatementBound)
 		dialing, dial := make(chan struct{}, 1), make(chan struct{})
 		pool := abortPool(t, database, func(config *pgxpool.Config) {
 			route(proxy)(config)
-			if !refused {
+			if fate != refused {
 				return
 			}
 			next := config.ConnConfig.DialFunc
@@ -861,7 +953,7 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 		backend := awaitRunning(t, watch, marker, true, 1, request)[0]
 		request.End()
 		var held aborttest.HeldCancel
-		if refused {
+		if fate == refused {
 			testwait.Receive(t, "the cancel's dial", dialing)
 		} else {
 			held = testwait.Receive(t, "the statement's cancel at the proxy", proxy.Held)
@@ -869,22 +961,33 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 		if err := hold.Rollback(context.Background()); err != nil {
 			t.Fatalf("let row 1 go: %v", err)
 		}
-		if refused {
-			awaitIdle(t, watch, backend)
+		awaitIdle(t, watch, backend)
+		switch fate {
+		case refused:
 			proxy.Refuse(t)
 			close(dial)
+		case reset:
+			proxy.Reset(t, held)
 		}
 		testwait.Receive(t, "the row's statement to end", ended)
-		if refused {
+		closesWithin := AbortedStatementBound
+		if fate == heldPastTheBound {
+			closesWithin += time.Second
+		}
+		if took := time.Since(request.Ended()); took >= closesWithin {
+			t.Errorf("the statement returned %s after its request ended, want inside %s", took.Round(time.Millisecond), closesWithin)
+		}
+		switch fate {
+		case refused:
 			proxy.Listen(t)
-		} else {
+		case heldPastTheBound:
 			proxy.Forward(t, held)
 		}
 		close(next)
 		if err := request.Answer(t, "the statement that ended before its cancel did"); err != nil {
 			t.Fatalf("the statement that ended with its result before its cancel did answered %v, want its result", err)
 		}
-		requireBackendGoneWithinTheBound(t, watch, backend, request.Ended())
+		requireBackendGoneWithin(t, watch, backend, request.Ended(), closesWithin)
 		if got := pool.pool.Stat().AcquireCount(); got != acquired+1 {
 			t.Errorf("the pool handed out %d connections after the warm-up, want 1, the request's own: no acquire may close the aborted one", got-acquired)
 		}
@@ -903,11 +1006,14 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 
 	plaintext := func(proxy *aborttest.CancelProxy) func(*pgxpool.Config) { return proxy.Carries(1) }
 	t.Run("(d) a statement that ends before its cancel's dial is refused closes its connection within the bound", func(t *testing.T) {
-		closesItOnce(t, nil, plaintext, true, "abort row d, refused after the result", released)
+		closesItOnce(t, nil, plaintext, refused, "abort row d, refused after the result", released)
+	})
+	t.Run("(i) a statement that ends with its result while its cancel is held past the bound closes its connection at it", func(t *testing.T) {
+		closesItOnce(t, nil, plaintext, heldPastTheBound, "abort row i, held past the bound after the result", released)
 	})
 	for _, after := range everyUse {
-		t.Run("(c) a statement that ends with its result while its cancel is held closes its connection within the bound, and "+after.name+" writes nothing to it", func(t *testing.T) {
-			closesItOnce(t, nil, plaintext, false, "abort row c, a result before the cancel, then "+after.name, after)
+		t.Run("(i) a statement that ends before its cancel's connection is reset closes its connection within the bound, and "+after.name+" writes nothing to it", func(t *testing.T) {
+			closesItOnce(t, nil, plaintext, reset, "abort row i, reset after the result, then "+after.name, after)
 		})
 	}
 
@@ -926,13 +1032,11 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 			}
 		}
 		t.Run("TLS ("+mode.name+"): a statement that ends before its cancel's dial is refused closes its connection within the bound", func(t *testing.T) {
-			closesItOnce(t, serverTLS, overTLS, true, "abort over TLS, refused after the result, "+mode.name, released)
+			closesItOnce(t, serverTLS, overTLS, refused, "abort over TLS, refused after the result, "+mode.name, released)
 		})
-		for _, after := range everyUse {
-			t.Run("TLS ("+mode.name+"): a statement that ends with its result while its cancel is held closes its connection within the bound, and "+after.name+" writes nothing to it", func(t *testing.T) {
-				closesItOnce(t, serverTLS, overTLS, false, "abort over TLS, a result before the cancel, then "+after.name+", "+mode.name, after)
-			})
-		}
+		t.Run("TLS ("+mode.name+"): a statement that ends before its cancel's connection is reset with no close_notify closes its connection within the bound", func(t *testing.T) {
+			closesItOnce(t, serverTLS, overTLS, reset, "abort over TLS, reset after the result, "+mode.name, released)
+		})
 	}
 }
 
@@ -968,7 +1072,7 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 	t.Helper()
 	const places = 2
 	watch := database.Pool
-	proxy := aborttest.NewCancelProxy(t, watch.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
+	proxy := aborttest.NewCancelProxy(t, watch.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
 	application := "abort places, " + name
 	pool := abortPool(t, database, func(config *pgxpool.Config) {
 		proxy.Carries(places)(config)
@@ -1390,7 +1494,10 @@ func awaitRunning(t *testing.T, watch *Pool, marker string, queued bool, want in
 	return got.Backends
 }
 
-const pgxCancelGuard = 100 * time.Millisecond
+func cancelRequested(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "57014" && pgErr.Message == "canceling statement due to user request"
+}
 
 func awaitIdle(t *testing.T, watch *Pool, backend uint32) {
 	t.Helper()
@@ -1399,21 +1506,21 @@ func awaitIdle(t *testing.T, watch *Pool, backend uint32) {
 		if err := watch.QueryRow(context.Background(), `select coalesce(state, '') from pg_stat_activity where pid = $1`, backend).Scan(&state); err != nil {
 			t.Fatalf("read backend %d's state: %v", backend, err)
 		}
-		return state, state == "idle"
+		return state, strings.HasPrefix(state, "idle")
 	})
 }
 
-func requireBackendGoneWithinTheBound(t *testing.T, watch *Pool, backend uint32, ended time.Time) {
+func requireBackendGoneWithin(t *testing.T, watch *Pool, backend uint32, ended time.Time, bound time.Duration) {
 	t.Helper()
-	present := testwait.Until(t, fmt.Sprintf("backend %d to leave pg_stat_activity, or the abort bound to pass", backend), func() (bool, bool) {
+	present := testwait.Until(t, fmt.Sprintf("backend %d to leave pg_stat_activity, or %s to pass", backend, bound), func() (bool, bool) {
 		var present bool
 		if err := watch.QueryRow(context.Background(), `select exists (select from pg_stat_activity where pid = $1)`, backend).Scan(&present); err != nil {
 			t.Fatalf("read backend %d: %v", backend, err)
 		}
-		return present, !present || time.Since(ended) >= AbortedStatementBound
+		return present, !present || time.Since(ended) >= bound
 	})
 	if present {
-		t.Fatalf("backend %d is still open %s after its request ended, with no acquire of its pool since, want it closed within the %s abort bound", backend, time.Since(ended).Round(time.Millisecond), AbortedStatementBound)
+		t.Fatalf("backend %d is still open %s after its request ended, with no acquire of its pool since, want it closed within %s", backend, time.Since(ended).Round(time.Millisecond), bound)
 	}
 }
 

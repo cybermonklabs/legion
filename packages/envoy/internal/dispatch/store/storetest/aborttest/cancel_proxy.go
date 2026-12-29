@@ -33,8 +33,7 @@ type HeldCancel struct {
 type CancelAnswer int
 
 const (
-	CloseCancelAtOnce CancelAnswer = iota
-	RelayCancelClose
+	RelayCancelClose CancelAnswer = iota
 	RelayCancelReset
 )
 
@@ -189,13 +188,7 @@ func (p *CancelProxy) carry(client net.Conn) {
 			_ = client.Close()
 			return
 		}
-		cancel := HeldCancel{PID: binary.BigEndian.Uint32(packet[8:12]), packet: packet}
-		if p.answer != CloseCancelAtOnce {
-			cancel.client = client
-		} else {
-			_ = client.Close()
-		}
-		p.Held <- cancel
+		p.Held <- HeldCancel{PID: binary.BigEndian.Uint32(packet[8:12]), packet: packet, client: client}
 		return
 	}
 	p.mu.Lock()
@@ -337,6 +330,21 @@ func (p *CancelProxy) peerOf(identity []byte) (testdb.PlaintextPeer, bool) {
 	defer p.mu.Unlock()
 	peer, ok := p.peers[string(identity)]
 	return peer, ok
+}
+
+// Reset breaks a held cancel's connection with a TCP reset before Postgres has taken the cancel.
+func (p *CancelProxy) Reset(t testing.TB, cancel HeldCancel) {
+	t.Helper()
+	raw := cancel.client
+	if session, ok := raw.(*tls.Conn); ok {
+		raw = session.NetConn()
+	}
+	if err := raw.(*net.TCPConn).SetLinger(0); err != nil {
+		t.Fatalf("reset the connection of backend %d's cancel: %v", cancel.PID, err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("reset the connection of backend %d's cancel: %v", cancel.PID, err)
+	}
 }
 
 func (p *CancelProxy) endCancel(client net.Conn, deadline time.Time) {

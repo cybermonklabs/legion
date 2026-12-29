@@ -115,26 +115,6 @@ func KeptLockHolders(t testing.TB, pool Idler, q Querier) []uint32 {
 	return slices.DeleteFunc(AdvisoryLockHolders(t, q), func(holder uint32) bool { return !slices.Contains(kept, holder) })
 }
 
-// ForwardDuringRelease delivers a held cancel once its backend runs the release SQL or has closed.
-func ForwardDuringRelease(t testing.TB, q Querier, proxy *CancelProxy, cancel HeldCancel, statement string) {
-	t.Helper()
-	testwait.Until(t, "the aborted backend to close or run its release statement", func() (bool, bool) {
-		rows, err := q.Query(context.Background(), `
-			select state = 'active' and strpos(query, $2) > 0
-			from pg_stat_activity where datname = current_database() and pid = $1`, cancel.PID, statement)
-		if err != nil {
-			t.Fatalf("read the aborted backend's release: %v", err)
-		}
-		active, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-		if err != nil {
-			t.Fatalf("read the aborted backend's release: %v", err)
-		}
-		ready := len(active) == 0 || active[0]
-		return ready, ready
-	})
-	proxy.Forward(t, cancel)
-}
-
 // RequireBackendGone waits until PostgreSQL has removed a closed session and all its locks.
 func RequireBackendGone(t testing.TB, q Querier, backend uint32) {
 	t.Helper()

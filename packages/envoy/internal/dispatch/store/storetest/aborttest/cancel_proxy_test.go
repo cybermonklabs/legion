@@ -223,7 +223,7 @@ func TestCancelProxyRefusesOriginalProtectedAndNonlocalFixtures(t *testing.T) {
 						refused = true
 					}
 				}()
-				NewCancelProxy(cancelProxyFatalTB{TB: t}, config, CloseCancelAtOnce, nil, time.Second)
+				NewCancelProxy(cancelProxyFatalTB{TB: t}, config, RelayCancelClose, nil, time.Second)
 			}()
 			if !refused || dials != 0 || lookups != row.wantLookups {
 				t.Fatalf("original fixture: refused=%t, dials=%d, lookups=%d; want refusal, no dial and %d lookups", refused, dials, lookups, row.wantLookups)
@@ -284,7 +284,7 @@ func TestCancelProxyCarriesAndForwardsThroughOriginalGuardedEndpoint(t *testing.
 				return &proxyPeerConn{Conn: client, peer: proxyPeerAddr{network, address}}, nil
 			}
 			serverTLS := &tls.Config{MinVersion: tls.VersionTLS12}
-			proxy := NewCancelProxy(t, config, CloseCancelAtOnce, serverTLS, time.Second)
+			proxy := NewCancelProxy(t, config, RelayCancelClose, serverTLS, time.Second)
 			if lookups != row.wantLookups || config.Host != row.host || config.Port != 6543 || config.RequireAuth != "scram-sha-256" || proxy.serverTLS != serverTLS {
 				t.Fatalf("proxy preparation changed its original fixture or client TLS: lookups=%d, host=%q, port=%d", lookups, config.Host, config.Port)
 			}
