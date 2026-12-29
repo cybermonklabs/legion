@@ -526,7 +526,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill` and
+  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass person-answers-fill` and
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -653,8 +653,8 @@ the pass ends, in place of the attempt before it. A pass records nothing when it
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
-a push of a source's branch imports that source at once, and the architecture import reads a
-source only once an hour has passed since its last successful sync,
+a push of a source's branch imports that source at once, and the architecture import leaves a
+source alone for an hour after its last sync, if that sync succeeded,
 so while pushes keep every source synced its newest attempt can be any age on a healthy server.
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;
 while the architecture folder keeps its tree, a later sync by a server of the same version records
@@ -817,6 +817,16 @@ none for an answer with none before it, such as the first of an hour. GitHub's u
 the whole installation, so a rise can include points another server or program spent. An answer
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
+
+The `github_api_rate_limit_*` series show the budgets of GitHub's installations as one process saw them:
+
+- A `window_slot` is local to its process, so never join two processes by a slot.
+
+- An absent `github_api_rate_limit_refusals_total` series is no zero, and a refusal before the first scrape opens it above 0.
+  A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
+
+- The first counted answer in each clock hour for a credential and resource logs `github_quota_seen`; a `304` does not count.
+  Without that line, the hour says nothing about refusals there.
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
@@ -1506,7 +1516,7 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the decisions step's first phase, the parent status repair
+   the `person_answers` fill, the decisions step's first phase, the parent status repair
    (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
    artifact index, zero included. After the release passes, it builds the
@@ -1642,6 +1652,11 @@ What most of the release passes leave, and how some of them fail:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
+- The `person_answers` fill writes the row of each answer and each reply stored before the table's
+  triggers; `GET /api/v1/me/answers` and `GET /api/v2/me/answers` would leave such an item out
+  without its row. It commits up to 1,000 rows at a time, and a run that stops halfway goes on from
+  what is missing. It ends with a vacuum of the table, and records a receipt in
+  `release_pass_receipts` for this build.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
@@ -1779,7 +1794,11 @@ allows, and otherwise fix the new version forward. Do not roll Dispatch back pas
 `legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor: a build without #14683 takes the owner
 lock of an issue that a write names before it looks for that issue
 ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
-`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready. Dispatch can start against a
+`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.
+Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): #13801 makes a create take its project's rank lock before its project-owner locks.
+Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
+PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load

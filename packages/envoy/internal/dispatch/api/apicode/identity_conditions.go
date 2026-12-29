@@ -31,9 +31,10 @@ var (
 )
 
 var (
-	// ActingSessionMismatch is a request naming, in its body's actor or its session parameter, a
-	// session other than the one its credential proved.
-	ActingSessionMismatch = Condition{"acting session other than the one the credential proved"}
+	// ActingSessionMismatch is a request naming, in its body's actor, its session parameter or
+	// its path, a session other than the one its credential proved, or one that a broker-issued
+	// token proved last for a person other than the one its credential names.
+	ActingSessionMismatch = Condition{"acting session other than the one the credential proved, or another person's"}
 )
 
 var (

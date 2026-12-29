@@ -259,6 +259,45 @@ func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.
 	}
 }
 
+func TestATasksPaneTellsTheShimItsProcessScopeAndItsResumedSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		task, resumes bool
+	}{
+		{"a task that resumes its session", true, true},
+		{"control: a task in a fresh session", true, false},
+		{"control: a resume outside a task", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := homed(t)
+			spec := f.spec(t, claim.RoleTester)
+			spec.TaskScope = tc.task
+			launch := f.Spawn
+			if tc.resumes {
+				spec.ResumeSessionID = resumeSessionID
+				spec.ResumeSessionFile = filepath.Join(paneSessions(f), resumeFolder, "current.jsonl")
+				writeSession(t, spec.ResumeSessionFile, time.Now())
+				launch = func(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+					return f.Resume(ctx, nil, spec)
+				}
+			}
+			if _, err := launch(context.Background(), spec); err != nil {
+				t.Fatal(err)
+			}
+			shim, _, _ := strings.Cut(openedCommand(f), " -- ")
+			for flag, want := range map[string]bool{
+				" --task-process-scope ":                      tc.task,
+				" --resumed-session " + resumeSessionID + " ": tc.resumes,
+			} {
+				if strings.Contains(shim, flag) != want {
+					t.Errorf("the pane's shim is started with %q; want%sin it: %t", shim, flag, want)
+				}
+			}
+		})
+	}
+}
+
 func TestTmuxSpawnRefusesAResumeSession(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*runtime.SpawnSpec){
