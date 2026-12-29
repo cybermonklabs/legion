@@ -2,6 +2,7 @@ import type { HeartbeatMail, SessionList, SessionListResult } from "@legion/cont
 import {
   endAsk,
   type Follows,
+  isHostAsked,
   type ListCall,
   newFollows,
   pastGaps,
@@ -50,12 +51,14 @@ export function saved(state: Follows): Follows {
 }
 export function asked(state: Follows): Follows {
   const [first] = state.news;
-  return first === undefined || state.whole !== "saving-mark"
+  return first === undefined || state.hostQuestion === undefined || isHostAsked(state)
     ? state
     : asked(saveNews(state, first.id));
 }
-export const wholeList = (state: Follows, words: Parameters<typeof hostNamed>[1]): Follows =>
-  hostNamed(asked(state), words);
+export const wholeListAfterMark = (
+  state: Follows,
+  words: Parameters<typeof hostNamed>[1]
+): Follows => hostNamed(asked(state), words);
 export function forgotten(state: Follows): Follows {
   return saved(answer(state, { status: "no_list" }));
 }

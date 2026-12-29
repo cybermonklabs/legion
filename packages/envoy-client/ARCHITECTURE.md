@@ -300,16 +300,41 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 ## Session mail
 
 A session's mail is decided in three parts that reach nothing outside, and each of them can be read and tested alone.
+
 The mailbox (`mailbox.ts`) alone decides what a copy's number means: which live copy is the next one, when a page is due, and up to which place everything is handled.
-A receipt never passes a copy that is neither handled nor refused.
-The library's own place and the one that the service has answered are two facts, since another program or a restore can move the service's: a higher one ends no copy that the host still has, and a lower one takes back nothing that is handled.
-A page from the start that shows an unread copy at or below either of them takes that one back.
+Four facts carry it, and none stands in for another, since another program or a restore can move what the service says at any time:
+
+| Fact | What it is for | When it goes |
+| --- | --- | --- |
+| How far the present reading has come | The next page, and whether a live copy follows on it | At a new reading |
+| The library's own place, the end of the finished prefix | What a receipt names | With the mailbox, or by a page from the start that ends below it or shows an unfinished copy there |
+| The place that the service has answered | Whether a receipt is owed, and half of forgetting a message | At the next answer, or by a page from the start that shows a copy at or below it |
+| The highest number of each message, live or in a page, given or not | Whether a copy is known | Once the message is finished, both places have passed that number and no read is open |
+
+A copy is passed over because its message is known, and never because of its number.
+
 The list of topics (`follows.ts`, with `list-answer.ts` for what an answer changes) keeps the agent's changes until the service has answered them and the host has saved that answer.
-Each change that the host has to keep goes out in one `save`, in order (`session-news.ts`), and a call that rests on it waits for the host's answer to that `save`.
-A known saved list goes back whole after `no_list`; recovery asks the host for its current topics where the saved list cannot establish them.
-The library alone writes and ends the mark of a recovery (`listWasAsked`): it is saved before the whole list or the question to the host goes out, and a `save` of its own ends it once a page has passed the gaps of the session's record and the host has saved them.
-Where the list that follows leaves out a topic that was followed before, and the library adds it again, the agent is told so, and the sign-in waits for the `save` of that notice and for no other: a program that stops before it starts the same way again, with the same notice.
+Each change that the host has to keep goes out in one `save`, in order (`session-news.ts`).
+What the library owes is kept as separate debts.
+Each has one beginning and one end, no event ends another one's debt, and none is worked out from another: a single state for "recovering" let the answer to one of them drop the next.
+
+| Debt | Begins | Ends |
+| --- | --- | --- |
+| A sign-in as at a start | A start, `replaces_wanted`, each `no_list`, and another log, whether the heartbeat, a live copy or a `changed` names it | `stored` to a call with `start` |
+| A list under new rights | New rights | `stored` to a sign-in under them |
+| The whole list: the remembered one, the host's, or an empty one | `no_list` | The next list that is taken in |
+| The question to the host for its topics, with the list that waits for its answer | `no_list` without a `base`, or a `changed` that may lack a topic which only the host knows, unless the host gave the list that was just sent | The host's answer |
+| A `save` that holds the next list back | The mark, the empty list or the notice of a restored topic is queued | That `save` has succeeded |
+| The mark of a recovery (`listWasAsked`) | Its `save` has succeeded | The `save` of its end has succeeded |
+
+An answer ends only what its own call stood for: rights that change while a list is out stay owed.
+A recovery is open from the `no_list` that began it, and its mark stands from the `save`: a gap that comes in between belongs to the recovery already, and a `save` of an older recovery never ends a newer one.
+A `changed` that needs the host changes nothing else until the host has answered, so a stop in between loses nothing.
+The tries of one `list` are one call: the first definite answer to any of them ends it, and a later one counts as lost, which the library has to bear anyway.
+The library alone writes and ends the mark: a `save` of its own ends it once a page has passed the gaps of the session's record and the host has saved them.
+Only a list that the library stored itself becomes the first one from which live copies count, since the list of a `changed` can have been stored under other rights.
 That a topic was followed before is known from the saved list, or, where none counts, from the host's mark `wasFollowed` on a waiting change.
+
 A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
 
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).

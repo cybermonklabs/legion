@@ -89,9 +89,13 @@ function page(
   through = 45,
   keep: ReadonlySet<string> = new Set()
 ) {
+  const hasNumber = state.reading === "stands" && state.store !== undefined;
+  const from = hasNumber
+    ? { mailbox_id: state.store, after: new Map([["s", state.number.seq]]) }
+    : {};
   return takePage(
     state,
-    { version: state.version, after: new Map() },
+    { version: state.version, after: new Map(), ...from },
     mailPage(copies, spot(through), { mailbox_id: state.store ?? "m1" }),
     keep,
     0,
@@ -218,7 +222,7 @@ describe("reads", () => {
       after: new Map(),
       reach: 40n,
     });
-    expect(state.copies).toEqual(ready().copies);
+    expect(state.passed).toEqual(ready().passed);
   });
   test("RD3: no-progress more and a missing own through are rejected without changing state", () => {
     const state = ready();
@@ -250,7 +254,7 @@ describe("reads", () => {
     ).state;
     expect(old.number.seq).toBe(41n);
     expect(isNext(old, live({ ...copy(42), before: 41n }), gate).kind).toBe("give");
-    expect(page(state, [], 5).state.number.seq).toBe(5n);
+    expect(page(reread(state), [], 5).state.number.seq).toBe(5n);
   });
   test("rule 6: pages of an abandoned reading change nothing", () => {
     const state = cut(ready());
@@ -308,7 +312,7 @@ describe("the computed place", () => {
     state = page(cut(state), [copy(5)], 5, new Set(["m7"])).state;
     expect(place(state)).toEqual(spot(5));
     state = page(state, [copy(6), copy(7)], 7).state;
-    expect(place(state)).toBeUndefined();
+    expect(place(state)).toEqual(spot(5));
   });
   test("RD5: dropped copies still hold the place while the reading is again", () => {
     let state = page(
@@ -346,11 +350,11 @@ describe("the computed place", () => {
     let state = page(newMailbox("s"), [copy(40, "x"), copy(41), copy(45, "x")], 45).state;
     state = complete(state, "x", true);
     state = acknowledge(state, spot(40), [], false, "m1");
-    expect(state.done.get("x")?.highest).toBe(45n);
+    expect(state.identities.get("x")?.highest).toBe(45n);
     state = complete(state, "m41", true);
     expect(place(state)).toEqual(spot(45));
     state = acknowledge(state, spot(45), [], true, "m1");
-    expect(state.done.has("x")).toBe(true);
+    expect(state.identities.get("x")?.completed).toBe("host");
     state = takePage(
       state,
       { version: 0, mailbox_id: "m1", after: new Map([["s", 45n]]) },
@@ -359,24 +363,24 @@ describe("the computed place", () => {
       0,
       () => 0
     ).state;
-    expect(state.copies).toEqual([]);
-    expect(state.done.has("x")).toBe(false);
+    expect(state.passed).toEqual([]);
+    expect(state.identities.has("x")).toBe(false);
   });
   test("RD6: a previously hidden id is not treated as handled by its lower number", () => {
     let state = complete(page(newMailbox("s"), [copy(9)], 9).state, "m9", true);
     state = page(cut(state), [copy(7), copy(9)], 9).state;
     expect(place(state)).toBeUndefined();
-    expect(state.done.has("m7")).toBe(false);
+    expect(state.identities.get("m7")?.completed).toBeUndefined();
   });
   test("LO1: another store keeps handled identities but no old copy number", () => {
     const old = complete(page(newMailbox("s"), [copy(5)], 5).state, "m5", true);
     const reset = otherMailbox(old, "m2");
-    expect(reset.copies).toEqual([]);
+    expect(reset.passed).toEqual([]);
     expect(reset.reach).toBe(0n);
-    expect(reset.done.get("m5")?.highest).toBe(0n);
+    expect(reset.identities.get("m5")?.highest).toBe(0n);
     const next = page(reset, [copy(2, "m5"), copy(5, "different")], 5).state;
     expect(place(next)).toEqual(spot(2));
-    expect(next.done.get("m5")?.highest).toBe(2n);
+    expect(next.identities.get("m5")?.highest).toBe(2n);
   });
   test("LO8: mixed-log copies keep their own log identities", () => {
     let state = page(newMailbox("s"), [copy(5), copy(6), copy(7, "m7", "l2")], 7).state;
@@ -458,7 +462,7 @@ test("LO1: an identity not seen in the new store survives other answered pages",
   let state = otherMailbox(complete(page(newMailbox("s"), [copy(5)], 5).state, "m5", true), "m2");
   state = page(state, [], 3).state;
   state = acknowledge(state, spot(3), [], false, "m2");
-  expect(state.done.has("m5")).toBe(true);
+  expect(state.identities.get("m5")?.completed).toBe("host");
   state = page(state, [copy(6, "m5")], 6).state;
   expect(place(state)).toEqual(spot(6));
 });
@@ -486,7 +490,7 @@ test("RD12: a numbered page sent before a reset cannot finish the new reading", 
     [2, 3, 4, 5, 6].map((n) => copy(n)),
     6
   );
-  expect(reset.state.copies.map(({ message_id }) => message_id)).toEqual([
+  expect(reset.state.passed.map(({ message_id }) => message_id)).toEqual([
     "m2",
     "m3",
     "m4",
@@ -574,7 +578,8 @@ test("RC2, RC15: page output omits held, done and just-confirmed ids and gives a
   state = complete(state, "m1", true);
   const next = page(cut(state), [copy(1), copy(2), copy(3, "x"), copy(4, "x")], 4, new Set(["m2"]));
   expect(next.copies.map(({ message_id }) => message_id)).toEqual(["x"]);
-  const confirmed = acknowledge(next.state, spot(4), [], true, "m1");
+  state = complete(complete(next.state, "m2", true), "x", true);
+  const confirmed = acknowledge(state, spot(4), [], true, "m1");
   expect(
     takePage(
       confirmed,
@@ -668,7 +673,7 @@ test("RC12: the highest copy that the host handled stays known when a new readin
 test("RC12: the highest handled copy stays known after its receipt was answered", () => {
   let state = complete(page(newMailbox("s"), [copy(1), copy(2)], 2).state, "m1", true);
   state = acknowledge(complete(state, "m2", true), spot(2), [], false, "m1");
-  expect(state.copies).toEqual([]);
+  expect(state.passed).toEqual([]);
   expect(handled(state)?.message_id).toBe("m2");
   state = page(cut(state), [], 1).state;
   expect(handled(state)?.message_id).toBe("m2");
@@ -703,7 +708,7 @@ test("LO1: live copies from a store left in this run cannot switch the mailbox b
   );
   expect(readWanted(sameStore.state, { now: 0, isFree: true })).toBeUndefined();
   expect(late.state.number.seq).toBe(3n);
-  expect(late.state.done.get("m5")?.highest).toBe(2n);
+  expect(late.state.identities.get("m5")?.highest).toBe(2n);
   const current = isNext(sameStore.state, live({ ...copy(4), before: 3n }, "m2"), gate);
   expect(current.kind).toBe("give");
   state = cut(current.state);
@@ -805,8 +810,8 @@ function numbered(
 }
 const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, at) => copy(from + at));
-const ids = (copies: readonly { readonly message_id: string }[]) =>
-  copies.map(({ message_id }) => message_id);
+const ids = (copies: readonly { readonly message_id?: string }[]) =>
+  copies.flatMap(({ message_id }) => message_id ?? []);
 const free = { now: 0, isFree: true };
 
 test("LV2: a lost copy and the one behind it come in order after the wait that the read was told", () => {
@@ -1080,7 +1085,7 @@ test("RI8: the first page under new rights takes the place of all that the old p
   const state = cut(page(newMailbox("s"), range(1, 4), 4).state);
   const next = page(state, [copy(1), copy(3)], 4);
   expect(ids(next.copies)).toEqual(["m1", "m3"]);
-  expect(ids(next.state.copies)).toEqual(["m1", "m3"]);
+  expect(ids(next.state.passed)).toEqual(["m1", "m3"]);
 });
 
 test("LO1: another message under the number of a refused one reaches the host", () => {

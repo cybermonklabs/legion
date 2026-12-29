@@ -11,32 +11,37 @@ import {
   saved,
   send,
   stored,
-  wholeList,
+  wholeListAfterMark,
 } from "../../test/native/follows-bench";
 import {
   change,
   type Follows,
   heartbeat,
+  isHostAsked,
   newFollows,
   nextList,
   retryList,
   saveNews,
+  signIn,
 } from "../native/follows";
 import { takeAnswer } from "../native/list-answer";
 import type { TopicChange } from "../native/session-news";
 
 const marked: TopicChange = { ...follow("t", "T"), wasFollowed: true };
 const other = changed(list(12, ["U"]));
-const restart = (listWasAsked = true): Follows =>
-  newFollows({ changes: [marked], isNew: false, listWasAsked });
+const restart = (changes: readonly TopicChange[] = [marked]): Follows =>
+  newFollows({ changes, isNew: false, listWasAsked: true });
 const whole = (): Follows =>
-  wholeList(forgotten(newFollows({ changes: [], isNew: false })), [marked]);
+  wholeListAfterMark(forgotten(newFollows({ changes: [], isNew: false })), [marked]);
 const elsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" }) as const;
 const told = ({ news }: Follows) => news.flatMap((entry) => entry.news.takenOn);
 
 test("rules 7 and 10: a stop before the save repeats the notice of a restored topic, and the sign-in waits for it", () => {
-  for (const start of [whole(), restart()]) {
-    const state = answer(start, other);
+  for (const state of [
+    answer(whole(), other),
+    wholeListAfterMark(answer(restart(), other), [marked]),
+    wholeListAfterMark(answer(restart([]), other), [marked]),
+  ]) {
     expect(told(state)).toEqual([elsewhere("T")]);
     expect(nextList(state, 0)).toBeUndefined();
     expect(nextList(saved(state), 0)).toMatchObject({ start: true, whole: false, add: [] });
@@ -44,7 +49,7 @@ test("rules 7 and 10: a stop before the save repeats the notice of a restored to
 });
 
 test("rule 10: a start that recovers nothing tells of no restored topic, and its sign-in does not wait", () => {
-  const state = answer(restart(false), other);
+  const state = answer(newFollows({ changes: [marked], isNew: false }), other);
   expect(told(state)).toEqual([]);
   expect(nextList(state, 0)).toMatchObject({ start: true });
 });
@@ -57,6 +62,26 @@ test("rule 7: only the save that tells of the restored topic holds the sign-in b
   expect(nextList(state, 0)).toMatchObject({ start: true, base: { list_seq: 13n } });
 });
 
+test("rule 7: a retired retry cannot queue a later list behind the restoration notice", () => {
+  const first = send(whole());
+  const again = send(retryList(first.state));
+  let state = takeAnswer(again.state, first.call, other, 0, () => 0);
+  expect(takeAnswer(state, again.call, changed(list(13, ["U", "V"])), 0, () => 0)).toBe(state);
+  const [notice] = state.news;
+  expect(nextList(state, 0)).toBeUndefined();
+  state = saveNews(state, notice?.id ?? 0);
+  expect(state.news).toHaveLength(0);
+  expect(nextList(state, 0)).toMatchObject({ start: true, base: { list_seq: 12n } });
+});
+
+test("rule 7: a marked start without a base asks the host, though it stopped before the host was asked", () => {
+  const state = answer(restart([]), other);
+  expect(isHostAsked(state)).toBe(true);
+  expect(nextList(state, 0)).toBeUndefined();
+  const next = saved(wholeListAfterMark(state, "not-known"));
+  expect(nextList(next, 0)).toMatchObject({ start: true, whole: false, base: { list_seq: 12n } });
+});
+
 test("rule 10: the answer to a repeat tells a restored topic once while its save is open, and a stop still tells it", () => {
   const first = send(whole());
   const again = send(retryList(first.state));
@@ -64,7 +89,7 @@ test("rule 10: the answer to a repeat tells a restored topic once while its save
   state = takeAnswer(state, again.call, other, 0, () => 0);
   expect(told(state)).toEqual([elsewhere("T")]);
   expect(state.changes.get("T")).toMatchObject({ wasFollowed: true });
-  expect(told(answer(restart(), other))).toEqual([elsewhere("T")]);
+  expect(told(wholeListAfterMark(answer(restart(), other), [marked]))).toEqual([elsewhere("T")]);
 });
 
 test("rule 10: the save takes the mark off every follow of the topic, and off no other topic", () => {
@@ -92,7 +117,7 @@ const lower = (): Follows => {
 test("rules 2 and 13: a lower list of the service leaves the first list as it was, where no sign-in is owed", () => {
   const first = { log_id: "l1", list_seq: 10n };
   for (const words of ["not-known", [follow("t", "T")]] as const) {
-    let state = saved(wholeList(lower(), words));
+    let state = saved(wholeListAfterMark(lower(), words));
     expect(state.base).toMatchObject({ list_seq: 9n });
     expect(state.firstList).toEqual(first);
     state = saved(answer(change(state, [follow("v", "V")]), stored(list(11, ["T", "V"]))));
@@ -102,7 +127,20 @@ test("rules 2 and 13: a lower list of the service leaves the first list as it wa
 
 test("rule 13: where a sign-in is owed, the first list is the one that it stores", () => {
   let state = answer(remembered(hostList(["T"], 9_000_000n)), changed(list(9, ["T"])));
-  state = saved(wholeList(state, "not-known"));
+  state = saved(wholeListAfterMark(state, "not-known"));
   expect(state.firstList).toBeUndefined();
   expect(answer(state, stored(list(10, ["T"]))).firstList).toEqual({ log_id: "l1", list_seq: 10n });
+});
+
+test("rule 7: new rights while the host is asked after a lower list are signed in once it has answered", () => {
+  for (const [why, start] of [
+    ["rights", false],
+    ["start", true],
+  ] as const) {
+    let state = signIn(lower(), why);
+    expect(nextList(state, 0)).toBeUndefined();
+    state = saved(wholeListAfterMark(state, "not-known"));
+    expect(nextList(state, 0)).toMatchObject({ start, whole: false, base: { list_seq: 9n } });
+    expect(nextList(state, 0)?.signIn).toBe(true);
+  }
 });
