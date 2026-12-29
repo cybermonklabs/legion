@@ -145,6 +145,14 @@ impl From<forms::Form> for Case {
         let mut case =
             case(form.name, &words, want).setup(move |d| ready(d)).put_back(move |d| again(d)).change(change);
         case.is_root = form.is_root;
+        case.during = form.meanwhile.map(|step| -> Step {
+            Box::new(move |d| {
+                let until = Instant::now() + Duration::from_secs(10);
+                while !forms::does_meanwhile(&step, d) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        });
         case
     }
 }
@@ -422,8 +430,8 @@ fn cases() -> Vec<Case> {
             .during(once_ready(new())),
         odd(
             "what the kernel makes up changes during the run",
-            &["slow-read", "/proc/uptime"],
-            gap("moved: /proc/uptime"),
+            &["slow-read", "/proc/sys/kernel/random/uuid"],
+            gap("moved: /proc/sys/kernel/random/uuid"),
         ),
         odd("a TCP server outside", &["tcp", &tcp], gap(&format!("network: {tcp}"))),
         odd("a UDP server outside", &["udp", &udp], gap(&format!("network: {udp}"))),
@@ -575,7 +583,8 @@ fn cases() -> Vec<Case> {
         &["raw", "pidfd_open", &me],
         gap("process: it asks for a process"),
     ));
-    all.extend(forms::rights::forms().into_iter().map(Case::from));
+    let tables = [forms::rights::forms(), forms::meanwhile::forms(), forms::open::forms()];
+    all.extend(tables.into_iter().flatten().map(Case::from));
     all.extend(small::cases());
     all.extend(outside::cases());
     let mut own_net =
@@ -617,6 +626,13 @@ fn cases() -> Vec<Case> {
     );
     // The Go runtime asks for each process that it starts, and for its own, by number.
     all.push(odd("its own process and its own child by number", &["pidfd-own"], Want::Same));
+    // Each of them asks at its start how much memory is free. `bun` also lists each directory above the one that it starts in,
+    // and the other cases make names above this one.
+    for (name, runtime) in [("node", "/usr/local/bin/node"), ("bun", "/usr/local/bin/bun")] {
+        if Path::new(runtime).exists() {
+            all.push(case(name, &["/bin/sh", "-c", "cd /usr && exec \"$0\" -e 1", runtime], Want::Same));
+        }
+    }
     if Path::new("/usr/bin/strace").exists() {
         let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", ODD, "read", "{d}/a"];
         let mut strace = case("a read under strace", &line, changed("file a")).setup(old()).change(new());
