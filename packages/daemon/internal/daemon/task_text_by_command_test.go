@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 type taskTextCase struct {
@@ -47,7 +48,11 @@ func TestTodaysTaskTextsKeepEveryByte(t *testing.T) {
 	var got strings.Builder
 	for _, role := range []string{"planner", "implementer", "joiner", "tester", "reviewer", "acceptance", "merger", "retro", "critic"} {
 		c := taskTextOf(role)
-		fmt.Fprintf(&got, "=== %s\n%s\n", role, renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, false))
+		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&got, "=== %s\n%s\n", role, text)
 	}
 	if *updateStateFixtures {
 		if err := os.WriteFile(golden, []byte(got.String()), 0o600); err != nil {
@@ -60,5 +65,34 @@ func TestTodaysTaskTextsKeepEveryByte(t *testing.T) {
 	}
 	if got.String() != string(want) {
 		t.Errorf("today's task texts changed:\n%s\nwant:\n%s", got.String(), want)
+	}
+}
+
+func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"implementer", "joiner"} {
+		c := taskTextOf(role)
+		today, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		work, _, found := strings.Cut(today, "\n\nTask report identity: ")
+		if !found {
+			t.Fatalf("today's text of the %s names no report identity:\n%s", role, today)
+		}
+		got, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := work + "\n\n" + taskway.ReportSection; got != want {
+			t.Errorf("the %s's text of a task by command is:\n%s\nwant today's text with the report command in place of the identity:\n%s", role, got, want)
+		}
+	}
+	for _, role := range []string{"architect", "planner", "tester", "reviewer", "acceptance", "merger", "retro", "critic"} {
+		c := taskTextOf(role)
+		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true})
+		if text != "" || err == nil || !strings.Contains(err.Error(), role) || !strings.Contains(err.Error(), "not ready") {
+			t.Errorf("the %s's text of a task by command = %q, %v; want a refusal that names the role and says its text is not ready", role, text, err)
+		}
 	}
 }
