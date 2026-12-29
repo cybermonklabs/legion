@@ -706,3 +706,76 @@ func TestAMessageThatACrashedListenerNeverHandedOverComesOnce(t *testing.T) {
 	next.noneThroughMarker(t, rig.standIn, rig.sessionID)
 	next.requireConsumerKept(t)
 }
+
+// writesTogether lets the writes of one record go only once as many have come as answers still have to be written, so that
+// each round lands one of them and the others meet a conflict. Where they come one at a time it lets them all go.
+type writesTogether struct {
+	mu    sync.Mutex
+	want  int
+	come  int
+	round chan struct{}
+	apart bool
+}
+
+func (w *writesTogether) wait() {
+	w.mu.Lock()
+	if w.apart || w.want <= 1 {
+		w.mu.Unlock()
+		return
+	}
+	round := w.round
+	if w.come++; w.come == w.want {
+		w.want, w.come, w.round = w.want-1, 0, make(chan struct{})
+		close(round)
+	}
+	w.mu.Unlock()
+	if _, together := testwait.Within(round, 500*time.Millisecond); !together {
+		w.mu.Lock()
+		w.apart = true
+		w.mu.Unlock()
+	}
+}
+
+// A record owes one message for each project whose mail waits. Each answer takes its own off, so the writes of answers that
+// come together conflict.
+func TestAnswersThatComeTogetherAreEachWritten(t *testing.T) {
+	t.Parallel()
+	settings := answerSettings{places: answerPlaces, answer: answerReceived}
+	rig := newAnswerRig(t, settings)
+	stored := make([]uint64, answerPlaces)
+	for i := range stored {
+		stored[i] = rig.storeProjectMail(t, fmt.Sprintf("P%c", 'A'+i))
+	}
+	rig.pass(t, walkedAge)
+	rig.listen(t, settings)
+	frames := rig.standIn.receive(t, len(stored))
+	rig.awaitStartJudged(t)
+	if err := rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID); err != nil {
+		t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
+	}
+	if owed := expirySequences(rig.readExpiry(t, rig.sessionID).Owed); !slices.Equal(owed, stored) {
+		t.Fatalf("UNKNOWN: with an old message of each of %d projects waiting for its answer the record owes %v, want each of %v", len(stored), owed, stored)
+	}
+	rig.markTold(t)
+	together := &writesTogether{want: len(stored), round: make(chan struct{})}
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				together.wait()
+			}
+			return nil
+		}
+	})
+	for _, frame := range frames {
+		rig.standIn.reply(frame, bus.RelayReplyDone)
+	}
+	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
+		t.Errorf("%s after the session answered %d messages together, %d of them are still not acknowledged", answerSoon, len(stored), rig.consumer(t).NumAckPending)
+	}
+	if lines := linesIn(rig.harness.logs.String(), unsavedAnswerLine, nil); len(lines) != 0 {
+		t.Errorf("the listener gave up the writes of %d answers of %d that came together, want none: %v", len(lines), len(stored), lines[0])
+	}
+	if owed := expirySequences(rig.readExpiry(t, rig.sessionID).Owed); len(owed) != 0 {
+		t.Errorf("after the session answered each message the record still owes %v", owed)
+	}
+}

@@ -341,9 +341,17 @@ func (m *sessionRelays) expiryAnswerCounts(sessionID string, key session.ExpiryK
 	return held && (record.Expiry.AnswerCounts(key) || record.Expiry.Unsettled() && m.lastOldAnswerLocked(sessionID, key))
 }
 
+// settleAnswered takes the message under key off sessionID's record. A write gives up after three conflicts, and answers
+// that came together would meet more than that among themselves.
 func (m *sessionRelays) settleAnswered(sessionID string, key session.ExpiryKey) error {
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayRestartCallBudget())
 	defer cancel()
+	unlock, err := m.answerWrites.lockWithin(ctx, sessionID)
+	if err != nil {
+		m.warnUnsettled(sessionID, key, err)
+		return err
+	}
+	defer unlock()
 	m.framesMu.Lock()
 	last := m.lastOldAnswerLocked(sessionID, key)
 	m.framesMu.Unlock()
