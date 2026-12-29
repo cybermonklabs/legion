@@ -578,6 +578,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	issueNotFoundProblem := issueRowFixture(t, http.StatusNotFound, "issue-not-found-problem.json")
 	noRouteV1 := issueRowFixture(t, http.StatusNotFound, "no-route-v1.json")
 	noRouteV2 := issueRowFixture(t, http.StatusNotFound, "no-route-v2.json")
+	noRouteV2Problem := issueRowFixture(t, http.StatusNotFound, "no-route-v2-problem.json")
 	notFoundV1 := issueRowFixture(t, http.StatusNotFound, "not-found-v1.json")
 	for _, tc := range []struct {
 		name     string
@@ -604,6 +605,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			requests: []madeRead{row, detailV2, detailV1}, fails: refused(http.StatusNotFound, "NOT_FOUND"), missing: true,
 			warns: []loggedLine{warned(row, detailV2, "404 Not Found"), warned(detailV2, detailV1, "404 Not Found")}},
 		{name: "g. a /api/v2 router's 404", answers: []issueRowAnswer{noRouteV2, detailV2Body}, requests: []madeRead{row, detailV2},
+			want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
+		{name: "g. a /api/v2 router's 404 as a problem", answers: []issueRowAnswer{noRouteV2Problem, detailV2Body}, requests: []madeRead{row, detailV2},
 			want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
 		{name: "h. a codeless 404 from a proxy",
 			answers:  []issueRowAnswer{{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"}, detailV2Body},

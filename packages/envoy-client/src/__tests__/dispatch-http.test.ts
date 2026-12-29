@@ -3150,28 +3150,42 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("is sent again when its answer is an /api/v2 path's 404 NO_ROUTE", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(
-        {
-          code: "NO_ROUTE",
-          error: "no route for GET /api/v2/projects",
-          hint: "GET /api/v2 lists every route",
-        },
-        404
-      ),
-      jsonResponse([{ key: "CORE", name: "Core" }]),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
+  test.each(["application/json", "application/problem+json"])(
+    "is sent again when its answer is an /api/v2 path's 404 NO_ROUTE under %s",
+    async (contentType) => {
+      const refusal = {
+        code: "NO_ROUTE",
+        error: "no route for GET /api/v2/projects",
+        hint: "GET /api/v2 lists every route",
+      };
+      const body =
+        contentType === "application/problem+json"
+          ? {
+              type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route",
+              title: "Not Found",
+              status: 404,
+              detail: refusal.error,
+              ...refusal,
+            }
+          : refusal;
+      const { fetchImpl, requests } = fakeFetch([
+        new Response(`${JSON.stringify(body)}\n`, {
+          status: 404,
+          headers: { "Content-Type": contentType },
+        }),
+        jsonResponse([{ key: "CORE", name: "Core" }]),
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        { sleep: noWait }
+      );
 
-    expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
-    expect(requests).toHaveLength(2);
-  });
+      expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
+      expect(requests).toHaveLength(2);
+    }
+  );
 
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
@@ -3246,10 +3260,11 @@ describe("an /api/v2 refusal typed application/problem+json", () => {
   const route = "/api/v2/merge-bot/shadow";
   const problemOf = (
     members: { readonly code: string; readonly error: string },
-    status: number
+    status: number,
+    title: string
   ) => ({
     type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${members.code.toLowerCase()}`,
-    title: status === 404 ? "Not Found" : "Bad Request",
+    title,
     status,
     detail: members.error,
     ...members,
@@ -3260,14 +3275,9 @@ describe("an /api/v2 refusal typed application/problem+json", () => {
     code: "INVALID_QUERY",
     error: 'day must be a UTC date, YYYY-MM-DD (got "20-12-2026")',
   };
-  const noRoute = {
-    code: "NO_ROUTE",
-    error: `no route for GET ${route}`,
-    hint: "GET /api/v2 lists every route",
-  };
 
   test.each([
-    ["application/problem+json", problemOf(invalidDay, 400)],
+    ["application/problem+json", problemOf(invalidDay, 400, "Bad Request")],
     ["application/json", invalidDay],
   ])("is Dispatch's refusal under %s, with its code and error", async (type, body) => {
     const { fetchImpl, requests } = fakeFetch([answer(type, body, 400)]);
@@ -3288,23 +3298,6 @@ describe("an /api/v2 refusal typed application/problem+json", () => {
       message: invalidDay.error,
     });
     expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route]);
-  });
-
-  test.each([
-    ["application/problem+json", problemOf(noRoute, 404)],
-    ["application/json", noRoute],
-  ])("is sent again when it is a no-route answer under %s", async (type, body) => {
-    const shadow = { repo: "acme/web", day: "2026-12-20", groups: [] };
-    const { fetchImpl, requests } = fakeFetch([answer(type, body, 404), jsonResponse(shadow)]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
-
-    expect(await client.mergeBotShadow("acme/web", "2026-12-20")).toEqual(shadow as never);
-    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route, route]);
   });
 });
 
