@@ -482,6 +482,7 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 			}
 			ref := "dispatch://" + capabilityTitled + "/artifact/verification-md#b-k1@v3"
 			body := resultBody(ref, "pass", newHeadCommit, nil)
+			delete(body, "role")
 			if carry {
 				body = map[string]any{
 					"check": ref, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason,
@@ -534,14 +535,6 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 	browser := rig.class(t, "browser")
 	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
 		seedMember(t, twin.database, twin.deps, unlistedPerson, string(model.MemberFull), "")
-		accessWrite(t, twin.database, "hold the recording project to its owner", func(tx pgx.Tx) error {
-			by := model.Actor{Kind: "user", ID: brokerTestPerson}
-			if _, _, err := access.SetOwner(t.Context(), tx, twin.deps.Events, brokerTestProject, brokerTestPerson, by); err != nil {
-				return err
-			}
-			_, _, err := access.SetVisibility(t.Context(), tx, twin.deps.Events, brokerTestProject, model.ProjectPrivate, by)
-			return err
-		})
 		seedExec(t, twin.database, "the recording issue's private parent",
 			`update issues set parent_key = $2 where key = $1`, capabilityTitled, capabilityPrivateIssue)
 		owner := "/api/v1/issues/" + capabilityPrivateIssue
@@ -554,7 +547,7 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 			t.Fatalf("private block index stands at v%d, want it owed", *indexed)
 		}
 	}
-	hidden := unseenCredentialClass(t, brokerTestProject, rig.check, rig.call)
+	hidden := unseenCredentialClass(t, privateTestProject, rig.check, rig.call)
 	limited := rig.class(t, "project-scoped")
 	ref := "dispatch://" + capabilityPrivateIssue + "/artifact/verification-md#b-k1@v2"
 	for _, row := range []struct {
@@ -566,6 +559,7 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 			"check": ref, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason,
 		}},
 	} {
+		delete(row.body, "role")
 		t.Run(row.name, func(t *testing.T) {
 			targets := map[string]string{"issue": capabilityTitled}
 			visible := rig.ask(t, browser, "dispatch_result", targets, row.body).answer
