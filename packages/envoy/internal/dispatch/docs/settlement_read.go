@@ -30,7 +30,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	}
 	st.latest = latest
 	if err := s.lockSettlementCursor(ctx, tx, room); err != nil {
-		if s.shuttingDown(room) && len(st.slots) == 0 {
+		if s.shuttingDown(room) {
 			s.log().Warn("dispatch: skip shutdown document settlement while cursor lock is held", "room", room, "error", err)
 			return settleDone, settleOutcome{}
 		}
@@ -68,9 +68,6 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			if parent.Err() != nil {
 				return settleDone, st.stoppedShort(refusal)
 			}
-			if len(st.slots) > 0 {
-				return settleDone, st.stoppedShort(refusal)
-			}
 			s.reloadReplacedRoom(parent, room, state, st.generation, st.doc, refusal)
 			return settleDone, settleOutcome{next: settleReloaded}
 		}
@@ -78,9 +75,6 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d of history generation %d after its catch-up, the stored document stands at %d, generation %d",
 				ErrRoomBehindHead, room, stand.through, stand.generation, head, historyGeneration))
 		}
-	}
-	if len(st.slots) > 0 {
-		return settleOn, settleOutcome{}
 	}
 	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
 	if err != nil {
