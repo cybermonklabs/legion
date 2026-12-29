@@ -1156,15 +1156,24 @@ def check(graph, base_graph, head=None, base=None):
 
     def covered_shards():
         """The new _shard_<n> parts that a row this change moves covers: each of a target that row lifts, with
-        the target's size, timeout and limit, while the change frees a test for it. A test is freed when it
-        was above 60 s at the change base and its report path holds no test above 60 s now; each row this
-        change adds, by report path, takes one first."""
-        spare = Counter(ci_runs(base_graph, label, budget) for label, budget in before.items()
-                        if label != NATIVE_REFILL and above(budget)
-                        and not (test_now.get(path_of(label)) in now and above(now[test_now[path_of(label)]])))
-        for path, case in sorted(rows_by_path - base_by_path.keys()):
-            if case == TARGET:
-                take(spare, (target := test_now.get(path)) is not None and ci_runs(graph, target, now[target]))
+        the target's size, timeout and limit, while the change frees a test for it. A test above 60 s at the
+        change base is freed when a row this change adds, by report path, names it, or its report path holds
+        no test above 60 s now. Each such row takes the test it names first; a row whose test is taken
+        takes another."""
+        pool = {label for label, budget in before.items() if label != NATIVE_REFILL and above(budget)
+                and not (test_now.get(path_of(label)) in now and above(now[test_now[path_of(label)]]))}
+        named = {path: source_tests.get(path) for path, case in rows_by_path - base_by_path.keys() if case == TARGET}
+        pool |= {source for source in named.values()
+                 if source in before and source != NATIVE_REFILL and above(before[source])}
+        unpaid = []
+        for path, source in sorted(named.items()):
+            if source in pool:
+                pool.discard(source)
+            else:
+                unpaid.append(path)
+        spare = Counter(ci_runs(base_graph, label, before[label]) for label in pool)
+        for path in unpaid:
+            take(spare, (target := test_now.get(path)) is not None and ci_runs(graph, target, now[target]))
         parts = [label for label in sorted(now.keys() - before.keys())
                  if above(now[label]) and not lifted(label) and (whole := unshard(label)) != label and whole in now
                  and now[whole] == now[label] and lifted(whole)]

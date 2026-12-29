@@ -1457,7 +1457,21 @@ class Limits(unittest.TestCase):
                 ("a kept row respelled by its report path, which adds no row",
                  [keep, slow(whole), slow(part), slow("//pkg/sub:kept")], [keep, old, reserve, slow("//pkg/sub:kept")],
                  rows + move("//pkg/sub:kept", "//pkg:previous_cut"), move("//pkg:sub/kept", "//pkg:previous_cut"), None),
-                ("a part of a target that is not there", [keep, slow(part)], [keep, old, reserve], rows, "", refused)):
+                ("a part of a target that is not there", [keep, slow(part)], [keep, old, reserve], rows, "", refused),
+                # a row takes the test it names: a test ci ran that a row moves to a manual test pays for no part
+                *((name, [keep, rule("//pkg:manual_test", "small", "moderate", tags=("manual",)),
+                          rule(whole, "small", "eternal", tags=("manual",)), rule(part, "small", "eternal")],
+                   [keep, rule("//pkg:old_ci_test", "small", "moderate"),
+                    rule("//pkg:old_test", "small", "eternal", tags=("manual",)),
+                    rule("//pkg:old_test_shard_2", "small", "eternal", tags=tags)],
+                   move("//pkg:manual_test", "//pkg:old_ci_test") + rows, "", expected)
+                  for name, tags, expected in (("a test ci ran, moved to a manual test", ("manual",), refused),
+                                               ("a further test ci ran", (), None))),
+                # a test moved at one report path that names another test frees its own budget for its row
+                ("a package move at one report path that a removed test pays for",
+                 [keep, slow("//pkg/sub:source"), slow(whole), slow(part)],
+                 [keep, slow("//pkg:sub/source"), slow("//pkg:other_test"), reserve],
+                 move("//pkg/sub:source", "//pkg:other_test") + move(whole, "//pkg:sub/source"), "", None)):
             with self.subTest(name):
                 problems = self.check(head_rules, base_rules, {ROWS_FILE: LISTED + head_rows},
                                       {ROWS_FILE: LISTED + base_rows})
