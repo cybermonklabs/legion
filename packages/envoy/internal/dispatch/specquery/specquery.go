@@ -63,7 +63,10 @@ func RecordedTupleKinds() []string { return slices.Clone(recordedTupleKinds) }
 var recordedTupleKinds = []string{tupleServes}
 
 // Value is one value a node holds now, by its attribute's name.
-type Value struct{ Name, Value string }
+type Value struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
 
 // Tuple is one tuple the store holds now out of a node: its kind and the node at its far end.
 type Tuple struct{ Kind, ToKind, ToID string }

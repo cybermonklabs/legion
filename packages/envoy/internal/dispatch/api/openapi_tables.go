@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/specanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -48,6 +50,11 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
 	reflect.TypeOf(definitionRead{}):           "Definition",
 	reflect.TypeOf(reviewer.Definition{}):      "DefinitionMeaning",
+	reflect.TypeOf(specanswer.Answer{}):        "SpecRequirementsRead",
+	reflect.TypeOf(specanswer.Requirement{}):   "SpecRequirement",
+	reflect.TypeOf(specanswer.Check{}):         "SpecCheck",
+	reflect.TypeOf(specanswer.Parent{}):        "SpecParent",
+	reflect.TypeOf(specquery.Value{}):          "SpecValue",
 
 	reflect.TypeOf(shapedAsk{}):                             "AskWithTrees",
 	reflect.TypeOf(askOptionRead{}):                         "AskOptionWithTrees",

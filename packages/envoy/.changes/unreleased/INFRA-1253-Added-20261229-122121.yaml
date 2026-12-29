@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/requirements` answers an issue's requirement and check nodes: each
+  requirement with its parent's words and author, the decisions that shaped it and the checks that
+  serve it, with the issue's spec revision and the digest of its settled nodes. `?revision=<n>`
+  answers the snapshot stored for that revision, which never changes; a revision with no stored
+  snapshot is 404 SNAPSHOT_NOT_STORED.
+time: 2026-12-29T12:21:21Z
+custom:
+  Issue: INFRA-1253

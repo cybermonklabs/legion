@@ -1016,6 +1016,7 @@ linters:
             - "!**/internal/dispatch/refs/refstest/*.go"
             - "!**/internal/dispatch/reviewer/*.go"
             - "!**/internal/dispatch/routes/*.go"
+            - "!**/internal/dispatch/specanswer/*.go"
             - "!**/internal/dispatch/specgraph/*.go"
             - "!**/internal/dispatch/specquery/*.go"
             - "!**/internal/dispatch/startup/*.go"
