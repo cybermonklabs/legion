@@ -121,7 +121,7 @@ One for each clock minute, from the first that the reader reads whole, also for 
 | --- | --- |
 | `start`, `end` | the minute |
 | `events_read` | how many audit events of every kind the reader read in it |
-| `events_dropped` | how many events reached the reader and were lost there: those that a full buffer dropped and those that it could not decode; it can be above the true count |
+| `events_dropped` | how many events reached the reader and were lost there: those that a full buffer dropped and those that it could not decode; it can be above the true count, as below |
 | `makers_digest` | the digest of the reader's makers |
 
 A minute counts as read when `events_read` is above 0 and `events_dropped` is 0.
@@ -144,7 +144,7 @@ One or more for each disconnect, and one for each minute and cause in which even
 
 ### Losses that no line shows
 
-A deployment runs two readers or more, so that one covers losses within these limits: apart from the losses inside the hub, a running reader loses only seconds at a gap's start, after a new subscription or at a handover, and a killed or stopped reader loses at most the 10 seconds at the end of its last counted minute.
+A deployment runs two readers or more, so that one covers losses within these limits: apart from the losses inside the hub, below, a running reader loses only seconds at a gap's start, after a new subscription or at a handover, and a killed or stopped reader loses at most the 10 seconds at the end of its last counted minute.
 
 The reader uses the pinned, unmodified NATS client.
 It registers the subscription's slow-consumer and active status changes before its initial drop sample.
