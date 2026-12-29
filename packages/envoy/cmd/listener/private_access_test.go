@@ -262,6 +262,10 @@ func limitMessageSize(t *testing.T, rig *relayRig, stream string, size int32) (r
 	return func() { t.Helper(); set(info.Config.MaxMsgSize) }
 }
 
+func (c *accessCase) endNarrowing() {
+	c.rig.harness.sessionClock.Advance(c.rig.deps.registrationBudgetOr() + knownRecordWriteBound())
+}
+
 // TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess is the same table on an edge listener, where no
 // session can follow every project. A refusal at another replica narrows the stored entry alone, so
 // the two lists of the session's projects differ here: every frame of the session waits until the

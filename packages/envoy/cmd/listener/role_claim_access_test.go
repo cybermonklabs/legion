@@ -853,10 +853,6 @@ func (c *accessCase) swapThrough(t *testing.T, listener *accessCase) *projectSwa
 	return swap
 }
 
-func (c *accessCase) endNarrowing() {
-	c.rig.harness.sessionClock.Advance(c.rig.deps.registrationBudgetOr() + knownRecordWriteBound())
-}
-
 func (c *accessCase) anotherEdge(t *testing.T, machine string) *accessCase {
 	t.Helper()
 	other := &accessCase{standIn: c.standIn, rig: newEdgeRigServingOn(t, c.rig.projects,
