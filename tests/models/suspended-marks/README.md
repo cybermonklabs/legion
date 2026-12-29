@@ -115,7 +115,7 @@ The third case that the design accepts, a loss of the role service's leases toge
 ## Assumptions about the other parts
 
 - A store that is lost comes back only after each connection from before is closed, and a write goes out on the connection on which its revision was read.
-  So an act of a service that was under way at the loss is dropped.
+  So an act of a service that was under way at the loss is dropped, unless its process stood still between its check of the connection and its write (see `markedKeepsRole` above).
   An owner's act goes on, since its record lies elsewhere, and its write to the store of marks is refused.
 
 - Each change of the owner's record is one write on the condition of what it read.

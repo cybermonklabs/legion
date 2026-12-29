@@ -53,21 +53,19 @@ func (s *Store) SetComplete(ctx context.Context, at Reading) (uint64, error) {
 
 func (s *Store) write(ctx context.Context, op string, at Reading, key string, found Value, write publish) (uint64, error) {
 	return written(op, s.conn, at.connection, func() (uint64, error) {
+		if found.Data == nil && !found.IsUnreadable {
+			var err error
+			if found, err = s.value(ctx, key); err != nil {
+				return 0, &Outage{Op: op, Err: err}
+			}
+			if found.Data != nil {
+				return 0, fmt.Errorf("%w: it holds a value at number %d", ErrChanged, found.Revision)
+			}
+		}
 		if found.IsUnreadable {
 			return 0, &bus.UnreadableSubjectError{Stream: stream, Subject: keySubject + key}
 		}
-		if found.Data != nil {
-			return write(ctx, found.Revision)
-		}
-		isRead := false
-		revision, err := bus.CreateIfAbsent(ctx, s.api, stream, keySubject+key, s.writer, func(ctx context.Context, revision uint64) (uint64, error) {
-			isRead = true
-			return write(ctx, revision)
-		})
-		if err != nil && !isRead && !errors.Is(err, bus.ErrSubjectExists) && !errors.Is(err, bus.ErrUnreadableSubject) {
-			return 0, &Outage{Op: op, Err: err}
-		}
-		return revision, err
+		return write(ctx, found.Revision)
 	})
 }
 
@@ -125,7 +123,7 @@ func written(op string, conn *nats.Conn, at connection, send func() (uint64, err
 	switch {
 	case errors.As(err, &outage):
 		return 0, err
-	case errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, jetstream.ErrKeyRevisionMismatch):
+	case errors.Is(err, jetstream.ErrKeyRevisionMismatch):
 		return 0, &Refused{Op: op, Err: fmt.Errorf("%w: %w", ErrChanged, err)}
 	case kvpublish.IsOutage(err):
 		return 0, &Outage{Op: op, Err: err}

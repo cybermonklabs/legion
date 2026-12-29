@@ -116,15 +116,13 @@ func (s *Store) Read(ctx context.Context, owner, session string) (Reading, error
 	if _, err := native.DecodeComplete(reading.Complete.Data); reading.Complete.Data != nil && err != nil {
 		s.api.CountUnreadable(stream, s.writer)
 	}
-	s.countUndecodable([]Entry{{Value: reading.Mark}})
+	s.countUndecodable(reading.Mark)
 	return reading, nil
 }
 
-func (s *Store) countUndecodable(entries []Entry) {
-	for _, entry := range entries {
-		if _, err := native.DecodeMark(entry.Data); entry.Data != nil && err != nil {
-			s.api.CountUnreadable(stream, s.writer)
-		}
+func (s *Store) countUndecodable(mark Value) {
+	if _, err := native.DecodeMark(mark.Data); mark.Data != nil && err != nil {
+		s.api.CountUnreadable(stream, s.writer)
 	}
 }
 

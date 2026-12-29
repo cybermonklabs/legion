@@ -24,8 +24,8 @@ func (e *Outage) Error() string { return "markstore: " + e.Op + ": " + e.Err.Err
 
 func (e *Outage) Unwrap() error { return e.Err }
 
-// Refused is a call that fails again as it stands: a changed key, a missing right, or a value or a key
-// that the contract does not allow.
+// Refused is a call that fails again as it stands: a changed key, a key that the server cannot read, a
+// missing right, or a value or a key that the contract does not allow.
 type Refused struct {
 	Op  string
 	Err error
