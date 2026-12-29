@@ -79,11 +79,12 @@ func TestCommandBarWritesANewDocumentThatOnlyItsPersonUndoes(t *testing.T) {
 	path, plan, client := f.write(t, newDocumentChange(t, "issue", f.issue))
 	row := plan.Rows[0]
 	var after struct {
-		Name, Body string
-		Stays      *bool `json:"stays_after_undo"`
+		Title, Name, Summary, Body, Project string
+		Stays                               *bool `json:"stays_after_undo"`
 	}
 	if err := json.Unmarshal(row.After, &after); err != nil || row.Class != "text" || row.Item != f.issue || row.Issue != f.issue ||
-		after.Name != newDocumentName || after.Body != newDocumentContent || after.Stays != nil {
+		after.Title != "Write "+newDocumentName || after.Name != newDocumentName || after.Summary != "A plan for the CSV fix." ||
+		after.Body != newDocumentContent || after.Project != "" || after.Stays != nil {
 		t.Fatalf("want one new document row on %s showing its name and text, got %+v (%v)", f.issue, row, err)
 	}
 	if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; held {
@@ -235,9 +236,11 @@ func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
 	f := seedNewDocument(t)
 	path, plan, client := f.write(t, newDocumentChange(t, "project", commandWitnessProject))
 	var after struct {
-		Stays bool `json:"stays_after_undo"`
+		Title, Project string
+		Stays          bool `json:"stays_after_undo"`
 	}
-	if row := plan.Rows[0]; row.Item != commandWitnessProject || row.Issue != "" || json.Unmarshal(row.After, &after) != nil || !after.Stays {
+	if row := plan.Rows[0]; row.Item != commandWitnessProject || row.Issue != "" || json.Unmarshal(row.After, &after) != nil || !after.Stays ||
+		after.Title != "Write "+newDocumentName || after.Project != commandWitnessProject {
 		t.Fatalf("want a row on project %s that says it stays after Undo, got %+v", commandWitnessProject, row)
 	}
 	applyCommandRows(t, client, plan.Run, []int{0})
@@ -276,7 +279,7 @@ func TestCommandBarSuggestsAChangeToAProjectDocumentThatUndoRejects(t *testing.T
 	if len(plan.Rows) != 1 || plan.Rows[0].Class != "document" || plan.Rows[0].Item != id || plan.Rows[0].Issue != "" {
 		t.Fatalf("want one suggestion row on the project's document, got %+v", plan.Rows)
 	}
-	requireBlocksAfter(t, plan.Rows[0], blocksBefore)
+	requireBlocksAfterOn(t, plan.Rows[0], blocksBefore, "Suggest a change to export-runbook.md", commandWitnessProject)
 	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
 	applyCommandRows(t, client, plan.Run, []int{0})
 	if posted := f.suggestions(t); len(posted) != 1 || posted[0].Suggestion == nil || posted[0].Suggestion.ReplaceWith != blocksAfter || posted[0].Resolved {

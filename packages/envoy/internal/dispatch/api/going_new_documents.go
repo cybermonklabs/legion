@@ -66,9 +66,12 @@ func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArgume
 		body["summary"] = summary
 	}
 	words.Fields = []string{"document"}
-	after := map[string]any{"name": name, "body": content}
+	after := map[string]any{"title": "Write " + name, "name": name, "body": content}
+	if summary := strings.TrimSpace(args.text("summary")); summary != "" {
+		after["summary"] = summary
+	}
 	if words.Issue == "" {
-		after["stays_after_undo"] = true
+		after["project"], after["stays_after_undo"] = words.Item, true
 	}
 	words.After = after
 	words.Call.Method, words.Call.Body = http.MethodPost, goingValue(body)

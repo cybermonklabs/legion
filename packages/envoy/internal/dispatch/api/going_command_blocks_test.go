@@ -106,10 +106,15 @@ func (f blocksFixture) approveAndApply(t *testing.T) (string, goingplan.Plan) {
 
 func requireBlocksAfter(t *testing.T, row goingplan.Row, before string) {
 	t.Helper()
+	requireBlocksAfterOn(t, row, before, "Suggest a change to the spec", "")
+}
+
+func requireBlocksAfterOn(t *testing.T, row goingplan.Row, before, title, project string) {
+	t.Helper()
 	var after goingplan.BlockEditsAfter
-	if err := json.Unmarshal(row.After, &after); err != nil || after.Summary != blocksSummary || len(after.Edits) != 1 ||
-		after.Edits[0].Before != before || after.Edits[0].After != blocksAfter {
-		t.Fatalf("want the summary and the one block %q -> %q, got %s (%v)", before, blocksAfter, row.After, err)
+	if err := json.Unmarshal(row.After, &after); err != nil || after.Title != title || after.Project != project ||
+		after.Summary != blocksSummary || len(after.Edits) != 1 || after.Edits[0].Before != before || after.Edits[0].After != blocksAfter {
+		t.Fatalf("want the title, the summary and the one block %q -> %q, got %s (%v)", before, blocksAfter, row.After, err)
 	}
 }
 
