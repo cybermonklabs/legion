@@ -53,6 +53,7 @@ workspace_sources(
 # keep
 exports_files(
     [
+        "docker/Dockerfile",
         "docker/rds-global-bundle.pem",
     ],
     visibility = ["//packages/envoy:__subpackages__"],
