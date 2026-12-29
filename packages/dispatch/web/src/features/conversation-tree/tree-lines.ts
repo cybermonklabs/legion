@@ -23,6 +23,9 @@ export interface Line {
   readonly after: string | null;
   readonly kind: LineKind;
   readonly text: string;
+  /** How a check could fail: the words the server keeps as the check's negative_control, which a
+   *  check run before a merge must carry. */
+  readonly negative?: string;
   readonly create?: FrozenCreate;
   readonly stored?: StoredNode;
   readonly savedText?: string;
@@ -73,25 +76,35 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
   }
 }
 
-const KIND_TAG = /^#(question|requirement|check)(?:\s+|$)/u;
+/** The tag the writer typed: at the start of the row, or after any space, where the writer has just
+ *  typed it (the prototype's kindToken, which reads the words before the caret). A tag deeper in
+ *  words the writer has gone on past is plain text. */
+const KIND_TAGS = [
+  /^#(question|requirement|check)(?:[ \t]+|$)/u,
+  /\s#(question|requirement|check)[ \t]?$/u,
+];
 
-const KIND_TYPING = /^#([a-z]*)$/u;
+const KIND_TYPING = /(^|\s)#([a-z]*)$/u;
 
 export function readKindTag(
   text: string,
   allowed: readonly LineKind[]
 ): { readonly kind: LineKind; readonly rest: string } | undefined {
-  const found = KIND_TAG.exec(text);
-  if (found === null) return undefined;
-  const kind = found[1] as LineKind;
-  if (!allowed.includes(kind)) return undefined;
-  return { kind, rest: text.slice(found[0].length) };
+  for (const pattern of KIND_TAGS) {
+    const found = pattern.exec(text);
+    if (found === null) continue;
+    const kind = found[1] as LineKind;
+    if (!allowed.includes(kind)) continue;
+    const at = found.index + found[0].indexOf("#");
+    return { kind, rest: text.slice(0, at) + text.slice(found.index + found[0].length) };
+  }
+  return undefined;
 }
 
 export function kindsTyped(text: string, allowed: readonly LineKind[]): readonly LineKind[] {
   const typing = KIND_TYPING.exec(text);
   if (typing === null) return [];
-  const start = typing[1] ?? "";
+  const start = typing[2] ?? "";
   return allowed.filter((kind) => kind !== "post" && kind.startsWith(start));
 }
 
@@ -172,21 +185,34 @@ export function createRequest(
       return nodeOperationsRequest(issueKey, [
         { kind: "requirement", op: "create", text, ...place },
       ]);
-    case "check":
+    case "check": {
       if (!under.startsWith("dispatch://requirement/")) return undefined;
+      const negative = line.negative?.trim() ?? "";
       return nodeOperationsRequest(issueKey, [
-        { kind: "check", op: "create", serves: [under], text, ...place },
+        {
+          kind: "check",
+          op: "create",
+          serves: [under],
+          text,
+          ...(negative === "" ? {} : { fields: { negative_control: negative } }),
+          ...place,
+        },
       ]);
+    }
   }
 }
 
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {
-  if (stored.kind !== "comment") return undefined;
-  return {
-    body: { body: text.trim() },
-    method: "PATCH",
-    path: `/api/v1/comments/${encodeURIComponent(stored.id)}`,
-  };
+  const id = encodeURIComponent(stored.id);
+  if (stored.kind === "comment") {
+    return { body: { body: text.trim() }, method: "PATCH", path: `/api/v1/comments/${id}` };
+  }
+  /** A question's words are reworded while it is open; a requirement or a check goes through
+   *  node-operations, which carries the revision the writer read. */
+  if (stored.kind === "ask") {
+    return { body: { question: text.trim() }, method: "PATCH", path: `/api/v2/asks/${id}` };
+  }
+  return undefined;
 }
 
 export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefined {

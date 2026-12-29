@@ -35,6 +35,7 @@ export interface TreeLines {
   open(place: LinePlace, kind?: LineKind): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
+  setNegative(key: string, text: string): void;
   setKind(key: string, kind: LineKind, text: string): void;
   move(key: string, place: LinePlace): void;
   leave(key: string): void;
@@ -266,6 +267,13 @@ export function useTreeLines({
     [lineOf, patch]
   );
 
+  const setNegative = useCallback(
+    (key: string, negative: string) => {
+      patch(key, { negative });
+    },
+    [patch]
+  );
+
   const setKind = useCallback(
     (key: string, kind: LineKind, text: string) => {
       window.clearTimeout(pauses.current.get(key));
@@ -339,7 +347,20 @@ export function useTreeLines({
   );
 
   return useMemo(
-    () => ({ drop, leave, live, lines, move, open, remove, reopen, sending, setKind, type }),
-    [drop, leave, live, lines, move, open, remove, reopen, sending, setKind, type]
+    () => ({
+      drop,
+      leave,
+      live,
+      lines,
+      move,
+      open,
+      remove,
+      reopen,
+      sending,
+      setKind,
+      setNegative,
+      type,
+    }),
+    [drop, leave, live, lines, move, open, remove, reopen, sending, setKind, setNegative, type]
   );
 }

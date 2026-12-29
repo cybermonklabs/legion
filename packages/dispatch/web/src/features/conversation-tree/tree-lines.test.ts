@@ -71,6 +71,22 @@ test("each kind goes to its own create route, under the node it was written unde
   expect(createRequest(KEY, line({ key: "line:e", kind: "check", text: "A check." }), under)).toBe(
     undefined
   );
+  expect(
+    createRequest(
+      KEY,
+      line({
+        key: "line:f",
+        kind: "check",
+        negative: " It passes on a broken build. ",
+        text: "A check.",
+      }),
+      requirement
+    )
+  ).toMatchObject({
+    body: {
+      ops: [{ fields: { negative_control: "It passes on a broken build." }, kind: "check" }],
+    },
+  });
 });
 
 test("a create names the node right above its place, or its parent for the first place, and stays there after a reload", () => {
@@ -147,6 +163,21 @@ test("a kind tag sets the kind and leaves the words, and a kind the parent refus
   expect(kindsTyped("#re", here)).toEqual(["requirement"]);
   expect(kindsTyped("#", here)).toEqual(["question", "requirement"]);
   expect(kindsTyped("#c", here)).toEqual([]);
+});
+
+test("a kind tag typed after the words sets the kind and leaves the words, as it does at the start", () => {
+  const here = ["post", "question", "requirement"] as const;
+  expect(readKindTag("Reads keep the order. #requirement", here)).toEqual({
+    kind: "requirement",
+    rest: "Reads keep the order. ",
+  });
+  expect(readKindTag("Reads keep the order. #requirement ", here)).toEqual({
+    kind: "requirement",
+    rest: "Reads keep the order. ",
+  });
+  expect(readKindTag("Reads keep the order. #check", here)).toBe(undefined);
+  expect(kindsTyped("Reads keep the order. #re", here)).toEqual(["requirement"]);
+  expect(kindsTyped("Reads keep the order.#re", here)).toEqual([]);
 });
 
 test("a row's line is drawn where it was opened: first under its parent, after a sibling, or as its stored row", () => {

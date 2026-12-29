@@ -59,6 +59,20 @@ export type NodeOperation =
       readonly node: string;
       readonly text: string;
       readonly revision?: string;
+    }
+  | {
+      readonly op: "move";
+      readonly node: string;
+      readonly under: string;
+      readonly after?: string;
+      readonly revision?: string;
+    }
+  | {
+      readonly op: "set";
+      readonly node: string;
+      readonly serves?: readonly string[];
+      readonly fields?: Readonly<Record<string, string>>;
+      readonly revision?: string;
     };
 
 export interface CreateOperation {
@@ -68,6 +82,9 @@ export interface CreateOperation {
   readonly under: string;
   readonly after?: string;
   readonly serves?: readonly string[];
+  /** A check's own attributes: negative_control, how the check could fail, is the one a check run
+   *  before a merge must carry. */
+  readonly fields?: Readonly<Record<string, string>>;
 }
 export interface NodeOperationResult {
   readonly address: string;

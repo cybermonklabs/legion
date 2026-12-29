@@ -21,12 +21,16 @@ function Check({ id }: { readonly id: string }): ReactNode {
   return (
     <Item data-view-check={id} row={row}>
       <Words row={row} tone="text-page-ink" />
-      {fails === undefined ? null : (
-        <div className="mt-1 text-xs text-page-muted" data-view-fails="">
-          <span className="font-semibold text-page-quiet">{VIEW_WORDS.failsWhen}</span>{" "}
+      <div className="mt-1 text-xs text-page-muted" data-view-fails="">
+        <span className="font-semibold text-page-quiet">{VIEW_WORDS.failsWhen}</span>{" "}
+        {fails === undefined ? (
+          <span className="text-page-failed" data-view-no-fails="">
+            {VIEW_WORDS.noFailsWhen}
+          </span>
+        ) : (
           <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{fails.value}</span>
-        </div>
-      )}
+        )}
+      </div>
       {when === undefined && row.state !== "proposed" ? null : (
         <div className="mt-1 text-xs">
           {when === undefined ? null : (

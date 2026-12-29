@@ -16,6 +16,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import {
   closedOf,
   isOpenQuestion,
@@ -27,6 +28,7 @@ import {
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
 import { TreeAnswer, TreeOptions } from "./TreeAnswer";
+import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { NodeActor } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 
@@ -34,6 +36,9 @@ export type RowAct = "accept" | "edit" | "reject";
 
 export interface RowHands {
   act(id: string, act: RowAct): void;
+  quote(id: string, blocks: readonly string[]): void;
+  menuAct(id: string, act: BulletAct): void;
+  closeMenu(id: string): void;
   draft(id: string, text: string): void;
   leave(id: string): void;
   stopAnswer(id: string): void;
@@ -69,6 +74,9 @@ function DocumentQuote({ on }: { readonly on: NodePlace }): ReactNode {
 }
 
 export interface TreeRowProps {
+  /** How deep the tree draws this row now: its depth in the whole tree, or nearer the left while
+      the reader is zoomed into one of its parents. */
+  readonly depth: number;
   readonly row: Row;
   readonly issueKey: string;
   readonly selected: boolean;
@@ -89,6 +97,8 @@ export interface TreeRowProps {
   readonly parentNode: string | null;
   readonly answering: boolean;
   readonly asked: boolean;
+  readonly menuOpen: boolean;
+  readonly menuItems: readonly BulletItem[];
 }
 
 export const ROW_ATTRIBUTE = "data-tree-row";
@@ -534,6 +544,13 @@ function CheckLines({
           ))}
         </Field>
       )}
+      {lines.some((line) => line.name === "negative_control") ? null : (
+        <Field name={TREE_WORDS.fields.failsWhen}>
+          <span className="text-page-failed" data-tree-no-fails="">
+            {TREE_WORDS.noFailsWhen}
+          </span>
+        </Field>
+      )}
       {lines.map((line) => (
         <Field key={line.name} name={line.label}>
           <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line.value}</span>
@@ -578,10 +595,12 @@ function Words({
   row,
   issueKey,
   near,
+  onQuote,
 }: {
   readonly row: Row;
   readonly issueKey: string;
   readonly near: boolean;
+  readonly onQuote?: ((blocks: readonly string[]) => void) | undefined;
 }): ReactNode {
   const quiet = isRemoved(row.state);
   const tone = quiet
@@ -595,22 +614,42 @@ function Words({
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null);
   return (
-    <div className={`min-w-0 [overflow-wrap:anywhere] ${tone}`}>
-      {near ? (
-        <MarkdownBody
-          markdown={row.text}
-          source={source}
-          taskComments={WHOLE_TEXT}
-          tree={row.tree}
-        />
-      ) : (
-        <span className="whitespace-pre-wrap">{row.text}</span>
-      )}
-    </div>
+    <QuotableText onQuote={onQuote}>
+      <div className={`min-w-0 [overflow-wrap:anywhere] ${tone}`}>
+        {near ? (
+          <MarkdownBody
+            markdown={row.text}
+            source={source}
+            taskComments={WHOLE_TEXT}
+            tree={row.tree}
+          />
+        ) : (
+          <span className="whitespace-pre-wrap">{row.text}</span>
+        )}
+      </div>
+    </QuotableText>
   );
 }
 
+/** The prototype's fold chevron, left of the bullet: the bullet itself opens the row's menu. */
+function FoldMark({ folded }: { readonly folded: boolean }): ReactNode {
+  return (
+    <svg aria-hidden className={`size-2.5 ${folded ? "-rotate-90" : ""}`} viewBox="0 0 10 10">
+      <path d="M2 3.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function menuHead(row: Row): string {
+  const state = TREE_WORDS.states[row.state];
+  const kind = TREE_WORDS.kinds[row.kind];
+  return state === "" ? kind : `${kind} · ${state}`;
+}
+
 function TreeRowView({
+  depth,
+  menuOpen,
+  menuItems,
   row,
   issueKey,
   selected,
@@ -640,41 +679,72 @@ function TreeRowView({
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
+  const quote = mayWrite ? (blocks: readonly string[]) => hands.quote(row.id, blocks) : undefined;
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
-      aria-level={row.depth + 1}
+      aria-level={depth + 1}
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[20px_minmax(0,1fr)_9rem] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={row.kind}
       data-tree-parent={parentNode ?? undefined}
       data-tree-state={row.state}
       id={rowDomId(row.id)}
       role="treeitem"
-      style={depthStyle(row.depth)}
+      style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: row.id }}
       {...(here ? { "data-tree-here": "" } : {})}
     >
-      <span
-        aria-hidden
-        className={`col-start-1 row-start-1 grid h-[22px] w-5 place-items-center max-md:h-6 ${hasChildren ? "cursor-pointer" : ""}`}
-        data-fold-mark={hasChildren ? row.id : undefined}
-      >
-        <span
-          className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? HERE_MARK : ""}`}
-          {...(here ? { "data-tree-here-mark": "" } : {})}
+      {hasChildren ? (
+        <button
+          aria-expanded={!folded}
+          aria-label={folded ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold}
+          className="col-start-1 row-start-1 grid h-[22px] w-[14px] place-items-center text-page-quiet max-md:h-6"
+          data-fold-mark={row.id}
+          onMouseDown={(event) => event.preventDefault()}
+          tabIndex={-1}
+          type="button"
+        >
+          <FoldMark folded={folded} />
+        </button>
+      ) : (
+        <span className="col-start-1 row-start-1" />
+      )}
+      <span className="relative col-start-2 row-start-1">
+        <button
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-label={TREE_WORDS.menu.label}
+          className="grid h-[22px] w-5 place-items-center max-md:h-6"
+          data-tree-bullet={row.id}
+          onMouseDown={(event) => event.preventDefault()}
+          tabIndex={-1}
+          type="button"
         >
           <span
-            className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
+            className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? HERE_MARK : ""}`}
+            {...(here ? { "data-tree-here-mark": "" } : {})}
+          >
+            <span
+              className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
+            />
+          </span>
+        </button>
+        {menuOpen ? (
+          <TreeBulletMenu
+            head={menuHead(row)}
+            items={menuItems}
+            onAct={(act) => hands.menuAct(row.id, act)}
+            onClose={() => hands.closeMenu(row.id)}
           />
-        </span>
+        ) : null}
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: an iPhone zooms the page when a field under 16 px takes the focus, so below 768 px a row's words and its edit field are both 16 px
-        className={`col-start-2 row-start-1 min-w-0 text-sm leading-prose max-md:text-base max-md:leading-6 max-md:[&_.prose-sm]:text-base max-md:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
+        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-md:text-base max-md:leading-6 max-md:[&_.prose-sm]:text-base max-md:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
       >
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
         {editing ? (
@@ -686,10 +756,10 @@ function TreeRowView({
                 {row.chosen.join(", ")}
               </span>
             ) : null}
-            <Words issueKey={issueKey} near={isNear} row={row} />
+            <Words issueKey={issueKey} near={isNear} onQuote={quote} row={row} />
           </div>
         ) : (
-          <Words issueKey={issueKey} near={isNear} row={row} />
+          <Words issueKey={issueKey} near={isNear} onQuote={quote} row={row} />
         )}
         {row.kind === "question" && closed === undefined ? (
           mayAnswer ? (
@@ -705,7 +775,7 @@ function TreeRowView({
         ) : null}
       </div>
       <span
-        className={`col-start-3 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+        className={`col-start-4 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
         data-tree-margin=""
       >
         {decided ? (
@@ -715,7 +785,7 @@ function TreeRowView({
         )}
       </span>
       <div
-        className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-2 ${personLine ? "pl-3" : ""}`}
+        className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-3 ${personLine ? "pl-3" : ""}`}
         data-tree-fields=""
       >
         <div className="grid grid-cols-[50px_minmax(0,1fr)] items-start gap-x-2 @min-[341px]/fields:grid-cols-[76px_minmax(0,1fr)]">

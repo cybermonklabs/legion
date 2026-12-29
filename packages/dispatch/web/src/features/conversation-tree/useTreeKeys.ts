@@ -2,14 +2,17 @@ import { useEffect, useRef } from "react";
 
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
-import { type AssembledTree, isProposalKind, type TreeRow } from "./assemble";
+import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
+import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { ANSWERING } from "./TreeAnswer";
+import { TREE_WORDS } from "./tree-words";
+import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
 
 export const TREE_SCOPE = "tree";
 
 export interface TreeKeys {
-  readonly acts: Pick<NodeActs, "accept" | "reject" | "undo" | "undoSteps">;
+  readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps">;
   readonly editing: boolean;
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
@@ -24,6 +27,9 @@ export interface TreeKeys {
   readonly startEdit: (row: TreeRow) => void;
   readonly toggleFold: (id: string, open?: boolean) => void;
   readonly tree: AssembledTree;
+  readonly moveRow: (id: string, way: "indent" | "outdent") => void;
+  readonly zoom: string | null;
+  readonly zoomTo: (id: string | null) => void;
 }
 
 function inAnswer(): boolean {
@@ -50,6 +56,42 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     const id = shown[next];
     if (id !== undefined) select(id);
   };
+  /** The next row of the whole tree that answers the test, from the row the reader is on, round
+      to the top and back: the prototype's nextWhere. A folded or zoomed-out row is unfolded. */
+  const goTo = (wanted: (row: TreeRow) => boolean, none: string) => {
+    const { select, selected, tree, zoomTo } = keys();
+    const order = tree.order;
+    const at = selected === null ? -1 : order.indexOf(selected);
+    const found =
+      order.slice(at + 1).find((id) => {
+        const row = tree.rows.get(id);
+        return row !== undefined && wanted(row);
+      }) ??
+      order.slice(0, at + 1).find((id) => {
+        const row = tree.rows.get(id);
+        return row !== undefined && wanted(row);
+      });
+    if (found === undefined) {
+      report(none);
+      return;
+    }
+    report(undefined);
+    const { folded, toggleFold, zoom } = keys();
+    for (let up = tree.rows.get(found)?.parent; up != null; up = tree.rows.get(up)?.parent) {
+      if (folded.has(up)) toggleFold(up, true);
+    }
+    if (zoom !== null && zoom !== found) {
+      const inside = (() => {
+        for (let up = tree.rows.get(found)?.parent; up != null; up = tree.rows.get(up)?.parent) {
+          if (up === zoom) return true;
+        }
+        return false;
+      })();
+      if (!inside) zoomTo(null);
+    }
+    select(found);
+    requestAnimationFrame(() => select(found));
+  };
   const waiting = (): TreeRow | undefined => {
     const row = current();
     return row !== undefined &&
@@ -59,7 +101,98 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       ? row
       : undefined;
   };
+  /** What a key could not do is said on the row the reader is on, and goes when the reader moves. */
+  const report = (words: string | undefined) => {
+    const { acts, selected } = keys();
+    if (selected !== null) acts.say(selected, words);
+  };
   return [
+    {
+      effect: "moves the reader",
+      id: "tree-zoom-in",
+      keys: ".",
+      label: "Zoom into the row",
+      palette: false,
+      run: () => {
+        const { selected, tree, zoom, zoomTo } = keys();
+        if (selected === null || !tree.rows.has(selected)) return;
+        if (zoom === selected) {
+          report(TREE_WORDS.reports.alreadyZoomed);
+          return;
+        }
+        report(undefined);
+        zoomTo(selected);
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-zoom-out",
+      keys: ",",
+      label: "Zoom back out one level",
+      run: () => {
+        const { tree, zoom, zoomTo } = keys();
+        if (zoom === null) {
+          report(TREE_WORDS.reports.wholeTree);
+          return;
+        }
+        report(undefined);
+        zoomTo(zoomAbove(tree, zoom));
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-indent",
+      keys: "Tab",
+      label: "Put the row under the one above it",
+      palette: false,
+      run: () => {
+        const { moveRow, selected, tree } = keys();
+        if (selected === null || !tree.rows.has(selected)) return;
+        moveRow(selected, "indent");
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-outdent",
+      keys: "Shift+Tab",
+      label: "Put the row out, under its parent's parent",
+      palette: false,
+      run: () => {
+        const { moveRow, selected, tree } = keys();
+        if (selected === null || !tree.rows.has(selected)) return;
+        moveRow(selected, "outdent");
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-next-waiting",
+      keys: "n",
+      label: "Next proposal that waits for you",
+      run: () => {
+        const { maySettle } = keys();
+        goTo(
+          (row) => maySettle && isProposalKind(row.kind) && row.state === "proposed",
+          TREE_WORDS.reports.noProposal
+        );
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-next-question",
+      keys: "q",
+      label: "Next open question",
+      /** While words stand selected, q quotes them, as it does everywhere else in Dispatch. */
+      when: () => quotableSelection() === null,
+      run: () =>
+        goTo(
+          (row) =>
+            row.kind === "question" &&
+            row.node.answer === undefined &&
+            row.node.resolution === undefined &&
+            !isRemoved(row.state),
+          TREE_WORDS.reports.noQuestion
+        ),
+    },
     {
       effect: "moves the reader",
       id: "tree-next",
@@ -188,6 +321,8 @@ export function useTreeKeys(keys: TreeKeys): void {
   const bindings = useRef<KeyBinding[] | null>(null);
   bindings.current ??= treeBindings(() => latest.current);
   useKeymap(TREE_SCOPE, bindings.current);
+  /** q quotes the words a reader selected in a row, as it does in a thread. */
+  useSelectionBarKeys(TREE_SCOPE, { asks: false });
   const { list } = keys;
   useEffect(() => {
     if (list === null) return undefined;
