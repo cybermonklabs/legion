@@ -47,6 +47,7 @@ chmod 0444 -- "$tmp"
 hosts_digest=$(sha256sum < "$tmp" | cut -c1-12)
 installed=$mount_dir/hosts-$hosts_digest
 mv -fT -- "$tmp" "$installed"
+tmp=
 mount_line=$(printf 'build --sandbox_add_mount_pair=%s:/etc/hosts\n' "$installed")
 hosts_line=$(printf 'build --test_env=LEGION_SANDBOX_HOSTS_DIGEST=%s\n' "$hosts_digest")
 options+=$'\n'"$mount_line"$'\n'"$hosts_line"

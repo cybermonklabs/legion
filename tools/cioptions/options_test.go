@@ -350,7 +350,11 @@ func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 }
 
 func TestCIsBuildStepTakesOnlyTheLineThatSetupBazelWrites(t *testing.T) {
-	out, err := exec.Command("bash", filepath.Join("..", "..", filepath.FromSlash(setupBazel), "sandbox-rc.sh")).Output()
+	// The generator installs the hosts fixture where LEGION_NAME_FILES_DIR says, and writes to the
+	// shared /tmp without it, where another run of another session would read what this one wrote.
+	command := exec.Command("bash", filepath.Join("..", "..", filepath.FromSlash(setupBazel), "sandbox-rc.sh"))
+	command.Env = append(os.Environ(), "LEGION_NAME_FILES_DIR="+t.TempDir())
+	out, err := command.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
