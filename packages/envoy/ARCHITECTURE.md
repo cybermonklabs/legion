@@ -96,6 +96,7 @@ The three share one module, which pins their dependency versions, and one image;
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
 
 - Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph's census and references, the store and the reads at a past time, which copy none of its rules, and the decisions step of `docs`, until that step goes.
+  `internal/dispatch/recipients` also names `ask_followers`, because an event's append reads the followers of its ask in its own statement inside the write, and importing `asks/rows` there would cycle through `asks/rows` → `access` → `events` → `recipients`.
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
   `Locked`, `OfBlocks` and `OpenRequest` read for a write: they take the lock of the ask's owner, judge nobody, and need no such name.
