@@ -277,25 +277,33 @@ func (r *row) flow() {
 	r.wake()
 }
 
-func (r *row) add(gap *Item, copies []*entry, anew bool) {
+func (r *row) knows(like func(*entry) bool) bool {
+	return slices.ContainsFunc(r.entries, like) || slices.ContainsFunc(r.answers, func(a answered) bool { return like(a.entry) })
+}
+
+func (r *row) owes(gap Item) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.knows(func(e *entry) bool { return e.item.Copy == nil && !e.item.Gap.Before(gap.Gap) }) {
+		return
+	}
+	var last uint64
+	if n := len(r.entries); n > 0 {
+		last = r.entries[n-1].order + 1
+	}
+	r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: gap, order: last, run: r.run})
+	r.wake()
+}
+
+func (r *row) add(copies []*entry, anew bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.anew && !anew {
 		return
 	}
 	r.unread = false
-	knows := func(like func(*entry) bool) bool {
-		return slices.ContainsFunc(r.entries, like) || slices.ContainsFunc(r.answers, func(a answered) bool { return like(a.entry) })
-	}
-	if gap != nil && !knows(func(e *entry) bool { return e.item.Copy == nil && !e.item.Gap.Before(gap.Gap) }) {
-		var last uint64
-		if n := len(r.entries); n > 0 {
-			last = r.entries[n-1].order + 1
-		}
-		r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: *gap, order: last, run: r.run})
-	}
 	for _, c := range copies {
-		if knows(func(e *entry) bool { return e.id == c.id }) {
+		if r.knows(func(e *entry) bool { return e.id == c.id }) {
 			continue
 		}
 		c.run = r.run
@@ -362,7 +370,10 @@ func (r *row) returned() {
 func (r *row) refusesAGap() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.ContainsFunc(r.entries, func(e *entry) bool { return e.never })
+	return slices.ContainsFunc(r.entries, func(e *entry) bool {
+		_, waits := r.asked[e.id]
+		return e.never && waits
+	})
 }
 
 func (r *row) oldest() (since time.Time) {

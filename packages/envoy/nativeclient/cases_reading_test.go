@@ -1981,6 +1981,68 @@ func TestCase_G1_TheHostPutsAGapOffWithoutAConnection(t *testing.T) {
 	})
 }
 
+func TestCase_G2_AGapOutlivesThePageThatNamesIt(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name            string
+		newer, released bool
+	}{
+		{name: "the host's answer overtakes the page"},
+		{name: "the host's answer overtakes the page, and a newer gap has come since", newer: true},
+		{name: "the host has given the role up, and the read with it", newer: true, released: true},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(g *given) *nativeclient.Answer {
+					if g.Item.Copy != nil {
+						return nil
+					}
+					return &nativeclient.Handled
+				}
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(20 * time.Second)
+				gaps, reads := []time.Time{time.Now().Truncate(time.Millisecond)}, 0
+				r.svc.with(func() { r.svc.gaps[reviewer] = gaps[0] })
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb != native.RoleCallVerbCatchup {
+						return nil
+					}
+					if reads++; reads == 1 {
+						return &treatment{delay: 2 * time.Second}
+					}
+					if run.newer && reads == 2 {
+						gaps = append(gaps, gaps[0].Add(3*time.Second))
+						r.svc.gaps[reviewer] = gaps[1]
+					}
+					return nil
+				}
+				r.svc.lose(nil)
+				after(time.Second)
+				if run.released {
+					r.Release(reviewer)
+					after(2 * time.Second)
+				}
+				r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+				if run.released {
+					after(10 * time.Second)
+					tenureClaim(t, r, reviewer, false)
+				}
+				after(time.Minute)
+				if reads != 2 {
+					t.Fatalf("%d reads go out, want one whose page comes too late and one after it", reads)
+				}
+				if run.released {
+					gaps = gaps[1:]
+				}
+				readingWantsGaps(t, r, reviewer, gaps...)
+			})
+		})
+	}
+}
+
 func TestCase_G2_AGapOutlivesTheHold(t *testing.T) {
 	t.Parallel()
 	for name, run := range map[string]struct {
@@ -2032,9 +2094,9 @@ func TestCase_G2_AGapOutlivesTheHold(t *testing.T) {
 					want := []time.Time{gap()}
 					r.svc.push(reviewer)
 					after(2 * time.Second)
+					before := len(r.host.of(reviewer))
 					loses(r)
 					after(time.Minute)
-					before := len(r.host.of(reviewer))
 					for _, g := range r.host.open(reviewer) {
 						if g.Item.Copy != nil {
 							r.host.answer(g, nativeclient.Handled)

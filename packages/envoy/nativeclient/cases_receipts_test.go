@@ -797,6 +797,34 @@ func TestCase_G4(t *testing.T) {
 	}
 }
 
+func TestCase_G4_TheRoleIsLostSince(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		hostAnswers(r, func(g *given) *nativeclient.Answer {
+			if g.Item.Copy != nil {
+				return nil
+			}
+			return new(nativeclient.Never("no room"))
+		})
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(20 * time.Second)
+		r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Truncate(time.Millisecond) })
+		r.svc.push(reviewer)
+		after(2 * time.Second)
+		r.svc.take(reviewer)
+		pushRaw(r, reviewer.Name, r.svc.leaseOf(reviewer).epoch-1)
+		after(5 * time.Minute)
+		if lines := r.logs.lines("ERROR"); len(lines) != 1 || !strings.Contains(lines[0], `"gap"`) {
+			t.Errorf("the errors are %q, want one for the refused gap: the host only takes long for a message, and nothing waits behind the gap", lines)
+		}
+		if lines := r.logs.lines("INFO"); !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "stands still") }) {
+			t.Errorf("the lines are %q, want one that the role waits for the host", lines)
+		}
+	})
+}
+
 func TestCase_C5_TheConnectionIsDown(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

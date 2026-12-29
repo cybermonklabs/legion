@@ -28,7 +28,7 @@ func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(time.Minute))
 	h.takeAnswers(now)
@@ -94,7 +94,7 @@ func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(-time.Minute))
 	h.row.answer(started, given, Handled)
@@ -127,7 +127,7 @@ func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(-time.Minute))
 	h.asking = h.nextAsk(now)
