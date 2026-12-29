@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -957,4 +958,20 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			}
 		})
 	}
+}
+
+func openKeyWindow(t *testing.T, key string, writes []string, served *server, calls ...*server) *keyWindow {
+	t.Helper()
+	window := &keyWindow{database: served.deps.Store, servers: append([]*server{served}, calls...), key: newKeyNaming(key), writes: writes}
+	window.hold = holdKeyOwner(t, window.database, key)
+	if queued := window.drain(t); queued != "" {
+		t.Fatalf("before the window opened, %s", queued)
+	}
+	window.before = readWindowState(t, window.database)
+	window.named = window.key.values(t, window.database, writes)
+	return window
+}
+
+func newKeyNaming(key string) keyNaming {
+	return keyNaming{key: key, pattern: regexp.MustCompile(`(^|[^a-z0-9]|\\u[0-9a-f]{4}|\\[bfnrt])` + regexp.QuoteMeta(strings.ToLower(key)) + `($|[^0-9])`)}
 }
