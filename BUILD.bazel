@@ -785,10 +785,10 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/release-version-args.jq",
     ".github/scripts/release_workflows_test.py",
     ".github/workflows/aws-provider.yaml",
+    ".github/workflows/dispatch-grant-backfill.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/release-envoy-infra.yaml",
     ".github/workflows/release-envoy-listener.yaml",
-    ".github/workflows/release-plan-reserve.yaml",
     ".github/workflows/worker-image.yaml",
 ]
 
