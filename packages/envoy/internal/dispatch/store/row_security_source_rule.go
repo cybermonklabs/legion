@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const listedPullRequestNumber = `case when listed.number::text ~ '^[1-9][0-9]*$' and pg_input_is_valid(listed.number::text, 'integer') then listed.number::text::integer end`
+const listedPullRequestNumber = `case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end`
 
 // repository is the SQL over row t of the repository whose source rule it takes.
 func (t RowSecurityTable) repository() string { return cmp.Or(t.Repository, "t.repo") }
