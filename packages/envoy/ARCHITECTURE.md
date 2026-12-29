@@ -521,6 +521,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where that read or its write fails, the record stays without those attempts, an ERROR names the entry's key, and the delivery is not retried for it.
   A later read of the re-run's jobs from GitHub can place them, but not for a job that the verdict rule leaves out.
   A webhook for several pull requests at one commit continues past an unread record and writes the healthy records, then returns the unread error for retry rather than a size refusal.
+  A webhook that names no pull request takes its records from the listener's copy and continues only while that copy can be served.
+  Before its first complete read or after its stale allowance expires, it answers 503 without CI-record writes or publication; redelivery can apply it once the copy recovers.
+  A webhook naming its pull requests does not need this commit index.
   The scan of the webhook marks goes on past such a message and reports its revisions (`kvwatch.ScanWritesSince`).
   A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.
   Every other scan of a bucket leaves an unread key that its watch went past out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
