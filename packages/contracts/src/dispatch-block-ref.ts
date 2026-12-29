@@ -2,7 +2,7 @@ import type { TextAsk } from "./dispatch-api";
 import { readAskBlocks } from "./dispatch-block-reader";
 import { hasControlCharacter } from "./dispatch-href";
 import { referenceTargetFits, utf8Bytes } from "./dispatch-text-rules";
-import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
+import { PROJECT_KEY_PATTERN, STEP_TASK_PATTERN } from "./dispatch-tools-constants";
 
 const encoder = new TextEncoder();
 
@@ -140,24 +140,71 @@ export function parseCanonicalBlockReference(value: string): DispatchBlockRefere
 
 export const PARENT_ATTRIBUTE = "parent";
 
-export function parseBlockPointerValue(value: string): string[] | undefined {
-  if (blockPointerValueProblem(value) !== undefined) {
+export interface BlockPointerReading {
+  readonly type: string;
+  readonly attribute: string;
+  readonly attrs: Readonly<Record<string, unknown>> | undefined;
+  readonly issueTreeCreatableSince: number | undefined;
+}
+
+function readsRolePlanNeeds(reading: BlockPointerReading | undefined): boolean {
+  if (
+    reading?.type !== "plan_task" ||
+    reading.attribute !== "needs" ||
+    (reading.issueTreeCreatableSince ?? 0) <= 0
+  ) {
+    return false;
+  }
+  const { role, steps, owner } = reading.attrs ?? {};
+  return (
+    typeof role === "string" &&
+    role.trim() !== "" &&
+    (typeof steps !== "string" || steps.trim() === "") &&
+    (typeof owner !== "string" || owner === "")
+  );
+}
+
+function isIssueOrDefaultTask(value: string): boolean {
+  const prefix = "dispatch://";
+  if (!value.startsWith(prefix) || hasControlCharacter(value)) return false;
+  const address = value.slice(prefix.length);
+  const slash = address.indexOf("/");
+  const issue = slash === -1 ? address : address.slice(0, slash);
+  if (!ISSUE_KEY_PATTERN.test(issue) || !referenceTargetFits(issue)) return false;
+  if (slash === -1) return true;
+  const path = address.slice(slash + 1);
+  const defaultTask = "tasks/default/";
+  return path.startsWith(defaultTask) && STEP_TASK_PATTERN.test(path.slice(defaultTask.length));
+}
+
+export function parseBlockPointerValue(
+  value: string,
+  reading?: BlockPointerReading
+): string[] | undefined {
+  if (blockPointerValueProblem(value, reading) !== undefined) {
     return undefined;
   }
   return value === "" ? [] : value.split(" ");
 }
 
-export function blockPointerValueProblem(value: string): string | undefined {
+export function blockPointerValueProblem(
+  value: string,
+  reading?: BlockPointerReading
+): string | undefined {
   if (value === "") {
     return undefined;
   }
   if (value.startsWith(" ") || value.endsWith(" ") || value.includes("  ")) {
     return `${JSON.stringify(value)} must be block references separated by exactly one space, with none leading or trailing`;
   }
-  return blockPointersProblem(value.split(" "));
+  return blockPointersProblem(value.split(" "), reading);
 }
 
-export function blockPointersProblem(values: readonly string[]): string | undefined {
+export function blockPointersProblem(
+  values: readonly string[],
+  reading?: BlockPointerReading
+): string | undefined {
+  const allowIssueNeeds = readsRolePlanNeeds(reading);
   const seen = new Set<string>();
   for (const value of values) {
     const item = itemBlockKind(value);
@@ -165,7 +212,13 @@ export function blockPointersProblem(values: readonly string[]): string | undefi
       const article = item === "ask" ? "an" : "a";
       return `${JSON.stringify(value)} is a block of ${article} ${item}: a block[] attribute points only at a block of a document`;
     }
-    if (parseCanonicalBlockReference(value) === undefined) {
+    if (
+      parseCanonicalBlockReference(value) === undefined &&
+      !(allowIssueNeeds && isIssueOrDefaultTask(value))
+    ) {
+      if (allowIssueNeeds) {
+        return `${JSON.stringify(value)} must name a canonical document block, issue, or default task (dispatch://<ISSUE>/tasks/default/<task>)`;
+      }
       return `${JSON.stringify(value)} is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>`;
     }
     if (seen.has(value)) {

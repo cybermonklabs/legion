@@ -171,7 +171,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
 	rig := start(t)
 	c.Provision(t, rig)
-	rig.Cluster.MoveAgreedStreamLeader(t, c.Stream, leaderMember)
+	rig.Cluster.MoveStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)
 	first, second := &entrant{Contender: a}, &entrant{Contender: b}
 	ctx := testwait.Context(t)
