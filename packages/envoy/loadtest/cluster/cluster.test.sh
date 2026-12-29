@@ -1422,7 +1422,7 @@ case $verb in
       # FAKE_SESSIONS has the server answer it.
       "sh -c # connection-memory-states"*)
         [ -n "${FAKE_SESSIONS:-}" ] || { echo 'loadgen connection-memory-states: connect: connection refused' >&2; exit 1; }
-        echo '{"states":[{"name":"drain","counts":[{"at":"2026-10-28T10:01:05Z","pools":{"dispatch-leases":[{"pid":12,"backend_start":"2026-10-28T09:20:00Z"}],"shared":[{"pid":11,"backend_start":"2026-10-28T09:20:00Z"}]}}]}]}'
+        echo '{"huge_pages":{"status":"off"},"states":[{"name":"drain","counts":[{"at":"2026-10-28T10:01:05Z","pools":{"dispatch-leases":[{"pid":12,"backend_start":"2026-10-28T09:20:00Z"}],"shared":[{"pid":11,"backend_start":"2026-10-28T09:20:00Z"}]}}]}]}'
         ;;
       "sh -c # server-speed"*)
         echo '{"at":["2026-10-28T12:00:00Z"],"seconds":[1.0114,0.998,1.25]}' | tee "$FAKE_DIR/runner/work/steps/shape/server-speed.json"
@@ -1431,6 +1431,11 @@ case $verb in
       "sh -c # server-network"*)
         [ -z "${FAKE_NETWORK_FAIL:-}" ] || { echo 'loadgen server-network: take the instance rows: connection refused' >&2; exit 1; }
         echo '{"at":"2026-10-28T12:00:00Z","seconds":60,"conns":32,"bytes_per_s":4000000000}' | tee "$FAKE_DIR/runner/work/steps/shape/network-limit.json"
+        ;;
+      # The runner's own script runs here, so that the fake loadgen gets the login that the script composes.
+      "sh -c # server-round-trip"*)
+        "${cmd[@]//\/work/$FAKE_DIR/runner/work}"
+        exit $?
         ;;
       # loadgen neighbour-seed on the DSN the runner composes, each call's script into neighbour-runs.
       *"/work/loadgen neighbour-seed "*)
@@ -2921,6 +2926,20 @@ case $1 in
       started: [{pod: "dispatch-5d9c", table: "public.meaning_vectors_p_acme", statement: "rebuild", index: "public.meaning_vectors_p_acme_issue_hnsw"}],
       rebuilds: [], refused: {}, no_gauge_pods: [], gauge: {state: "read"}}' >"$out" || exit 1
     ;;
+  # FAKE_ROUND_TRIP_LOST=N: the Nth reading of the run finds the instance refusing it.
+  server-round-trip)
+    dsn="" route="" prev=""
+    for a in "$@"; do
+      case $prev in -dsn-file) dsn=$(<"$a") ;; -route) route=$a ;; esac
+      prev=$a
+    done
+    printf '%s %s\n' "$route" "$(sed 's|//[^@]*@|//LOGIN@|' <<<"$dsn")" >>"$FAKE_DIR/round-trips"
+    if [ "$(wc -l <"$FAKE_DIR/round-trips")" = "${FAKE_ROUND_TRIP_LOST:-}" ]; then
+      echo 'loadgen server-round-trip: connect to the instance: connection refused' >&2
+      exit 1
+    fi
+    jq -cn --arg r "$route" '{at: "2026-10-28T12:00:00Z", route: $r, times: 1000, median_ms: 0.4123, p95_ms: 0.655}'
+    ;;
 esac
 exit 0
 LOADGEN
@@ -3396,7 +3415,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_MAX_WAL_SIZE FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS
+  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -3516,7 +3535,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -5186,10 +5205,10 @@ grep -qE '^ +automountServiceAccountToken: false$' "$fake/created.yaml" || fail 
   fail "the runner's requests and limits are not 8 CPU and 16Gi: $(grep -nE ' (cpu|memory):' "$fake/created.yaml")"
 ! grep -q 'cloud.google.com/compute-class' "$fake/created.yaml" || fail "the runner of an up that names no ComputeClass selects one"
 
-grep -qF -- "wait --for=condition=Ready pod -l job-name=runner" "$fake/kubectl.log" ||
-  fail "up did not wait for the runner Job's pod by its label"
-grep -qF -- "get pod -l job-name=runner -o jsonpath=" "$fake/kubectl.log" ||
-  fail "up did not read the runner Job's pod name by its label"
+grep -qF -- "wait --for=jsonpath={.status.ready}=1 job/runner" "$fake/kubectl.log" ||
+  fail "up did not wait for a ready pod of the runner Job"
+grep -qF -- "get pod -l job-name=runner --field-selector status.phase=Running -o jsonpath=" "$fake/kubectl.log" ||
+  fail "up did not read the name of the runner Job's running pod"
 [ "$(jq -r '.runner_pod // ""' "$run_dir/state.json")" = "$runner_pod" ] ||
   fail "up did not record the runner Job's pod in state.json: $(jq -c .runner_pod "$run_dir/state.json")"
 
@@ -9942,8 +9961,8 @@ for k in "1.2 12 1.2" "1.5 15 1.5"; do
     fail "the headroom step $f did not wait for the graphs on its stall log with no -deadline: $(cat "$fake/graph-runs" 2>/dev/null)"
   in_order "graphs-warm=$(kline "-out /work/steps/headroom-$f/graphs-warm-headroom-$f.json")" "replay=$(kline "run -source mix -allow-foreign -name headroom-$f ")"
 done
-{ grep -qE "^shape [^ ]+ verbs.json shape.json run.json related-checks.json$" "$fake/job-files-runs" && grep -qE "^shape [^ ]+ server-speed.json network-limit.json$" "$fake/job-files-runs"; } ||
-  fail "job-files did not ship verbs.json, shape.json, run.json and related-checks.json, and then server-speed.json and network-limit.json: $(cat "$fake/job-files-runs")"
+{ grep -qE "^shape [^ ]+ verbs.json shape.json run.json related-checks.json$" "$fake/job-files-runs" && grep -qE "^shape [^ ]+ server-speed.json round-trip-after.json network-limit.json$" "$fake/job-files-runs"; } ||
+  fail "job-files did not ship verbs.json, shape.json, run.json and related-checks.json, and then server-speed.json, round-trip-after.json and network-limit.json: $(cat "$fake/job-files-runs")"
 grep -qF 'the instance sent this pod at most 32 Gbit/s on 32 connections' "$tmp/out" || fail "shape does not say the most its instance sent: $(grep -i 'network' "$tmp/out")"
 in_order "replay=$(kline 'run -source mix -allow-foreign -name headroom-1.5 ')" "records=$(awk '/job-files -step/ && /related-checks.json/ { print NR; exit }' "$fake/kubectl.log")" "network=$(kline 'loadgen server-network -dsn-file')" \
   "job-files=$(awk '/job-files -step/ && /network-limit.json/ { print NR; exit }' "$fake/kubectl.log")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
@@ -10586,8 +10605,8 @@ FAKE_NETWORK_FAIL=1 run_cluster_fake_clock shape "${up_args[@]}" --dispatch-comm
   --after-hour-bound 20m
 ((RC == 0)) || fail "shape whose restarted pods were never ready and whose network could not be measured exited $RC, not 0: $(cat "$tmp/out")"
 grep -qF 'the run ships no network-limit.json: loadgen server-network: take the instance rows: connection refused' "$tmp/out" &&
-  grep -qE '^shape [^ ]+ server-speed.json$' "$fake/job-files-runs" && ! grep -q network-limit.json "$fake/job-files-runs" ||
-  fail "a network that could not be measured was not said with its cause, its file was shipped, or the other reading was not: $(cat "$fake/job-files-runs")"
+  grep -qE '^shape [^ ]+ server-speed.json round-trip-after.json$' "$fake/job-files-runs" && ! grep -q network-limit.json "$fake/job-files-runs" ||
+  fail "a network that could not be measured was not said with its cause, its file was shipped, or the other readings were not: $(cat "$fake/job-files-runs")"
 jq -e '.lost | startswith("no restarted Dispatch pod was ready within the start'"'"'s own bound, 900 s from the scale-up at ")' \
   "$fake/runner/work/steps/shape/after-ready.json" >/dev/null &&
   jq -e '.bound_s == 1200 and (.lost | startswith("no restarted Dispatch pod was ready within the start'"'"'s own bound"))' "$fake/runner/work/steps/shape/after-hour.json" >/dev/null &&
@@ -10626,9 +10645,10 @@ in_order "neighbour-stop=$(awk '/kill -TERM/ && /neighbour-shape/ { print NR; ex
   "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")"
 [ "$(grep -c '# connection-memory-states' "$fake/kubectl.log")" = 1 ] || fail "a step but the measured one counted its sessions at its drain"
 jq -e '[.states[].name] == ["drain", "stopped"] and (.states[0].counts[0].pools | keys) == ["dispatch-leases", "shared"]
-  and .states[0].from < .states[0].to and .states[0].to <= .states[1].from and .states[1].from < .states[1].to and .states[1].counts == []' \
+  and .states[0].from < .states[0].to and .states[0].to <= .states[1].from and .states[1].from < .states[1].to and .states[1].counts == []
+  and .huge_pages == {status: "off"}' \
   "$fake/runner/work/steps/shape/$file" >/dev/null ||
-  fail "the measured step's $file does not hold the drain to the servers' stop, with its one count, and the time from their stop to the next read of the instance: $(cat "$fake/runner/work/steps/shape/$file" 2>/dev/null)"
+  fail "the measured step's $file does not hold the drain to the servers' stop, with its one count, the time from their stop to the next read of the instance, and the instance's huge pages: $(cat "$fake/runner/work/steps/shape/$file" 2>/dev/null)"
 
 states=$(grep '^connection-memory-' "$fake/runner-starts" | sed -E 's/^(connection-memory-[a-z_]+) .* -state ([a-z_]+) -states ([^ ]+).*$/\1 \2 \3/')
 [ "$states" = "connection-memory-step_end step_end $split
@@ -12300,6 +12320,8 @@ source "$here/test-cilane.sh"
 source "$here/test-recall.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-sql-proxy.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-sql-proxy.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-shape-readings.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-shape-readings.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-requests.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-requests.sh"
 if [[ $cluster_test_part == image-* ]]; then

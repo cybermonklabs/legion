@@ -118,6 +118,38 @@ func TestTheCountNamesDispatchsPoolsAndLeavesNoSession(t *testing.T) {
 	}
 }
 
+func TestTheDrainsCountHoldsTheInstancesHugePages(t *testing.T) {
+	dsn := sessionsTestDatabase(t)
+	watch := holdSession(t, dsn, "loadgen-test-watch")
+	var want string
+	if err := watch.QueryRow(context.Background(), "show huge_pages_status").Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	read := func(dsn string) (status, why string) {
+		var out bytes.Buffer
+		if err := connectionMemoryStatesCommand(context.Background(), []string{"-pg-file", credentialTestFile(t, dsn), "-state", "drain"}, clocktest.New(cgWinStart), &out); err != nil {
+			t.Fatal(err)
+		}
+		var f struct {
+			HugePages struct {
+				Status string `json:"status"`
+				Error  string `json:"error"`
+			} `json:"huge_pages"`
+			States []connectionMemoryState `json:"states"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &f); err != nil || len(f.States) != 1 || len(f.States[0].Counts) != 1 {
+			t.Fatalf("the count at the drain printed %s (%v), want its one count", &out, err)
+		}
+		return f.HugePages.Status, f.HugePages.Error
+	}
+	if status, why := read(dsn); status != want || why != "" {
+		t.Errorf("the drain's count gives huge_pages_status %q (%q), want the server's %q", status, why, want)
+	}
+	if status, why := read(behindLink(t, dsn, 0, 0, 1)); status != "" || !strings.Contains(why, "connect") {
+		t.Errorf("a server that takes no connection after the count gives huge_pages_status %q (%q), want none and why", status, why)
+	}
+}
+
 func TestTheSplitEndsTheSharedPoolsSessionsAlone(t *testing.T) {
 	dsn := sessionsTestDatabase(t)
 	shared := []*pgx.Conn{holdSession(t, dsn, ""), holdSession(t, dsn, "")}

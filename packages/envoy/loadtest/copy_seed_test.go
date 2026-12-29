@@ -60,8 +60,9 @@ func TestACopyOfARestoredSeedNamesTheSeedAndTakesNoBuildBoundFromItsSnapshot(t *
 	}
 }
 
-// The seed's events are days younger than its manifest's snapshot. The copy counts its write targets
-// in the day to its newest event and moves that event to the copy's start, so no row lies ahead.
+// The seed's events are days younger than its manifest's snapshot, and the copy's own servers write
+// one more before the multiply. The copy counts its write targets in the day to the seed's newest
+// event and moves that event to the copy's start, and the servers' event keeps its time.
 func TestACopyOfARestoredSeedEndsAtItsNewestEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -83,6 +84,11 @@ func TestACopyOfARestoredSeedEndsAtItsNewestEvent(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update events e set created_at = $1::timestamptz - (select max(id) - e.id from events) * interval '1 minute'`, newest); err != nil {
 		t.Fatal(err)
 	}
+	var seedNewest int64
+	if err := database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&seedNewest); err != nil {
+		t.Fatal(err)
+	}
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"LATER","name":"Written by the copy's servers"}`)
 	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true})
 	if err != nil {
 		t.Fatal(err)
@@ -96,11 +102,14 @@ func TestACopyOfARestoredSeedEndsAtItsNewestEvent(t *testing.T) {
 	}) {
 		t.Errorf("the copy's write targets from %s to %s are %+v, want the seed's issue among them", w.From, w.To, w.Targets)
 	}
-	var last time.Time
-	if err := database.Pool.QueryRow(ctx, `select max(created_at) from events`).Scan(&last); err != nil {
+	var last, seedLast time.Time
+	if err := database.Pool.QueryRow(ctx, `select max(created_at), max(created_at) filter (where id <= $1) from events`, seedNewest).Scan(&last, &seedLast); err != nil {
 		t.Fatal(err)
 	}
-	if ahead := last.Sub(rec.StartedAt); ahead > 0 || ahead < -time.Second {
+	if ahead := seedLast.Sub(rec.StartedAt); ahead > 0 || ahead < -time.Second {
 		t.Errorf("the seed's newest event lies %s from the copy's start, want it at the start", ahead)
+	}
+	if last.After(rec.StartedAt) {
+		t.Errorf("an event lies %s after the copy's start, want the servers' own event at its own time", last.Sub(rec.StartedAt))
 	}
 }

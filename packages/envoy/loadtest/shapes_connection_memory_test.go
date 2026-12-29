@@ -20,13 +20,15 @@ func TestShapesReportPostsTheSessionsMemoryAndMovesNoVerdict(t *testing.T) {
 		"shared_mib": 200.0, "shared_mib_at_most": 204.8, "other_mib": 60.0, "mib": 160.0}
 	runs := func(files bool) []testRun {
 		a, b, c := shared("a", 3000, passingLines()), shared("b", 4000, passingLines()), shared("c", 5000, passingLines())
+		d, e := shared("d", 6000, passingLines()), shared("e", 7000, passingLines())
 		if files {
-			a.files = map[string]any{"connection-memory.json": map[string]any{"hour": hour(100, 40, 22400, 160), "split": split}}
-			b.files = map[string]any{"connection-memory.json": map[string]any{"hour": hour(110, 50, 20000, 125)}}
-			c.files = map[string]any{"connection-memory.json": map[string]any{"hour": map[string]any{"group": "unnamed", "at": "2026-12-01T17:00:05Z", "sessions": 9,
+			a.files = map[string]any{"connection-memory.json": map[string]any{"huge_pages": map[string]any{"status": "off"}, "hour": hour(100, 40, 22400, 160), "split": split}}
+			b.files = map[string]any{"connection-memory.json": map[string]any{"huge_pages": map[string]any{"status": "on"}, "hour": hour(110, 50, 20000, 125)}}
+			c.files = map[string]any{"connection-memory.json": map[string]any{"huge_pages": map[string]any{"error": "no such setting"}, "hour": map[string]any{"group": "unnamed", "at": "2026-12-01T17:00:05Z", "sessions": 9,
 				"pools": map[string]int{"unnamed": 9}, "why": "no sample lies 5 s inside stopped", "file_cache_why": "no sample in the window's last 2 minutes"}}}
+			d.files = map[string]any{"connection-memory-states.json": map[string]any{"huge_pages": map[string]any{"status": "on"}, "states": []any{}}}
 		}
-		return []testRun{a, b, c}
+		return []testRun{a, b, c, d, e}
 	}
 	verdicts := func(sum shapesSummary) string {
 		for i := range sum.Shapes {
@@ -63,9 +65,11 @@ func TestShapesReportPostsTheSessionsMemoryAndMovesNoVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"| 140 | dispatch-leases 40, shared 100 | 160 | 41.5 (0.20) | 22400 of 22400 (1.00) | - |",
-		"| 160 | dispatch-leases 50, shared 110 | 125 | 41.5 (0.20) | 25000 of 20000 (1.25) | - |",
-		"| 9 | unnamed 9 | - | - | - | no sample lies 5 s inside stopped; no sample in the window's last 2 minutes |",
+		"| 140 | dispatch-leases 40, shared 100 | 160 | off | 41.5 (0.20) | 22400 of 22400 (1.00) | - |",
+		"| 160 | dispatch-leases 50, shared 110 | 125 | on | 41.5 (0.20) | 25000 of 20000 (1.25) | - |",
+		"| 9 | unnamed 9 | - | - | - | - | no sample lies 5 s inside stopped; no sample in the window's last 2 minutes; huge_pages_status unread: no such setting |",
+		"| - | - | - | on | - | - | the run holds no connection-memory.json |",
+		"| - | - | - | - | - | - | the run holds no connection-memory.json; huge_pages_status unread: the run recorded none |",
 		"| shared 100 | 200 | 205 | 8 | 40 | 60 | 160 | - |",
 	} {
 		if !strings.Contains(string(md), want) {

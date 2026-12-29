@@ -54,7 +54,8 @@ func TestCampaignGivesItemTwosBoundToEachRunAtTheHeadsBuildAndPostsWhatItShipped
 		"the pass that started 580 s after the first restarted pod started", "item 2 lost: " + testAfterHourLost,
 		"item 2 lost: the run shipped no " + afterHourFile, "the base's control runs no item 2 and keeps no line",
 		"2400 lines (360000 bytes, 41000 gzipped)", "after_hour dispatch-7c4f-x1: a gap from", "the planned restart at",
-		"1 write taken after a restart", "3 seconds counted, the largest 48, 1 missed"} {
+		"1 write taken after a restart", "3 seconds counted, the largest 48, 1 missed",
+		"the run shipped no round-trip-before.json", "the run shipped no round-trip-after.json"} {
 		if !strings.Contains(result, want) {
 			t.Errorf("%s posts no %q:\n%s", campaignResultFile, want, result)
 		}
@@ -118,6 +119,36 @@ func TestTheResultPostsTheFixedComputationOfTheIdleInstance(t *testing.T) {
 	}
 	if s := speedText(dir); !strings.Contains(s, "took 1.011, 0.998, 1.250 s on the idle instance") {
 		t.Errorf("three times read %q", s)
+	}
+}
+
+func TestTheResultPostsTheRoundTripAndMarksOneAboveAMillisecond(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lines := roundTripText(dir)
+	if len(lines) != 2 || !strings.Contains(lines[0], "shipped no round-trip-before.json") || !strings.Contains(lines[1], "shipped no round-trip-after.json") {
+		t.Fatalf("a run without the files reads %q, want each reading lost by name", lines)
+	}
+	write := func(name string, median, p95 float64) {
+		if err := writeIndentedJSON(filepath.Join(dir, name), map[string]any{"at": "2026-12-01T10:00:00Z", "route": "proxy", "times": 1000, "median_ms": median, "p95_ms": p95}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const mark = "must be looked at before the run's response times count"
+	write("round-trip-before.json", 1, 1.25)
+	write("round-trip-after.json", 1.0104, 2.5)
+	lines = roundTripText(dir)
+	if !strings.Contains(lines[0], "1.000 ms") || !strings.Contains(lines[0], "1.250 ms") || !strings.Contains(lines[0], "1000 calls") || !strings.Contains(lines[0], "through the Auth Proxy") || strings.Contains(lines[0], mark) {
+		t.Errorf("a median of 1 ms over the proxy reads %q, want it with its p95 and its number of calls, and no mark", lines[0])
+	}
+	if !strings.Contains(lines[1], "1.010 ms") || !strings.Contains(lines[1], mark) {
+		t.Errorf("a median above 1 ms reads %q, want it marked", lines[1])
+	}
+	if err := os.WriteFile(filepath.Join(dir, "round-trip-after.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if lines = roundTripText(dir); !strings.Contains(lines[1], "round-trip-after.json") || strings.Contains(lines[1], " ms") {
+		t.Errorf("a file with no call reads %q, want the reading lost by name", lines[1])
 	}
 }
 
