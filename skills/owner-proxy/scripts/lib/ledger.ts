@@ -94,6 +94,8 @@ const authorityEntries = new Set([
   "shadow_report",
   "mode_hold",
   "mode_hold_cleared",
+  "principle_line",
+  "principle_retired",
 ]);
 
 export function createLedger(backend: LedgerBackend): Ledger {
