@@ -3,7 +3,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-cache="$script_dir/../actions/setup-bazel/remote-cache.sh"
+cache=${CACHE_HELPER_UNDER_TEST:-"$script_dir/../actions/setup-bazel/remote-cache.sh"}
 work=$(realpath "$(mktemp -d)")
 
 # shellcheck source=bazel/sh/test-lib.sh
@@ -12,34 +12,19 @@ source "$script_dir/../../bazel/sh/test-lib.sh"
 export RUNNER_TEMP="$work/temp" HOME="$work/home"
 export LEGION_CACHE_R2_ENDPOINT=endpoint.example LEGION_CACHE_R2_BUCKET=private-bucket
 export LEGION_CACHE_R2_ACCESS_KEY_ID=example LEGION_CACHE_R2_SECRET_ACCESS_KEY=example
-export BAZEL_REMOTE_WAIT_SECONDS=20
+export BUILDS=true REQUIRE_REMOTE_CACHE=true HEAD_REPOSITORY=example/legion REPOSITORY=example/legion ACTOR=example
+export GITHUB_OUTPUT="$work/github-output"
+export BAZEL_REMOTE_WAIT_SECONDS=2
+export BAZEL_REMOTE_GRPC_ADDRESS=127.0.0.1:0 BAZEL_REMOTE_HTTP_ADDRESS=127.0.0.1:0
 export GITHUB_RUN_ID=12 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=ci
 unset GITHUB_REF_NAME GITHUB_EVENT_NAME
 mkdir -p "$RUNNER_TEMP" "$HOME"
-trap 'bash "$cache" stop; rm -rf "$work"' EXIT
+trap 'RUNNER_TEMP="$work/temp" bash "$cache" stop; rm -rf "$work"' EXIT
 
-read -r BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS < <(python3 - <<'PY'
-import socket
-
-sockets = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
-print(*(f"127.0.0.1:{s.getsockname()[1]}" for s in sockets))
-PY
-)
-export BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS
-
-cat > "$work/bazel-remote" <<'PY'
-#!/usr/bin/env python3
-import os
-import socket
-import sys
-import time
-
-flags = dict(argument[2:].split("=", 1) for argument in sys.argv[1:])
-os.makedirs(flags["dir"])
-addresses = [flags[name].rsplit(":", 1) for name in ("grpc_address", "http_address")]
-listeners = [socket.create_server((host, int(port))) for host, port in addresses]
-time.sleep(300)
-PY
+cat > "$work/bazel-remote" <<'SH'
+#!/bin/sh
+: > "$RUNNER_TEMP/proxy-started"
+SH
 chmod +x "$work/bazel-remote"
 
 fill() {
@@ -58,8 +43,22 @@ drain() {
   output=$(bash "$cache" "${1:-drain}" 2>&1) || status=$?
 }
 
-bash "$cache" start "$work/bazel-remote" 2.6.4
+bash "$cache" decide
+check "a caller supplying all old inputs goes local" "$(is "$(cat "$GITHUB_OUTPUT")" "use=false")"
+status=0
+bash "$cache" start "$work/bazel-remote" 2.6.4 || status=$?
+check "an explicit old start is refused" "$(is "$status" 1)"
+check "the old proxy was never launched" "$([ ! -e "$RUNNER_TEMP/proxy-started" ] && echo true || echo false)"
+bash "$cache" stop
+
+# Retained drain diagnostics operate on process state from an older setup.
+sleep 300 </dev/null >/dev/null 2>&1 &
+pid=$!
+read -r stat < "/proc/$pid/stat"
+read -r -a fields <<< "${stat##*) }"
+printf '%s %s\n' "$pid" "${fields[19]}" > "$RUNNER_TEMP/bazel-remote.pid"
 log="$RUNNER_TEMP/bazel-remote.log"
+: > "$log"
 proxy="$RUNNER_TEMP/bazel-remote"
 refusals="setup-bazel: calls bazel-remote refused because --max_size left no room:"
 
@@ -75,8 +74,9 @@ printf '2026/12/28 10:00:00 GRPC BYTESTREAM WRITE COMPLETED: uploads/u/blobs/%s/
   fill "$proxy/later" 7
   printf '2026/12/28 10:00:02 S3 UPLOAD %s cas.v2/aa/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$hash" >> "$log"
 ) &
+upload_pid=$!
 drain
-wait
+wait "$upload_pid"
 check "drain waits for a queued upload before it reports" "$(is "$output" "$refusals 0"$'\n'"$(folder_line)")"
 
 for verb in READ WRITE; do
@@ -99,7 +99,7 @@ BAZEL_REMOTE_SIZE_SECONDS=1 PATH="$work/bin:$PATH" drain
 check "drain passes when the folder's size takes too long" "$(is "$status" 0)"
 check "drain stops measuring at its time limit" "$([ "$SECONDS" -lt 10 ] && echo true || echo false)"
 check "drain says that it did not measure the folder" \
-  "$(is "$output" "::warning::$refusals 2"$'\n'"setup-bazel: bazel-remote's folder: not measured within 1 s")"
+  "$(is "$output" "::warning::$refusals 2"$'\n'"setup-bazel: bazel-remote's folder: not measured")"
 
 RUNNER_TEMP="$work/no-proxy" drain
 check "drain passes in a job with no proxy" "$(is "$status" 0)"
