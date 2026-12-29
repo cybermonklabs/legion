@@ -44,7 +44,7 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 	unresolved := state == "unknown final proof" || state == "denied final proof"
 	proofRequested := make(chan struct{}, 1)
 	var unreadable atomic.Bool
-	rig := newCICopyGrantRelayRig(t, grant, state == "denied final proof", func(uri string) string {
+	rig := newCICopyGrantRelayRigUnowned(t, grant, state == "denied final proof", func(uri string) string {
 		if !unresolved {
 			return uri
 		}
@@ -123,6 +123,7 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 	rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
 	other := startSessionStandIn(t, rig.url, wildcard, answerDone)
 	rig.subscribe(t, consumerRegistration(wildcard, "resume", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>"))
+	rig.relays.setOwned(true)
 	initial := client.receive(t, 1)[0]
 	isReceipt := func(got relayedFrame) bool {
 		return got.seq == receiptSeq && got.item.Topic == receipt.Topic && got.item.Source == receipt.Source &&
@@ -175,7 +176,7 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 	rig.noneThroughMarker(t, other, wildcard)
 }
 
-func newCICopyGrantRelayRig(t *testing.T, name string, denyInfo bool, resolverURL func(string) string) *relayRig {
+func newCICopyGrantRelayRigUnowned(t *testing.T, name string, denyInfo bool, resolverURL func(string) string) *relayRig {
 	t.Helper()
 	const machine = "ci-copy-grant"
 	var permissions natsgrant.Permissions
@@ -217,7 +218,6 @@ func newCICopyGrantRelayRig(t *testing.T, name string, denyInfo bool, resolverUR
 	rig.harness.config.client = resolver
 	relay := startUnownedRelayRig(t, rig, server.AdminURL, nil)
 	shortenEdgeNakLadder(relay.relays)
-	relay.relays.setOwned(true)
 	return relay
 }
 
@@ -259,7 +259,6 @@ func testSessionRelayUnresolvedCICopy(t *testing.T, readableProof, unknownProof 
 	})
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, info.URL()), info.URL(), relayPauseFirst, relayPauseMax)
 	shortenEdgeNakLadder(rig.relays)
-	rig.relays.setOwned(true)
 	ctx := testwait.Context(t)
 	js := rig.harness.client.JS()
 	if _, err := js.AddStream(&natsgo.StreamConfig{
@@ -309,6 +308,7 @@ func testSessionRelayUnresolvedCICopy(t *testing.T, readableProof, unknownProof 
 	unreadable.Store(true)
 	client := startSessionStandIn(t, rig.url, follower, answerDone)
 	rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
+	rig.relays.setOwned(true)
 	fence := client.receive(t, 1)[0]
 	if fence.seq != receiptSeq || fence.item.EventID != receipt.EventID {
 		t.Fatalf("an unreadable copy reached the session before its receipt: %+v", fence)
@@ -432,7 +432,10 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 	)
 	for _, row := range []string{"just registered", "disconnected", "live-only control"} {
 		t.Run(row, func(t *testing.T) {
-			rig := newRelayRig(t)
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			if row == "live-only control" {
+				rig.relays.setOwned(true)
+			}
 			js := rig.harness.client.JS()
 			for _, stream := range []natsgo.StreamConfig{
 				{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
@@ -484,6 +487,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			client := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "after-webhook", self, filter))
+			rig.relays.setOwned(true)
 			first := client.receive(t, 1)[0]
 			second := client.receive(t, 1)[0]
 			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic || second.seq <= first.seq {
