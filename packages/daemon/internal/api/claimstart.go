@@ -103,14 +103,7 @@ func (s *server) taskHeldRetry(r *http.Request, c supervise.Claim, fresh bool) (
 		launch := *c.Pending.TaskLaunch
 		return &launch, []string{launch.Issue}, true, nil
 	}
-	if s.taskRetryIssues == nil {
-		return nil, nil, false, nil
-	}
-	issues, err := s.taskRetryIssues(r.Context(), c.Token)
-	if err != nil || len(issues) == 0 {
-		return nil, nil, false, err
-	}
-	return nil, issues, true, nil
+	return nil, nil, false, nil
 }
 
 func launchNumber(launch *claim.TaskLaunch) uint64 {
