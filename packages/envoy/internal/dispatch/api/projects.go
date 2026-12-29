@@ -127,6 +127,10 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
+	if err := goingMutation(r.Context()).prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return createdProject{}, false
+	}
 	if err := heldProjectKeyRefusal(r.Context(), tx, input.Key); err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
@@ -171,6 +175,16 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	if payload, ok := event.Payload.(model.ProjectCreatedPayload); ok {
 		created.RankRevision = payload.RankRevision
+	}
+	if mutation := goingMutation(r.Context()); mutation != nil {
+		if created.Key != mutation.item {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return createdProject{}, false
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusCreated); err != nil {
+			s.writeHandlerError(w, r, err)
+			return createdProject{}, false
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

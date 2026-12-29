@@ -119,7 +119,7 @@ func observeSetting(tool goingtools.Tool, args map[string]any, change fieldChang
 	case projectMember:
 		listed := slices.Contains(change.settings.People, change.person)
 		remove, _ := args["remove"].(bool)
-		return []string{"access"}, map[string]any{"listed": listed}, map[string]any{"listed": !remove}
+		return []string{"listed"}, map[string]any{"listed": listed}, map[string]any{"listed": !remove}
 	case memberKind:
 		return []string{"member_kind"},
 			map[string]any{"member_kind": change.member.MemberKind},

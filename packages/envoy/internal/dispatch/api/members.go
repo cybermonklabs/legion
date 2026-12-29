@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -54,6 +55,21 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	mutation := goingMutation(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var held map[string]json.RawMessage
+	if mutation != nil {
+		var was string
+		if err := tx.QueryRow(ctx, `select member_kind from people where email = $1`,
+			model.CanonicalLogin(r.PathValue("email"))).Scan(&was); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		held = goingMemberValues(was)
+	}
 	member, err := access.SetMemberKind(ctx, tx, r.PathValue("email"), kind)
 	var owns *access.MemberOwns
 	switch {
@@ -69,6 +85,13 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if err := mutation.keepSetting(ctx, tx, model.CanonicalLogin(r.PathValue("email")), "", held,
+			goingMemberValues(member.MemberKind), http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)

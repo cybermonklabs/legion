@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The command bar carries out a change to how Dispatch is set up, and reverses it. A person writes what they want of a project, of who owns it and who sees it, or of a person's membership; the bar proposes one change with what each value holds now, the person approves it, and the route the person's own click takes writes it. Undo puts back every value nobody else has changed since, and names the ones it kept. Where the bar is unsure which change is meant, or the request leaves out a value the route needs, it asks instead of guessing.
+time: 2026-12-29T14:47:05Z
+custom:
+  Issue: INFRA-1588

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -190,10 +191,31 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	if !s.mayChangeAccess(w, r, by, owner, err) {
 		return
 	}
+	person, _ := access.PersonPrincipal(r.PathValue("email"))
+	mutation := goingMutation(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var held map[string]json.RawMessage
+	if mutation != nil {
+		record, err := access.ReadProject(ctx, tx, key, access.VisibilityArgument(*model.ServerViewer))
+		if err != nil {
+			s.writeAccessError(w, r, err)
+			return
+		}
+		held = goingAccessValues(record, person)
+	}
 	answer, appended, err := write(ctx, tx, key)
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if err := mutation.keepSetting(ctx, tx, key, person, held, goingAccessValues(answer, person), http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)

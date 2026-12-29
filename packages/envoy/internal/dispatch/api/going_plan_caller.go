@@ -230,6 +230,10 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		mutation.following = &shown.Following
+	} else if row.Class == goingtools.Setting {
+		if err := json.Unmarshal(row.Before, &mutation.settingBefore); err != nil {
+			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
 	} else if row.Class == goingtools.DocumentEdit {
 		var base goingDocumentBase
 		if err := json.Unmarshal(row.Before, &base); err != nil {

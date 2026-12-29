@@ -40,15 +40,18 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 // from what a worker says happened or from a later read. Delivered names the agents and roles a
 // comment's links sent it to, which no Undo calls back.
 type Effect struct {
-	Kind      string                     `json:"kind"`
-	Item      string                     `json:"item"`
-	Fields    []string                   `json:"fields"`
-	Before    map[string]json.RawMessage `json:"before"`
-	After     map[string]json.RawMessage `json:"after"`
-	Sequence  int                        `json:"sequence"`
-	Artifact  string                     `json:"artifact,omitempty"`
-	Comment   string                     `json:"comment,omitempty"`
-	Delivered []string                   `json:"delivered,omitempty"`
+	Kind     string                     `json:"kind"`
+	Item     string                     `json:"item"`
+	Fields   []string                   `json:"fields"`
+	Before   map[string]json.RawMessage `json:"before"`
+	After    map[string]json.RawMessage `json:"after"`
+	Sequence int                        `json:"sequence"`
+	Artifact string                     `json:"artifact,omitempty"`
+	Comment  string                     `json:"comment,omitempty"`
+	// Person is the login a setting row named beside its project: the person it put on the
+	// project's list or took off it.
+	Person    string   `json:"person,omitempty"`
+	Delivered []string `json:"delivered,omitempty"`
 }
 
 type Landing struct {

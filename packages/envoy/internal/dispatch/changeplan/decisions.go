@@ -58,6 +58,7 @@ var operations = []operation{
 	{"due", "Does `request` ask to set, move or clear the due date or deadline of an existing issue?", "the due date", []string{"due_date"}},
 	{"release", "Does `request` ask to release, drop or clear the claim that someone holds on an existing issue, such as: release A-1?", "the claim", []string{"dispatch_claim"}},
 	{"claim", "Does `request` ask to claim an existing issue for the person who writes?", "the claim", []string{"dispatch_claim"}},
+	{"setting", "Does `request` ask to change this Dispatch itself rather than an issue: to create a project, to change a project's default assignee, the repository its issues take by default or whether its sessions must be proved, to give a project to another person, to change who may see a project, to name a person on a project's list or take them off it, or to make a person a full or a restricted member of this Dispatch? Answer no for a change to an issue, to a comment, to a message or to a document.", "", nil},
 }
 
 type intent struct {

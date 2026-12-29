@@ -63,7 +63,7 @@ func TestASettingRowTakesThePersonsOwnRouteAndShowsWhatChanges(t *testing.T) {
 		},
 		"a person is taken off a project's list": {
 			tool: "dispatch_project_member", arguments: `{"project":"CORE","person":"bo@example.com","remove":true}`,
-			item: "CORE", fields: []string{"access"},
+			item: "CORE", fields: []string{"listed"},
 			before: `{"listed":true}`, after: `{"listed":false}`,
 			method: "DELETE", path: "/api/v2/projects/CORE/access/persons/bo@example.com", body: ``,
 		},

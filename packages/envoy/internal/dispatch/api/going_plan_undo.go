@@ -421,6 +421,9 @@ func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingp
 		}
 		return err
 	}
+	if effect.Kind == goingSettingKind {
+		return goingSettingVisible(ctx, reader, effect)
+	}
 	_, err := reader.issue(ctx, effect.Item)
 	return err
 }
@@ -439,6 +442,9 @@ func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effe
 
 func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *goingRouteMutation, error) {
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields}
+	if effect.Kind == goingSettingKind {
+		return s.prepareGoingSettingUndo(ctx, reader, effect, line)
+	}
 	if effect.Kind == "comment" {
 		issue, err := reader.issue(ctx, effect.Item)
 		if err != nil {

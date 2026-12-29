@@ -229,6 +229,9 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	if err != nil {
 		return nil, err
 	}
+	if proposal, planned, err := p.settingChanges(asked); planned || err != nil {
+		return proposal, err
+	}
 	if !asked.changes() {
 		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues, and message the agents that work on them. What should change, and on which issue?")
 	}

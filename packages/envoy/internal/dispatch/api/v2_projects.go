@@ -197,6 +197,17 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := goingMutation(r.Context()).prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var held map[string]json.RawMessage
+	if goingMutation(r.Context()) != nil {
+		if held, err = goingProjectValues(r.Context(), tx, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	var events []model.Event
 	if body.DefaultAssignee != nil {
 		event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
@@ -234,6 +245,17 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if event != nil {
 			events = append(events, *event)
+		}
+	}
+	if mutation := goingMutation(r.Context()); mutation != nil {
+		written, err := goingProjectValues(r.Context(), tx, key)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := mutation.keepSetting(r.Context(), tx, key, "", held, written, http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
