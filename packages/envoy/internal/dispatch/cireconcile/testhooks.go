@@ -18,7 +18,7 @@ func StampCarriedForTest(ctx context.Context, pool *store.Pool, repo string, num
 		return err
 	}
 	r := &Reconciler{Pool: pool, Logger: slog.Default()}
-	r.stampRead(ctx, keptFor{kept: kept}, head, true, created, false)
+	r.stampRead(ctx, keptFor{kept: kept}, head, created, false)
 	return nil
 }
 

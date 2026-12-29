@@ -399,6 +399,19 @@ func TestAWholeReadKeepsItsRequestUntilItsMarkLands(t *testing.T) {
 	}
 
 	h.askWholeRead(pull)
+	h.exec(`update pull_request_heads set
+		ci_reconcile_retry_at = $3, ci_reconcile_read_failures = 2, ci_reconcile_workflow_failures = 3
+		where repo = $1 and number = $2`, gitHubRepository, pull.number, h.ciClock.Now().Add(-time.Second))
+	readBackoff := func() (read, workflow int, cleared bool) {
+		t.Helper()
+		err := h.pool.QueryRow(h.ctx, `select ci_reconcile_read_failures, ci_reconcile_workflow_failures,
+			ci_reconcile_retry_at is null from pull_request_heads where repo = $1 and number = $2`,
+			gitHubRepository, pull.number).Scan(&read, &workflow, &cleared)
+		if err != nil {
+			t.Fatalf("read the requested head's retry state: %v", err)
+		}
+		return read, workflow, cleared
+	}
 	h.failMarkOnce(issue)
 	after := h.lastMark()
 	h.pass()
@@ -406,11 +419,19 @@ func TestAWholeReadKeepsItsRequestUntilItsMarkLands(t *testing.T) {
 	if asked := h.wholeReadAsked(pull); asked != pull.sha {
 		t.Fatalf("after a whole read whose mark failed the request names %q, want %.7s", asked, pull.sha)
 	}
+	if read, workflow, cleared := readBackoff(); read != 2 || workflow != 3 || cleared {
+		t.Fatalf("the failed completion lost retry state: read failures %d, workflow failures %d, deadline cleared %t",
+			read, workflow, cleared)
+	}
 
 	h.pass()
 	h.requireMarks(after, map[string]int{issue: 1}, "the whole read after the one whose mark failed, which wrote nothing new")
 	if asked := h.wholeReadAsked(pull); asked != "" {
 		t.Fatalf("after the whole read whose mark landed the request names %.7s, want it cleared", asked)
+	}
+	if read, workflow, cleared := readBackoff(); read != 0 || workflow != 0 || !cleared {
+		t.Fatalf("the completed whole read kept retry state: read failures %d, workflow failures %d, deadline cleared %t",
+			read, workflow, cleared)
 	}
 }
 

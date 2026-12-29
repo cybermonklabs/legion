@@ -446,8 +446,11 @@ func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 	if asked := h.github.sincePath(0, runsOf(gaveUp)); len(asked) != 1 {
 		t.Fatalf("the head GitHub answered 502 for was read %d times before its wait passed, want once", len(asked))
 	}
-	if line := h.passLine(); number(t, line, "heads_held") != 1 || number(t, line, "heads_unread") != 0 {
-		t.Fatalf("the pass line inside the wait is %v, want the head held and none taken up", line)
+	if line := h.passLine(); number(t, line, "heads_unread") != 0 {
+		t.Fatalf("the pass line inside the wait is %v, want no due heads", line)
+	}
+	if work, err := h.replica().schedule(h.ctx); err != nil || !work.pending || work.ready() {
+		t.Fatalf("the successor's schedule is %+v, %v, want the failed head held until its retry", work, err)
 	}
 	reads.take()
 
@@ -960,113 +963,6 @@ func TestAPassKeysRecordsByTheNameGitHubGivesTheRepository(t *testing.T) {
 	}
 	if state := h.stateAt(gitHubRepository, second.number, second.sha); state == nil || len(state.Checks) != 1 {
 		t.Fatalf("the second pass did not reuse GitHub's learned case for the record: %+v", state)
-	}
-}
-
-// projectDefault makes repository the default repository of a project of its own.
-func (h *harness) projectDefault(repository string) {
-	h.t.Helper()
-	if _, err := h.pool.Exec(h.ctx, `
-		insert into projects (key, name, default_assignee, default_repo) values ($1, 'CI reconcile', 'alice', $2)
-	`, fmt.Sprintf("CIR%d", h.projects()+1), repository); err != nil {
-		h.t.Fatalf("make %s a project's default repository: %v", repository, err)
-	}
-}
-
-// projects is how many projects the harness's database holds.
-func (h *harness) projects() int {
-	h.t.Helper()
-	var count int
-	if err := h.pool.QueryRow(h.ctx, `select count(*) from projects`).Scan(&count); err != nil {
-		h.t.Fatalf("count the projects: %v", err)
-	}
-	return count
-}
-
-// A project's default repository the App is installed on nowhere is named at WARN, with the other
-// such repositories in one line, and at most once an hour: a pass inside the hour checks nothing,
-// and the pass an hour on names it again. A repository the App is on, spelled in another case, is
-// not named. The control is a check at every pass, which names it at the second pass too.
-func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(h.ciClock.Now())
-	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	h.projectDefault("acme/widgets")
-	h.projectDefault("acme/gone")
-	const warning = "ci reconcile skipped a repository it holds no token for"
-
-	h.pass()
-
-	lines := h.lines(warning)
-	if len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone" || number(t, lines[0], "count") != 1 {
-		t.Fatalf("the first pass logged %v, want one line naming acme/gone alone", lines)
-	}
-	advance(AppCheckInterval - time.Second)
-	h.pass()
-	if lines := h.lines(warning); len(lines) != 1 {
-		t.Fatalf("a pass inside the hour logged the warning again: %v", lines)
-	}
-	advance(time.Second)
-	h.pass()
-	if lines := h.lines(warning); len(lines) != 2 {
-		t.Fatalf("the pass an hour on logged %d warnings in all, want two", len(lines))
-	}
-}
-
-// A suspended installation is skipped without a mint and cannot cover a project
-// default. A live installation whose mint fails is instead unreadable, and its
-// failure does not prevent the pass from checking other accounts.
-func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(h.ciClock.Now())
-	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	reads := &readRecorder{}
-	h.reconciler.GitHubReads = reads.record
-	h.github.refuseInstallationMint(2, "Frozen", true)
-	h.github.refuseInstallationMint(3, "Broken", false)
-	h.projectDefault("acme/widgets")
-	h.projectDefault("acme/gone")
-	h.projectDefault("frozen/tools")
-	h.projectDefault("broken/tools")
-	const (
-		missing    = "ci reconcile skipped a repository it holds no token for"
-		suspended  = "ci reconcile skipped a repository whose App installation is suspended"
-		unreadable = "ci reconcile did not read the repositories of an App installation"
-	)
-
-	h.pass()
-
-	got := reads.take()
-	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded {
-		t.Fatalf("the pass recorded %+v, want one failed CI reconcile attempt", got)
-	}
-	cause := got[0].cause
-	if !strings.Contains(cause, "the App installation on Frozen is suspended") || !strings.Contains(cause, "frozen/tools") {
-		t.Errorf("the cause was %q, want a suspended installation cause for Frozen and frozen/tools", cause)
-	}
-	_, missingCause, _ := strings.Cut(cause, "installed on no repository")
-	if !strings.Contains(missingCause, "acme/gone") || strings.Contains(strings.ToLower(missingCause), "frozen") {
-		t.Errorf("the cause was %q, want only acme/gone named in the missing installation cause", cause)
-	}
-	if lines := h.lines(missing); len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone" || number(t, lines[0], "count") != 1 {
-		t.Errorf("the pass logged %v, want one missing line naming acme/gone alone", lines)
-	}
-	if lines := h.lines(suspended); len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["account"] != "Frozen" || lines[0]["defaults_unchecked"] != "frozen/tools" {
-		t.Errorf("the pass logged %v, want one suspended warning naming Frozen and frozen/tools", lines)
-	}
-	lines := h.lines(unreadable)
-	if len(lines) != 1 || number(t, lines[0], "installation") != 3 || lines[0]["account"] != "Broken" || lines[0]["defaults_unchecked"] != "broken/tools" {
-		t.Fatalf("the pass logged %v, want one unreadable line naming installation 3 on Broken and broken/tools", lines)
-	}
-	if calls := h.github.sincePath(0, "/app/installations/2/access_tokens"); len(calls) != 0 {
-		t.Fatalf("the pass tried to mint a token for a suspended installation: %v", calls)
-	}
-	advance(AppCheckInterval - time.Second)
-	h.pass()
-	if absent, frozen, unread := h.lines(missing), h.lines(suspended), h.lines(unreadable); len(absent) != 1 || len(frozen) != 1 || len(unread) != 1 {
-		t.Fatalf("a pass inside the hour logged %d missing, %d suspended and %d unreadable lines in all, want one each", len(absent), len(frozen), len(unread))
 	}
 }
 
@@ -1989,13 +1885,9 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 	})
 
 	// A head GitHub refuses for good (404) is given up: stamped at its head and marked given up
-	// (ci_gave_up_sha), so no pass reads it again at that commit, beside a listener that marks
-	// records (unreadHeadsQuery) and beside the older one (openHeadsQuery) alike; and the issue
-	// that holds its pull request is marked, whether or not the bucket holds a record of the head.
-	// The deadline is cleared only where it holds none; it is never set to infinity, which the
-	// bucket's own MaxAge would make a lie. The controls are the older listener's round as it was,
-	// which reads the given-up head again, and a give-up that marks only where no record is held,
-	// under which the head whose record a webhook wrote is not marked.
+	// (ci_gave_up_sha), so subsequent passes leave it out at that commit. The issue holding its
+	// pull request is marked whether or not the bucket holds a record of the head. The deadline is
+	// cleared only when no record remains so it cannot outlive the bucket's retention.
 	for _, row := range []struct {
 		name            string
 		marking, record bool

@@ -37,18 +37,12 @@
 //     the CI bucket's
 //     records hold, with no setting (besideMarks). Beside a listener that marks records, which
 //     marks every record it writes and asks for reads of the heads it holds (below), such a head is
-//     read on the pass's own doubling wait. Beside a
-//     listener that writes no mark and asks for no read, the pass reads every open head again at
-//     each pass in turn, where the process knows which listener ran in the last hour, as the pass
-//     that listed every open pull request did, those stamped beside a listener that marks records
-//     included (openHeadsQuery): a held head whose end webhook was lost reaches its record within
-//     a round, which each pass's bound and RequestPace hold to about what the listing pass spent.
-//     A process that does not know reads the unread heads alone (knowsTheLastHour). No pass clears
-//     the stamps of other heads. A head whose record the CI bucket expired while its pull request
-//     stays open at that commit is read again once its row's deadline passes
-//     (ci_record_expires_at, checkExpired), and a head whose read brings no record marks the issues
-//     that hold its pull request (markHead), so the check states settler withdraws a state it
-//     computed from the record that is gone. No pass reads a former head of a pull request.
+//     read on the pass's own doubling wait. Beside a listener that writes no mark and asks for no
+//     read, those unread heads remain owed to each pass. A head whose record the CI bucket expired
+//     while its pull request stays open at that commit is read again once its row's deadline passes
+//     (ci_record_expires_at, checkExpired). A head whose read brings no record marks the issues that
+//     hold its pull request (markHead), so the check states settler withdraws a state it computed
+//     from the record that is gone. No pass reads a former head of a pull request.
 //     The pass runs beside the older listener once no listener's webhook has written a mark the
 //     bucket holds in the last hour (MarkWindow), and so an hour after a rollback of the marking
 //     listener, whatever marks that listener left in the bucket and however often Dispatch
@@ -94,9 +88,7 @@
 // installation, at the same pace and under the same limits, each query after the first preceded by
 // a wait that holds those queries to RollupGraphQLTimePerMinute of GitHub's GraphQL time a minute
 // on average, within a share of the pass of its own (RollupShare states that share and when the
-// read ends). No later pass sends a GraphQL query. Once an hour a pass also compares the
-// repositories projects default to with the App's installations, and names at WARN each one the
-// App is missing from (checkApp).
+// read ends). Only the first pass that takes up heads reads their rollups.
 //
 // A process's first pass reads the records of the heads it takes up from the CI bucket alone
 // before it takes up any, logs what the bucket holds of them, asks GitHub for the heads' CI
@@ -105,7 +97,8 @@
 // every pass logs each head whose read repaired its record (noteRepair). So the log shows what a
 // new process started with and what its passes mended, which the pass line's counts do not.
 //
-// A deployment bounds one pass at its loop's interval (Reconciler.PassTimeout).
+// RunReconcile wakes at startup, when a head changes, and when a known read or expiry falls due.
+// Reconciler.PassTimeout bounds one pass.
 // A test process can end it at its own give-up instead (Reconciler.PassDeadline).
 // The pass reads Postgres, the CI bucket and GitHub, and writes the CI bucket and head stamps.
 // It holds no lease of its own. Lease names the one a caller's loop runs it under, so one
@@ -134,7 +127,7 @@ import (
 )
 
 const (
-	// Interval is how often the running pass takes up heads (Pass).
+	// Interval is the default pass bound and the shared pacing period for reads.
 	Interval = 5 * time.Minute
 
 	// Lease names the lease one pass runs under. Two processes passing at once would each spend the
@@ -142,7 +135,7 @@ const (
 	// make twice: each is a compare-and-swap that applies an observation GitHub already holds, and a
 	// head two passes stamp is stamped with the one commit. A give-up and the end of a whole-read
 	// request are not, since a later holder's pass can have read the head since: they need the
-	// generation of this lease (duty.RunLeasedFenced), and a loop without it lets them land late.
+	// generation that duty.ExclusiveFenced gives the pass.
 	Lease = "ci-reconcile"
 
 	// UnreadGrace is how long after the event that moved a head a pass waits before it takes the
@@ -236,6 +229,7 @@ type Reconciler struct {
 	VerifyLeases    duty.Leases
 	VerifyEvery     time.Duration
 	now             func() time.Time
+	retryNow        func() time.Time // Test clock for PostgreSQL retry deadlines.
 	passClock       clock.Clock
 	verifyPaceMu    sync.Mutex
 	verifySlotAt    time.Time
@@ -256,32 +250,17 @@ type Reconciler struct {
 	// its episode was retired, so a failed delete can be retried without another read or stop.
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
-	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
-	// one whose records do not carry it after its read (CarriesHead's effective answer), and,
-	// beside the older listener, one it stamped, which its round reads again in turn (waits.go).
-	// markedAt is the newest time a
-	// listener's webhook wrote the mark of a record the bucket holds (cistore's State.WebhookAt),
-	// as this process's reads of the bucket's marks found it (readMarks), which keeps the pass
-	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is where the
-	// last of those reads that succeeded ended, past which the next one goes on; servedAt is when
-	// this process last began a pass, and servingSince when it began to serve each period with no
-	// gap (serve), which with markCursor says whether it knows which listener ran in the last
-	// MarkWindow (knowsTheLastHour). They decide only which heads a pass reads: no pass clears the
-	// stamps of the open heads, which are in the database every process shares. Only Pass touches
-	// them.
-	headWaits    map[headKey]headWait
-	markedAt     time.Time
-	markCursor   cistore.MarksCursor
-	servedAt     time.Time
-	servingSince time.Time
+	// headWaits tracks unread heads whose reads failed or whose records still do not carry them.
+	// markedAt is the latest webhook mark read from the CI bucket. markCursor is where the
+	// last successful read of those marks ended.
+	headWaits  map[headKey]headWait
+	markedAt   time.Time
+	markCursor cistore.MarksCursor
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
-	// repositories projects default to with the App's installations (checkApp). startRead says
-	// this process's start read has run (readStart), at its first pass that read the heads it
-	// takes up. Only Pass touches them.
-	githubNames  map[string]string
-	appCheckedAt time.Time
-	startRead    bool
+	// (learnGitHubName), keyed by the row's name. startRead says the first pass that took up
+	// heads has read their records and rollups (readStart).
+	githubNames map[string]string
+	startRead   bool
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
 	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read

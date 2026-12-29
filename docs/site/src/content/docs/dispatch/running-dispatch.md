@@ -604,7 +604,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 
 ### GitHub reads
 
-`github` reports four background reads, in the order below. Each runs under a lease, so one server makes the read in each period.
+`github` reports four background reads, in the order below. Each uses a lease so one server handles the work.
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
@@ -617,7 +617,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
   nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
-- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, in passes every 5 minutes, checks of open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
+- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) wakes when a known pull request head needs a read, a CI record expires, or a failed read is due for retry. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -685,7 +685,7 @@ The second kind is a part of its read that a loop gives up:
 
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
-- The legacy CI reconcile: a project's default repository without a live App installation (looked for about once an hour, so an attempt between two looks can read `succeeded`), an unreadable head, workflow-run or commit-status read, or a rate limit that ends the pass.
+- The legacy CI reconcile: an unreadable head, workflow-run or commit-status read, or a rate limit that ends the pass.
 - The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
   runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
   fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for about once an hour), or a rate limit ends the repair, also one already in force when it
@@ -900,7 +900,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery reconcile's CI-results repair),
+  `ci_reconcile` and `ci_verify` (the legacy CI workers), `ci_results_repair` (the delivery reconcile's CI-results repair),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -1174,8 +1174,8 @@ first; Dispatch checks the first for you.
   database while it lasts. The exceptions are the three stop-the-world migrations that the
   Migrations section names.
 
-Leased timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy CI reconcile and the delivery resume, record each pass in `duty_passes` under a named session-level advisory lease.
-Each loop runs once per period across the servers.
+Leased loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy CI reconcile and the delivery resume, use a named session-level advisory lease and record conducted passes in `duty_passes`.
+At most one server conducts a pass per lease period. A legacy CI reconcile pass runs only when work is due.
 A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
 The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold and the two callers of the keyword fill's hold.

@@ -68,6 +68,31 @@ func recorded(t *testing.T, h *harness) string {
 	return instance
 }
 
+func TestCIReconcileLogsEmptyOwedEnumerationAsUnknown(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	closed := head(1)
+	h.seedHead(gitHubRepository, closed.number, closed.sha, "closed", h.databaseTime(time.Hour))
+
+	before := h.databaseTime(0)
+	h.pass()
+	after := h.databaseTime(0)
+
+	line := h.passLine()
+	if line["owed_status"] != "UNKNOWN" || line["owed_heads_enumerated"] != float64(0) {
+		t.Fatalf("empty owed enumeration must report UNKNOWN with a count of zero, got %v", line)
+	}
+	readAt, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["owed_read_at"]))
+	if err != nil || readAt.Before(before) || readAt.After(after) {
+		t.Fatalf("owed_read_at must be within the database read interval [%s, %s], got %v", before, after, line["owed_read_at"])
+	}
+	end, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["owed_window_end"]))
+	if err != nil || !end.Equal(readAt.Add(-UnreadGrace)) || line["owed_window_start"] != "-infinity" {
+		t.Fatalf("owed event-time window must be unbounded below and end at %s, got %v to %v",
+			readAt.Add(-UnreadGrace), line["owed_window_start"], line["owed_window_end"])
+	}
+}
+
 // A pass records in its row what it owes a CI read, read on its own with no order and no limit
 // over the heads its own read would take up: when that read answered, the oldest event of the dated
 // heads owed and how many owed heads have no event. Every event is older than UnreadGrace unless
@@ -139,6 +164,9 @@ func TestTheCIReconcilePassRecordsItsOldestOwedHead(t *testing.T) {
 			t.Fatalf("the pass read the check runs of %v, want its page of the two newest owed heads, %d and %d", read, thirty.number, twenty.number)
 		}
 		wantOwed(t, row, &fortyAt, 0)
+		if line := h.passLine(); line["owed_status"] != "ENUMERATED" || line["owed_heads_enumerated"] != float64(3) {
+			t.Errorf("the audit must count all three owed heads, including the one beyond the read page: %v", line)
+		}
 	})
 
 	t.Run("a head whose event is inside the grace is not owed yet", func(t *testing.T) {

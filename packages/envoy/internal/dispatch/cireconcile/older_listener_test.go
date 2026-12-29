@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -218,34 +217,11 @@ func TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestI
 	}
 }
 
-func TestAProcessStartedAfterARollbackReadsAgainTheHeadsAnotherProcessStamped(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	h.listHead()
-	settlements := h.subscribe()
-	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "restart-1")
-	h.pass()
-	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
-		t.Fatalf("beside a listener that marks records the held head is stamped read at %q, want %q", read, headSHA)
-	}
-
-	h.rewriteAsTheOlderListener()
-	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
-	successor := h.replica()
-	successor.Pass(h.ctx)
-
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
-		t.Fatalf("the first pass of the process started after the rollback read the held head %d times, want once", len(asked))
-	}
-	if settled := h.settlement(settlements, "after the new process's first pass"); settled.Passed.Count != 1 {
-		t.Fatalf("settlement = %+v, want deploy passed", settled)
-	}
-}
-
 func (h *harness) successorAt(at time.Time) (*Reconciler, func(time.Duration)) {
 	h.t.Helper()
 	successor := h.replica()
 	successor.now = func() time.Time { return at }
+	successor.retryNow = successor.now
 	successor.Logger = h.reconciler.Logger
 	return successor, func(by time.Duration) { at = at.Add(by) }
 }
@@ -278,7 +254,7 @@ func TestANewProcessBesideAListenerThatMarkedARecordInTheLastHourClearsNoStamp(t
 	}
 }
 
-func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHeadAtEachPass(t *testing.T) {
+func TestAStaleMarkLeavesStampedHeadsAloneAndUnreadHeadsEligible(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	marked := head(990)
@@ -311,19 +287,21 @@ func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHe
 	markedBefore, heldBefore := reads()
 	successor.Pass(h.ctx)
 	markedFirst, heldFirst := reads()
-	if markedFirst == markedBefore || heldFirst == heldBefore {
-		t.Fatalf("the new process's first pass, an hour and an Interval after the last mark, read the marked head %d and the unmarked one %d times, want each once: "+
-			"the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval", markedFirst-markedBefore, heldFirst-heldBefore)
+	if markedFirst != markedBefore || heldFirst != heldBefore+1 {
+		t.Fatalf("after the mark expired the pass read the stamped head %d times and the unread one %d times, want zero and one",
+			markedFirst-markedBefore, heldFirst-heldBefore)
 	}
 	if line := h.passLine(); line["listener_marks"] != false {
 		t.Fatalf("the new process's first pass says listener_marks %v, want false: the bucket's newest mark is more than an hour old", line["listener_marks"])
 	}
 
-	advance(Interval)
-	successor.Pass(h.ctx)
-	if markedNext, heldNext := reads(); markedNext == markedFirst || heldNext == heldFirst {
-		t.Fatalf("the new process's pass one Interval on read the marked head %d and the unmarked one %d times, want each again: "+
-			"the release before, legion-envoy-v35.68.1, read every open head at each pass of its 5-minute Interval", markedNext-markedFirst, heldNext-heldFirst)
+	for elapsed := Interval; elapsed <= time.Hour; elapsed += Interval {
+		advance(Interval)
+		successor.Pass(h.ctx)
+	}
+	if markedNext, heldNext := reads(); markedNext != markedFirst || heldNext <= heldFirst {
+		t.Fatalf("over an hour the pass read the stamped head %d times and the unread one %d times, want no stamped reads and continued unread reads",
+			markedNext-markedFirst, heldNext-heldFirst)
 	}
 	h.noSettlement(settlements, "while neither held head's run has finished")
 }
@@ -391,47 +369,6 @@ func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoS
 	h.pass()
 	wantPass("the pass after the run ended", 3)
 	if settled := h.settlement(settlements, "after the pass that found the run ended"); settled.Passed.Count != 1 {
-		t.Fatalf("settlement = %+v, want deploy passed", settled)
-	}
-}
-
-func TestAfterALeaseMoveThePassReadsTheHeadsAnotherProcessStampedBesideAMarkingListener(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	start := h.ciClock.Now()
-	advance := h.clockAt(start)
-	h.pass()
-	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != true {
-		t.Fatalf("process B's first pass line is %v, want it beside a listener that writes no mark, with its read of the marks", line)
-	}
-
-	h.listHead()
-	settlements := h.subscribe()
-	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "lease-1")
-	marked := h.ciClock.Now()
-	a, _ := h.successorAt(start.Add(Interval))
-	a.Pass(h.ctx)
-	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
-		t.Fatalf("beside a listener that marks records process A left the held head at %q, want it stamped at %q", read, headSHA)
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 0 {
-		t.Fatalf("process A read the check runs of the head whose marked record carries it %d times, want none", len(asked))
-	}
-
-	h.rewriteAsTheOlderListener()
-	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
-	h.noSettlement(settlements, "beside the rolled-back listener, while the run's end is not in the record")
-
-	advance(marked.Sub(start) + time.Hour + Interval)
-	h.pass()
-	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != true {
-		t.Fatalf("process B's pass an hour and an Interval after the mark says %v, want it beside the older listener, with its read of the marks", line)
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == 0 {
-		t.Fatal("process B's pass an hour and an Interval after the mark read no check run of the head process A stamped: " +
-			"the server reads again each head stamped beside the listener that marked records")
-	}
-	if settled := h.settlement(settlements, "after process B's pass that found the run ended"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want deploy passed", settled)
 	}
 }
@@ -519,7 +456,7 @@ func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testi
 	}
 }
 
-func TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingMode(t *testing.T) {
+func TestAnHourOfFailedMarkReadsLeavesStampedHeadsAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
@@ -557,8 +494,11 @@ func TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingMode(t *testin
 
 			advance(Interval)
 			p.Pass(h.ctx)
-			if reads := h.github.sincePath(0, checkRunsPath); len(reads) != 1 {
-				t.Fatalf("at one hour GitHub served %d requests for the stamped head, want one", len(reads))
+			if reads := h.github.sincePath(0, checkRunsPath); len(reads) != 0 {
+				t.Fatalf("at one hour GitHub served %d requests for the stamped head, want none", len(reads))
+			}
+			if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
+				t.Fatalf("after one hour the pass says %v, want no recent listener mark and a failed mark read", line)
 			}
 		})
 	}
@@ -576,78 +516,6 @@ func (h *harness) stampedThenEveryReadOfTheMarksFails(delivery string) (*Reconci
 	failingMarks(p)
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
 	return p, advance
-}
-
-func (h *harness) stampedByAnotherProcessThenRolledBack(delivery string) (advance func(time.Duration), settlements *nats.Subscription) {
-	h.t.Helper()
-	start := h.ciClock.Now()
-	advance = h.clockAt(start)
-	h.pass()
-
-	h.listHead()
-	settlements = h.subscribe()
-	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), delivery)
-	b, _ := h.successorAt(start.Add(Interval))
-	b.Pass(h.ctx)
-	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
-		h.t.Fatalf("beside a listener that marks records process B left the held head at %q, want it stamped at %q", read, headSHA)
-	}
-
-	h.rewriteAsTheOlderListener()
-	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
-	h.noSettlement(settlements, "beside the rolled-back listener, while the run's end is not in the record")
-	return advance, settlements
-}
-
-func TestAfterALeaseMoveUnderAnHourThePassReadsAgainAHeadStampedBesideMarksTheOlderListenerOverwrote(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	advance, settlements := h.stampedByAnotherProcessThenRolledBack("short-move-1")
-
-	advance(2 * Interval)
-	h.pass()
-	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != true {
-		t.Fatalf("process A's pass after the move says %v, want it beside the older listener, with its read of the marks", line)
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == 0 {
-		t.Fatal("process A's pass after a move of the lease under an hour read no check run of the head process B stamped beside a listener that marks records, " +
-			"whose record the older listener wrote again without the mark: the server reads again each head stamped beside the listener that marked records")
-	}
-	if settled := h.settlement(settlements, "after process A's pass that found the run ended"); settled.Passed.Count != 1 {
-		t.Fatalf("settlement = %+v, want deploy passed", settled)
-	}
-}
-
-func TestAfterALeaseMoveAndAFailedReadOfTheMarksThePassReadsAgainAHeadStampedBesideMarks(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	advance, settlements := h.stampedByAnotherProcessThenRolledBack("move-failed-1")
-
-	open := h.reconciler.Open
-	failingMarks(h.reconciler)
-	advance(2 * Interval)
-	h.pass()
-	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
-		t.Fatalf("process A's pass after the move says %v, want it beside the older listener, with a failed read of the marks", line)
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == 0 {
-		t.Fatal("process A's pass after a move of the lease, whose read of the marks failed, read no check run of the head process B stamped beside a listener " +
-			"that marks records: a failed read of a process that knows the last hour keeps the older listener's round")
-	}
-	h.reconciler.Open = open
-
-	advance(Interval)
-	h.pass()
-	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != true {
-		t.Fatalf("process A's pass after its failed read says %v, want it beside the older listener, with its read of the marks", line)
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == 0 {
-		t.Fatal("process A's pass after a move of the lease and a failed read of the marks read no check run of the head process B stamped beside a listener " +
-			"that marks records, whose record the older listener wrote again without the mark: the server reads again each head stamped beside the listener that marked records")
-	}
-	if settled := h.settlement(settlements, "after process A's pass that found the run ended"); settled.Passed.Count != 1 {
-		t.Fatalf("settlement = %+v, want deploy passed", settled)
-	}
 }
 
 func TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound(t *testing.T) {

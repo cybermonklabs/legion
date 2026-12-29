@@ -3,13 +3,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "cireconcile",
     srcs = [
-        "apps.go",
         "cireconcile.go",
         "counts.go",
         "heads.go",
         "pacing.go",
         "pass.go",
         "passes.go",
+        "schedule.go",
         "start.go",
         "testhooks.go",
         "verify.go",

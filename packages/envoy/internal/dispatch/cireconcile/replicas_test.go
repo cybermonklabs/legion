@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -73,6 +76,142 @@ func TestOneProcessServesEachPeriod(t *testing.T) {
 		if sent := h.github.count(); sent != served {
 			t.Fatalf("%s: the process whose pass was refused sent GitHub %d requests", period.name, sent-served)
 		}
+	}
+}
+
+func TestReconcileDoesNotSpendItsPeriodOnAnotherScheduleRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	fault := &beforePassScheduleFault{calls: h.github.count}
+	h.reconciler.Pool = storetest.TracedStore(t, &store.Store{Pool: h.pool}, fault).Pool
+	leases := storetest.Leases(t, h.pool)
+	period := time.Now()
+
+	h.reconciler.runScheduled(h.ctx, leases)
+
+	if count := h.github.countPath(checkRunsPath); count != 1 {
+		served, err := duty.PeriodServed(h.ctx, h.pool, Lease, period, h.reconciler.period())
+		t.Fatalf("the leased attempt read %d heads, want one (injected a second schedule failure: %t, period served: %t, probe error: %v)", count, fault.injected, served, err)
+	}
+}
+
+type beforePassScheduleFault struct {
+	calls    func() int
+	reads    int
+	injected bool
+}
+
+func (f *beforePassScheduleFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == readSchedule {
+		f.reads++
+		if f.reads == 2 && f.calls() == 0 {
+			f.injected = true
+			ctx, cancel := context.WithCancel(ctx)
+			cancel()
+			return ctx
+		}
+	}
+	return ctx
+}
+
+func (*beforePassScheduleFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+func TestReconcileReplicaHonorsAnEarlierHoldersReadBackoff(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.reconciler.now = time.Now
+	h.reconciler.retryNow = nil
+	h.listHead()
+	h.github.failNext(checkRunsPath)
+	other := h.replica()
+	other.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	other.retryNow = nil
+	leases := storetest.Leases(t, h.pool)
+	boundary := time.Now().Truncate(Interval)
+
+	if !duty.ExclusiveFenced(h.ctx, nil, leases, Lease, boundary, Interval, h.reconciler.Pass) {
+		t.Fatal("the first process did not take the reconcile lease")
+	}
+	if count := h.github.countPath(checkRunsPath); count != 1 {
+		t.Fatalf("the first process made %d check-runs requests, want one failed request", count)
+	}
+	work, err := other.schedule(h.ctx)
+	if err != nil || !work.pending || work.ready() {
+		t.Errorf("the successor sees schedule %+v (%v), want work waiting for the failed head's retry deadline", work, err)
+	}
+	if !duty.ExclusiveFenced(h.ctx, nil, leases, Lease, boundary.Add(Interval), Interval, other.Pass) {
+		t.Fatal("the other process did not take the reconcile lease in the next period")
+	}
+	if count := h.github.countPath(checkRunsPath); count != 1 {
+		t.Fatalf("two holders made %d check-runs requests inside one head's retry wait, want one", count)
+	}
+}
+
+func TestReconcileReopenResetsSharedReadBackoff(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.reconciler.now = time.Now
+	h.reconciler.retryNow = nil
+	h.listHead()
+	h.exec(`update pull_request_heads set
+		ci_reconcile_retry_at = now() + interval '1 hour',
+		ci_reconcile_read_failures = 1, ci_reconcile_workflow_failures = 1
+		where repo = $1 and number = 7`, gitHubRepository)
+	work, err := h.reconciler.schedule(h.ctx)
+	if err != nil || !work.pending || work.ready() {
+		t.Fatalf("before reopening, the head is not waiting on its retry deadline: %+v, %v", work, err)
+	}
+	var before int64
+	if err := h.pool.QueryRow(h.ctx, `select ci_head_version from pull_request_heads where repo = $1 and number = 7`,
+		gitHubRepository).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`update pull_request_heads set opened_at = coalesce(opened_at, now()) + interval '1 second'
+		where repo = $1 and number = 7`, gitHubRepository)
+	var after int64
+	var failures, workflows int
+	if err := h.pool.QueryRow(h.ctx, `select ci_head_version, ci_reconcile_read_failures, ci_reconcile_workflow_failures
+		from pull_request_heads where repo = $1 and number = 7`, gitHubRepository).Scan(&after, &failures, &workflows); err != nil {
+		t.Fatal(err)
+	}
+	if after != before+1 {
+		t.Fatalf("reopening at the same SHA changed head version from %d to %d, want one increment", before, after)
+	}
+	work, err = h.reconciler.schedule(h.ctx)
+	if err != nil || !work.ready() || failures != 0 || workflows != 0 {
+		t.Fatalf("the reopened head inherited its previous version's retry: schedule %+v, read failures %d, workflow failures %d, error %v",
+			work, failures, workflows, err)
+	}
+}
+
+func TestReconcileProcessesRecordExpiryWhileGitHubRetryWaits(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.reconciler.now = time.Now
+	h.reconciler.retryNow = nil
+	h.listHead()
+	h.exec(`update pull_request_heads set
+		ci_read_sha = head_sha, ci_read_version = ci_head_version, ci_record_expires_at = now() - interval '1 second',
+		ci_reconcile_retry_at = now() + interval '1 hour', ci_reconcile_read_failures = 1
+		where repo = $1 and number = 7`, gitHubRepository)
+	work, err := h.reconciler.schedule(h.ctx)
+	if err != nil || !work.ready() {
+		t.Errorf("the expired CI record is hidden by GitHub's retry deadline: schedule %+v, error %v", work, err)
+	}
+	before := h.github.count()
+	h.pass()
+	if got := h.ciRow(gitHubRepository, 7); got.read != "" || got.expires.InfinityModifier != pgtype.NegativeInfinity {
+		t.Errorf("expiry left the missing record stamped or still due: %+v", got)
+	}
+	if got := h.github.count(); got != before {
+		t.Errorf("the expiry pass made %d GitHub requests while the retry was held", got-before)
+	}
+	work, err = h.reconciler.schedule(h.ctx)
+	if err != nil || !work.pending || work.ready() {
+		t.Errorf("after marking expiry, the head does not wait for its GitHub retry: schedule %+v, error %v", work, err)
 	}
 }
 

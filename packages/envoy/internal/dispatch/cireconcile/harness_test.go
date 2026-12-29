@@ -128,6 +128,7 @@ func (h *harness) verifyPass() {
 func (h *harness) clockAt(start time.Time) (advance func(time.Duration)) {
 	now := start
 	h.reconciler.now = func() time.Time { return now }
+	h.reconciler.retryNow = h.reconciler.now
 	return func(by time.Duration) { now = now.Add(by) }
 }
 
@@ -169,6 +170,7 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 			Logger:       slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 			Pace:         0,
 			now:          ciClock.Now,
+			retryNow:     ciClock.Now,
 		},
 		giveUp:     testwait.Context(t),
 		natsGiveUp: testnats.Context(t),
@@ -314,6 +316,7 @@ func (h *harness) replica() *Reconciler {
 		Logger:       slog.New(slog.NewJSONHandler(&syncBuffer{}, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Pace:         0,
 		now:          h.ciClock.Now,
+		retryNow:     h.ciClock.Now,
 	}
 }
 
@@ -321,6 +324,7 @@ func (h *harness) restart() {
 	h.t.Helper()
 	fresh := h.replica()
 	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
+	fresh.retryNow = h.reconciler.retryNow
 	h.reconciler = fresh
 }
 

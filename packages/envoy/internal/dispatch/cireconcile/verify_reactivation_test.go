@@ -383,6 +383,14 @@ func TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads(t *testing.T) {
 			replacement := h.replica()
 			replacement.Logger = h.reconciler.Logger
 			h.reconciler = replacement
+			if failure == "whole read fails" {
+				before := h.github.countPath(checkRunsPath)
+				h.pass()
+				if got := h.github.countPath(checkRunsPath); got != before {
+					t.Fatalf("the successor read the head during the first process's retry wait: %d reads, was %d", got, before)
+				}
+				h.advanceSummaryTo(h.ciClock.Now().Add(time.Minute))
+			}
 			h.pass()
 			if len(h.lines(verifyReactivated)) != 1 {
 				t.Fatalf("whole and fresh-current reads did not clear the give-up stop: %s", h.logs.String())

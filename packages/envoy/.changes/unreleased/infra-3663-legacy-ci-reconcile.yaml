@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch's legacy CI worker wakes for known unread pull request heads, CI record expiry, or a
+  retry that is due. Replicas share the retry deadline for each head version. Dispatch no longer
+  sweeps open heads every five minutes or lists GitHub App installations for diagnostic warnings.
+custom:
+  Issue: INFRA-3663

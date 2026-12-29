@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,13 +54,7 @@ type fakeGitHub struct {
 	clock           *clocktest.Fake
 	answerCodes     map[string]int
 	countable       bool
-	unmintable      map[string]unmintableInstallation
 	arrived         map[string]func()
-}
-
-type unmintableInstallation struct {
-	account   string
-	suspended bool
 }
 
 type fakeRepository struct {
@@ -120,7 +113,6 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		failOnce:        map[string]int{},
 		stalls:          map[string]struct{}{},
 		answerCodes:     map[string]int{},
-		unmintable:      map[string]unmintableInstallation{},
 		arrived:         map[string]func(){},
 	}
 	f.mux.HandleFunc(installationRoute, func(w http.ResponseWriter, r *http.Request) {
@@ -140,17 +132,6 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		})
 	})
 	f.mux.HandleFunc(tokenRoute, func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		installation, refused := f.unmintable[r.PathValue("id")]
-		f.mu.Unlock()
-		if refused {
-			message := "Resource not accessible by integration"
-			if installation.suspended {
-				message = "This installation has been suspended"
-			}
-			http.Error(w, fmt.Sprintf(`{"message":%q}`, message), http.StatusForbidden)
-			return
-		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			f.t.Errorf("read the access_tokens body: %v", err)
@@ -220,48 +201,6 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			return
 		}
 		_, _ = fmt.Fprint(w, body)
-	})
-	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		installID := f.installID
-		granted := maps.Clone(f.granted)
-		unmintable := maps.Clone(f.unmintable)
-		f.mu.Unlock()
-		if r.URL.Query().Get("page") != "1" {
-			f.encode(w, []any{})
-			return
-		}
-		installations := []any{map[string]any{
-			"id": installID, "app_id": 1, "app_slug": "cireconcile-test",
-			"account": map[string]any{"login": gitHubOwner}, "permissions": granted,
-		}}
-		for _, id := range slices.Sorted(maps.Keys(unmintable)) {
-			number, err := strconv.ParseInt(id, 10, 64)
-			if err != nil {
-				f.t.Errorf("invalid installation id %q: %v", id, err)
-			}
-			entry := map[string]any{
-				"id": number, "app_id": 1, "app_slug": "cireconcile-test",
-				"account": map[string]any{"login": unmintable[id].account}, "permissions": granted,
-			}
-			if unmintable[id].suspended {
-				entry["suspended_at"] = "2026-11-30T00:00:00Z"
-			}
-			installations = append(installations, entry)
-		}
-		f.encode(w, installations)
-	})
-	f.mux.HandleFunc("GET /installation/repositories", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		var repositories []any
-		for _, repository := range f.repos {
-			repositories = append(repositories, map[string]any{"full_name": repository.fullName})
-		}
-		f.mu.Unlock()
-		if r.URL.Query().Get("page") != "1" {
-			repositories = nil
-		}
-		f.encode(w, map[string]any{"total_count": len(repositories), "repositories": repositories})
 	})
 	f.mux.HandleFunc(checkRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -765,12 +704,6 @@ func (f *fakeGitHub) installationID() int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.installID
-}
-
-func (f *fakeGitHub) refuseInstallationMint(id int64, account string, suspended bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.unmintable[strconv.FormatInt(id, 10)] = unmintableInstallation{account, suspended}
 }
 
 func (f *fakeGitHub) forgetRequests() {
