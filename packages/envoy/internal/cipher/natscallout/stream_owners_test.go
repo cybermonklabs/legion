@@ -15,7 +15,7 @@ import (
 func serviceAnswers(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	answers := map[string][]natsgrant.Permissions{}
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		if kind != config.NATSOperator {
 			answers[string(kind)] = admittedServiceGrants(t, kind, nil)
 			continue

@@ -280,7 +280,8 @@ func roomSyncSends(t *testing.T, registry *metrics.Registry) map[string]int64 {
 // Every channel a room sends to the other processes counts each notification at its send, one row
 // for each channel of room sync's handlers, each driven by its own send path: a room's own append
 // sends its head and its bare twin at its commit, and so does a joined write's append at the
-// ledger's commit and the block-id backfill's stamp at the commit of its own transaction; a removal
+// ledger's commit, and the stamp of the block-id backfill and of a settlement at the commit of its
+// own transaction; a removal
 // sends its channel at the joined transaction's commit, and on a transaction no ledger knows, as
 // api's removal and a pre-mortem's retirement make it, once its writer counts what the
 // announcement handed it after the commit; the awareness relay, a room query and its answer each
@@ -376,6 +377,12 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			})
 			if got := announced(rose); !maps.Equal(got, pair) {
 				t.Errorf("the block-id backfill's stamp raised %v at its commit, want %v", got, pair)
+			}
+			settled := createIssueDocument(t, database, 4, "Unidentified too.")
+			seedUnidentifiedProofDocument(t, database, settled, "Unidentified too.")
+			rose = rise(t, registryA, func() { settleCurrentGeneration(t, taskA, settled) })
+			if got := announced(rose); !maps.Equal(got, pair) {
+				t.Errorf("a settlement's stamp raised %v at its commit, want %v", got, pair)
 			}
 		},
 		documentRemovedChannel: func(t *testing.T) {

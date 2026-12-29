@@ -7,7 +7,7 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "../dispatch-http";
-import { lostAnswerNotice, lostAnswers } from "../lost-answer";
+import { lostAnswerNotice, lostAnswers, unstoredAnswerNotice } from "../lost-answer";
 
 const POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 const SEND = `dispatch comment --body ... --reply-to ${POST}`;
@@ -130,7 +130,10 @@ describe("lostAnswerNotice", () => {
       UNSETTLED,
       [
         "may",
-        [`Read the conversation first: ${MESSAGE_READ}`, `If it is not there, send it again: ${MESSAGE_SEND}`],
+        [
+          `Read the conversation first: ${MESSAGE_READ}`,
+          `If it is not there, send it again: ${MESSAGE_SEND}`,
+        ],
       ],
     ],
   ] as const) {
@@ -191,6 +194,36 @@ describe("lostAnswerNotice", () => {
       expect(lostAnswerNotice(delivery, result, error)).toBeUndefined();
     });
   }
+});
+
+describe("unstoredAnswerNotice", () => {
+  test.each([
+    [
+      "a mention on an issue",
+      { ...mention, issueKey: "CORE-1" },
+      `dispatch comment --issue CORE-1 --body ... --reply-to ${POST}`,
+    ],
+    ["a comment on a document", mention, "reply in the thread of that comment"],
+    [
+      "a message on an issue",
+      message({ issueKey: "CORE-1" }),
+      `dispatch message --issue CORE-1 --body ... --in-reply-to ${POST}`,
+    ],
+    ["a message", message(), MESSAGE_SEND],
+    ["a direct post", post(), SEND],
+  ] as const)("the notice for %s names how to answer it", (_, delivery, send) => {
+    const notice = unstoredAnswerNotice(delivery, { body: ANSWER }, new DispatchNoRouteError());
+
+    expect(notice).toEndWith(`\nTo send it again: ${send}`);
+  });
+
+  test("the word that a shell command's outcome is not known is an outcome", () => {
+    const unknown = { body: "The result is unknown." };
+
+    expect(unstoredAnswerNotice(command("!touch ran"), unknown, new Error("no"))).toStartWith(
+      "Dispatch did not store the outcome of this command"
+    );
+  });
 });
 
 describe("lostAnswers", () => {

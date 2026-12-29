@@ -21,7 +21,7 @@ interface StateLook {
   readonly word: string;
 }
 
-const PLAN_LOOKS: Readonly<Record<AgentStreamPlanStatus, StateLook>> = {
+export const PLAN_LOOKS: Readonly<Record<AgentStreamPlanStatus, StateLook>> = {
   abandoned: { mark: { domain: "check", state: "retracted" }, word: "Dropped" },
   blocked: {
     mark: { domain: "approval", state: "pending" },
@@ -33,7 +33,7 @@ const PLAN_LOOKS: Readonly<Record<AgentStreamPlanStatus, StateLook>> = {
   pending: { mark: { domain: "issue", state: "todo" }, word: "Pending" },
 };
 
-const SUBAGENT_LOOKS: Readonly<Record<AgentStreamSubagentState, StateLook>> = {
+export const SUBAGENT_LOOKS: Readonly<Record<AgentStreamSubagentState, StateLook>> = {
   completed: { mark: { domain: "issue", state: "done" }, word: "done" },
   failed: { mark: { domain: "check", state: "failed" }, tone: dangerText, word: "failed" },
   pending: { mark: { domain: "issue", state: "todo" }, word: "pending" },
@@ -41,7 +41,7 @@ const SUBAGENT_LOOKS: Readonly<Record<AgentStreamSubagentState, StateLook>> = {
   incomplete: { mark: { domain: "check", state: "retracted" }, word: "incomplete" },
 };
 
-function StateMark({ mark }: { mark: StatusValue }): ReactNode {
+export function StateMark({ mark }: { mark: StatusValue }): ReactNode {
   return (
     <span aria-hidden="true" className="flex h-5 shrink-0 items-center">
       <Status value={mark} />

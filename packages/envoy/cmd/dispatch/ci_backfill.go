@@ -23,6 +23,10 @@ import (
 
 const ciBackfillUserAgent = "envoy-dispatch-ci-backfill"
 
+func ciBackfillClient(environment func(string) (string, bool)) []bus.ConnectOption {
+	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-ci-backfill"), bus.WithPromptReconnect()}
+}
+
 func ciBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), nil)
 }
@@ -86,7 +90,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		return 1
 	}
 	defer database.Pool.Close()
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-backfill"))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, ciBackfillClient(env.lookup)...)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: connect NATS: %v\n", err)
 		return 1
