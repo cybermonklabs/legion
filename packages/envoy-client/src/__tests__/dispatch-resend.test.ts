@@ -1035,7 +1035,6 @@ describe("stale credential retry and transient receipt guard", () => {
     const tokenB = "transR401-ZYXWVUTSRQPONMLKJIHG";
     const tokenC = "transR401-MNOPQRSTUVWXYZABCDEF";
 
-    // First call: PUT 409 KEY_COMMITTED, then GET receipt 401 twice (retry also fails)
     let credential = staleRetryCredential([tokenA, tokenB, tokenC]);
     const result1 = await resendSavedRequest(filePath, {
       credential,
@@ -1055,7 +1054,6 @@ describe("stale credential retry and transient receipt guard", () => {
     const firstNotPersisted = persistedAfterFirst === undefined;
     expect(firstNotPersisted).toBe(true);
 
-    // Second call: PUT 409 KEY_COMMITTED again (key already committed), GET receipt succeeds
     const tokenD = "resend2-ABCDEFGHIJKLMNOPQRSTUV";
     const tokenE = "resend2-ZYXWVUTSRQPONMLKJIHGFE";
     credential = staleRetryCredential([tokenD, tokenE]);
