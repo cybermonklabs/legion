@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 func factsStartBound(raw string) (string, time.Time, error) {
@@ -202,22 +201,13 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 }
 
 func (h Harness) legacyCoverageSettled(ctx context.Context) (bool, error) {
-	tx, err := h.DB.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return false, err
+	var kept bool
+	if err := h.DB.Pool.QueryRow(ctx, `select public.search_upkeep_kept_triggers_stand()`).Scan(&kept); err != nil || !kept {
+		return err == nil, err
 	}
-	defer tx.Rollback(ctx)
-	kept, err := upkeep.HoldKeptTriggers(ctx, tx)
-	if err != nil {
-		return false, err
-	}
-	settled := true
-	if kept {
-		if err := tx.QueryRow(ctx, `select not exists(select from public.search_coverage_deltas)`).Scan(&settled); err != nil {
-			return false, err
-		}
-	}
-	return settled, tx.Commit(ctx)
+	var settled bool
+	err := h.DB.Pool.QueryRow(ctx, `select not exists(select from public.search_coverage_deltas)`).Scan(&settled)
+	return settled, err
 }
 
 type heapSize struct {
