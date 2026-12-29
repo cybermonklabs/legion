@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -185,6 +186,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
+	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
+		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
+	}
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -574,10 +578,15 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
+	held, err := storedHeadOf(ctx, r.pool, pr.Repo, pr.Number)
+	if err != nil {
+		slog.Warn("dispatch delivery: read the stored head before refreshing attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
+		return nil
+	}
 	if !budget.reserve(maxAttributionCalls) {
 		return nil
 	}
-	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
+	facts, payload, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
 	budget.settle(maxAttributionCalls, calls)
 	if err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
@@ -610,8 +619,9 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		return nil
 	}
 	inputs := attributionInputsFrom(facts)
-	inputs.HeadRepo = &headRepo
-	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages)); err != nil {
+	inputs.HeadRepo = new(headRepositoryOf(payload, pr.Repo))
+	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs,
+		sessionTrailers(facts.CommitMessages), payloadIdentity(pr.Repo, held, payload)); err != nil {
 		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 	}
 	return nil

@@ -168,7 +168,8 @@ func TestMergeBotSnapshotRequiresAnIssueClaim(t *testing.T) {
 				pull["head"].(map[string]any)["ref"] = tc.branch
 			}
 			if tc.fork {
-				pull["head"].(map[string]any)["repo"] = map[string]any{"full_name": "fork/widgets"}
+				const headRepo = "fork/widgets"
+				pull["head"].(map[string]any)["repo"] = map[string]any{"id": testRepositoryID(headRepo), "full_name": headRepo}
 			}
 			fake.mu.Lock()
 			fake.rest[number] = pull

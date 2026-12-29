@@ -335,6 +335,23 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 	}
 }
 
+func TestCommitReadThroughLeavesAnUnverifiedForkUnread(t *testing.T) {
+	t.Parallel()
+	rig := newWriterRig(t, true)
+	pull := rig.serve(writerPull{number: 9, headRepo: forkRepo, headRef: "legion/" + rig.issue, title: "Fix the popup"})
+	if err := rig.readThrough(pull); err != nil {
+		t.Fatal(err)
+	}
+	rig.check("the fork has no ID", pull, writerWant{headRepo: forkRepo, unread: true})
+
+	pull.headID = writerForkID
+	pull = rig.serve(pull)
+	if err := rig.readThrough(pull); err != nil {
+		t.Fatal(err)
+	}
+	rig.check("the fork has a verified ID", pull, writerWant{issue: rig.issue, headRepo: forkRepo, headRepoID: writerForkID})
+}
+
 func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1178,6 +1195,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	var forkReads atomic.Int32
 	fake.handle("GET /repos/acme/widgets/pulls/64", func(w http.ResponseWriter, _ *http.Request) {
 		forkReads.Add(1)
+		const headRepo = "stranger/widgets"
 		mustEncode(t, w, map[string]any{
 			"number": 64, "title": "HEAD-7 the work", "body": "",
 			"html_url": "https://github.com/acme/widgets/pull/64",
@@ -1185,7 +1203,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 			"updated_at": "2026-02-06T00:00:00Z",
 			"head": map[string]any{
 				"ref": "legion/HEAD-7", "sha": "ffffffffffffffffffffffffffffffffffffffff",
-				"repo": map[string]any{"full_name": "stranger/widgets"},
+				"repo": map[string]any{"id": testRepositoryID(headRepo), "full_name": headRepo},
 			},
 			"base": map[string]any{"ref": "main"},
 		})
@@ -1705,7 +1723,11 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 			if tt.headRepo == "" {
 				head["repo"] = nil
 			} else {
-				head["repo"] = map[string]any{"full_name": tt.headRepo}
+				repo := map[string]any{"full_name": tt.headRepo}
+				if tt.headRepo != gadgetsRepo {
+					repo["id"] = testRepositoryID(tt.headRepo)
+				}
+				head["repo"] = repo
 			}
 			mustEncode(t, w, payload)
 		})
@@ -3177,13 +3199,16 @@ func TestHeadIdentityAnswersEveryTableRow(t *testing.T) {
 	}
 
 	agree := func(string, string) bool { return true }
-	recheck := func(row string, in identityIn, locked storedHead, guarded bool, judged func(string, string) bool, want recheckOutcome, wantWrite identityWant) {
+	rejudgeUncredited := func(heldName, keptIssue string) bool {
+		return heldName == identityFork && keptIssue == ""
+	}
+	recheck := func(row string, in identityIn, locked storedHead, judged func(string, string) bool, want recheckOutcome, wantWrite identityWant) {
 		t.Helper()
 		first := headIdentity(in)
 		again := in
 		again.stored = locked
 		second := headIdentity(again)
-		if got := identityRecheck(first, second, in.stored, locked, guarded, judged); got != want {
+		if got := identityRecheck(first, second, in.stored, locked, judged); got != want {
 			t.Errorf("%s: the recheck decides %v, want %v (first %+v, second %+v)", row, got, want, first, second)
 		}
 		if want != recheckOvertaken {
@@ -3191,49 +3216,49 @@ func TestHeadIdentityAnswersEveryTableRow(t *testing.T) {
 		}
 	}
 	recheck("A5a", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, ""), identityGitHubRead),
-		identityStored(identityFork, identityForkID, identityIssue), false, agree, recheckAgrees,
+		identityStored(identityFork, identityForkID, identityIssue), agree, recheckAgrees,
 		forkSame(identityFork, identityIssue, identityFork, identityForkID))
 	recheck("A5b", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
-		identityStored(identityFork, identityOtherID, identityIssue), false, agree, recheckOvertaken, identityWant{})
+		identityStored(identityFork, identityOtherID, identityIssue), agree, recheckOvertaken, identityWant{})
 	recheck("A5b judged again to another issue", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
-		identityStored(identityFork, identityForkID, identityMoved), false, func(string, string) bool { return false }, recheckOvertaken, identityWant{})
+		identityStored(identityFork, identityForkID, identityMoved), func(string, string) bool { return false }, recheckOvertaken, identityWant{})
 	recheck("A6 changed, still another id", live(identityFork, identityForkID, identityStored(identityFork, identityOtherID, identityIssue), identityGitHubRead),
-		identityStored(identityFork, 7777, ""), false, agree, recheckAgrees,
+		identityStored(identityFork, 7777, ""), agree, recheckAgrees,
 		identityWant{answer: identityOther, fork: true, writeName: identityFork, writeID: 7777})
 	recheck("A7", live(identityFork, identityForkID, identityStored(identityFork, identityOtherID, identityIssue), identityGitHubRead),
-		identityStored(identityFork, identityForkID, identityIssue), false, agree, recheckOvertaken, identityWant{})
+		identityStored(identityFork, identityForkID, identityIssue), agree, recheckOvertaken, identityWant{})
 	recheck("A12a", live(identityFork, identityForkID, identityStored(identityFork, 0, ""), identityGitHubRead),
-		identityStored(identityFork, identityForkID, ""), false, agree, recheckAgrees, forkSame(identityFork, "", identityFork, identityForkID))
+		identityStored(identityFork, identityForkID, ""), rejudgeUncredited, recheckAgrees, forkSame(identityFork, "", identityFork, identityForkID))
 	recheck("A12b", live(identityFork, identityForkID, identityStored(identityFork, 0, ""), identityGitHubRead),
-		identityStored(identityFork, identityOtherID, ""), false, agree, recheckOvertaken, identityWant{})
-	recheck("A12b no commits read, the locked row keeps an issue", live(identityFork, identityForkID, identityStored(identityFork, 0, ""), identityGitHubRead),
-		identityStored(identityFork, identityForkID, identityIssue), true, agree, recheckOvertaken, identityWant{})
+		identityStored(identityFork, identityOtherID, ""), agree, recheckOvertaken, identityWant{})
+	recheck("A12b rejudgement finds the locked row keeps an issue", live(identityFork, identityForkID, identityStored(identityFork, 0, ""), identityGitHubRead),
+		identityStored(identityFork, identityForkID, identityIssue), rejudgeUncredited, recheckOvertaken, identityWant{})
 	recheck("A15a", live(identityFork, 0, identityStored(identityFork, identityForkID, identityIssue), identityEvent),
-		identityStored(identityFork, identityForkID, identityMoved), false, agree, recheckAgrees,
+		identityStored(identityFork, identityForkID, identityMoved), agree, recheckAgrees,
 		forkSame(identityFork, identityMoved, identityFork, identityForkID))
 	recheck("A15b", live(identityFork, 0, identityStored(identityFork, identityForkID, identityIssue), identityEvent),
-		identityStored(identityRenamed, identityForkID, identityIssue), false, agree, recheckOvertaken, identityWant{})
+		identityStored(identityRenamed, identityForkID, identityIssue), agree, recheckOvertaken, identityWant{})
 	recheck("A19a", live(identityFork, 0, identityStored("", 0, ""), identityEvent),
-		identityStored(identityFork, identityForkID, ""), false, agree, recheckAgrees, forkSame(identityFork, "", identityFork, identityForkID))
+		identityStored(identityFork, identityForkID, ""), agree, recheckAgrees, forkSame(identityFork, "", identityFork, identityForkID))
 	recheck("A19b", live(identityFork, 0, identityStored("", 0, ""), identityEvent),
-		identityStored(identityRenamed, 0, ""), false, agree, recheckOvertaken, identityWant{})
+		identityStored(identityRenamed, 0, ""), agree, recheckOvertaken, identityWant{})
 	recheck("A23a", live("", 0, identityStored(identityRenamed, identityForkID, identityIssue), identityGitHubRead),
-		identityStored(identityRenamed, identityForkID, identityMoved), false, agree, recheckAgrees,
+		identityStored(identityRenamed, identityForkID, identityMoved), agree, recheckAgrees,
 		forkSame(identityRenamed, identityMoved, identityRenamed, identityForkID))
 	recheck("A23b", live("", 0, identityStored(identityRenamed, identityForkID, identityIssue), identityGitHubRead),
-		identityStored("", 0, ""), false, agree, recheckOvertaken, identityWant{})
+		identityStored("", 0, ""), agree, recheckOvertaken, identityWant{})
 	recheck("A34a", live("", 0, identityStored(identityFork, 0, ""), identityGitHubRead),
-		identityStored(identityFork, identityForkID, ""), false, agree, recheckAgrees, forkSame(identityFork, "", identityFork, identityForkID))
+		identityStored(identityFork, identityForkID, ""), agree, recheckAgrees, forkSame(identityFork, "", identityFork, identityForkID))
 	recheck("A34b", live("", 0, identityStored(identityFork, 0, ""), identityGitHubRead),
-		identityStored("", 0, ""), false, agree, recheckOvertaken, identityWant{})
+		identityStored("", 0, ""), agree, recheckOvertaken, identityWant{})
 	recheck("A33", live(identityParent, identityBaseID, identityStored(identityParent, identityBaseID, identityIssue), identityGitHubRead),
-		identityStored(identityParent, 5555, identityMoved), false, agree, recheckAgrees, baseSame(identityBaseID))
+		identityStored(identityParent, 5555, identityMoved), agree, recheckAgrees, baseSame(identityBaseID))
 	recheck("A33 no id", live(identityParent, 0, identityStored(identityParent, identityBaseID, identityIssue), identityEvent),
-		identityStored(identityParent, 5555, identityMoved), false, agree, recheckAgrees, baseSame(5555))
+		identityStored(identityParent, 5555, identityMoved), agree, recheckAgrees, baseSame(5555))
 	recheck("same row", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
-		identityStored(identityFork, identityForkID, identityIssue), false, agree, recheckSameRow, forkSame(identityFork, identityIssue, identityFork, identityForkID))
+		identityStored(identityFork, identityForkID, identityIssue), agree, recheckSameRow, forkSame(identityFork, identityIssue, identityFork, identityForkID))
 	recheck("same row judged again to another issue", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
-		identityStored(identityFork, identityForkID, identityIssue), false, func(string, string) bool { return false }, recheckOvertaken, identityWant{})
+		identityStored(identityFork, identityForkID, identityIssue), func(string, string) bool { return false }, recheckOvertaken, identityWant{})
 }
 
 func TestAHeadNamesEitherRepository(t *testing.T) {

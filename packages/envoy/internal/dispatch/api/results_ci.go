@@ -215,17 +215,24 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				}
 			}
 			sortCIHeads(p.heads)
-			ciFallbackRowLast(p.check, p.heads)
 		}
 		names[p.name] = struct{}{}
-		p.records = make([]delivery.NewestHead, len(p.heads))
-		for index, head := range p.heads {
-			record, err := records.of(ctx, head, p.scope)
+		recordOf := make(map[delivery.NewestHead]delivery.NewestHead, len(p.heads))
+		for _, head := range p.heads {
+			record, err := records.of(ctx, head, p.scope, *p.check)
 			if err != nil {
 				return nil, err
 			}
-			p.records[index] = record
+			recordOf[head] = record
 			carryCIAbsence(p.check, preRollCIAbsenceRepo(head.CommitRepo(), record.CommitRepo()), head.CommitRepo(), head.HeadSHA)
+		}
+		if reader.at != noCommitNamed {
+			ciFallbackRowLast(p.check, p.heads)
+		}
+		p.records = make([]delivery.NewestHead, len(p.heads))
+		for index, head := range p.heads {
+			record := recordOf[head]
+			p.records[index] = record
 			key := ciHeadKeyOf(record.CommitRepo(), record.HeadSHA)
 			comparedHeads[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)] = true
 			if _, held := headIndex[key]; !held {
@@ -549,8 +556,17 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 // the records it read and reads a record it could not decide as undecided; the results read reads it
 // as read_failed, as the settler does (checkStatesListenerCIAt).
 func (s *server) readListenerCIAt(ctx context.Context, at *ciAtHead, head delivery.NewestHead, attributed []delivery.AttributedHead, asked []string, ciMaps map[string]cichecks.Map, bridgeSubjects map[ciHeadKey]checkStateHead, gate *ciGate) {
+	exactGateRow := gate != nil && gate.heads != nil && head.Number > 0 && gate.heads.number == head.Number
+	if exactGateRow {
+		attributed = slices.DeleteFunc(slices.Clone(attributed), func(row delivery.AttributedHead) bool {
+			return row.Number != head.Number || !strings.EqualFold(row.Repo, gate.heads.repo)
+		})
+	}
 	pulls := ciPullsAt(head, attributed)
-	numbers := ciRecordNumbers(pulls.numbers, bridgeSubjects[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)])
+	numbers := pulls.numbers
+	if !exactGateRow {
+		numbers = ciRecordNumbers(numbers, bridgeSubjects[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)])
+	}
 	var recorded ciRecordedHead
 	var bucket headCIRecords
 	owner, repo, recordErr := refs.SplitGitHubRepo(head.CommitRepo())
@@ -803,7 +819,7 @@ type ciRecordHeads struct {
 	known    map[ciHeadKey]bool
 }
 
-func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope string) (delivery.NewestHead, error) {
+func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope string, check displaymodel.CheckBlock) (delivery.NewestHead, error) {
 	if !r.rowsRead {
 		rows, err := r.reader.attributedHeads(ctx, r.issueKey)
 		if err != nil {
@@ -813,43 +829,39 @@ func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope 
 	}
 	var candidates []delivery.NewestHead
 	open := map[string]bool{}
+	heldAtCommit := false
 	for _, row := range r.rows {
 		if row.HeadSHA == head.HeadSHA && strings.EqualFold(row.CommitRepo(), head.CommitRepo()) {
+			heldAtCommit = heldAtCommit || row.Number == head.Number && strings.EqualFold(row.Repo, head.Repo)
+			if check.When == docs.CheckWhenBeforeMerge && !slices.Contains(
+				r.reader.appliesTo(r.issueKey, row.Repo, row.HeadRepo, row.ApplicabilityBranch(), row.HeadRef), check.BlockID) {
+				continue
+			}
 			candidates = append(candidates, row.Newest())
 			open[ciPullKey(row.Repo, row.Number)] = open[ciPullKey(row.Repo, row.Number)] || row.Open
 		}
 	}
-	// A former head of a parent's pull request the bridge admits (ciScopedBridgeHead,
-	// ciUnscopedBridgeHead) is keyed under its own row, which no longer holds the commit, and reads
-	// that row's record, as main, which named the head by its row, did. It is the only candidate
-	// there: another repository's current pull request at the same commit must not take its place,
-	// and with no ci_repo to filter them CIHeadFor would take the lowest number, which is the
-	// current row's wherever it is numbered below the parent's (review of 0b0561a4, blocker 2).
-	if !strings.EqualFold(head.CommitRepo(), head.Repo) && head.Number != 0 &&
-		!slices.ContainsFunc(candidates, func(c delivery.NewestHead) bool {
-			return c.Number == head.Number && strings.EqualFold(c.Repo, head.Repo)
-		}) {
+	// A former head admitted for CI absence keeps its parent's pull request record.
+	// A different pull request at the same commit cannot replace that record.
+	// See ciScopedBridgeHead and ciUnscopedBridgeHead.
+	if !strings.EqualFold(head.CommitRepo(), head.Repo) && head.Number != 0 && !heldAtCommit {
 		candidates = []delivery.NewestHead{head}
 		open[ciPullKey(head.Repo, head.Number)] = true
 	}
 	if row, found := r.gateRow(head); found {
-		candidates = []delivery.NewestHead{row.Newest()}
+		head = row.Newest()
+		candidates = []delivery.NewestHead{head}
 	}
 	if len(candidates) == 0 {
-		if strings.EqualFold(head.CommitRepo(), head.Repo) {
-			return ciRecordHead(head, scope, []delivery.NewestHead{head}, func(delivery.NewestHead) bool { return true }, nil), nil
-		}
-		// A former head of a parent's pull request the bridge admits (ciScopedBridgeHead,
-		// ciUnscopedBridgeHead): no row holds it now, so the head itself, keyed under its row with
-		// its row's number, is the one candidate, and the parent's record is read where it holds a
-		// fact of the commit, as at a current head (review of 49e9b5cf, finding 2).
-		candidates = []delivery.NewestHead{head}
-		open[ciPullKey(head.Repo, head.Number)] = true
+		return delivery.NewestHead{Repo: head.CommitRepo(), Number: head.Number, HeadSHA: head.HeadSHA}, nil
 	}
 	current := func(candidate delivery.NewestHead) bool { return open[ciPullKey(candidate.Repo, candidate.Number)] }
-	return ciRecordHead(head, scope, candidates, current, func(repo string) (bool, error) {
-		if r.evidence == nil && !r.listener {
-			return false, nil
+	return ciRecordHead(head, scope, candidates, nil, current, func(repo string) (bool, error) {
+		if r.evidence == nil {
+			if !r.listener {
+				return false, nil
+			}
+			return r.fact(ctx, repo, head.HeadSHA, candidates)
 		}
 		key := ciHeadKeyOf(repo, head.HeadSHA)
 		if fact, held := r.known[key]; held {
@@ -867,13 +879,11 @@ func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope 
 	}), nil
 }
 
-// fact is whether repo's CI record, a parent's, holds a fact of sha in the read's CI serving:
-// Dispatch's own record knows the commit (evidence), or, before the switch (listener), a pull
-// request of candidates keyed under repo is one the App is installed on (listenerCIFacts).
+// fact reports whether the parent's event record holds check evidence at sha, or, before the
+// switch, a pull request keyed under repo is one the App is installed on (listenerCIFacts).
 func (r *ciRecordHeads) fact(ctx context.Context, repo, sha string, candidates []delivery.NewestHead) (bool, error) {
 	if r.evidence != nil {
-		recorded, err := r.evidence.Read(ctx, repo, sha)
-		return recorded.Known, err
+		return parentCheckEvidence(ctx, r.evidence, repo, sha)
 	}
 	return listenerCIFacts(ctx, r.reader.server.deps.Store.Pool, candidates)(repo)
 }
@@ -911,15 +921,17 @@ func (r *ciRecordHeads) gateRow(head delivery.NewestHead) (delivery.AttributedHe
 // commit (NewestHead.CIRecordRepo: GitHub runs a fork pull request's pull_request workflows in the
 // parent), and else the commit repository's. The two records are never merged. A nil hasFact holds
 // no fact of any parent.
-func ciRecordHead(head delivery.NewestHead, scope string, candidates []delivery.NewestHead, current func(delivery.NewestHead) bool,
+func ciRecordHead(head delivery.NewestHead, scope string, candidates []delivery.NewestHead, applies, current func(delivery.NewestHead) bool,
 	hasFact func(repo string) (bool, error),
 ) delivery.NewestHead {
 	own := delivery.NewestHead{Repo: head.CommitRepo(), Number: head.Number, HeadSHA: head.HeadSHA}
 	if scope != "" && strings.EqualFold(scope, own.Repo) {
 		return own
 	}
-	every := func(delivery.NewestHead) bool { return true }
-	chosen, found := delivery.CIHeadFor(candidates, scope, every, current)
+	if applies == nil {
+		applies = func(delivery.NewestHead) bool { return true }
+	}
+	chosen, found := delivery.CIHeadFor(candidates, scope, applies, current)
 	if !found {
 		return own
 	}
@@ -1026,14 +1038,8 @@ func sortCIHeads(heads []delivery.NewestHead) {
 	slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
 }
 
-// ciFallbackRowLast orders a head the bridge admitted under another repository's row (a parent's,
-// at a former head of its pull request) after every head of the commit's own repository there,
-// where check holds a CI-absent result at that commit. The read holds one answer for each
-// repository of a commit (atHead, which every subject of a read is keyed by), so the two rows at
-// one commit share it, and the answer the read keeps must be the one of the row whose record
-// verified the fallback, as on main, which named that head by its row and read its record. Without
-// this the pull request numbers decide it (sortCIHeads), and a current row numbered below the
-// parent's overwrites the verified answer (review of 0b0561a4, blocker 2).
+// ciFallbackRowLast puts the parent row that verified a CI-absent result last.
+// The results read keeps one answer per commit repository and commit.
 func ciFallbackRowLast(check *displaymodel.CheckBlock, heads []delivery.NewestHead) {
 	slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int {
 		return ciFallbackRowRank(check, a) - ciFallbackRowRank(check, b)
@@ -1152,10 +1158,7 @@ func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []deliver
 	return append(heads, head)
 }
 
-// withCIRowHead is withCIHead keyed by the head's own row (its repository and commit) instead of its
-// commit's repository: a former head of a parent's pull request the bridge admits is its own head,
-// which another repository's current pull request at the same commit does not stand for, as main,
-// which names that head by its row, holds both (review of 0b0561a4, blocker 2).
+// withCIRowHead keeps a former parent head separate from other pull requests at the same commit.
 func withCIRowHead(heads []delivery.NewestHead, head delivery.NewestHead) []delivery.NewestHead {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool { return ciHeadKeyOf(held.Repo, held.HeadSHA) == key }) {
@@ -1290,6 +1293,9 @@ func gitHubErrorText(err error, keepPage bool) string {
 		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), message)
 	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
+		if limited.Incomplete {
+			return err.Error()
+		}
 		return withGitHubMessage(err.Error(), githubapp.ShownBody(limited.Body), limited.Message())
 	}
 	return err.Error()

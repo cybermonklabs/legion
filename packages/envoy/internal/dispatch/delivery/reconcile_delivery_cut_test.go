@@ -156,6 +156,8 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 	// without it a merged head row keeps no GitHub ids and stays due for a refresh that reads the
 	// pull request again (upsertHeadNewIdentity).
 	const merged, mergeCommit = "2024-01-01T02:00:00Z", "4242424242424242424242424242424242424242"
+	const headRepo = "acme/fork"
+	headRepoID := testRepositoryID(headRepo)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, map[string]http.HandlerFunc{
 		"POST /graphql":      refuseDeliveryRead(t, "merged pull request search"),
@@ -169,6 +171,7 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 				"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 				"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": merged, "merged_at": merged,
 				"merge_commit_sha": mergeCommit,
+				"head":             map[string]any{"repo": map[string]any{"id": headRepoID, "full_name": headRepo}},
 			})
 		}
 	})
@@ -189,7 +192,8 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 			publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 				"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 				"state": "closed", "merged": "true", "merged_at": merged, "updated_at": merged,
-				"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main", "merge_commit_sha": mergeCommit,
+				"head_repo": headRepo, "head_repo_id": fmt.Sprint(headRepoID),
+				"head_sha": "cafef00d", "base_ref": "main", "merge_commit_sha": mergeCommit,
 			})
 			awaitAcknowledged(t, natsClient)
 		}, func() bool {
@@ -713,10 +717,15 @@ func answerUnlabeledMergedPull(t *testing.T, fake *fakeGitHub, number int, label
 		if labeled != nil && labeled.Load() {
 			labels = append(labels, map[string]any{"name": "non-task"})
 		}
+		const headRepo = "acme/fork"
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": "feat: a widget", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
 			"user": map[string]any{"login": "octocat"}, "labels": labels,
 			"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": deployMergedAt, "merged_at": deployMergedAt,
+			"head": map[string]any{
+				"ref": "feature/widget", "sha": fmt.Sprintf("%040d", number),
+				"repo": map[string]any{"id": testRepositoryID(headRepo), "full_name": headRepo},
+			},
 		})
 	})
 	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {

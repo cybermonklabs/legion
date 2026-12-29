@@ -191,8 +191,9 @@ func (c *comparisonReader) namedLinkedRecorded(ctx context.Context, issueKey str
 
 // namedBasisHolds is whether result, recorded at the commit of basis, a named basis of a parent's
 // pull request (namedBasis), stands there: where the issue resolves to a repository, by the rule
-// resultBasisAt applies to that pull request's basis, its repository (rowRepository) is the head's
-// commit repository; where it resolves to none, it names either repository of the basis, or none.
+// resultBasisAt applies to the head's commit repository. The issue's implicit repository also
+// stands at its own pull request's gate. Where the issue resolves to none, either repository of
+// the basis stands.
 // answered is false where the read of the issue's repository failed, which leaves the result's
 // own repository unknown.
 func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string, basis model.CheckBasis, result displaymodel.CheckResult) (holds, answered bool) {
@@ -206,6 +207,9 @@ func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string,
 			repo = cmp.Or(*result.CommitRepo, repo)
 		}
 		return refs.NamesEither(basis.Repo, basis.HeadRepo, repo), true
+	}
+	if result.CommitRepo == nil && strings.EqualFold(*own, basis.Repo) {
+		return true, true
 	}
 	repo := c.commitRepositoryName(ctx, issueKey, result.CommitRepo)
 	return strings.EqualFold(c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo), repo), true
@@ -231,18 +235,8 @@ func derivedForScope(compared comparison, result displaymodel.CheckResult, repo,
 	})
 }
 
-// derivedAtNamedHead is derivedForScope at the results route's read of a named commit, whose basis
-// names no repository (namedBasis): whether result, a result Dispatch derived from CI or a CI-absent
-// result, is at the named commit where that commit is the head of a pull request of the issue keyed
-// under scope, a parent's, whose head is repo's commit (a fork's): the head the read naming no commit
-// compares as its basis. So it is where the read derived the check's CI at that commit in repo
-// (compared.ci): such a head, or a former head of such a pull request that the read admitted for the
-// check's CI-absent result (ciScopedBridgeHead), whose CI is the record scope chose there. Main named
-// that head by the parent, so such a result stood at the named commit. A recorded result does not
-// stand there (review round 1, finding 4). The merge gate's read is not this one: where it reads a
-// parent's pull request, its basis names that head (derivedForScope), and elsewhere it reads a pull
-// request in that pull request's own repository. A failed read of the issue's heads names no such
-// head.
+// derivedAtNamedHead lets a CI result or CI-absent result use a named commit as its basis when
+// an applicable parent pull request supplies the CI record. The merge gate has its own basis.
 func (c *comparisonReader) derivedAtNamedHead(ctx context.Context, issueKey string, compared comparison, result displaymodel.CheckResult, repo, scope string) bool {
 	derived := strings.HasPrefix(result.ID, ciResultIDPrefix)
 	if !derived && !result.CIAbsent {

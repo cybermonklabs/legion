@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // checkStateHead is one head the settler reads CI at: repo is its commit repository, ciMap that
@@ -33,6 +34,7 @@ type checkStateHead struct {
 	repo, sha    string
 	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
+	pullChecks   []workflowstore.PullCheckScope
 	ciMap        cichecks.Map
 	ciMaps       map[string]cichecks.Map
 	keepExpired  bool
@@ -198,25 +200,47 @@ func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, recor
 // own key holds (ciWholeReads.with), which the CI reconcile answers under that key; a whole read
 // lists only the check runs of the repository whose record it fills.
 func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, ciWholeReads, error) {
-	candidates, _, _ := ciRecordCandidates(head)
-	repos, byRepo := checkStatesRecordRepos(head, checkStatesReadOf(head), listenerCIFacts(ctx, head.resultStore, candidates))
-	if len(repos) == 0 || len(repos) == 1 && strings.EqualFold(repos[0], head.repo) {
-		return checkStatesListenerRecordAt(ctx, records, head, head.repo)
+	read := checkStatesReadOf(head)
+	if len(read.proved) == 0 {
+		return nil, ciExpiry{}, ciWholeReads{}, nil
+	}
+	candidates, current, _ := ciRecordCandidates(head)
+	type recordGroup struct {
+		repo string
+		head checkStateHead
+	}
+	var groups []recordGroup
+	for _, p := range read.proved {
+		match := func(repo string, number int) bool { return head.checkApplies(p.check.BlockID, repo, number) }
+		eligible := slices.DeleteFunc(slices.Clone(candidates), func(pr delivery.NewestHead) bool {
+			return !match(pr.Repo, pr.Number)
+		})
+		record := ciRecordHead(read.at, ciRepoScope(p.check), eligible, nil, current, listenerCIFacts(ctx, head.resultStore, eligible))
+		parent := !strings.EqualFold(record.Repo, head.repo)
+		pulls := slices.DeleteFunc(slices.Clone(head.pullRequests), func(pr checkStatePullRequest) bool {
+			return !match(cmp.Or(pr.rowRepo, head.repo), pr.number) || parent && !strings.EqualFold(pr.rowRepo, record.Repo)
+		})
+		index := slices.IndexFunc(groups, func(group recordGroup) bool {
+			return strings.EqualFold(group.repo, record.Repo) && slices.Equal(group.head.pullRequests, pulls)
+		})
+		if index < 0 {
+			at := head
+			at.pullRequests, at.checks = pulls, nil
+			at.keepExpired = head.keepExpired || !slices.ContainsFunc(pulls, func(pr checkStatePullRequest) bool { return !pr.isFormer })
+			if parent {
+				at.ciMap = head.ciMaps[refs.RepoKey(record.Repo)]
+			}
+			index = len(groups)
+			groups = append(groups, recordGroup{repo: record.Repo, head: at})
+		}
+		groups[index].head.checks = append(groups[index].head.checks, p.check)
 	}
 	answers := make(map[string]checkStateCI, len(head.checks))
 	var expiry ciExpiry
 	var whole ciWholeReads
 	var overflowed error
-	for _, repo := range repos {
-		at := head
-		at.checks = byRepo[repo]
-		if !strings.EqualFold(repo, head.repo) {
-			at.ciMap = head.ciMaps[refs.RepoKey(repo)]
-			at.pullRequests = slices.DeleteFunc(slices.Clone(head.pullRequests), func(pr checkStatePullRequest) bool {
-				return !strings.EqualFold(pr.rowRepo, repo)
-			})
-		}
-		group, groupExpiry, groupWhole, err := checkStatesListenerRecordAt(ctx, records, at, repo)
+	for _, group := range groups {
+		answersAtRecord, groupExpiry, groupWhole, err := checkStatesListenerRecordAt(ctx, records, group.head, group.repo)
 		expiry = expiry.with(groupExpiry)
 		if !ciReadSettles(err) {
 			return nil, expiry, ciWholeReads{}, err
@@ -224,7 +248,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		if err != nil && overflowed == nil {
 			overflowed = err
 		}
-		maps.Copy(answers, group)
+		maps.Copy(answers, answersAtRecord)
 		whole = whole.with(groupWhole)
 	}
 	whole.clear = slices.DeleteFunc(whole.clear, func(row checkStatePRRow) bool {
@@ -379,9 +403,8 @@ func checkStatesListenerRecordAt(ctx context.Context, records delivery.CIRecords
 }
 
 // checkStatesCIAt is the CI answer of each check at head from Dispatch's CI record. A check reads
-// the record checkStatesRecordRepos names; a parent's record holds a fact of the commit where
-// Dispatch's record of the parent knows the commit. Each check's answer stays at head, its commit
-// repository's.
+// the record checkStatesRecordRepos names. A parent's record needs check evidence for the commit.
+// Each check's answer stays at the head's commit repository.
 func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head checkStateHead) (map[string]checkStateCI, error) {
 	read := checkStatesReadOf(head)
 	if len(read.proved) == 0 {
@@ -392,12 +415,12 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 		if fact, held := known[refs.RepoKey(repo)]; held {
 			return fact, nil
 		}
-		recorded, err := evidence.Read(ctx, repo, head.sha)
+		fact, err := parentCheckEvidence(ctx, evidence, repo, head.sha)
 		if err != nil {
 			return true, err
 		}
-		known[refs.RepoKey(repo)] = recorded.Known
-		return recorded.Known, nil
+		known[refs.RepoKey(repo)] = fact
+		return fact, nil
 	}
 	repos, byRepo := checkStatesRecordRepos(head, read, hasFact)
 	if len(repos) == 0 {
@@ -420,6 +443,11 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	return answers, nil
 }
 
+func parentCheckEvidence(ctx context.Context, evidence cievents.Reader, repo, sha string) (bool, error) {
+	recorded, err := evidence.Read(ctx, repo, sha)
+	return recorded.Checks().Known, err
+}
+
 // checkStatesRecordRepos is the repository whose CI record each check of read reads at head, of
 // head's pull requests (ciRecordHead): at a commit a parent repository's pull request holds, the
 // parent's where that pull request is the one CIHeadFor takes and the check's ci_repo names the
@@ -434,13 +462,21 @@ func checkStatesRecordRepos(head checkStateHead, read checkStatesRead, hasFact f
 	}
 	byRepo = map[string][]displaymodel.CheckBlock{}
 	for _, p := range read.proved {
-		repo := ciRecordHead(read.at, ciRepoScope(p.check), candidates, current, hasFact).Repo
+		applies := func(pr delivery.NewestHead) bool { return head.checkApplies(p.check.BlockID, pr.Repo, pr.Number) }
+		repo := ciRecordHead(read.at, ciRepoScope(p.check), candidates, applies, current, hasFact).Repo
 		if _, held := byRepo[repo]; !held {
 			repos = append(repos, repo)
 		}
 		byRepo[repo] = append(byRepo[repo], p.check)
 	}
 	return repos, byRepo
+}
+
+func (head checkStateHead) checkApplies(check, repo string, number int) bool {
+	return head.pullChecks == nil || slices.ContainsFunc(head.pullChecks, func(pull workflowstore.PullCheckScope) bool {
+		return pull.Number == number && strings.EqualFold(cmp.Or(pull.Repository, head.repo), repo) &&
+			slices.Contains(pull.Checks, check)
+	})
 }
 
 // ciRecordCandidates is each pull request of head as ciRecordHead reads it, its row's key as Repo
@@ -583,14 +619,9 @@ func readCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo 
 	return reads, failed
 }
 
-// listenerCIFacts is, before the CI serving switch, the fact ciRecordHead asks of a parent's CI
-// record for a check with no ci_repo (NewestHead.CIRecordRepo): whether a pull request of
-// candidates keyed under that repository is one the App is installed on, its stored row read
-// through no fork (pull_request_heads.read_via null). Main named the head of such a pull request by
-// the parent and read the parent's listener record there, held or not, so a missing record reads
-// unread rather than the fork's; it named the head of a pull request read through the fork by the
-// fork. It asks the listener and GitHub nothing, and reads each repository once. A failed read
-// answers true with its error, so the check reads the parent's record unread.
+// listenerCIFacts reports whether a candidate pull request uses the parent's installation.
+// An unscoped check then uses the parent's listener record even when that record is missing.
+// It reads each repository once and returns lookup errors so the check can report an unread record.
 func listenerCIFacts(ctx context.Context, pool *store.Pool, candidates []delivery.NewestHead) func(repo string) (bool, error) {
 	known := map[string]bool{}
 	return func(repo string) (bool, error) {
@@ -647,6 +678,11 @@ func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 		}
 	}
 	slices.SortFunc(head.Runs, func(a, b cichecks.Run) int { return cmp.Compare(a.ID, b.ID) })
+	for key := range record.TrimmedSuites() {
+		if id, err := strconv.ParseInt(key, 10, 64); err == nil {
+			head.HeldSuites[id] = true
+		}
+	}
 	for key, facts := range record.SuiteFacts {
 		id, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {

@@ -1,0 +1,12 @@
+--- a/internal/bzlmod/go_deps.bzl
++++ b/internal/bzlmod/go_deps.bzl
+@@ -862,7 +862,7 @@
+         name = "bazel_gazelle_go_repository_config",
+-        importpaths = {
++        importpaths = dict(sorted({
+             module.repo_name: path
+             for path, module in module_resolutions.items()
+             if not getattr(module, "go_mod_dir", None)
+-        },
++        }.items())),
+         tool_targets = tool_targets,

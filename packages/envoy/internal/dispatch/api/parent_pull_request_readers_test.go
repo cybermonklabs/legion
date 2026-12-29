@@ -159,6 +159,10 @@ func TestAParentPullRequestReadThroughEitherRepositoryFirstStands(t *testing.T) 
 			pair.record(t, issue, "k1", headCommit)
 			pair.record(t, issue, "k2", headCommit)
 			pair.each(func(stack *parityStack) {
+				seedExec(t, stack.rig.database, "record the fork's GitHub repository ID", `
+					insert into project_repository_ids (project, repo, repository_id)
+					select project_key, lower($2), 4242 from issues where key = $1
+					on conflict (project, repo) do update set repository_id = excluded.repository_id`, issue, parityRepo)
 				if _, err := stack.rig.database.Pool.Exec(context.Background(),
 					`update check_results set commit_repo = $1 where id = $2::uuid`, parityParentRepo, stack.ids[1]); err != nil {
 					t.Fatalf("name the parent as k2's commit repository on %s's stack: %v", stack.who, err)

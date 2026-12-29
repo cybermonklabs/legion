@@ -283,6 +283,7 @@ outbox_role_copy_expiries owned content
 outbox_role_undelivered_notes server content
 owner_lock_legacy_mark none issues
 people none issues
+person_answers project content
 podview_metric_cache server content
 podview_metric_refreshes none content
 post_body_history owned content
@@ -306,6 +307,7 @@ pull_request_former_heads link repositories
 pull_request_heads link repositories
 pull_request_link_reads link repositories
 pull_request_moves_owed server repositories
+pull_request_moves_seed server repositories
 pull_request_reads_owed link repositories
 pull_request_reviews link repositories
 pull_request_serving_window_checks open repositories

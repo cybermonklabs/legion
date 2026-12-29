@@ -31,7 +31,8 @@ type taskSettlementFixture struct {
 }
 
 // newTaskSettlementFixture holds settlementRepo for the rig's issue (holdSettlementRepository)
-// before it selects tasks and stores the pull's open head.
+// before it selects tasks and stores the pull's open head, whose repository GitHub's read verified:
+// a review names a pull only at such a head (ReviewInputPull).
 func newTaskSettlementFixture(t *testing.T, tasks ...map[string]any) taskSettlementFixture {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
@@ -40,6 +41,7 @@ func newTaskSettlementFixture(t *testing.T, tasks ...map[string]any) taskSettlem
 		rig.setPlan(t, tasks...)
 	}
 	writeHead(t, rig.database, settlementRepo, settlementPull, taskWorkflowHead, "open", rig.issue.Key)
+	verifyFixturePullRepository(t, rig.database, settlementRepo, settlementPull)
 	return taskSettlementFixture{rig, newCheckStatesSettler(rig.served.deps, nil, checkStatesTestSchedule, checkStatesHooks{}), uuid.NewString()}
 }
 
@@ -841,12 +843,13 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 
 func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.T) {
 	for _, example := range []struct {
-		name                      string
-		passes, fork, leavesScope bool
+		name                                 string
+		passes, fork, installed, leavesScope bool
 	}{
 		{name: "still failing"},
 		{name: "passed before the fix reported", passes: true},
 		{name: "still failing through a fork", fork: true},
+		{name: "still failing through a fork with the App on the parent", fork: true, installed: true},
 		{name: "only the sibling still owes the failure", fork: true, leavesScope: true},
 	} {
 		t.Run(example.name, func(t *testing.T) {
@@ -856,16 +859,17 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 			var document string
 			if example.fork {
 				writeHead(t, f.database, forkRepo, sibling, taskWorkflowHead, "open", f.issue.Key)
-				seedExec(t, f.database, "record the original pull as read through the fork", `
-					update pull_request_heads set read_via = $3, head_ref = 'checked'
-					where repo = $1 and number = $2`, settlementRepo, settlementPull, forkRepo)
+				seedExec(t, f.database, "record the original pull's fork head", `
+					update pull_request_heads set head_repo = $3, head_repo_id = 4242, head_ref = 'checked',
+						read_via = case when $4::boolean then null else $3 end
+					where repo = $1 and number = $2`, settlementRepo, settlementPull, forkRepo, example.installed)
 				seedExec(t, f.database, "give the fork sibling the same required check", `
 					update pull_request_heads set head_ref = 'checked'
 					where repo = $1 and number = $2`, forkRepo, sibling)
 				verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 				verifyFixturePullRepository(t, f.database, forkRepo, sibling)
 				document = createIssueDocument(t, f.handler, f.issue.Key, "verification.md",
-					checkStatesBlock("build", ciCheckOrdinary+` ci_check="unit" branches="checked"`, "Run the unit tests.")).ID
+					checkStatesBlock("build", ciCheckOrdinary+` ci_check="unit" branches="`+forkRepo+`:checked"`, "Run the unit tests.")).ID
 			}
 			const architect = "session-unresolved-job-architect"
 			wantStatus(t, "record the issue's assigned architect", f.call(t, http.MethodPut,
@@ -888,9 +892,9 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 					f.publishAt(t, taskWorkflowHead, nil, state)
 					return
 				}
-				original := workflowstore.PullCheckScope{Repository: settlementRepo, Number: settlementPull, Branch: "checked", Checks: []string{"build"}}
+				original := workflowstore.PullCheckScope{Repository: settlementRepo, Number: settlementPull, Checks: []string{"build"}}
 				if !originalApplies {
-					original.Branch, original.Checks = "plain", []string{}
+					original.Checks = []string{}
 				}
 				set := headStates{repo: forkRepo, head: taskWorkflowHead, verificationVersion: 1,
 					pullRequests: []int{settlementPull, sibling}, checks: []string{"build"}, states: []checkStateAt{state},
@@ -1106,6 +1110,15 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 
 func relayTaskNoticeAtSendTurn(t *testing.T, f taskSettlementFixture, intent model.DeliveryIntent, whileHeld func()) {
 	t.Helper()
+	for _, statement := range []string{
+		`create table notice_claims (intent text not null)`,
+		`create function record_notice_claim() returns trigger language plpgsql as $$
+			begin insert into notice_claims values (new.id::text); return null; end $$`,
+		`create trigger record_notice_claim after update of claimed_at on delivery_intents
+			for each row execute function record_notice_claim()`,
+	} {
+		seedExec(t, f.database, "record each claim of a delivery intent", statement)
+	}
 	blocked := model.NewSendTurn(nil)
 	t.Cleanup(func() { blocked.Release(true) })
 	turn := model.NewSendTurn(blocked)
@@ -1116,8 +1129,10 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f taskSettlementFixture, intent mod
 	}()
 	testwait.UntilBeforeAnswer(t, "the outbox to renew its claim for the prepared delivery", "the held relay", result, func() (bool, bool) {
 		var prepared bool
-		if err := f.database.Pool.QueryRow(t.Context(), `select coalesce(claimed_at > first_tried_at, false)
-			from delivery_intents where id = $1`, intent.ID).Scan(&prepared); err != nil {
+		// The relay claims the intent, renews the claim for the delivery it prepared, and then waits for
+		// its turn. It writes the first try only after that turn, so no column tells the two claims apart.
+		if err := f.database.Pool.QueryRow(t.Context(), `select count(*) >= 2 from notice_claims where intent = $1`,
+			intent.ID).Scan(&prepared); err != nil {
 			t.Fatal(err)
 		}
 		return prepared, prepared

@@ -123,6 +123,68 @@ func TestARuleRaiseStampsASameRepositoryHeadFromItsStoredInputs(t *testing.T) {
 	}
 }
 
+func TestARuleRaiseSettlesVerifiedHeadsWithoutReadingItsOverflow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	at := time.Now().Add(-time.Hour)
+	const first = 2000
+	const total = SettledHeadsPerPass + 3
+	for index := range total {
+		number := first + index
+		head := attributedHeadRow(number, nil, sourceNone)
+		head.EventAt, head.CheckedAt = &at, &at
+		switch index {
+		case 0:
+			head.VerifiedHeadRepository = head.Repo
+			head = withReadInputs(head)
+		case 1:
+			head.HeadRepo, head.HeadRepoID = head.Repo, head.PullRepositoryID
+			head = withReadInputs(head)
+		default:
+			head.State, head.MergedAt = "merged", &at
+			head.MergeCommitSHA = fmt.Sprintf("%040x", number)
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("store head #%d: %v", number, err)
+		}
+		if index >= 2 {
+			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+				Repo: head.Repo, Number: number, Title: head.Title, URL: head.URL,
+				Author: "octocat", CreatedAt: &at, MergedAt: &at,
+				Attribution: ownHead(head.Repo, AttributionInputs{}),
+			}); err != nil {
+				t.Fatalf("store old inputs for #%d: %v", number, err)
+			}
+		}
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $2
+		where repo = 'acme/widgets' and number >= $1`, first, headRepositoryRule-1); err != nil {
+		t.Fatalf("set the previous rule: %v", err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the rule raise asked GitHub for #%s, which the database can settle", r.PathValue("number"))
+		w.WriteHeader(http.StatusNotFound)
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	for pass, wantOld := range []int{total - SettledHeadsPerPass, 0} {
+		if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+			t.Fatalf("head pass %d: %v", pass+1, err)
+		}
+		var old, openRule int
+		if err := pool.QueryRow(ctx, `select count(*) filter (where attribution_rule < $2),
+			max(attribution_rule) filter (where number = $1)
+			from pull_request_heads where repo = 'acme/widgets' and number >= $1`,
+			first, headRepositoryRule).Scan(&old, &openRule); err != nil {
+			t.Fatalf("read the rules after pass %d: %v", pass+1, err)
+		}
+		if old != wantOld || openRule != headRepositoryRule {
+			t.Errorf("after pass %d: %d old rows and open rule %d, want %d old rows and open rule %d",
+				pass+1, old, openRule, wantOld, headRepositoryRule)
+		}
+	}
+}
+
 // ruleRaiseRig is open pull requests of acme/widgets stored under the rule before this one, whose
 // pages (the pull request, five pages of its commits and the comparison of its base and head)
 // GitHub answers 502 failures times in a pass before it answers each. It counts every request of

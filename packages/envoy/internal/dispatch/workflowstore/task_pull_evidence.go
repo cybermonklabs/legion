@@ -509,7 +509,7 @@ const taskPullEvidenceQuery = `
 	       case when proof.own then h.repo else '' end,
 	       coalesce(s.original_author, ''), coalesce(s.original_branch, ''),
 	       case when pull_request_head_in_repo(h.repo, h.number) then coalesce(h.head_ref, '') else '' end,
-	       coalesce(h.read_via, h.repo),
+	       pull_request_head_repository(h.repo, h.head_repo, h.read_via),
 	       array(select c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha

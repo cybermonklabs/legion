@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -180,7 +181,7 @@ func (a *Attributor) readStoredIdentities(ctx context.Context, tx pgx.Tx, limit 
 		var attributionHeadRepo *string
 		var headed bool
 		var head storedHead
-		if err := rows.Scan(&k.repo, &k.number, &attributionHeadRepo, &headed, &head.name, &head.readVia, &head.id, &head.issueKey); err != nil {
+		if err := rows.Scan(&k.repo, &k.number, &attributionHeadRepo, &headed, &head.name, &head.readVia, &head.id, &head.issueKey, &head.refusedID); err != nil {
 			return nil, nil, fmt.Errorf("read the stored pull requests' head repositories: %w", err)
 		}
 		in, identified := storedPassIdentity(k.repo, attributionHeadRepo, head)
@@ -281,7 +282,8 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''), coalesce(h.head_repo_id, 0),
 				coalesce(case when lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo)
 					then coalesce(h.held_repository_id, h.head_repo_id)
-					else coalesce(h.held_repository_id, h.pull_repository_id) end, 0)
+					else coalesce(h.held_repository_id, h.pull_repository_id) end, 0),
+				coalesce(h.head_repository_refused_id, 0)
 			from pull_request_heads h
 			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
 			order by h.repo collate "C", h.number
@@ -293,7 +295,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			var k pullRequestKey
 			var head followedHead
 			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source,
-				&head.stored.name, &head.stored.readVia, &head.stored.id, &head.heldID); err != nil {
+				&head.stored.name, &head.stored.readVia, &head.stored.id, &head.heldID, &head.stored.refusedID); err != nil {
 				rows.Close()
 				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 			}
@@ -475,7 +477,7 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 		if !sameText(j.issue, to) {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to):
+	case j.isOwner() && j.head.state == "merged" && j.out.answer != identityUnknown && !sameText(j.head.issue, to):
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue
@@ -569,19 +571,17 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	var headed, reopened bool
 	var headIssue, ownerIssue, headSource *string
 	var head storedHead
-	var heldID int64
+	var heldRepoID, pullRepoID int64
 	if err := tx.QueryRow(ctx, `
 		select h.repo is not null, h.issue_key, r.issue_key,
 			coalesce(h.reopen_event_at > $3::timestamptz, false), h.attribution_source,
 			coalesce(nullif(s.head_repo, ''), nullif(s.read_via, ''), ''), coalesce(s.head_repo_id, 0),
-			coalesce(case when lower(pull_request_head_repository(s.repo, s.head_repo, s.read_via)) <> lower(s.repo)
-				then coalesce(s.held_repository_id, s.head_repo_id)
-				else coalesce(s.held_repository_id, s.pull_repository_id) end, 0)
+			coalesce(s.held_repository_id, 0), coalesce(s.pull_repository_id, 0), coalesce(s.head_repository_refused_id, 0)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
 		`+ownerRowJoin("pr")+`
 		left join pull_request_heads s on s.repo = h.repo and s.number = $2`,
-		pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened, &headSource, &head.name, &head.id, &heldID); err != nil {
+		pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened, &headSource, &head.name, &head.id, &heldRepoID, &pullRepoID, &head.refusedID); err != nil {
 		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if reopened {
@@ -601,7 +601,9 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		out := headIdentity(in)
 		var verdict *string
 		if out.answer == identitySame {
+			heldID := cmp.Or(heldRepoID, pullRepoID)
 			if out.fork {
+				heldID = cmp.Or(heldRepoID, out.writeID)
 				inputs = inputs.HeldTo()
 				inputs.ids.heldToHead, inputs.ids.headRepositoryID = true, heldID
 			}

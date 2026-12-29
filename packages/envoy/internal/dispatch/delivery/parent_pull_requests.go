@@ -160,8 +160,18 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 	return heads, nil
 }
 
+const seedHistoricalMovesQuery = `
+	with claimed as (
+		insert into pull_request_moves_seed (singleton) values (true)
+		on conflict do nothing returning singleton
+	)
+	insert into pull_request_moves_owed (repo, number, historical)
+	select h.repo, h.number, true from claimed cross join pull_request_heads h
+	where pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) is not null
+	on conflict (repo, number) do nothing`
+
 const owedMovesQuery = `
-	select o.repo, o.number, o.revision, pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via)
+	select o.repo, o.number, o.revision, o.historical, pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via)
 	from pull_request_moves_owed o
 	left join pull_request_heads h on h.repo = o.repo and h.number = o.number
 	order by o.repo, o.number`
@@ -169,10 +179,11 @@ const owedMovesQuery = `
 const settleMoveQuery = `delete from pull_request_moves_owed where repo = $1 and number = $2 and revision = $3`
 
 type parentRowCandidate struct {
-	repo     string
-	number   int
-	urlRepo  string
-	revision int64
+	repo       string
+	number     int
+	urlRepo    string
+	revision   int64
+	historical bool
 }
 
 func installedForEvents(ctx context.Context, client *githubapp.Client, owner, repo string) (bool, error) {
@@ -202,6 +213,9 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 			"build", r.buildCommit)
 		return 0, false, nil
 	}
+	if _, err := r.pool.Exec(ctx, seedHistoricalMovesQuery); err != nil {
+		return 0, true, fmt.Errorf("owe the historical parent pull request moves: %w", err)
+	}
 	rows, err := r.pool.Query(ctx, owedMovesQuery)
 	if err != nil {
 		return 0, true, fmt.Errorf("list the rows owed a check of their move: %w", err)
@@ -209,7 +223,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentRowCandidate, error) {
 		var candidate parentRowCandidate
 		var urlRepo *string
-		err := row.Scan(&candidate.repo, &candidate.number, &candidate.revision, &urlRepo)
+		err := row.Scan(&candidate.repo, &candidate.number, &candidate.revision, &candidate.historical, &urlRepo)
 		if urlRepo != nil {
 			candidate.urlRepo = *urlRepo
 		}
@@ -237,7 +251,22 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 				r.refuseParentRow(ctx, row, "", err)
 				continue
 			}
-			installed, err = installedForEvents(ctx, r.github, owner, name)
+			lookupCtx := ctx
+			var lookup *callMeter
+			if row.historical {
+				lookup = budget.meter(1)
+				if lookup == nil {
+					deferred++
+					continue
+				}
+				lookupCtx = parentMoveRESTPermit(ctx, lookup)
+			}
+			installed, err = installedForEvents(lookupCtx, r.github, owner, name)
+			lookup.settle()
+			if errors.Is(err, errCallBudgetSpent) {
+				deferred++
+				continue
+			}
 			if err != nil {
 				if _, limited := githubapp.AsRateLimit(err); limited {
 					return moved, true, err
@@ -251,12 +280,16 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 		}
 		var meter *callMeter
 		guarded := ctx
-		if installed {
+		if installed || row.historical {
 			if meter = budget.meter(parentGuardCalls); meter == nil {
 				deferred++
 				continue
 			}
-			guarded = withCallMeter(ctx, meter)
+			if row.historical {
+				guarded = parentMoveRESTPermit(ctx, meter)
+			} else {
+				guarded = withCallMeter(ctx, meter)
+			}
 		}
 		parent, payload, err := r.guardParentRow(guarded, row, forkParents, installed)
 		meter.settle()
@@ -286,6 +319,15 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 			"deferred", deferred)
 	}
 	return moved, true, nil
+}
+
+func parentMoveRESTPermit(ctx context.Context, meter *callMeter) context.Context {
+	return githubapp.WithRESTRequestPermit(ctx, func(context.Context) error {
+		if !meter.charge() {
+			return errCallBudgetSpent
+		}
+		return nil
+	})
 }
 
 func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
@@ -413,9 +455,10 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 		if _, err := tx.Exec(ctx, `
 			update pull_request_heads set repo = $3, read_via = nullif($4, ''),
 				head_repo = coalesce(nullif($5, ''), head_repo),
-				head_repo_id = case when $5 <> '' then nullif($6::bigint, 0) else head_repo_id end
+				head_repo_id = case when $5 <> '' then nullif($6::bigint, 0) else head_repo_id end,
+				head_repository_refused_id = nullif($7::bigint, 0)
 			where repo = $1 and number = $2`,
-			row.repo, row.number, row.urlRepo, readVia, out.writeName, out.writeID); err != nil {
+			row.repo, row.number, row.urlRepo, readVia, out.writeName, out.writeID, out.refusedID); err != nil {
 			return false, failed(err)
 		}
 	} else {
@@ -442,9 +485,10 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 			update pull_request_heads set read_via = case when read_via is null then nullif($3, '') else read_via end,
 				head_repo = coalesce(nullif($4, ''), head_repo),
 				head_repo_id = case when $4 <> '' then nullif($5::bigint, 0) else head_repo_id end,
+				head_repository_refused_id = nullif($7::bigint, 0),
 				checked_at = case when $6 then null else checked_at end
 			where repo = $1 and number = $2
-		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread); err != nil {
+		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread, out.refusedID); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {

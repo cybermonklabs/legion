@@ -717,7 +717,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			continue
 		}
 		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
-			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], ciMaps: ciMaps,
+			pullRequests: subject.pullRequests, pullChecks: reads[index].pullChecks, ciMap: ciMaps[refs.RepoKey(subject.repo)], ciMaps: ciMaps,
 			keepExpired: !subject.current, resultStore: c.pool}
 		var cis map[string]checkStateCI
 		err := mapFailed

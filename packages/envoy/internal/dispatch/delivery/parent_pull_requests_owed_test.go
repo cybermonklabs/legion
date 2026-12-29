@@ -76,6 +76,17 @@ func owedMoves(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	return owed
 }
 
+func deleteForkMoveDebt(t *testing.T, ctx context.Context, pool *store.Pool, want int) {
+	t.Helper()
+	deleted, err := pool.Exec(ctx, `delete from pull_request_moves_owed where repo = $1`, forkRepo)
+	if err != nil {
+		t.Fatalf("simulate the older build settling the moves under %s: %v", forkRepo, err)
+	}
+	if got := deleted.RowsAffected(); got != int64(want) {
+		t.Fatalf("control: deleted %d owed moves under %s, want %d", got, forkRepo, want)
+	}
+}
+
 func forkURL(number int) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", forkRepo, number)
 }
@@ -323,5 +334,134 @@ func TestARowWhoseMoveReadFailsIsCheckedAgainAtTheNextPass(t *testing.T) {
 	}
 	if row, held := readParentRow(t, ctx, pool, parentRepo, 60); !held || row.readViaText() != forkRepo {
 		t.Fatalf("(%s, 60) = %+v (held %v), want it moved, read via %s", parentRepo, row, held, forkRepo)
+	}
+}
+
+func TestHistoricalInstalledParentMovesWaitForOneBuildAndAreCheckedOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const moved, refused = 61, 62
+	for _, number := range []int{moved, refused} {
+		storeForkKeyedRow(t, ctx, pool, number, parentURL(number), "open", issue, now.Add(-10*time.Minute))
+	}
+	deleteForkMoveDebt(t, ctx, pool, 2)
+	before := rowVersions(t, ctx, pool)
+
+	const thisBuild, olderBuild = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	registerLiveProcess(t, ctx, pool, thisBuild)
+	olderLeaves := registerLiveProcess(t, ctx, pool, olderBuild)
+	fake := newFakeGitHub(t)
+	fake.installationRepos = append(fake.installationRepos, parentRepo)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	reads := &parentReads{}
+	servePulls(t, fake, reads, map[string]map[string]any{
+		parentRepo + "#61": parentPullJSON(moved, "the work", "legion/work", fmt.Sprintf("%040x", moved), "open"),
+		parentRepo + "#62": transferredPull(refused, parentRepo),
+	})
+	client, sent := recordedClient(t, fake)
+	first := NewReconcile(pool, client, events.NewBroker(), NewAttributor()).ServesBuild(thisBuild)
+
+	if err := first.ReadParentPullRequests(ctx, now); err != nil {
+		t.Fatalf("the pass while both builds live: %v", err)
+	}
+	if got := sent(); len(got) != 0 {
+		t.Errorf("the mixed fleet asked GitHub %q, want no requests", got)
+	}
+	if after := rowVersions(t, ctx, pool); !maps.Equal(after, before) {
+		t.Errorf("the mixed fleet changed stored rows from %v to %v", before, after)
+	}
+	if got := owedMoves(t, ctx, pool); len(got) != 0 {
+		t.Errorf("the mixed fleet owes the moves of %v, want none", got)
+	}
+
+	olderLeaves()
+	if err := first.ReadParentPullRequests(ctx, now.Add(5*time.Minute)); err != nil {
+		t.Fatalf("the first pass with one build: %v", err)
+	}
+	for _, number := range []int{moved, refused} {
+		key := fmt.Sprintf("%s#%d", parentRepo, number)
+		if got := reads.of(key); len(got) != 1 {
+			t.Fatalf("control: the first uniform pass read %s %d times, want once", key, len(got))
+		}
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, moved); held {
+		t.Errorf("%s#%d is still keyed under the fork", forkRepo, moved)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, moved); !held || row.readVia != nil || creditedTo(row.issueKey) != issue {
+		t.Errorf("%s#%d = %+v (held %v), want it keyed under its installed parent and still credited to %s",
+			parentRepo, moved, row, held, issue)
+	}
+	var target string
+	if err := pool.QueryRow(ctx, `select coalesce(pull_request_heads_moves_to(repo, number, url, read_via), '')
+		from pull_request_heads where repo = $1 and number = $2`, forkRepo, refused).Scan(&target); err != nil || target != parentRepo {
+		t.Fatalf("control: the refused row %s#%d still matches the move to %q (%v), want %q", forkRepo, refused, target, err, parentRepo)
+	}
+	if _, held := readParentRow(t, ctx, pool, parentRepo, refused); held {
+		t.Errorf("the refused row also appears under %s#%d", parentRepo, refused)
+	}
+	if got := owedMoves(t, ctx, pool); len(got) != 0 {
+		t.Fatalf("after the uniform pass the moves of %v are still owed, want none", got)
+	}
+
+	client, sent = recordedClient(t, fake)
+	second := NewReconcile(pool, client, events.NewBroker(), NewAttributor()).ServesBuild(thisBuild)
+	if err := second.ReadParentPullRequests(ctx, now.Add(10*time.Minute)); err != nil {
+		t.Fatalf("the second process's uniform pass: %v", err)
+	}
+	if got := sent(); len(got) != 0 {
+		t.Errorf("the second process asked GitHub %q, want no requests after the first process checked both rows", got)
+	}
+	if got := owedMoves(t, ctx, pool); len(got) != 0 {
+		t.Errorf("the second process owes the moves of %v, want none", got)
+	}
+}
+
+// TestHistoricalInstalledParentMovesLeaveWorkOwedAtTheCallLimit counts every target installation
+// lookup and guard request in one pass. The fork's installation lookup and the shared token mint
+// warm the client's cache before the pass, outside the move guard's call meter.
+func TestHistoricalInstalledParentMovesLeaveWorkOwedAtTheCallLimit(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC()
+	const first, rows, maxCalls = 101, 61, 60
+	fake := newFakeGitHub(t)
+	pulls := make(map[string]map[string]any, rows)
+	for number := first; number < first+rows; number++ {
+		repo := parentRepo
+		if number != first {
+			repo = fmt.Sprintf("upstream/widgets-%d", number)
+		}
+		fake.installationRepos = append(fake.installationRepos, repo)
+		url := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+		storeForkKeyedRow(t, ctx, pool, number, url, "open", "", now.Add(-10*time.Minute))
+		pull := parentPullJSON(number, "the work", "legion/work", fmt.Sprintf("%040x", number), "open")
+		pull["id"] = testPullRequestID(repo, number)
+		pull["html_url"] = url
+		pull["base"].(map[string]any)["repo"] = repositoryJSON(repo, testRepositoryID(repo))
+		pulls[fmt.Sprintf("%s#%d", repo, number)] = pull
+	}
+	deleteForkMoveDebt(t, ctx, pool, rows)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	servePulls(t, fake, &parentReads{}, pulls)
+	client, sent := recordedClient(t, fake)
+	if _, err := client.RepositoryToken(ctx, "acme", "widgets"); err != nil {
+		t.Fatalf("warm the shared installation token: %v", err)
+	}
+	before := len(sent())
+
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	if err := reconcile.ReadParentPullRequests(ctx, now); err != nil {
+		t.Fatalf("the pass with %d historical targets: %v", rows, err)
+	}
+	if requests := sent()[before:]; len(requests) > maxCalls {
+		t.Errorf("the historical moves sent %d GitHub requests in one pass, want at most %d", len(requests), maxCalls)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, first); !held || row.readVia != nil {
+		t.Errorf("control: %s#%d = %+v (held %v), want it moved under its installed parent", parentRepo, first, row, held)
+	}
+	if got := owedMoves(t, ctx, pool); len(got) == 0 || len(got) >= rows {
+		t.Errorf("after one pass %d of %d historical moves are owed, want some settled and some still owed", len(got), rows)
 	}
 }

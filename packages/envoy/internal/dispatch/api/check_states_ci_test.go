@@ -1651,6 +1651,32 @@ func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	}
 }
 
+func TestTheSettlerReadsTheCIOfPullRequestsTheCheckAppliesTo(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	for _, scope := range []struct {
+		name, attrs string
+		want        stateAt
+	}{
+		{"unqualified branch", ` branches="legion/work"`, stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}}},
+		{"no branch restriction", "", stateAt{state: "no", reason: "fail", ciCase: ciCaseFailure}},
+	} {
+		t.Run(scope.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`+scope.attrs, "The unit tests pass."))
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			writeHead(t, rig.database, parent, 70, eachHeadH1, "open", rig.issue)
+			rig.exec(t, `update pull_request_heads set head_ref = 'legion/work' where number = 70 and repo in ($1, $2)`, ciJobRepository, parent)
+			rig.exec(t, `update pull_request_heads set read_via = $1, head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, ciJobRepository, parent)
+			rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+			rig.ci.webhook(parent, eachHeadH1, checkStatesJob, 902, "completed", "failure", ciRunCompletedAt)
+
+			settleOwed(t, rig)
+			wantPublished(t, scope.name, rig, "k3", ciJobRepository, eachHeadH1, scope.want)
+		})
+	}
+}
+
 type readsByRepository struct {
 	reader cievents.Reader
 	mu     sync.Mutex

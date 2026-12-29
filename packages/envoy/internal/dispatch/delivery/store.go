@@ -312,12 +312,48 @@ func nonNil(list []string) []string {
 	return list
 }
 
-func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
-	return storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, "")
+func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs,
+	sessions []string, in identityIn,
+) error {
+	held := in.stored
+	refused := headIdentity(in).refusedID
+	if refused == held.refusedID {
+		_, err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, "")
+		return err
+	}
+
+	// A refusal belongs to the exact head observed before the fetch. Lock it
+	// before changing the delivery row, as the full head writer does.
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
+		return err
+	}
+	headRepo, err := storedHeadSpelling(ctx, tx, repo, number)
+	if err != nil {
+		return err
+	}
+	_, locked, found, err := headIssueBefore(ctx, tx, headRepo, number)
+	if err != nil || !found || !held.sameRow(locked) {
+		return err
+	}
+	wrote, err := storeAttributionInputs(ctx, tx, repo, number, listed, inputs, sessions, "")
+	if err != nil || !wrote {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_heads set head_repository_refused_id = nullif($3::bigint, 0)
+		where repo = $1 and number = $2`, headRepo, number, refused); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
-	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions,
+	if _, err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions,
 		" and not attribution_inputs_stale and attribution_title_only_keys is not null"); err != nil {
 		return err
 	}
@@ -333,8 +369,8 @@ const attributionGoneBackOff = `
 	where repo = $1 and number = $2 and updated_at = $3
 		and (attribution_inputs_stale or attribution_title_only_keys is null)`
 
-func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
-	_, err := pool.Exec(ctx, `
+func storeAttributionInputs(ctx context.Context, db dbWriter, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) (bool, error) {
+	written, err := db.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_title_keys = $3, attribution_cited_issues = $4, attribution_branch_keys = $5,
 			attribution_commit_keys = $6, sessions = $7, attribution_checked_at = null,
@@ -346,7 +382,7 @@ func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 		repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
 		nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
 		inputs.HeadRepo, nonNil(inputs.TitleOnlyKeys))
-	return err
+	return err == nil && written.RowsAffected() != 0, err
 }
 
 func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {

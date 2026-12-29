@@ -3,6 +3,8 @@ package api
 import (
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 // gateFailsBuild is whether the gate of repo#number at eachHeadH1 fails the check build; a gate that
@@ -44,6 +46,37 @@ func TestAForksOwnPullRequestsGateReadsItsOwnCIRecordBesideAParentsAtItsCommit(t
 				t.Errorf("#90's gate fails build %v, want %v from the fork's own record (%s), not the parent's (%s)", fails, want, row.fork, row.parent)
 			}
 		})
+	}
+}
+
+func TestAParentsStatusAloneDoesNotHideTheForksCheckRun(t *testing.T) {
+	t.Parallel()
+	r := newParentMatrixRig(t, checkStatesBlock("build", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server."))
+	r.seedParentHead(t, matrixShapes[0], matrixHolders[0])
+	lane := newCILaneFedRig(t, r.database.Pool)
+	r.ci.webhook(matrixFork, eachHeadH1, checkStatesJob, 981, "completed", "success", ciRunCompletedAt)
+	if gateFailsBuild(t, r, matrixParent, 70) {
+		t.Fatal("the gate did not see the fork's successful run before the parent had any evidence")
+	}
+
+	status := ciLaneFedStatus(ciLaneFedStatusSteps()[0])
+	status["sha"], status["name"] = eachHeadH1, matrixParent
+	repository := ciLaneFedRepository()
+	repository["full_name"], repository["owner"] = matrixParent, map[string]any{"login": "acme-upstream"}
+	status["repository"] = repository
+	lane.deliver("status", status)
+	lane.settle("the parent's commit status")
+	head, err := cievents.Read(t.Context(), r.database.Pool, matrixParent, eachHeadH1)
+	if err != nil || !head.Known || !head.StatusOnly {
+		t.Fatalf("the parent's CI record is %+v, %v, want only a commit status", head, err)
+	}
+	if gateFailsBuild(t, r, matrixParent, 70) {
+		t.Error("the parent's commit status hid the fork's successful check run")
+	}
+
+	r.ci.webhook(matrixParent, eachHeadH1, checkStatesJob, 982, "completed", "failure", ciRunCompletedAt)
+	if !gateFailsBuild(t, r, matrixParent, 70) {
+		t.Error("the parent's check run did not supersede the fork's check run")
 	}
 }
 

@@ -8,10 +8,12 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,9 +53,8 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 // repository, which names the head at every reader. record is the subject whose CI record the check
 // reads there (ciRecordSubject), in which Dispatch verifies the job's absence: tested itself, or a
 // parent's pull request's head in the parent's record, where the check's ci_repo names the parent,
-// or names none and the CI serving holds a fact of the commit in the parent: Dispatch's own record
-// knows it (event), or, before the switch, the App is installed on the parent's pull request
-// (listenerCIFacts), whose record a missing one leaves without evidence, as main refused it.
+// or names none and the parent's record holds check evidence. Before the switch, an installed
+// parent's pull request is offered to the listener's record (listenerCIFacts).
 func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha string, event bool) (tested, record checkStateSubject, err error) {
 	refused := func(detail string) error {
 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
@@ -65,6 +66,34 @@ func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha s
 	subjects, err := checkStateSubjects(ctx, s.deps.Store.Pool, heads)
 	if err != nil {
 		return checkStateSubject{}, checkStateSubject{}, err
+	}
+	if check.Attributes.When == docs.CheckWhenBeforeMerge {
+		var blocks []displaymodel.CheckBlock
+		if check.approvedDocumentVersion != 0 {
+			blocks, err = approvedCheckBlocks(ctx, s.deps.Store.Pool, check.ArtifactID, check.approvedDocumentVersion, "", nil)
+		} else {
+			blocks, err = liveCheckBlocks(ctx, s.deps.Store.Pool, s.deps.Docs, check.ArtifactID, nil)
+		}
+		if err != nil {
+			return checkStateSubject{}, checkStateSubject{}, err
+		}
+		doc := checkapply.DocOf(checkapplyChecks(blocks))
+		for index := range subjects {
+			subject := &subjects[index]
+			subject.pullRequests = slices.DeleteFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
+				repo := pr.rowRepo
+				if repo == "" {
+					repo = subject.repo
+				}
+				return !slices.Contains(checkapply.ChecksForPR(doc, repo, subject.repo, pr.branch, pr.headRef), check.BlockID)
+			})
+			subject.current = slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
+				return !pr.isFormer
+			})
+		}
+		subjects = slices.DeleteFunc(subjects, func(subject checkStateSubject) bool {
+			return len(subject.pullRequests) == 0
+		})
 	}
 	scope := ciRepoScopeOf(check.Attributes.CIRepo)
 	subject, err := ciTestedSubject(subjects, sha, refused, func(subject checkStateSubject) bool {
@@ -84,8 +113,8 @@ func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha s
 	var hasFact func(string) (bool, error)
 	if event {
 		hasFact = func(repo string) (bool, error) {
-			recorded, err := s.deps.ciEvidence().Read(ctx, repo, sha)
-			return recorded.Known || err != nil, err
+			known, err := parentCheckEvidence(ctx, s.deps.ciEvidence(), repo, sha)
+			return known || err != nil, err
 		}
 	} else {
 		candidates, _, _ := ciRecordCandidates(checkStateHead{repo: subject.repo, sha: subject.head, pullRequests: subject.pullRequests})
@@ -150,16 +179,8 @@ func ciScopedBridgeHead(check *displaymodel.CheckBlock, scope string, subject ch
 	return delivery.NewestHead{}, false
 }
 
-// ciUnscopedBridgeHead is ciScopedBridgeHead for a check with no ci_repo: at subject, a head the
-// bridge keys under its commit repository, the head of the pull request at it keyed under another
-// repository (a parent's), with subject's commit repository (a fork's) as its head's, at subject's
-// commit, where check has a CI-absent result at subject under either repository: written now under
-// the fork, or stored before the roll under the parent (preRollCIAbsenceRepo). Main named such a
-// head, a former head of the parent's pull request in its row's open lifetime (checkStateSubjects),
-// by the parent; the row's repository and number carry that pull request into the record selection
-// (ciRecordHeads.of), which reads the parent's record where it holds a fact of the commit (review of
-// 49e9b5cf, finding 2). false where scope names a repository, or no pull request at subject is keyed
-// under another repository.
+// ciUnscopedBridgeHead finds a parent pull request for a check with no ci_repo when the
+// check has a CI-absent result at that commit under the fork or the parent.
 func ciUnscopedBridgeHead(check *displaymodel.CheckBlock, scope string, subject checkStateHead) (delivery.NewestHead, bool) {
 	if scope != "" {
 		return delivery.NewestHead{}, false
@@ -181,7 +202,7 @@ func ciRecordSubject(subject checkStateSubject, scope string, hasFact func(strin
 	if !parent {
 		return subject
 	}
-	repo := ciRecordHead(delivery.NewestHead{Repo: subject.repo, HeadSHA: subject.head}, scope, candidates, current, hasFact).Repo
+	repo := ciRecordHead(delivery.NewestHead{Repo: subject.repo, HeadSHA: subject.head}, scope, candidates, nil, current, hasFact).Repo
 	if strings.EqualFold(repo, subject.repo) {
 		return subject
 	}

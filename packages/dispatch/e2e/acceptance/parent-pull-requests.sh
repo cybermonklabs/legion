@@ -51,9 +51,6 @@ for leg in "${legs[@]}"; do
 done
 readonly login="${DEV_SIGNIN_LOGIN:-alice}"
 readonly token=e2e-token
-stamp="$(date +%s)-$$"
-readonly stamp
-readonly session="parent-pull-requests-$stamp"
 readonly project=PPR
 readonly fork=acme/fork parent=acme-upstream/widgets renamed=acme/fork-renamed
 readonly fork_id=4242
@@ -75,16 +72,7 @@ attribution_rule="$(sed -n 's/^const AttributionRuleVersion = \([0-9][0-9]*\)$/\
 }
 readonly attribution_rule
 
-evidence="${PARENT_PULL_REQUESTS_EVIDENCE_DIR:-}"
-if [[ -n "$evidence" ]]; then
-  if ! mkdir -p -- "$evidence" || ! evidence="$(cd -- "$evidence" && pwd)"; then
-    printf 'PARENT_PULL_REQUESTS_EVIDENCE_DIR names %s, which is no directory this run can write\n' \
-      "$PARENT_PULL_REQUESTS_EVIDENCE_DIR" >&2
-    usage
-    exit 2
-  fi
-fi
-readonly evidence
+readonly evidence_root="${PARENT_PULL_REQUESTS_EVIDENCE_DIR:-}"
 
 empty_database() {
   env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -X -q -v ON_ERROR_STOP=1 <<'SQL' 2>&1 >/dev/null
@@ -101,33 +89,19 @@ create schema public;
 SQL
 }
 
-if ((${#legs[@]} > 1)); then
-  legs_failed=()
-  for leg in "${legs[@]}"; do
-    if [[ "$leg" != "${legs[0]}" ]] && ! emptied="$(empty_database)"; then
-      printf 'FAIL: %s empty the database before the %s leg: psql: %s\n' "$driver" "$leg" "$emptied" >&2
-      exit 1
-    fi
-    printf -- '=== leg %s\n' "$leg"
-    code=0
-    PARENT_PULL_REQUESTS_LEGS="$leg" PARENT_PULL_REQUESTS_EVIDENCE_DIR="${evidence:+$evidence/$leg}" \
-      DISPATCH_E2E_SERVER_BIN="$server_bin" bash "${BASH_SOURCE[0]}" || code=$?
-    if ((code == 0)); then
-      pass "$driver" "leg $leg: every row passed"
-    else
-      printf 'FAIL: %s leg %s: it exited %s\n' "$driver" "$leg" "$code" >&2
-      legs_failed+=("$leg")
-    fi
-  done
-  if ((${#legs_failed[@]} > 0)); then
-    printf 'FAIL: %s every leg passes: %s of %s legs failed: %s\n' "$driver" "${#legs_failed[@]}" "${#legs[@]}" \
-      "${legs_failed[*]}" >&2
-    exit 1
+run_leg() (
+readonly leg="$1"
+stamp="$(date +%s)-$BASHPID"
+readonly stamp
+readonly session="parent-pull-requests-$stamp"
+evidence="$2"
+if [[ -n "$evidence" ]]; then
+  if ! mkdir -p -- "$evidence" || ! evidence="$(cd -- "$evidence" && pwd)"; then
+    printf 'PARENT_PULL_REQUESTS_EVIDENCE_DIR names a directory this run cannot write: %s\n' "$2" >&2
+    exit 2
   fi
-  pass "$driver" "complete: the legs ${legs[*]} passed"
-  exit 0
 fi
-readonly leg="${legs[0]}"
+readonly evidence
 [[ "$leg" != installed ]] || require_commands go
 
 work_dir
@@ -273,12 +247,6 @@ results_json() {
   keep "$work/body" "$1-results.json"
 }
 
-
-db boot "read the run's database before the server starts" \
-  "select count(*) from information_schema.tables where table_schema = 'public'"
-[[ "$answer" == 0 ]] ||
-  fail boot "the run's database is empty before the server starts" "it holds $answer tables"
-pass boot "the run's database held no table before the server started"
 
 start_fakes
 if [[ "$leg" == installed ]]; then
@@ -631,3 +599,31 @@ if ((${#rows_failed[@]} > 0)); then
   fail "$driver" "every row passes" "${#rows_failed[@]} of ${#rows[@]} rows failed: ${rows_failed[*]}"
 fi
 pass "$driver" "complete: ${#rows[@]} of ${#rows[@]} rows passed"
+)
+
+if ! tables="$(env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -X -qAt -v ON_ERROR_STOP=1 -c \
+  "select count(*) from information_schema.tables
+   where table_schema not in ('pg_catalog', 'information_schema') and table_schema not like 'pg\_%'")"; then
+  printf 'FAIL: boot read the run’s database before the server starts\n' >&2
+  exit 1
+fi
+if [[ "$tables" != 0 ]]; then
+  printf 'FAIL: boot the run’s database must be empty before the server starts: it holds %s tables\n' "$tables" >&2
+  exit 1
+fi
+pass boot "the run's database held no table before the server started"
+
+if ((${#legs[@]} == 1)); then
+  run_leg "${legs[0]}" "$evidence_root"
+  exit 0
+fi
+for leg in "${legs[@]}"; do
+  if [[ "$leg" != "${legs[0]}" ]] && ! emptied="$(empty_database)"; then
+    printf 'FAIL: %s empty the database before the %s leg: psql: %s\n' "$driver" "$leg" "$emptied" >&2
+    exit 1
+  fi
+  printf -- '=== leg %s\n' "$leg"
+  run_leg "$leg" "${evidence_root:+$evidence_root/$leg}"
+  pass "$driver" "leg $leg: every row passed"
+done
+pass "$driver" "complete: the legs ${legs[*]} passed"

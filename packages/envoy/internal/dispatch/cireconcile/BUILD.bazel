@@ -58,6 +58,7 @@ go_test(
         "named_pull_read_test.go",
         "older_listener_test.go",
         "oldest_owed_test.go",
+        "parent_partial_record_test.go",
         "parent_pull_request_test.go",
         "pass_test.go",
         "passes_test.go",

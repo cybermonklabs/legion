@@ -251,23 +251,23 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 	return payloads, nil
 }
 
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
+func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, pullRequestPayload, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
-		return attributionFacts{}, "", 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
+		return attributionFacts{}, pullRequestPayload{}, 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, "", 1, err
+		return attributionFacts{}, pullRequestPayload{}, 1, err
 	}
 	list, err := fetchCommitList(ctx, waits, client, tokenSource, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, "", 1 + list.Pages, err
+		return attributionFacts{}, pullRequestPayload{}, 1 + list.Pages, err
 	}
 	facts := payloadFacts(repoFull, payload)
 	facts.CommitMessages = list.Messages
-	return facts, headRepositoryOf(payload, repoFull), 1 + list.Pages, nil
+	return facts, payload, 1 + list.Pages, nil
 }
 
 func commitDate(c commitPayload) (time.Time, error) {

@@ -17,7 +17,7 @@
 -- There is no backfill from GitHub. A reader takes pull_request_head_repository(repo, head_repo,
 -- read_via): a parent row the release before keyed under the parent of a repository the App is not
 -- installed on holds its fork in read_via, so it reads right with head_repo null. The backfill of
--- head_repo is code, not this migration: AttributionRuleVersion 19 offers each open or merged row
+-- head_repo is code, not this migration: AttributionRuleVersion 21 offers each open or merged row
 -- once to the reconcile, which stamps a row of its own repository's head from its stored inputs and
 -- refreshes the others from GitHub, and either write stores both columns.
 --
