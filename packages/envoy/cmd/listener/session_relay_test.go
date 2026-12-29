@@ -758,6 +758,49 @@ func TestSessionConsumerRestartWritesTheTopicsStoredWhenItHoldsTheLock(t *testin
 	requireFilters(t, rig.sessionConsumerRig, sessionID, followed)
 }
 
+func filterOnLists(t *testing.T, rig *sessionConsumerRig, sessionID string, lists ...string) {
+	t.Helper()
+	if err := rig.consumers.UpdateFilter(testwait.Context(t), sessionID, bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), lists)); err != nil {
+		t.Fatalf("filter the consumer of %s on the lists, as an earlier listener did: %v", sessionID, err)
+	}
+}
+
+// TestARelayWithholdsAListThatWaitsForItsConfirmation holds a session whose consumer an earlier listener
+// filtered on two lists, its own among them, and which took both and confirmed neither. A registration
+// puts the filter right. The relay's start keeps the consumer and has the server send both lists again,
+// whatever the filter says by then.
+func TestARelayWithholdsAListThatWaitsForItsConfirmation(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+	const sessionID = "ses_list_unconfirmed"
+	lists := []string{bus.ListTopicPrefix + sessionID, bus.ListTopicPrefix + "ses_list_unconfirmed_other"}
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	filterOnLists(t, rig.sessionConsumerRig, sessionID, lists...)
+	ctx := testwait.Context(t)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	if err != nil {
+		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
+	}
+	var last uint64
+	for _, list := range lists {
+		_, last = rig.storeEvent(t, list)
+		if msg, err := pull.Next(ctx); err != nil || msg.Subject != list {
+			t.Fatalf("the consumer of %s delivered %q, %v; want the list on %s", sessionID, msg.Subject, err, list)
+		}
+	}
+	pull.Stop()
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	requireFilters(t, rig.sessionConsumerRig, sessionID)
+	awaitAckState(t, rig.consumers, sessionID, len(lists), 0)
+
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.relays.setOwned(true)
+
+	rig.noneThroughMarker(t, standIn, sessionID)
+	awaitAckState(t, rig.consumers, sessionID, 0, last)
+}
+
 func TestARelayRestartLeavesOutAFollowOfAListThatAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigPatient(t)
@@ -774,6 +817,7 @@ func TestARelayRestartLeavesOutAFollowOfAListThatAnEarlierListenerStored(t *test
 	unlock := rig.deps.consumers.locks.lock(sessionID)
 	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
+	filterOnLists(t, rig.sessionConsumerRig, sessionID, lists...)
 	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, append(lists, followed)...)
 	unlock()
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)

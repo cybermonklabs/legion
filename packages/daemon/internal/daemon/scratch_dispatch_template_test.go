@@ -89,6 +89,10 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string {
 	t.Helper()
 	scratchTemplate.once.Do(func() {
+		if os.Getenv("DISPATCH_TEST_BAZEL_TEMPLATE") == "1" {
+			scratchTemplate.name, scratchTemplate.err = bazelDispatchTemplate(server)
+			return
+		}
 		scratchTemplate.err = fmt.Errorf("the scratch Dispatch template of %s was not made: %s failed while it made it, and that test's output says why", binary, t.Name())
 		scratchTemplate.err = scratchTemplate.build(t, server, binary, root)
 	})
@@ -96,6 +100,28 @@ func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string
 		t.Fatal(scratchTemplate.err)
 	}
 	return scratchTemplate.name
+}
+
+func bazelDispatchTemplate(server string) (string, error) {
+	admin, err := testdb.DatabaseURL(server, "postgres")
+	if err != nil {
+		return "", err
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return "", fmt.Errorf("connect to the admin database: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	rows, err := conn.Query(ctx, "select datname from pg_database where starts_with(datname, 'dispatch_shared_v1_')")
+	if err != nil {
+		return "", fmt.Errorf("list the postgres_dispatch service's templates: %w", err)
+	}
+	name, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", fmt.Errorf("find the one template of the postgres_dispatch service: %w", err)
+	}
+	return name, nil
 }
 
 func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root string) error {
@@ -149,7 +175,7 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 
 func scratchDispatchTemplateMain(run func() int) int {
 	code := run()
-	if scratchTemplate.name == "" {
+	if scratchTemplate.server == "" {
 		return code
 	}
 	if err := scratchTemplate.drop(); err != nil {
