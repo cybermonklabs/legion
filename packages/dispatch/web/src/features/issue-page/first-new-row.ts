@@ -1,6 +1,6 @@
 import { type RefCallback, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
-import { ownStopOf } from "../../components/focus-place";
+import { focusLost, ownStopOf } from "../../components/focus-place";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { bringOnScreen } from "./identity-block";
@@ -29,7 +29,7 @@ export function useFirstNewRow<List extends HTMLElement>(
   const before = useRef<ReadonlySet<string>>(new Set(rows));
   const scrolledSincePress = useRef<(() => boolean) | undefined>(undefined);
   const handOff = useFocusHandOff(() => {
-    if (scrolledSincePress.current?.() === true) return null;
+    if (!focusLost() || scrolledSincePress.current?.() === true) return null;
     const firstNew = rows.findIndex((row) => !before.current.has(row));
     const row = list.current?.children[firstNew];
     if (!(row instanceof HTMLElement)) return stays(list.current);
