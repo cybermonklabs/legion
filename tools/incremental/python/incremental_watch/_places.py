@@ -7,6 +7,7 @@ import functools
 import importlib.machinery
 import os
 import posix
+import re
 import sys
 from collections.abc import Iterable, Iterator
 from stat import S_ISDIR
@@ -30,6 +31,9 @@ _OF_MODULES = (*COMPILED, *importlib.machinery.SOURCE_SUFFIXES, ".pyc")
 _LIKE_PYTHONS = frozenset(
     name + suffix for name in sys.stdlib_module_names for suffix in ("", *_OF_MODULES)
 )
+PACKAGES = "importlib.metadata"
+"""The name under which a look for the installed packages is noted, in place of a module's."""
+_OF_A_PACKAGE = re.compile(r"\.(dist-info|egg-info|egg-link|egg)$", re.IGNORECASE)
 
 
 class Places:
@@ -154,8 +158,10 @@ def places_of_modules(looks: Iterable[tuple[str, str]]) -> Iterator[str]:
 
 def modules_like_pythons(folder: str) -> list[str]:
     """The names in this directory that stand for a module with the name of one of Python's own,
-    such as `json.py`: a Python that looks there first takes that one."""
-    return sorted(_names(folder) & _LIKE_PYTHONS)
+    such as `json.py`: a Python that looks there first takes that one. And those that say which
+    package is installed there, which `importlib.metadata` looks for in the same places."""
+    names = _names(folder)
+    return sorted({*(names & _LIKE_PYTHONS), *filter(_OF_A_PACKAGE.search, names)})
 
 
 def _forms(name: str, names: frozenset[str]) -> list[str]:

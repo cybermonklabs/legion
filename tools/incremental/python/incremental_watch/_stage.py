@@ -22,6 +22,7 @@ import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
 from incremental_watch._kept import Kept
 from incremental_watch._places import (
+    PACKAGES,
     Places,
     normal,
     on_path,
@@ -181,7 +182,7 @@ class Seen:
     def look_for(self, folder: str, module: str) -> None:
         if _places.is_installed(folder + "/"):
             return
-        if module in sys.stdlib_module_names:
+        if module in sys.stdlib_module_names or module == PACKAGES:
             if folder not in self.before_python:
                 self.before_python[folder] = None
                 _find_askers(folder)

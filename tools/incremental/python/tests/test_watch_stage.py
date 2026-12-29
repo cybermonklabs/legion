@@ -359,6 +359,35 @@ def test_an_import_does_not_count_but_a_read_of_the_source_does(root: pathlib.Pa
     assert in_a_new_process(program, root) == "[]\n['helpers.py']\n"
 
 
+@pytest.mark.parametrize("makes", ["notes.txt", "made.egg-info", "Made-1.0.dist-info", "json.py"])
+def test_who_asks_which_packages_are_installed_asks_for_their_names_alone(
+    makes: str, root: pathlib.Path
+) -> None:
+    """As a library does for its version, or for its plug-ins. A listing of the project counts."""
+    program = f"""
+        import importlib.metadata, os, sys
+        import incremental_watch as watch
+        from incremental_watch import _places
+        watch.install(own=[])
+        def version():
+            try:
+                importlib.metadata.version("a-package-that-is-not-there")
+            except importlib.metadata.PackageNotFoundError:
+                os.mkdir("made")  # and Python looks again
+                list(importlib.metadata.distributions())
+        for work in (version, lambda: os.listdir(".")):
+            watch.begin(os.getcwd(), "/tmp")
+            work()
+            record = watch.finish_stage()
+            print(record["dirs"], record["before_python"], record["files"], record["missed"])
+        before = _places.modules_like_pythons(".")
+        open({makes!r}, "w").close()
+        print(_places.modules_like_pythons(".") != before)
+    """
+    asks = makes != "notes.txt"
+    assert in_a_new_process(program, root) == f"[] ['.'] [] []\n['.'] [] [] []\n{asks}\n"
+
+
 TRIES = """
 try:
     import plugin

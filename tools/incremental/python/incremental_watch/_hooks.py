@@ -21,11 +21,13 @@ from collections.abc import Callable, Iterator
 from typing import Any, Protocol
 
 import incremental_watch._texts as _texts
-from incremental_watch._places import STANDARD_LIBRARY, normal, whole
+from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, normal, whole
 
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
 IMPORTS = "<frozen importlib"
+# Python's own `importlib.metadata`, and the package that came before it.
+_OF_PACKAGES = ("/importlib/metadata/__init__.py", "/importlib_metadata/__init__.py")
 _SOURCES = (".py", ".pyc", ".so")
 _MESSAGES = ("/warnings.py", "/traceback.py")
 _OF_LINES = ("/inspect.py", "/traceback.py")
@@ -205,6 +207,11 @@ def _is_import(depth: int = 2) -> bool:
     return caller(depth).f_code.co_filename.startswith(IMPORTS)
 
 
+def _is_for_packages() -> bool:
+    """It lists each place of `sys.path`, and asks for its time before it takes that list again."""
+    return caller(2).f_code.co_filename.endswith(_OF_PACKAGES)
+
+
 def _hear(event: str, given: tuple[Any, ...]) -> None:
     told = listener
     if told is None or _asks or event not in _HEARD:
@@ -229,7 +236,10 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         if type(path) is int:
             return
         if told.hears_all or not (_is_import() or _asker().startswith(own)):
-            told.list(whole(path or "."))
+            if told.hears_all or not _is_for_packages():
+                told.list(whole(path or "."))
+            else:
+                told.look_for(whole(path or "."), PACKAGES)
     elif event == "os.mkdir":
         if given[2] == -1:
             told.make(whole(given[0]))
@@ -330,7 +340,9 @@ def _put_before(name: str) -> None:
             return real(path, *args, **named)
         if told.hears_all or not _asker().startswith(own):
             place = whole(path)
-            if told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
+            if not told.hears_all and _is_for_packages():
+                told.look_for(place, PACKAGES)
+            elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
                 (told.read if _asks_all(name) else told.ask)(place)
         return real(path, *args, **named)
 
