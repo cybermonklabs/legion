@@ -311,7 +311,7 @@ func RaiseMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 		raised.MaxAge = age
 		return raised, true
 	}
-	if _, err := updateStream(ctx, logger, js, info, raise, func(again *nats.StreamInfo) bool { return enough(&again.Config) }); err != nil {
+	if _, err := updateStream(ctx, logger, js, info, servedSettings{}, raise, func(again *nats.StreamInfo) bool { return enough(&again.Config) }); err != nil {
 		return fmt.Errorf("raise %s's max age: %w", stream, err)
 	}
 	return nil

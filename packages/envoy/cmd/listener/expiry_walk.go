@@ -359,7 +359,7 @@ func (m *sessionRelays) nextExpiry(ctx context.Context, c *expiryCycle, ahead *e
 		}
 		read = ahead.next(ctx, missed)
 	}
-	if c.spent(m) {
+	if !c.term.current(m) {
 		return nil
 	}
 	if read.err != nil && !errors.Is(read.err, nats.ErrMsgNotFound) {
