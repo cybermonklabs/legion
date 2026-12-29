@@ -84,10 +84,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The execution image supplies the dynamic loader and shared libraries.
 
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
-  It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
+  It includes `go mod download all` at the root, in the worker image's workspace, in each module and in `packages/envoy/alerts/check`, a module outside `go.work`, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
   The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
-  `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
+  `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum` or a module outside `go.work` that the target names in its arguments (`packages/envoy/alerts/check`).
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
 

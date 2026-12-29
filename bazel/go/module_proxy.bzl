@@ -34,7 +34,8 @@ in that repository.
 When these sums name no version, the output is an empty proxy tree and no module is downloaded.
 
 graph: the tree of //bazel/go:check_go_work_sum, which reads every module of the root
-workspace's build list, the worker image's (worker_drops), and each module's own.
+workspace's build list, the worker image's (worker_drops), and each module's own, with
+packages/envoy/alerts/check's, a module outside go.work that the check also holds to tidy.
 The action runs `go mod download all` in each, so the tree also holds modules that
 provide no package. Sync and tidy also read go.mod files selected by package imports. The
 action takes skeleton, the workspace's Go files cut after their imports (go_import_skeleton),
@@ -191,6 +192,7 @@ _PROXY_SRCS = {
     ],
     "graph": [
         "@@//:go_work",
+        "@@//packages/envoy/alerts/check:module_files",
     ],
 }
 
