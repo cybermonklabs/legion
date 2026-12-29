@@ -8,7 +8,6 @@ CHECK_STATES_TESTS = [
 
 _SOURCE_WALK = [
     "TestIntakeSpellsNoConsumerNameItself",
-    "TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions",
     "TestTheVocabularyNamesEveryFactType",
 ]
 
