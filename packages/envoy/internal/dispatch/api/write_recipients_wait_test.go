@@ -18,6 +18,11 @@ import (
 
 const envoySilence = 10 * time.Second
 
+type recipientRoles struct {
+	claims   roles.ClaimStore
+	sessions roles.SessionLookup
+}
+
 func silentUntil(ctx context.Context) {
 	select {
 	case <-ctx.Done():

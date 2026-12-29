@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,9 +55,8 @@ type recipientFixture struct {
 	observeResolve                                                    func(context.Context, func() context.Context)
 	observeInterests                                                  func(context.Context)
 	holdInterests                                                     func(*http.Request)
-	claims                                                            roles.ClaimStore
-	sessions                                                          roles.SessionLookup
-	relay                                                             model.RelayFunc
+	recipientRoles
+	relay model.RelayFunc
 }
 
 type recipientTransport struct {
