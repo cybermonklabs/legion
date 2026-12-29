@@ -17,7 +17,7 @@ body: |-
   subagent of a subagent gets no row of its own, so only the subagents a session lists open; and a
   record that is not there when the row is listed, as after a resume that moved the session, gives
   the row no cursor, while one moved away after its cursor was minted leaves the row a button whose
-  page then answers nothing.
+  page then holds no rows.
 time: 2026-12-29T20:17:10Z
 custom:
   Issue: LINUX-2501
