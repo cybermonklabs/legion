@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerconn"
 )
 
 type slowBodyPublisher struct {
@@ -258,3 +259,10 @@ func TestTheServerKeepsAnIdleConnectionPastTheLoadBalancersKeepalive(t *testing.
 }
 
 type lockedBuffer = logtest.Buffer
+
+func TestTheServerOutlastsItsClientsUnusedConnections(t *testing.T) {
+	t.Parallel()
+	if limit := newHTTPServer(http.NotFoundHandler(), time.Minute).ReadHeaderTimeout; limit <= listenerconn.ClientIdleLimit {
+		t.Errorf("the listener closes an unused connection after %s, want later than its clients' %s", limit, listenerconn.ClientIdleLimit)
+	}
+}
