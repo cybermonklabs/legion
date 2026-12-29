@@ -695,6 +695,7 @@ type child struct {
 	agentStarted chan struct{}
 	agentOpened  bool
 	runEnded     chan struct{}
+	endRun       context.CancelFunc
 	forcedExit   *int
 	waited       func() error
 	cmd          *exec.Cmd

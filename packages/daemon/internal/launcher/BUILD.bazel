@@ -126,7 +126,11 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "agentanswer_test.go",
+        "agentend_test.go",
+        "agentimage_test.go",
+        "agentprocess_test.go",
         "agentrun_test.go",
+        "agentturnend_test.go",
         "claude_opening_test.go",
         "claude_test.go",
         "codex_test.go",

@@ -18,10 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-func signalGeneration(pid int, sig syscall.Signal) error {
+var signalGeneration = func(pid int, sig syscall.Signal) error {
 	target := -pid
-	if os.Getpid() == 1 {
+	switch {
+	case os.Getpid() == 1:
 		target = -1
+	case pid == 0:
+		return errors.New("signal role processes: no process of the role is named, and process group 0 is the launcher's own")
 	}
 	if f := fault.ProcKillError(syscall.Kill(target, sig)); f != nil && f.Class != fault.Gone {
 		return fmt.Errorf("signal role processes: %w", f.Err)
@@ -357,6 +360,9 @@ func (m *manager) cleanExitedGeneration() {
 }
 
 func (m *manager) signalChild(active *child, sig syscall.Signal) error {
+	if active.process == nil {
+		return nil
+	}
 	if !m.namespaced {
 		return signalGeneration(active.pid, sig)
 	}
@@ -374,7 +380,11 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if active.stopBy.IsZero() {
 		active.stopBy = time.Now().Add(grace)
 	}
+	endRun := active.endRun
 	m.mu.Unlock()
+	if endRun != nil {
+		endRun()
+	}
 	if err := m.signalChild(active, syscall.SIGTERM); err != nil {
 		return err
 	}
