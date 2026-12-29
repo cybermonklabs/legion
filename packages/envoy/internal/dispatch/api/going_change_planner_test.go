@@ -256,12 +256,12 @@ func TestCommandBarStopsPlanningWhenThePersonStopsTheRun(t *testing.T) {
 	}
 }
 
-func TestCommandBarAnswersNoQuestion(t *testing.T) {
+func TestCommandBarFilesNoNewIssueYet(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 	startChangePlanner(t, w.server, &scriptedDecisions{}, "")
-	path := w.ask(t, goingRunInput{Words: "what changed this week?", Line: "ask"})
+	path := w.ask(t, goingRunInput{Words: "the ferry ramp sticks in frost", Line: "file"})
 	w.reaches(t, path, "done")
 	if got := w.replies(t, path); got != changeOnlyReply {
 		t.Fatalf("reply = %q, want %q", got, changeOnlyReply)

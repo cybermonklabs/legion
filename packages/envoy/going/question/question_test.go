@@ -1,0 +1,227 @@
+package question
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
+)
+
+type shownFrame struct {
+	name string
+	data string
+}
+
+type fakeRun struct {
+	reads   map[string]string
+	yes     map[string]bool
+	written []string
+	pieces  int
+	frames  []shownFrame
+	inputs  []string
+	step    int
+}
+
+func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
+	r.step++
+	r.frames = append(r.frames, shownFrame{FrameStep, label})
+	body, held := r.reads[path]
+	if !held {
+		return Read{Step: r.step, Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
+	}
+	return Read{Step: r.step, Status: 200, Body: []byte(body)}, nil
+}
+
+func (r *fakeRun) Decide(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	answers := map[string]agentloop.Decision{}
+	for id, question := range questions {
+		answer := agentloop.Decision{Type: question.Type}
+		if question.Type == "noul" && r.yes[id] {
+			answer.Noul = 1
+		}
+		if question.Type == "choice" {
+			var options map[string]string
+			_ = json.Unmarshal(question.Criteria, &options)
+			for _, usual := range []string{"none", "all", "any"} {
+				if _, offered := options[usual]; offered && answer.Choice == "" {
+					answer.Choice = usual
+				}
+			}
+			for option := range options {
+				if answer.Choice == "" {
+					answer.Choice = option
+				}
+			}
+		}
+		answers[id] = answer
+	}
+	return answers, nil
+}
+
+func (r *fakeRun) Write(_ context.Context, _, input string, onText func(string) error) (string, error) {
+	r.inputs = append(r.inputs, input)
+	written := r.written[min(len(r.inputs), len(r.written))-1]
+	size := max(1, r.pieces)
+	for at := 0; at < len(written); at += size {
+		if err := onText(written[at:min(at+size, len(written))]); err != nil {
+			return "", err
+		}
+	}
+	return written, nil
+}
+
+func (r *fakeRun) Draw(context.Context, going.RunBlock) (going.BlockData, error) {
+	return going.BlockData{}, BlockRefusal{Reason: "no block in this test"}
+}
+
+func (r *fakeRun) Show(_ context.Context, frame string, data any) error {
+	encoded, err := json.Marshal(data)
+	r.frames = append(r.frames, shownFrame{frame, string(encoded)})
+	return err
+}
+
+func (r *fakeRun) streamed() string {
+	var text strings.Builder
+	for _, frame := range r.frames {
+		switch frame.name {
+		case FrameReplace:
+			text.Reset()
+		case FrameText:
+			var piece TextData
+			_ = json.Unmarshal([]byte(frame.data), &piece)
+			text.WriteString(piece.Text)
+		}
+	}
+	return text.String()
+}
+
+func (r *fakeRun) named(name string) int {
+	count := 0
+	for _, frame := range r.frames {
+		if frame.name == name {
+			count++
+		}
+	}
+	return count
+}
+
+const ferryIssue = `{"key":"FERRY-7","title":"Ferry timetable for winter","status":"in_progress","priority":1,"labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}`
+
+func ferryRun(written ...string) *fakeRun {
+	return &fakeRun{
+		reads: map[string]string{
+			"/api/v2/issues/FERRY-7":                          ferryIssue,
+			"/api/v2/issues/FERRY-7/comments?limit=100":       `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The winter timetable starts with 3 sailings a day.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`,
+			"/api/v2/projects?limit=200":                      `{"items":[{"key":"FERRY","name":"Ferry"}],"total":1}`,
+			"/api/v2/issues?limit=250&parent=FERRY-7":         `{"items":[],"total":0}`,
+			"/api/v2/issues?limit=250&offset=0&project=FERRY": `{"items":[` + ferryIssue + `],"total":1}`,
+		},
+		written: written,
+	}
+}
+
+func ask(t *testing.T, run *fakeRun, words string) Outcome {
+	t.Helper()
+	outcome, err := Answer(t.Context(), run, Request{Words: words, Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return outcome
+}
+
+func TestAnAnswerLinksTheItemsItReadByTheirAddress(t *testing.T) {
+	run := ferryRun("[FERRY-7](1) has a winter timetable of 3 sailings a day, per [a comment](2). See also [the wiki](https://example.com/wiki) and ![a picture](1).")
+	run.pieces = 3
+	outcome := ask(t, run, "what does FERRY-7 say about winter")
+	want := "[FERRY-7](dispatch://FERRY-7) has a winter timetable of 3 sailings a day, per [a comment](dispatch://FERRY-7/comment/c1). See also the wiki and a picture."
+	if outcome.Answer != want {
+		t.Fatalf("the answer is\n%s\nwant\n%s", outcome.Answer, want)
+	}
+	if got := run.streamed(); got != want {
+		t.Fatalf("the streamed text is\n%s\nwant\n%s", got, want)
+	}
+	if replaced := run.named(FrameReplace); replaced != 0 {
+		t.Fatalf("the stream took back its text %d times, want each piece shown once", replaced)
+	}
+	for _, frame := range run.frames {
+		if frame.name == FrameText && strings.Contains(frame.data, "](1)") {
+			t.Fatalf("a text frame shows a link the server had not resolved: %s", frame.data)
+		}
+	}
+	if len(outcome.Items) != 2 || outcome.Items[0].Href != "dispatch://FERRY-7" || outcome.Items[1].Href != "dispatch://FERRY-7/comment/c1" {
+		t.Fatalf("the reply's items are %+v, want the issue and the comment it links", outcome.Items)
+	}
+	if run.named(FrameStep) == 0 || run.named(FrameReply) != 1 {
+		t.Fatalf("the run showed %d steps and %d replies, want its reads and one reply", run.named(FrameStep), run.named(FrameReply))
+	}
+}
+
+func TestANumberNoItemHoldsIsRefusedAndTheAnswerWrittenAgain(t *testing.T) {
+	run := ferryRun("[FERRY-7](1) has 5 sailings a day.", "[FERRY-7](1) has 3 sailings a day.")
+	outcome := ask(t, run, "how many sailings does FERRY-7 plan")
+	if outcome.Answer != "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day." {
+		t.Fatalf("the answer is %q, want the second, whose number a comment holds", outcome.Answer)
+	}
+	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "the number 5") {
+		t.Fatalf("the model was asked %d times; the second input does not name the refused number", len(run.inputs))
+	}
+	if run.named(FrameReplace) != 1 || run.streamed() != outcome.Answer {
+		t.Fatalf("the stream sent %d replace frames and shows %q, want one replace and then the answer", run.named(FrameReplace), run.streamed())
+	}
+}
+
+func TestSayingDispatchHoldsNoAnswerWithoutTheClosestItemsIsRefused(t *testing.T) {
+	run := ferryRun(NoAnswer+".", NoAnswer+". I looked.")
+	run.reads["/api/v2/search-results?limit=10&q=who+runs+the+ferry+cafe"] = `{"items":[{"kind":"issue","owner":{"kind":"issue","key":"FERRY-7","title":"Ferry timetable for winter","status":"in_progress"},"id":"FERRY-7","snippet":"Ferry timetable","href":"/issues/FERRY-7"}]}`
+	outcome := ask(t, run, "who runs the ferry cafe")
+	if !strings.HasPrefix(outcome.Answer, NoAnswer) || !strings.Contains(outcome.Answer, "](dispatch://FERRY-7)") {
+		t.Fatalf("the answer is %q, want the no-answer that links the closest item", outcome.Answer)
+	}
+	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "links none of the closest items") {
+		t.Fatalf("the model was asked %d times, want a second time with the refusal", len(run.inputs))
+	}
+}
+
+func TestAQuestionAboutAnIssueReadsWhatItsWordsAsk(t *testing.T) {
+	run := ferryRun("[FERRY-7](1).")
+	run.yes = map[string]bool{aspectDiscussion: true}
+	ask(t, run, "summarise the thread on FERRY-7")
+	var labels []string
+	for _, frame := range run.frames {
+		if frame.name == FrameStep {
+			labels = append(labels, frame.data)
+		}
+	}
+	for _, want := range []string{"Read FERRY-7", "Read the comments of FERRY-7", "Read the asks of FERRY-7", "Read the messages of FERRY-7"} {
+		if !strings.Contains(strings.Join(labels, "|"), want) {
+			t.Errorf("the steps are %v, want %q among them", labels, want)
+		}
+	}
+	if !strings.Contains(run.inputs[0], "3 sailings a day") {
+		t.Errorf("the model was not given the comment the thread holds:\n%s", run.inputs[0])
+	}
+	if strings.Contains(strings.Join(labels, "|"), "history") {
+		t.Errorf("a question about a thread read the issue's history: %v", labels)
+	}
+}
+
+func TestTheStreamHoldsBackALinkUntilTheServerCanResolveIt(t *testing.T) {
+	l := &linker{refs: map[string]string{"1": "dispatch://FERRY-7"}, hrefs: map[string]bool{"dispatch://FERRY-7": true}}
+	for _, row := range []struct{ written, shown string }{
+		{"see [FERRY-7](1", "see "},
+		{"see [FERRY", "see "},
+		{"see [FERRY-7]", "see "},
+		{"see ![a", "see "},
+		{"see <b", "see "},
+		{"see [FERRY-7](1) now", "see [FERRY-7](dispatch://FERRY-7) now"},
+		{"see [a] and more", "see [a] and more"},
+	} {
+		if got := l.all(row.written[:holdFrom(row.written)]); got != row.shown {
+			t.Errorf("%q streams as %q, want %q", row.written, got, row.shown)
+		}
+	}
+}

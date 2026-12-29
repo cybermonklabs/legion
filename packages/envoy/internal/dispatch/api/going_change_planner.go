@@ -215,7 +215,10 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 	if replied, err := goingrun.Replied(ctx, pool, w.run.ID); err != nil || replied {
 		return agentwire.StateDone, err
 	}
-	if w.run.Line == agentwire.LineAsk || w.run.Line == agentwire.LineFile {
+	if w.run.Line == agentwire.LineAsk {
+		return w.answer(ctx, lease.Login)
+	}
+	if w.run.Line == agentwire.LineFile {
 		return agentwire.StateDone, w.reply(ctx, changeOnlyReply)
 	}
 	return w.propose(ctx, lease.Login)

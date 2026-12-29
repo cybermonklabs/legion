@@ -115,6 +115,19 @@ func ReadWholeResult(body, whole json.RawMessage) (SavedResult, error) {
 	return r, err
 }
 
+// SavedResultBody is the body of a tool step that saves one call's answer, in the form
+// ReadSavedResult reads. A cut answer carries the note that the server cut it.
+func SavedResultBody(tool string, arguments json.RawMessage, step, call, status int, answer []byte, cut bool) (json.RawMessage, error) {
+	result := fmt.Sprintf("%s\nstep %d, call %d: status %d\n%s", storedDataNote, step, call, status, answer)
+	if cut {
+		result += serverCutNote
+	}
+	return json.Marshal(struct {
+		Call   savedToolCall `json:"call"`
+		Result string        `json:"result"`
+	}{savedToolCall{Tool: tool, Arguments: arguments}, result})
+}
+
 func NarrowerRead(tool string, fields []string) string {
 	var names []string
 	for _, field := range fields {
