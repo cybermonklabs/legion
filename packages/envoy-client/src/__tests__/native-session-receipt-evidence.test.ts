@@ -12,6 +12,7 @@ import {
   Rig,
   session,
 } from "../../test/native/session-bench";
+import { isComplete } from "../native/mailbox";
 import { heartbeatFence } from "../native/session";
 
 test("LV11.2: later loss behind a live gap uses returned through with its own log identity", () => {
@@ -85,7 +86,7 @@ test("RC4.2: unavailable retains places saved gaps and handled evidence until su
     .run();
   expect(rig.state.mailbox.answered?.seq).toBe(0n);
   expect(rig.state.mailbox.savedGaps).toEqual([gap()]);
-  expect(rig.state.mailbox.done.has("m1")).toBe(true);
+  expect(isComplete(rig.state.mailbox, "m1")).toBe(true);
   rig.advance(2999);
   expect(rig.last("receipt").call).toBe(request.call);
   rig.advance(3000);
@@ -93,7 +94,7 @@ test("RC4.2: unavailable retains places saved gaps and handled evidence until su
   ack(rig);
   expect(rig.state.mailbox.answered?.seq).toBe(1n);
   expect(rig.state.mailbox.savedGaps).toEqual([]);
-  expect(rig.state.mailbox.done.has("m1")).toBe(false);
+  expect(isComplete(rig.state.mailbox, "m1")).toBe(false);
 });
 
 test("HB12.3: a saved gap receipt omits the first open copy's unknown place", () => {

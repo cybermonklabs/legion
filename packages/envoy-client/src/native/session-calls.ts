@@ -1,4 +1,4 @@
-import { endSent, nextList, retryList, startList } from "./follows";
+import { endSent, isSignInOwed, nextList, retryList, startList } from "./follows";
 import { handled, isSafe, place, readWanted, reread, standingPlace } from "./mailbox";
 import { forget, hostIsDone } from "./row";
 import { free, hasWaiting } from "./session-delivery";
@@ -29,7 +29,7 @@ export function callList(turn: Turn): void {
     end !== undefined &&
     (end.sent ||
       turn.now >= end.sendAt ||
-      turn.state.follows.due === undefined ||
+      !isSignInOwed(turn.state.follows) ||
       !owed(turn.state))
   )
     return;
@@ -41,14 +41,14 @@ export function callList(turn: Turn): void {
     for (const word of follows.changes.values()) later(turn, word.until);
     return;
   }
-  const { call, version, signIn, topics, changes, ...request } = next.call;
+  const { call, version, signIn, debts, topics, changes, ...request } = next.call;
   update(turn, { follows: next.state });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
   waiting(turn, "list", number);
 }
 
 export function callRead(turn: Turn): void {
-  if (turn.state.follows.due !== undefined || turn.state.follows.firstList === undefined) return;
+  if (isSignInOwed(turn.state.follows) || turn.state.follows.firstList === undefined) return;
   if (
     turn.state.end !== undefined &&
     (turn.now >= turn.state.end.sendAt ||
@@ -61,7 +61,7 @@ export function callRead(turn: Turn): void {
     now: turn.now,
     isFree: free(turn.state),
     hasWaiting: hasWaiting(turn.state),
-    listDue: turn.state.follows.due !== undefined,
+    listDue: isSignInOwed(turn.state.follows),
     until: turn.state.hostPause,
     gaps: turn.state.gapDemand !== undefined,
   });
@@ -112,7 +112,8 @@ function receiptOf(state: Session) {
 
 function hasReceipt(state: Session): boolean {
   return state.mailbox.reading === "none"
-    ? state.mailbox.done.size > 0 || state.mailbox.savedGaps.length > 0
+    ? [...state.mailbox.identities.values()].some(({ completed }) => completed !== undefined) ||
+      state.mailbox.savedGaps.length > 0
     : receiptOf(state) !== undefined;
 }
 
@@ -124,13 +125,12 @@ function owed(state: Session): boolean {
   );
 }
 
-/** Lets the waits of calls rest that nothing asks for, whether or not a repeat still has no answer. */
 export function restLanes(turn: Turn): void {
   const { follows, mailbox, gapDemand, lanes } = turn.state;
   const wants = {
     list: nextList(retryList(follows), Infinity) !== undefined,
     mail:
-      follows.due !== undefined ||
+      isSignInOwed(follows) ||
       readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !==
         undefined,
     receipt: hasReceipt(turn.state),
@@ -146,7 +146,7 @@ export function restLanes(turn: Turn): void {
 export function callReceipt(turn: Turn): void {
   if (
     turn.state.mailbox.reading === "none" ||
-    turn.state.follows.due !== undefined ||
+    isSignInOwed(turn.state.follows) ||
     turn.state.mailbox.store === undefined ||
     turn.state.end?.sent ||
     !can(turn, turn.state.lanes.receipt)
@@ -184,7 +184,7 @@ export function callReceipt(turn: Turn): void {
 export function callRefusals(turn: Turn): void {
   if (
     turn.state.mailbox.reading === "none" ||
-    turn.state.follows.due !== undefined ||
+    isSignInOwed(turn.state.follows) ||
     turn.state.end?.sent
   )
     return;

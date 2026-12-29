@@ -62,11 +62,12 @@ for (const cut of ["before-topics", "before-list", "after-list"] as const) {
   });
 }
 
-for (const cut of ["before-topics", "before-list", "after-list"] as const) {
+for (const cut of ["before-topics", "before-topics-raced", "before-list", "after-list"] as const) {
   test(`FO6 no-baseline ${cut}: a crash retains the host wish without a restoration notice`, () => {
     const host = new SessionRecord({ changes: [], isNew: false });
     let rig = host.start().answer("list", { status: "no_list" });
-    if (cut !== "before-topics") {
+    host.saveAll(rig);
+    if (!cut.startsWith("before-topics")) {
       host.whole(rig, [topic]);
       rig.answer("list", changed);
       if (cut === "after-list") host.saveAll(rig);
@@ -77,6 +78,7 @@ for (const cut of ["before-topics", "before-list", "after-list"] as const) {
       host.whole(rig, [topic]);
     }
     rig.answer("list", changed);
+    if (cut === "before-topics-raced" || cut === "before-list") host.whole(rig, [topic]);
     host.saveAll(rig);
     rig.answer("list", { ...STORED, list: { ...winner, list_seq: 4n } });
     host.saveAll(rig);

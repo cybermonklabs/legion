@@ -170,8 +170,9 @@ for (const recorded of [false, true]) {
           : {}
       )
     );
-    expect(rig.calls("receipt")).toHaveLength(recorded ? 1 : 2);
-    if (!recorded) expect(currentReceipt(rig).handled?.message_id).toBe("m1");
+    expect(rig.calls("receipt")).toHaveLength(2);
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+    expect(currentReceipt(rig).handled?.message_id).toBe(recorded ? undefined : "m1");
   });
 }
 

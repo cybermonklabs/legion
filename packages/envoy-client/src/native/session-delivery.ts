@@ -7,7 +7,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import { signIn } from "./follows";
 import type { HostWord } from "./host";
-import { complete, cut, isNext, otherMailbox, reread, saveGap } from "./mailbox";
+import { complete, cut, isComplete, isNext, otherMailbox, reread, saveGap } from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
 import {
   type Entry,
@@ -71,9 +71,9 @@ function refuse(
   let refusals = remember(turn.state.refusals, mail.message_id, store, mail, reason);
   if (store !== turn.state.mailbox.store) {
     refusals = restoreRefusals(refusals, turn.state.mailbox.store ?? "");
-    let current: (typeof turn.state.mailbox.copies)[number] | undefined;
-    for (const copy of turn.state.mailbox.copies)
-      if (copy.message_id === mail.message_id) current = copy;
+    const current = turn.state.mailbox.passed
+      .filter(({ message_id }) => message_id === mail.message_id)
+      .at(-1);
     if (current !== undefined && turn.state.mailbox.store !== undefined)
       refusals = seen(refusals, mail.message_id, turn.state.mailbox.store, current);
   }
@@ -81,7 +81,7 @@ function refuse(
 }
 
 export function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
-  if (!turn.state.mailbox.done.has(mail.message_id))
+  if (!isComplete(turn.state.mailbox, mail.message_id))
     update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, mail) });
 }
 
@@ -186,7 +186,7 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   const known =
     id !== undefined &&
     (turn.state.refusals.reasons.has(id) ||
-      turn.state.mailbox.done.has(id) ||
+      isComplete(turn.state.mailbox, id) ||
       turn.state.row.entries.some(({ key, place }) => key === id && place.kind !== "gone"));
   const before = turn.state.mailbox.store;
   const next = isNext(turn.state.mailbox, copy, {
@@ -204,7 +204,13 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   } else if (next.kind === "known" && copy.copy.kind !== "gap")
     reapply(turn, copy.copy, copy.mailbox_id);
   else {
-    if (next.kind === "list" && turn.state.follows.due !== "whole")
+    if (
+      next.kind === "list" &&
+      turn.state.follows.lostList === undefined &&
+      turn.state.follows.hostQuestion === undefined &&
+      "log_id" in copy.copy &&
+      turn.state.follows.base?.log_id !== copy.copy.log_id
+    )
       update(turn, {
         follows: signIn(turn.state.follows, "log"),
         mailbox: cut(turn.state.mailbox),

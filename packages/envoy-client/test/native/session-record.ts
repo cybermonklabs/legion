@@ -1,9 +1,8 @@
 import type { SessionHandled, SessionMailPage } from "@legion/contracts/envoy-native";
-import type { SessionMailOptions } from "../../src/native/follows";
+import { isHostAsked, type SessionMailOptions } from "../../src/native/follows";
 import type { SessionNews, TopicChange } from "../../src/native/session-news";
 import { ack, currentReceipt, type Rig, withOptions } from "./session-bench";
 
-/** What a host has on disk: only a write that ended counts, and a program that starts gets just this. */
 export class SessionRecord {
   readonly saved: SessionNews[] = [];
   readonly handled = new Set<string>();
@@ -32,7 +31,7 @@ export class SessionRecord {
   }
 
   untilAsked(rig: Rig): void {
-    while (rig.state.follows.whole === "saving-mark") this.save(rig);
+    while (!isHostAsked(rig.state.follows) && rig.state.saving !== undefined) this.save(rig);
     if (rig.state.whole === undefined) throw new Error("the host is not asked for its list");
   }
 

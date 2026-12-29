@@ -4,6 +4,8 @@ import {
   change,
   endAsk,
   heartbeat as followsBeat,
+  isHostAsked,
+  isSignInOwed,
   newFollows,
   reconnect as reconnectFollows,
   type SessionMailOptions,
@@ -112,8 +114,9 @@ export function status(state: Session) {
     answered: state.mailbox.answered,
     movedAt: state.movedAt,
     oldestOpen: hostSince(state.row),
-    handledAbove: [...state.mailbox.done.values()].filter(
-      ({ highest }) => highest > (state.mailbox.answered?.seq ?? 0n)
+    handledAbove: [...state.mailbox.identities.values()].filter(
+      ({ completed, highest }) =>
+        completed !== undefined && highest > (state.mailbox.answered?.seq ?? 0n)
     ).length,
     ...state.counters,
   };
@@ -389,7 +392,7 @@ function save(turn: Turn): void {
     update(turn, { saving: { id: first.id } });
     turn.acts.push({ kind: "save", id: first.id, news: first.news });
   } else later(turn, saving?.until);
-  if (turn.state.follows.whole !== "wanted" || turn.state.end !== undefined) return;
+  if (!isHostAsked(turn.state.follows) || turn.state.end !== undefined) return;
   if (
     turn.state.whole === undefined ||
     (turn.state.whole.until !== undefined && turn.now >= turn.state.whole.until)
@@ -403,7 +406,7 @@ function watch(turn: Turn): void {
   if (turn.state.end !== undefined || turn.state.barred) return;
   const waits = [
     ...Object.entries(turn.state.lanes)
-      .filter(([kind]) => kind !== "list" || turn.state.follows.due !== undefined)
+      .filter(([kind]) => kind !== "list" || isSignInOwed(turn.state.follows))
       .map(([, pace]) => pace),
     ...turn.state.refusals.pending.values(),
   ];

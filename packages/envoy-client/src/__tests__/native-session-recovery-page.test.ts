@@ -10,6 +10,7 @@ import {
   saves,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
+import { isHostAsked } from "../native/follows";
 import { heartbeatFence } from "../native/session";
 
 for (const at of ["marker-save", "host-callback", "list-save", "after-sign-in"] as const) {
@@ -126,7 +127,7 @@ for (const request of ["change", "saved"] as const) {
       list: { ...list, log_id: "l2", list_seq: 3n },
     });
     expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(0);
-    expect(rig.state.follows.whole).toBe("none");
+    expect(isHostAsked(rig.state.follows)).toBe(false);
     expect(rig.state.follows.news.flatMap(({ news }) => news.takenOn)).toEqual([]);
     expect(rig.state.follows.news.flatMap(({ news }) => news.takenOff)).toEqual([
       { topic: "T", reason: "changed_elsewhere" },
@@ -134,11 +135,23 @@ for (const request of ["change", "saved"] as const) {
     host.saveAll(rig);
     expect(rig.last("list").request).toMatchObject({
       request: {
-        start: false,
+        start: true,
         whole: false,
-        add: request === "change" ? ["V"] : [],
+        base: { log_id: "l2", list_seq: 3n },
+        add: [],
         saved: request === "saved" ? ["X"] : [],
       },
     });
+    const signIn = rig.last("list").call;
+    rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 4n } });
+    host.saveAll(rig);
+    if (request === "change")
+      expect(rig.last("list").request).toMatchObject({
+        request: { start: false, whole: false, add: ["V"], saved: [] },
+      });
+    else {
+      expect(rig.last("list").call).toBe(signIn);
+      expect(rig.state.follows.saved.size).toBe(0);
+    }
   });
 }

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { SessionListResult, SessionMailPage } from "@legion/contracts/envoy-native";
 import {
   ack,
   copy,
@@ -17,6 +18,7 @@ import {
   saves,
   withOptions,
 } from "../../test/native/session-bench";
+import { isHostAsked } from "../native/follows";
 import { heartbeatFence, openCalls } from "../native/session";
 
 test("FO1: presence readiness is followed by sign-in alone and then the first read", () => {
@@ -142,7 +144,7 @@ for (const crashed of [false, true]) {
   });
 }
 
-test("FO9: an ignored older list answer ends its try without clearing the newer wait", () => {
+test("FO9: the first definite list answer retires every try and later wishes still go out", () => {
   const rig = idle();
   saveAll(rig);
   rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
@@ -156,8 +158,11 @@ test("FO9: an ignored older list answer ends its try without clearing the newer 
       answer: { request_id: "a", result: { status: "stored", list, added: [], refused: [] } },
     })
     .run();
+  expect(openCalls(rig.state).has(first.call)).toBe(false);
+  expect(openCalls(rig.state).has(second.call)).toBe(false);
   rig.event({ kind: "changes", changes: [{ id: "b", topic: "B", kind: "follow" }] }).run();
-  expect(rig.last("list").call).toBe(second.call);
+  const newest = rig.last("list");
+  expect(newest.call).toBeGreaterThan(second.call);
   rig
     .event({
       kind: "answer",
@@ -165,8 +170,7 @@ test("FO9: an ignored older list answer ends its try without clearing the newer 
       answer: { request_id: "b", result: { status: "stored", list, added: [], refused: [] } },
     })
     .run();
-  expect(openCalls(rig.state).has(first.call)).toBe(false);
-  expect(openCalls(rig.state).has(second.call)).toBe(false);
+  expect(openCalls(rig.state).has(newest.call)).toBe(true);
 });
 
 test("FO10: stored lists and no_list reads repeat with growing pauses, never a loop", () => {
@@ -195,7 +199,7 @@ test("FO10: stored lists and no_list reads repeat with growing pauses, never a l
   }
 });
 
-test("FO10: an older no_list answer keeps the repeat's wait and both answers begin one whole recovery", () => {
+test("FO10: an older definite no_list retires the repeat and begins one whole recovery", () => {
   const rig = idle();
   saveAll(rig);
   rig.event({ kind: "changes", changes: [{ id: "end", topic: "T", kind: "unfollow" }] }).run();
@@ -210,9 +214,11 @@ test("FO10: an older no_list answer keeps the repeat's wait and both answers beg
       answer: { request_id: "older", result: { status: "no_list" } },
     })
     .run();
+  expect(openCalls(rig.state).has(newer.call)).toBe(false);
   saveAll(rig);
-  expect(rig.calls("list")).toHaveLength(count);
-  expect(openCalls(rig.state).has(newer.call)).toBe(true);
+  expect(rig.calls("list")).toHaveLength(count + 1);
+  const whole = rig.last("list");
+  expect(whole.request).toMatchObject({ request: { whole: true } });
   rig
     .event({
       kind: "answer",
@@ -220,9 +226,7 @@ test("FO10: an older no_list answer keeps the repeat's wait and both answers beg
       answer: { request_id: "newer", result: { status: "no_list" } },
     })
     .run();
-  saveAll(rig);
-  expect(rig.calls("list")).toHaveLength(count + 1);
-  expect(rig.last("list").request).toMatchObject({ request: { whole: true } });
+  expect(rig.last("list").call).toBe(whole.call);
 });
 
 test("FO11: service refusal news remains one durable save and does not hold back mail", () => {
@@ -507,52 +511,63 @@ test("FO4: while the save of the recovered list fails, nothing signs in and no p
   });
 });
 
-test.each([
-  { what: "no_list", answer: { status: "no_list" }, isMarked: true },
-  {
-    what: "a lower list",
-    answer: { status: "changed", list: { ...list, list_seq: 12n, topics: [] } },
-    isMarked: false,
-  },
-])(
-  "FO6: a page asked for before $what is not the first one after the whole list",
-  ({ answer, isMarked }) => {
-    const at = { logId: "l1", listSeq: 9_000_000n };
-    const rig = withOptions({ isNew: false, changes: [], savedList: { at, topics: ["T"] } });
-    const high = { ...list, list_seq: 9_000_000n, topics: ["T"] };
-    rig
-      .event({ kind: "up" })
-      .run()
-      .answer("list", { ...STORED, list: high });
-    const early = rig.last("mail").call;
-    rig.event({ kind: "changes", changes: [{ id: "v", topic: "V", kind: "follow" }] }).run();
-    rig.answer("list", answer);
-    saveAll(rig);
-    if (!isMarked) {
-      rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
-      rig.answer("list", answer);
-    }
-    const lost = page([copy(1)], 1n, { gaps: [gap()] });
-    const before = rig.given().length;
-    rig
-      .event({ kind: "answer", call: early, answer: { request_id: `${early}`, result: lost } })
-      .run();
-    expect(rig.given()).toHaveLength(before);
-    expect(rig.state.follows.listWasAsked).toBe(isMarked);
-    saveAll(rig);
-    rig.answer("list", { ...STORED, list: { ...high, list_seq: 9_000_001n } });
-    saveAll(rig);
-    expect(rig.last("mail").call).toBeGreaterThan(early);
-    rig.answer("mail", lost);
-    expect(rig.given().at(before)?.item).toEqual({
-      kind: "gap",
-      gap: gap(),
-      ...(isMarked ? { followsSlept: true } : {}),
-    });
-    giveGap(rig, "handled");
-    expect(messages(rig)).toEqual(["m1"]);
-  }
-);
+const HIGH_LIST = { ...list, list_seq: 9_000_000n, topics: ["T"] };
+const earlyPage = (): SessionMailPage => page([copy(1)], 1n, { gaps: [gap()] });
+
+function readBefore(answer: SessionListResult): { readonly rig: Rig; readonly early: number } {
+  const at = { logId: "l1", listSeq: HIGH_LIST.list_seq };
+  const rig = withOptions({ isNew: false, changes: [], savedList: { at, topics: ["T"] } });
+  rig
+    .event({ kind: "up" })
+    .run()
+    .answer("list", { ...STORED, list: HIGH_LIST });
+  const early = rig.last("mail").call;
+  rig.event({ kind: "changes", changes: [{ id: "v", topic: "V", kind: "follow" }] }).run();
+  rig.answer("list", answer);
+  saveAll(rig);
+  return { rig, early };
+}
+
+function answerRead(rig: Rig, call: number): void {
+  rig.event({ kind: "answer", call, answer: { request_id: `${call}`, result: earlyPage() } }).run();
+}
+
+test("FO6: a page asked for before no_list is not the first one after the whole list", () => {
+  const { rig, early } = readBefore({ status: "no_list" });
+  answerRead(rig, early);
+  expect(rig.given()).toEqual([]);
+  expect(rig.state.follows.listWasAsked).toBe(true);
+  saveAll(rig);
+  rig.answer("list", { ...STORED, list: { ...HIGH_LIST, list_seq: 9_000_001n } });
+  saveAll(rig);
+  expect(rig.last("mail").call).toBeGreaterThan(early);
+  rig.answer("mail", earlyPage());
+  expect(rig.given()[0]?.item).toEqual({ kind: "gap", gap: gap(), followsSlept: true });
+  giveGap(rig, "handled");
+  expect(messages(rig)).toEqual(["m1"]);
+});
+
+test("LO11: a lower list that asks the host leaves an open page, the first list and the sign-in as they are", () => {
+  const { rig, early } = readBefore({
+    status: "changed",
+    context_id: "c",
+    list: { ...list, list_seq: 12n, topics: [] },
+  });
+  expect(isHostAsked(rig.state.follows)).toBe(true);
+  answerRead(rig, early);
+  expect(rig.given()[0]?.item).toEqual({ kind: "gap", gap: gap() });
+  giveGap(rig, "handled");
+  expect(messages(rig)).toEqual(["m1"]);
+  rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
+  saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, whole: false, base: { list_seq: 12n }, add: ["T", "V"] },
+  });
+  expect(rig.state.follows).toMatchObject({
+    firstList: { list_seq: HIGH_LIST.list_seq },
+    listWasAsked: false,
+  });
+});
 
 test("rule 13: a restart whose whole list hears changed signs in on the other list before it reads", () => {
   const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };

@@ -28,10 +28,16 @@ export interface PendingChange extends TopicChange {
   readonly before: readonly Omit<TopicChange, "topic">[];
 }
 
+export interface ListDebts {
+  readonly start?: number;
+  readonly rights?: number;
+}
+
 export interface ListCall extends Omit<SessionListChange, "request_id"> {
   readonly call: number;
   readonly version: number;
   readonly signIn: boolean;
+  readonly debts: ListDebts;
   readonly topics: readonly string[];
   readonly changes: readonly PendingChange[];
 }
@@ -39,7 +45,8 @@ export interface ListCall extends Omit<SessionListChange, "request_id"> {
 export interface Follows extends NewsQueue {
   readonly base?: SessionListBase & { readonly list_id?: string };
   readonly firstList?: SessionListBase;
-  readonly due?: "start" | "whole" | "rights";
+  readonly debts: ListDebts;
+  readonly debtCount: number;
   readonly changes: ReadonlyMap<string, PendingChange>;
   readonly isNew: boolean;
   readonly version: number;
@@ -47,20 +54,19 @@ export interface Follows extends NewsQueue {
   readonly open?: ListCall;
   readonly listAnswers: number;
   readonly answeredCall: number;
-  readonly otherList?: { readonly after: number };
+  readonly otherList?: { readonly after: number; readonly listSeq: bigint | null };
   readonly list?: SessionList;
   readonly savedList?: SessionMailOptions["savedList"];
   readonly pathChangeSaved?: string;
-  readonly whole:
-    | "none"
-    | "saving-mark"
-    | "wanted"
-    | "saving-empty"
-    | "ready-empty"
-    | "ready-list"
-    | { readonly at: ListAt; readonly topics: readonly string[] };
-  readonly recovery?: { readonly list: SessionList; readonly due?: "start" | "rights" } | "saving";
+  readonly lostList?: {
+    readonly base: SessionListBase | null;
+    readonly topics: readonly string[];
+    readonly changes: readonly PendingChange[];
+  };
+  readonly hostQuestion?: { readonly list?: SessionList };
   readonly listWasAsked: boolean;
+  readonly listAsk?: number;
+  readonly askCount: number;
   readonly isPastGaps?: true;
   readonly split: readonly string[];
   readonly endIsOut: boolean;
@@ -69,7 +75,8 @@ export interface Follows extends NewsQueue {
 export function newFollows(options: SessionMailOptions): Follows {
   return change(
     {
-      due: "start",
+      debts: { start: 1 },
+      debtCount: 1,
       ...(options.savedList === undefined
         ? {}
         : { base: listBase(options.savedList.at), savedList: options.savedList }),
@@ -85,8 +92,9 @@ export function newFollows(options: SessionMailOptions): Follows {
       answeredCall: 0,
       news: [],
       newsCount: 0,
-      whole: "none",
       listWasAsked: options.listWasAsked ?? false,
+      ...(options.listWasAsked ? { listAsk: 1 } : {}),
+      askCount: options.listWasAsked ? 1 : 0,
       split: [],
       endIsOut: false,
     },
@@ -134,29 +142,31 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
     ...rest,
     ...(why === "log" || base === undefined ? {} : { base }),
     ...(why === "start" && firstList !== undefined ? { firstList } : {}),
-    due: why === "log" ? "start" : (state.due ?? (why === "rights" ? "rights" : "start")),
+    debtCount: state.debtCount + 1,
+    debts: { ...state.debts, [why === "rights" ? "rights" : "start"]: state.debtCount + 1 },
   };
 }
 
+export const isHostAsked = (state: Follows): boolean =>
+  state.hostQuestion !== undefined && !state.news.some(({ holdsList }) => holdsList);
+
+export const isSignInOwed = (state: Follows): boolean =>
+  state.debts.start !== undefined || state.debts.rights !== undefined;
+
+export const isRecoveryOpen = (state: Follows): boolean => state.listAsk !== undefined;
+
 export function nextList(state: Follows, now: number): ListCall | undefined {
-  if (state.endIsOut || state.open !== undefined) return undefined;
-  if (state.recovery === "saving") return undefined;
-  const restoring = typeof state.whole === "object" ? state.whole : undefined;
-  const isMarkBeingSaved = state.news.some(({ news }) => news.listWasAsked);
   if (
-    state.due === "whole" &&
-    (restoring === undefined
-      ? state.whole !== "ready-empty" && state.whole !== "ready-list"
-      : isMarkBeingSaved)
+    state.endIsOut ||
+    state.open !== undefined ||
+    state.hostQuestion !== undefined ||
+    state.news.some(({ holdsList }) => holdsList)
   )
     return undefined;
-  let changes: readonly PendingChange[] = [];
-  if (state.due === "whole") {
-    changes =
-      state.whole === "ready-empty" || restoring !== undefined
-        ? []
-        : [...state.changes.values()].filter((word) => word.kind === "follow");
-  } else if (state.due === undefined) {
+  const lost = state.lostList;
+  const signIn = isSignInOwed(state);
+  let changes: readonly PendingChange[] = lost?.changes ?? [];
+  if (lost === undefined && !signIn) {
     changes = [...state.changes.values()].filter(
       (word) =>
         (word.until === undefined || now >= word.until) && !isAnswerBeingSaved(state, word.id)
@@ -169,26 +179,26 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
     if (changes.length === 0 && state.saved.size === 0 && state.otherList === undefined)
       return undefined;
   }
+  const start = state.debts.start !== undefined;
   return {
     call: state.calls + 1,
     version: state.version,
-    signIn: state.due !== undefined,
-    start: state.due === "start" || state.due === "whole",
-    whole: state.due === "whole",
+    signIn,
+    debts: state.debts,
+    start,
+    whole: lost !== undefined,
     base:
-      restoring !== undefined
-        ? listBase(restoring.at)
-        : state.due === "whole" || state.base === undefined
+      lost !== undefined
+        ? lost.base
+        : state.base === undefined
           ? null
           : listBase(listAt(state.base)),
-    topics: restoring?.topics ?? state.list?.topics ?? state.savedList?.topics ?? [],
+    topics: lost?.topics ?? state.list?.topics ?? state.savedList?.topics ?? [],
     new_session: state.isNew,
-    ...((state.due === "start" || state.due === "whole") && state.pathChangeSaved !== undefined
+    ...(start && state.pathChangeSaved !== undefined
       ? { path_change_saved: state.pathChangeSaved }
       : {}),
-    add:
-      restoring?.topics ??
-      changes.filter((word) => word.kind === "follow").map((word) => word.topic),
+    add: lost?.topics ?? changes.filter((word) => word.kind === "follow").map((word) => word.topic),
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
     saved: [...state.saved],
     changes,
@@ -239,12 +249,9 @@ export function saveNews(state: Follows, id: number): Follows {
   for (const word of entry.news.takenOff)
     if (word.reason !== "changed_elsewhere") saved.add(word.topic);
   for (const word of entry.news.takenOn) if (word.reason === "move") saved.add(word.topic);
-  const { recovery, ...rest } = state;
-  const news = state.news.slice(1);
-  const isOver = recovery === "saving" && news.every((later) => later.news.list === undefined);
+  const { listAsk, ...rest } = state;
   return {
     ...rest,
-    ...(recovery === undefined || isOver ? {} : { recovery }),
     changes,
     saved,
     ...(entry.news.list === undefined
@@ -253,28 +260,35 @@ export function saveNews(state: Follows, id: number): Follows {
     ...(entry.news.pathChangeSaved === undefined
       ? {}
       : { pathChangeSaved: entry.news.pathChangeSaved }),
-    news,
-    ...(entry.news.followsGone ? { whole: "ready-empty" as const } : {}),
-    ...(entry.news.listWasAsked ? marked(state) : {}),
+    news: state.news.slice(1),
+    ...(listAsk === undefined || entry.endsAsk === listAsk ? {} : { listAsk }),
+    ...(entry.news.listWasAsked ? { listWasAsked: true } : {}),
     ...(entry.news.listAskIsOver ? { listWasAsked: false } : {}),
   };
 }
 
 function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "known" }>): Follows {
-  if (state.due === "whole") return state;
-  if (state.base !== undefined && state.base.log_id !== word.log_id) return signIn(state, "log");
+  if (state.lostList !== undefined) return state;
+  const isAsking = state.hostQuestion !== undefined;
+  if (!isAsking && state.base !== undefined && state.base.log_id !== word.log_id)
+    return signIn(state, "log");
   const isNone = word.list_seq === null;
-  if (state.due === undefined && (word.replaces_wanted || (isNone && state.base === undefined)))
+  if (
+    state.debts.start === undefined &&
+    (word.replaces_wanted || (isNone && state.base === undefined))
+  )
     return signIn(state, "start");
   if (
+    isAsking ||
     state.base === undefined ||
-    (isNone && state.due !== undefined) ||
+    (isNone && isSignInOwed(state)) ||
     word.list_seq === state.base.list_seq ||
-    state.otherList !== undefined
+    word.list_seq === state.otherList?.listSeq
   )
     return state;
-  return { ...state, otherList: { after: state.calls } };
+  return { ...state, otherList: { after: state.calls, listSeq: word.list_seq } };
 }
+
 export function heartbeat(
   state: Follows,
   listAnswers: number,
@@ -285,29 +299,28 @@ export function heartbeat(
   return queueNews(next, { takenOff: unsavedRemovals(next, word.taken_off) });
 }
 
-const marked = ({ whole }: Follows): Pick<Follows, "listWasAsked" | "whole"> => ({
-  listWasAsked: true,
-  whole: whole === "saving-mark" ? "wanted" : whole,
-});
-
-export const isAskMarked = (state: Follows): boolean =>
-  state.listWasAsked && !state.news.some(({ news }) => news.listAskIsOver);
-
 export function pastGaps(state: Follows): Follows {
-  return isAskMarked(state) ? { ...state, isPastGaps: true } : state;
+  return isRecoveryOpen(state) && !state.news.some(({ news }) => news.listAskIsOver)
+    ? { ...state, isPastGaps: true }
+    : state;
 }
 
 export function endAsk(state: Follows): Follows {
   if (!state.isPastGaps) return state;
   const { isPastGaps, ...rest } = state;
-  return queueNews(rest, { listAskIsOver: true });
+  return queueNews(
+    rest,
+    { listAskIsOver: true },
+    state.listAsk === undefined ? {} : { endsAsk: state.listAsk }
+  );
 }
 
 export function askEndFailed(state: Follows, id: number): Follows {
   const [first, ...later] = state.news;
   const isOvertaken = later.some(({ news }) => news.listWasAsked);
   if (first?.id !== id || !first.news.listAskIsOver || !isOvertaken) return state;
-  return { ...state, ...marked(state), news: later.filter(({ news }) => !news.listWasAsked) };
+  const news = later.filter(({ news }) => !news.listWasAsked);
+  return { ...state, listWasAsked: true, news };
 }
 
 export function endSent(state: Follows): Follows {

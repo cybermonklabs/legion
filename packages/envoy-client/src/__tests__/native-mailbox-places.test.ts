@@ -90,9 +90,9 @@ test("rule 4: another program's higher place ends no copy that the host still ha
   expect(place(state)).toBeUndefined();
   expect(isSafe(state, [], new Map(), spot(2))).toBe(false);
   state = complete(state, "b", true);
-  expect(state.done.get("b")?.highest).toBe(2n);
+  expect(state.identities.get("b")?.highest).toBe(2n);
   expect(isSafe(state, [], new Map(), spot(2))).toBe(true);
-  expect(acknowledge(state, spot(2), [], false, "m1").done.has("b")).toBe(false);
+  expect(acknowledge(state, spot(2), [], false, "m1").identities.has("b")).toBe(false);
 });
 
 test("rule 1: a copy that comes to light below the library's own place holds it back", () => {
@@ -140,6 +140,51 @@ test("rule 1: a live copy that is not taken raises the number of a message that 
   expect(next.copies).toEqual([]);
 });
 
+test("rule 1: another program's higher place hides no unread copy that a later page brings", () => {
+  let state = started(copy(1, "a"));
+  state = acknowledge(complete(state, "a", true), spot(3), [], false, "m1");
+  state = isNext(
+    state,
+    { mailbox_id: "m1", copy: copy(4, "d") },
+    { ...GATE, hasWaiting: true }
+  ).state;
+  const next = answer(state, read(state), [copy(2, "b"), copy(3, "c"), copy(4, "d")], 4);
+  expect(next.copies.map(({ message_id }) => message_id)).toEqual(["b", "c", "d"]);
+});
+
+test("rule 4: what is handled behind an open copy still counts once that one is finished", () => {
+  let state = started(copy(1, "a"), copy(2, "b"), copy(3, "c"));
+  state = acknowledge(complete(state, "b", true), spot(2), [], false, "m1");
+  state = acknowledge(complete(state, "a", true), spot(0), [], false, "m1");
+  expect(place(state)).toEqual(spot(2));
+});
+
+test("rule 4: a live copy that is open leaves the end of the page before it as the place", () => {
+  let state = acknowledge(started(), spot(0), [], false, "m1");
+  state = answer(state, { ...read({ ...state, reach: 9n }), reach: 5n }, [copy(3, "c")], 5).state;
+  state = isNext(state, { mailbox_id: "m1", copy: copy(6, "f") }, GATE).state;
+  expect(place(state)).toBeUndefined();
+  state = complete(state, "c", true);
+  expect(place(state)).toEqual(spot(5));
+  expect(isSafe(state, [], new Map(), spot(5))).toBe(true);
+  expect(place(complete(state, "f", true))).toEqual(spot(6));
+});
+
+test("rule 1: a second number that a page showed outlives a new reading that ends before it", () => {
+  let state = started(copy(1, "x"));
+  state = isNext(
+    state,
+    { mailbox_id: "m1", copy: copy(3, "x") },
+    { ...GATE, hasWaiting: true }
+  ).state;
+  state = answer(state, read(state), [copy(3, "x")], 3, { keep: ["x"] }).state;
+  state = cut(state);
+  const first = answer(state, read(state), [copy(1, "x")], 1);
+  expect(first.copies).toHaveLength(1);
+  state = acknowledge(complete(first.state, "x", true), spot(1), [], false, "m1");
+  expect(answer(state, read(state), [copy(3, "x")], 3).copies).toEqual([]);
+});
+
 test("LV7: a first page of another mailbox than the one heard since asks once more, without a number", () => {
   const empty = newMailbox("s");
   const first = read(empty);
@@ -160,4 +205,14 @@ test("LV7: a first page of another mailbox than the one heard since asks once mo
     expect(next.state).toMatchObject({ store, reach });
     expect(next.state.otherStore).toBeUndefined();
   }
+});
+
+test("rule 4: a handled message that the first page shows again is confirmed again before it is forgotten", () => {
+  let state = started(copy(1, "x"), copy(2, "y"));
+  state = complete(complete(state, "x", true), "y", true);
+  state = cut(acknowledge(state, spot(2), [], true, "m1"));
+  state = answer(state, read(state), [copy(2, "y"), copy(3, "z")], 3).state;
+  expect(place(state)).toEqual(spot(2));
+  expect(state.identities.get("y")?.completed).toBe("host");
+  expect(place(complete(state, "z", true))).toEqual(spot(3));
 });

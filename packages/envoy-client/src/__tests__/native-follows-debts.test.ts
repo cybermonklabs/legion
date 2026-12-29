@@ -1,0 +1,338 @@
+import { expect, test } from "bun:test";
+import {
+  answer,
+  changed,
+  follow,
+  forgotten,
+  hostList,
+  knownMail,
+  list,
+  pageEnded,
+  remembered,
+  saved,
+  send,
+  signed,
+  stored,
+  unfollow,
+  wholeListAfterMark,
+} from "../../test/native/follows-bench";
+import {
+  change,
+  heartbeat,
+  isHostAsked,
+  isRecoveryOpen,
+  newFollows,
+  nextList,
+  reconnect,
+  retryList,
+  saveNews,
+  signIn,
+} from "../native/follows";
+import { takeAnswer } from "../native/list-answer";
+import { queueNews } from "../native/session-news";
+
+const marked = { ...follow("t", "T"), wasFollowed: true } as const;
+const lower = () => {
+  const state = saved(answer(remembered(hostList()), stored(list(10, ["T"]))));
+  return answer(
+    heartbeat(state, state.listAnswers, knownMail({ log_id: "l1", list_seq: 9n })),
+    changed(list(9))
+  );
+};
+
+test("start debt begins at start and ends only at stored start", () => {
+  let state = newFollows({ changes: [follow("a")], isNew: false });
+  expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });
+  state = saved(answer(state, changed(list(12))));
+  expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });
+  state = saved(answer(state, stored(list(13))));
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: ["a"] });
+});
+
+test("an ordinary stored answer cannot pay a later start debt", () => {
+  const first = send(signed([follow("a")]));
+  const state = saved(
+    takeAnswer(signIn(first.state, "start"), first.call, stored(list(11)), 0, () => 0)
+  );
+  expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });
+});
+
+test("rights debt begins at new rights and ends only at stored sign-in", () => {
+  let state = signIn(signed([follow("a")]), "rights");
+  expect(nextList(state, 0)).toMatchObject({ signIn: true, start: false, add: [] });
+  state = saved(answer(state, changed(list(12))));
+  expect(nextList(state, 0)).toMatchObject({ signIn: true, start: false, add: [] });
+  state = saved(answer(state, stored(list(13))));
+  expect(nextList(state, 0)).toMatchObject({ signIn: false, add: ["a"] });
+});
+
+test("rights acquired during a host question survive its answer", () => {
+  let state = signIn(lower(), "rights");
+  expect(nextList(state, 0)).toBeUndefined();
+  state = saved(wholeListAfterMark(state, "not-known"));
+  expect(nextList(state, 0)).toMatchObject({ signIn: true, start: false, whole: false, add: [] });
+  expect(state.firstList).toBeUndefined();
+});
+
+test("lost payload begins at no_list and ends at the next adopted list", () => {
+  let state = forgotten(remembered());
+  expect(nextList(state, 0)).toMatchObject({ whole: true, start: true, add: ["T"] });
+  state = answer(state, changed(list(12, ["U"])));
+  expect(nextList(state, 0)).toMatchObject({ whole: false, start: true, add: [] });
+  state = saved(answer(state, stored(list(13, ["U"]))));
+  expect(nextList(state, 0)).toBeUndefined();
+});
+
+test("new rights preserve the lost payload and its saved base", () => {
+  const state = signIn(forgotten(remembered()), "rights");
+  expect(nextList(state, 0)).toMatchObject({ whole: true, base: { list_seq: 10n }, add: ["T"] });
+});
+
+test("a lower changed answer adopts nothing until the host answers", () => {
+  let state = lower();
+  expect(isHostAsked(state)).toBe(true);
+  expect(state.base?.list_seq).toBe(10n);
+  expect(state.list?.list_seq).toBe(10n);
+  expect(state.firstList?.list_seq).toBe(10n);
+  expect(nextList(state, 0)).toBeUndefined();
+  state = saved(wholeListAfterMark(state, [marked]));
+  expect(isHostAsked(state)).toBe(false);
+  expect(state.base?.list_seq).toBe(9n);
+  expect(nextList(state, 0)).toMatchObject({ start: false, whole: false, add: ["T"] });
+});
+
+test("a marked crash before host topics are durable asks again", () => {
+  const disk = { changes: [], isNew: false, listWasAsked: true };
+  const state = answer(newFollows(disk), changed(list(12, ["U"])));
+  expect(isHostAsked(state)).toBe(true);
+  expect(state.base).toBeUndefined();
+  const recovered = wholeListAfterMark(state, [marked]);
+  expect(recovered.news.flatMap(({ news }) => news.takenOn)).toEqual([
+    { topic: "T", reason: "changed_elsewhere" },
+  ]);
+  expect(nextList(recovered, 0)).toBeUndefined();
+  expect(nextList(saved(recovered), 0)).toMatchObject({ start: true, whole: false, add: [] });
+});
+
+test("a question survives retired stored answers and a rights fence", () => {
+  const first = send(newFollows({ changes: [], isNew: false }));
+  const second = send(retryList(first.state));
+  let state = takeAnswer(second.state, first.call, { status: "no_list" }, 0, () => 0);
+  state = saved(state);
+  state = takeAnswer(state, second.call, stored(list(12)), 0, () => 0);
+  state = signIn(state, "rights");
+  expect(isHostAsked(state)).toBe(true);
+  expect(nextList(state, 0)).toBeUndefined();
+  state = wholeListAfterMark(state, [marked]);
+  expect(isHostAsked(state)).toBe(false);
+  expect(nextList(state, 0)).toMatchObject({ whole: true, start: true, add: ["T"] });
+});
+
+test("the exact marker save gates list and host callback", () => {
+  const state = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+  expect(isHostAsked(state)).toBe(false);
+  expect(nextList(state, 0)).toBeUndefined();
+  expect(isHostAsked(saveNews(state, -1))).toBe(false);
+  expect(isHostAsked(saved(state))).toBe(true);
+});
+
+test("the exact restoration save releases the gate despite a later unrelated save", () => {
+  const asked = answer(
+    newFollows({ changes: [], isNew: false, listWasAsked: true }),
+    changed(list(12))
+  );
+  const restoring = wholeListAfterMark(asked, [marked]);
+  const first = restoring.news[0];
+  if (first === undefined) throw new Error("no restoration notice");
+  const state = queueNews(restoring, {
+    list: { at: { logId: "l1", listSeq: 13n }, topics: [], leavesOut: [] },
+  });
+  expect(nextList(state, 0)).toBeUndefined();
+  expect(nextList(saveNews(state, -1), 0)).toBeUndefined();
+  const next = saveNews(state, first.id);
+  expect(next.news).toHaveLength(1);
+  expect(nextList(next, 0)).toMatchObject({ start: true, whole: false });
+});
+
+test("rights and reconnect cannot release an unsaved empty-list gate", () => {
+  const lost = forgotten(newFollows({ changes: [], isNew: false }));
+  const state = signIn(reconnect(wholeListAfterMark(lost, "not-known")), "rights");
+  expect(nextList(state, 0)).toBeUndefined();
+  expect(nextList(saved(state), 0)).toMatchObject({ whole: true, add: [] });
+});
+
+test("the durable mark begins only at its save and ends only at completion save", () => {
+  let state = answer(remembered(), { status: "no_list" });
+  expect(state.listWasAsked).toBe(false);
+  state = saved(state);
+  expect(state.listWasAsked).toBe(true);
+  state = saved(answer(state, stored(list(11, ["T"]))));
+  state = pageEnded(state);
+  expect(state.listWasAsked).toBe(true);
+  expect(pageEnded(state)).toBe(state);
+  expect(saved(state).listWasAsked).toBe(false);
+});
+
+test("a queued completion is still a mark for a new start's changed answer", () => {
+  let state = forgotten(remembered());
+  state = saved(answer(state, stored(list(11, ["T"]))));
+  state = pageEnded(state);
+  state = heartbeat(
+    state,
+    state.listAnswers,
+    knownMail({ log_id: "l1", list_seq: 11n, replaces_wanted: true })
+  );
+  state = answer(state, changed(list(3, [], "l2")));
+  expect(isHostAsked(state)).toBe(true);
+  expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([]);
+});
+
+for (const wasSaved of [false, true]) {
+  test(`this answer's removal reason excludes restoration even when previously saved: ${wasSaved}`, () => {
+    let state = newFollows({ changes: [marked], isNew: false, listWasAsked: true });
+    if (wasSaved)
+      state = saved(
+        heartbeat(
+          state,
+          state.listAnswers,
+          knownMail({
+            log_id: "l1",
+            list_seq: null,
+            taken_off: new Map([["private_project", ["T"]]]),
+          })
+        )
+      );
+    state = answer(
+      state,
+      changed({ ...list(12), taken_off: new Map([["private_project", ["T"]]]) })
+    );
+    state = wholeListAfterMark(state, [marked]);
+    expect(state.news.flatMap(({ news }) => news.takenOn)).toEqual([]);
+    expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual(
+      wasSaved ? [] : [{ topic: "T", reason: "private_project" }]
+    );
+    expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });
+    state = saved(answer(saved(state), stored(list(13))));
+    expect(nextList(state, 0)).toMatchObject({ add: ["T"] });
+  });
+}
+
+test("the first definite answer retires every try but settles only its own wishes", () => {
+  const first = send(signed([follow("a", "T")]));
+  const second = send(retryList(change(first.state, [follow("b", "T")])));
+  let state = takeAnswer(second.state, first.call, stored(list(11, ["T"])), 0, () => 0);
+  expect(state.answeredCall).toBe(second.call.call);
+  expect(state.open).toBeUndefined();
+  expect(takeAnswer(state, second.call, changed(list(99)), 0, () => 0)).toBe(state);
+  state = saved(state);
+  expect(nextList(state, 0)).toMatchObject({ add: ["T"], changes: [{ id: "b" }] });
+});
+
+test("a rights-only stored call ends no start requested while it was out", () => {
+  const first = send(signIn(signed([marked]), "rights"));
+  expect(first.call).toMatchObject({ start: false, signIn: true, add: [] });
+  let state = signIn(first.state, "start");
+  state = saved(takeAnswer(state, first.call, stored(list(11)), 0, () => 0));
+  expect(nextList(state, 0)).toMatchObject({ start: true, signIn: true, add: [] });
+  state = saved(answer(state, stored(list(12))));
+  expect(nextList(state, 0)).toMatchObject({ start: false, signIn: false, add: ["T"] });
+});
+
+test("a stored start pays only the generation its call carried", () => {
+  const first = send(signIn(signed([marked]), "start"));
+  const state = signIn(first.state, "start");
+  const next = saved(takeAnswer(state, first.call, stored(list(11)), 0, () => 0));
+  expect(nextList(next, 0)).toMatchObject({ start: true, add: [] });
+});
+
+test("a recovery is open before its mark save succeeds", () => {
+  const state = answer(remembered(), { status: "no_list" });
+  expect(isRecoveryOpen(state)).toBe(true);
+  expect(state.listWasAsked).toBe(false);
+  expect(isRecoveryOpen(saved(state))).toBe(true);
+});
+
+test("an older completion save cannot close the newer recovery", () => {
+  let state = forgotten(remembered());
+  state = saved(answer(state, stored(list(11, ["T"]))));
+  state = pageEnded(state);
+  const completion = state.news[0];
+  if (completion === undefined) throw new Error("no completion save");
+  const first = send(change(state, [follow("v", "V")]));
+  state = takeAnswer(first.state, first.call, { status: "no_list" }, 0, () => 0, completion.id);
+  state = saveNews(state, completion.id);
+  expect(isRecoveryOpen(state)).toBe(true);
+  expect(state.listWasAsked).toBe(false);
+  expect(nextList(state, 0)).toBeUndefined();
+  state = saved(state);
+  expect(isRecoveryOpen(state)).toBe(true);
+  expect(state.listWasAsked).toBe(true);
+  expect(nextList(state, 0)).toMatchObject({ whole: true, start: true, add: ["T"] });
+});
+
+for (const request of ["wish", "query"] as const) {
+  test(`changed under another log signs in before the ${request} without a heartbeat`, () => {
+    let state = signed(request === "wish" ? [unfollow("end-t", "T")] : []);
+    if (request === "query")
+      state = heartbeat(state, state.listAnswers, knownMail({ log_id: "l1", list_seq: 12n }));
+    state = answer(state, changed(list(8, ["T"], "l2")));
+    expect(state.firstList).toEqual({ log_id: "l1", list_seq: 10n });
+    expect(nextList(state, 0)).toMatchObject({
+      start: true,
+      base: { log_id: "l2", list_seq: 8n },
+      add: [],
+      remove: [],
+    });
+    state = saved(answer(state, stored(list(9, ["T"], "l2"))));
+    expect(state.firstList).toEqual({ log_id: "l2", list_seq: 9n });
+    if (request === "wish")
+      expect(nextList(state, 0)).toMatchObject({ start: false, remove: ["T"] });
+    else expect(nextList(state, 0)).toBeUndefined();
+  });
+}
+
+test("stored under another log sets the first list without another sign-in", () => {
+  const state = saved(answer(change(signed(), [marked]), stored(list(9, ["T"], "l2"))));
+  expect(state.firstList).toEqual({ log_id: "l2", list_seq: 9n });
+  expect(nextList(state, 0)).toBeUndefined();
+});
+
+test("a second no_list keeps the host payload without another question or marker", () => {
+  let state = forgotten(newFollows({ changes: [], isNew: false }));
+  state = wholeListAfterMark(state, [marked]);
+  state = answer(state, { status: "no_list" });
+  expect(isHostAsked(state)).toBe(false);
+  expect(state.news).toEqual([]);
+  expect(nextList(state, 0)).toMatchObject({
+    start: true,
+    whole: true,
+    base: null,
+    add: ["T"],
+    changes: [{ id: "t" }],
+  });
+});
+
+test("replaces_wanted during a callback-only question signs in before its pending wishes", () => {
+  let state = lower();
+  state = heartbeat(
+    state,
+    state.listAnswers,
+    knownMail({ log_id: "l1", list_seq: 9n, replaces_wanted: true })
+  );
+  expect(isHostAsked(state)).toBe(true);
+  state = saved(wholeListAfterMark(state, [marked]));
+  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, add: [] });
+  state = saved(answer(state, stored(list(11))));
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: ["T"] });
+});
+
+test("a settled unsaved follow does not hide an external removal", () => {
+  let state = saved(answer(remembered(hostList(["U"])), stored(list(10, ["U"]))));
+  state = change(state, [unfollow("end-u", "U"), follow("follow-u", "U")]);
+  state = answer(state, stored(list(11, ["U"])));
+  state = signIn(state, "start");
+  state = answer(state, changed(list(12)));
+  expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([
+    { topic: "U", reason: "changed_elsewhere" },
+  ]);
+});

@@ -99,6 +99,8 @@ test("FO6: a stop before that save repeats the recovery, though the program that
   expect(rig.last("list").request).toMatchObject({ request: { base: null, whole: false } });
   rig.answer("list", changed);
   const lists = rig.calls("list").length;
+  host.whole(rig, [marked]);
+  expect(rig.calls("list")).toHaveLength(lists);
   expect(host.save(rig)).toMatchObject({ takenOn: [restored], takenOff: [] });
   expect(rig.calls("list")).toHaveLength(lists + 1);
   finish(host, rig);
@@ -146,7 +148,7 @@ test("FO17: the mark tells nothing on a later stored list while its topic still 
   host.change(rig, [{ id: "v", topic: "V", kind: "follow" }]);
   const calls = rig.calls("list").length;
   rig.answer("list", { ...STORED, list: { ...list, list_seq: 12n, topics: ["V"] } });
-  expect(rig.state.follows.recovery).toBeUndefined();
+  expect(rig.state.follows.news.some(({ holdsList }) => holdsList)).toBe(false);
   host.saveAll(rig);
   expect(host.options.changes).toEqual([marked]);
   rig.advance(30_000);
@@ -258,7 +260,7 @@ for (const isSaved of [false, true]) {
     });
     if (isSaved) host.saveAll(rig);
     rig = host.start().answer("list", { ...STORED, list: { ...list, list_seq: 12n } });
-    expect(rig.state.follows.recovery).toBeUndefined();
+    expect(rig.state.follows.news.some(({ holdsList }) => holdsList)).toBe(false);
     expect(rig.state.follows.news.flatMap(({ news }) => news.takenOn)).toEqual([]);
     host.saveAll(rig);
     expect(host.options.changes).toEqual([marked]);

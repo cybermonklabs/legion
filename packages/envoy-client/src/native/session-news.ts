@@ -44,6 +44,8 @@ export interface SessionNews {
 export interface NewsEntry {
   readonly id: number;
   readonly news: SessionNews;
+  readonly holdsList?: true;
+  readonly endsAsk?: number;
 }
 
 export interface NewsQueue {
@@ -64,14 +66,30 @@ export const listBase = ({ logId, listSeq }: ListAt): SessionListBase => ({
 
 const NO_NEWS: SessionNews = { answered: [], refused: [], takenOff: [], takenOn: [] };
 
-export function queueNews<S extends NewsQueue>(state: S, part: Partial<SessionNews>): S {
+export function queueNews<S extends NewsQueue>(
+  state: S,
+  part: Partial<SessionNews>,
+  { holdsList, endsAsk }: Pick<NewsEntry, "holdsList" | "endsAsk"> = {}
+): S {
   const news = { ...NO_NEWS, ...part };
   const says = Object.values(news).some((value) =>
     Array.isArray(value) ? value.length > 0 : value !== undefined
   );
   if (!says) return state;
   const id = state.newsCount + 1;
-  return { ...state, newsCount: id, news: [...state.news, { id, news }] };
+  return {
+    ...state,
+    newsCount: id,
+    news: [
+      ...state.news,
+      {
+        id,
+        news,
+        ...(holdsList === undefined ? {} : { holdsList }),
+        ...(endsAsk === undefined ? {} : { endsAsk }),
+      },
+    ],
+  };
 }
 
 export function isAnswerBeingSaved({ news }: NewsQueue, change: string): boolean {

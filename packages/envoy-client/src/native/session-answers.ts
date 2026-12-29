@@ -4,7 +4,7 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { pastGaps, retryList, signIn } from "./follows";
+import { isRecoveryOpen, pastGaps, retryList, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
 import { acknowledge, complete, confirmIn, outdateReads, type ReadCall, takePage } from "./mailbox";
 import type { Entry } from "./row";
@@ -57,6 +57,7 @@ export function malformed(turn: Turn, call: number): void {
 
 function defer(turn: Turn, attempt: Attempt, pace: Pace): void {
   update(turn, { attempts: turn.state.attempts.filter(({ call }) => call !== attempt.call) });
+  if (attempt.kind === "list") paceTo(turn, attempt, pace);
   if (
     turn.state.attempts.some(
       (entry) =>
@@ -67,7 +68,7 @@ function defer(turn: Turn, attempt: Attempt, pace: Pace): void {
     )
   )
     return;
-  paceTo(turn, attempt, pace);
+  if (attempt.kind !== "list") paceTo(turn, attempt, pace);
   if (attempt.kind === "list") update(turn, { follows: retryList(turn.state.follows) });
 }
 
@@ -93,16 +94,16 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     return;
   }
   if (refusal.code === "list_too_large" && attempt.kind === "list") {
-    update(turn, {
-      follows: takeAnswer(
-        turn.state.follows,
-        attempt.list,
-        "list_too_large",
-        turn.now,
-        turn.random
-      ),
-    });
-    settle(turn, "list", attempt.call);
+    const follows = takeAnswer(
+      turn.state.follows,
+      attempt.list,
+      "list_too_large",
+      turn.now,
+      turn.random
+    );
+    const isNew = follows.listAnswers !== turn.state.follows.listAnswers;
+    update(turn, { follows });
+    settle(turn, "list", isNew ? Infinity : attempt.call);
     return;
   }
   if (refusal.code === "no_list" && attempt.kind === "mail") {
@@ -183,8 +184,8 @@ function listAnswered(
     saving?.until === undefined ? saving?.id : undefined
   );
   const isNew = follows.listAnswers !== turn.state.follows.listAnswers;
-  const isLost = follows.due === "whole" && turn.state.follows.due !== "whole";
-  settle(turn, "list", call);
+  const isLost = result.status === "no_list";
+  settle(turn, "list", isNew ? Infinity : call, !(isLost && attempt.list.whole));
   if (!isNew) return;
   update(turn, {
     follows,
@@ -211,7 +212,16 @@ function pageAnswered(
     ...turn.state.refusals.reasons.keys(),
   ]);
   const old = turn.state.mailbox.store;
-  const next = takePage(turn.state.mailbox, attempt.read, page, keep, turn.now, turn.random);
+  const isReadOpen = turn.state.attempts.some((open) => open.kind === "mail" && open.call !== call);
+  const next = takePage(
+    turn.state.mailbox,
+    attempt.read,
+    page,
+    keep,
+    turn.now,
+    turn.random,
+    isReadOpen
+  );
   if (next.kind === "unreadable") {
     malformed(turn, call);
     return;
@@ -246,7 +256,7 @@ function pageAnswered(
     next.gaps.map((gap) => ({
       store: page.mailbox_id,
       gap,
-      ...(turn.state.follows.listWasAsked && gap.kind === "lost" && gap.session === name
+      ...(isRecoveryOpen(turn.state.follows) && gap.kind === "lost" && gap.session === name
         ? { followsSlept: true as const }
         : {}),
     }))
