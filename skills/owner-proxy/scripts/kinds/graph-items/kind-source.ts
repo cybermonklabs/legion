@@ -7,6 +7,7 @@ import { graphWake } from "./graph-wake.ts";
 import { graphItemUrl } from "./keys.ts";
 import { type GraphCandidate, graphCandidates } from "./listing.ts";
 import { readGraphRecords } from "./records.ts";
+import { withWakeLock } from "./wake-lock.ts";
 
 // The engine lists an item when its revision changes, so the revision carries the
 // kind's own reason to judge the record now. A record the kind has no work for keeps
@@ -21,9 +22,17 @@ export function engineRevision(
   return { sha256, work: reason, entry: entry?.id ?? null, at: entry?.at ?? null, mode };
 }
 
+export const WAKE_RUNNING = "another graph_items wake holds this state directory's wake lock";
+
 // One graph read per wake: the waiting read, the reconcile read and the gap read of
-// one scope all answer from it.
+// one scope all answer from it. Two wakes never read at once: the second is unreadable,
+// as the removed runner's second wake was refused, and lists nothing.
 export async function readGraphSource(config: ProxyConfig, deps: GraphDeps): Promise<SourceResult> {
+  const held = await withWakeLock(deps.state, () => readLocked(config, deps));
+  return held.held ? held.value : { ok: false, error: WAKE_RUNNING, reason: WAKE_RUNNING };
+}
+
+async function readLocked(config: ProxyConfig, deps: GraphDeps): Promise<SourceResult> {
   const graph = config.graph;
   let entries: GraphEntry[];
   try {

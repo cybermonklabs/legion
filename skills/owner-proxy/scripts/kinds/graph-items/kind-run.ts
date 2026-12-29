@@ -6,6 +6,7 @@ import type { Ledger } from "../../lib/ledger.ts";
 import { performAct } from "./act.ts";
 import { type AskState, readGraphAsks } from "./asks.ts";
 import { type PullRequest, reviewCoverage } from "./coverage.ts";
+import { inDayRecord } from "./daily-counts.ts";
 import type { GraphDeps } from "./deps.ts";
 import { type GraphEntry, latestEntries } from "./entry.ts";
 import type { JudgingDeps } from "./judging.ts";
@@ -87,9 +88,11 @@ function packetDeps(config: ProxyConfig, deps: GraphDeps, ctx: RunContext): Pack
   };
 }
 
+// A judgement's in_progress entry stays out of the day document unless it holds an act
+// begun, as the removed runner kept it: the engine's judging entry already says a judge runs.
 function recorder(config: ProxyConfig, deps: GraphDeps, recorded: GraphEntry[]) {
   return async (entry: GraphEntry) => {
-    await appendGraphRecord(deps, config.graph.recordsProject, entry);
+    if (inDayRecord(entry)) await appendGraphRecord(deps, config.graph.recordsProject, entry);
     recorded.push(entry);
   };
 }
