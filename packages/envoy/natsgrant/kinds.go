@@ -14,6 +14,7 @@ const (
 	KindListener          = "listener"
 	KindWebhookListener   = "webhook-listener"
 	KindIntakeReceiver    = "intake-receiver"
+	KindBrokerWake        = "broker-wake"
 	KindDaemon            = "daemon"
 	KindMeasure           = "measure"
 	KindJSRead            = "jsread"

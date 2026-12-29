@@ -173,6 +173,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.IntakeReceiver()
 	case config.NATSRoleService:
 		return natsgrant.RoleService()
+	case config.NATSBrokerWake:
+		return natsgrant.BrokerWake()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Each Inbox row, each reply row and each ask of the version 2 API carries its issue's status:
+  `issue.status` on an ask, `issue_status` on a thread.
+time: 2026-12-28T21:21:07Z
+custom:
+    Issue: INFRA-6758
