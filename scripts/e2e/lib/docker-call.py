@@ -5,7 +5,6 @@ import fcntl
 import math
 import os
 import queue
-import shutil
 import signal
 import subprocess
 import sys
@@ -75,11 +74,12 @@ def bounded_executable(program):
     guard = os.environ.get("LEGION_E2E_DOCKER_GUARD")
     if program != "docker" or not guard:
         return None
-    paths = [entry or os.curdir for entry in os.get_exec_path() if entry != guard]
-    executable = shutil.which(program, path=os.pathsep.join(paths))
-    if executable is None:
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), program)
-    return executable
+    # The lookup of shutil.which, without importing shutil (and its compression modules) on every call.
+    for entry in os.get_exec_path():
+        candidate = os.path.join(entry or os.curdir, program)
+        if entry != guard and os.access(candidate, os.X_OK) and not os.path.isdir(candidate):
+            return candidate
+    raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), program)
 
 
 def run(seconds, control, notice, argv):
