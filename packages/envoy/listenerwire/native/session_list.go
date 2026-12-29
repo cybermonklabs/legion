@@ -70,6 +70,13 @@ type SessionList struct {
 	LeftOutSince uint64
 }
 
+// SessionListLacks are the projects whose mail was not copied for a time and that the caller may see, as far as they
+// have names. Others is true where more is missing than those.
+type SessionListLacks struct {
+	Projects []string
+	Others   bool
+}
+
 // SessionTopicRefusal is a topic of the request that is not followed, and in Instead the one to follow in its
 // place, where there is one. A session gives its host a Reason of a later release as it stands.
 type SessionTopicRefusal struct {
@@ -93,15 +100,20 @@ type SessionReplaced struct {
 	RetryAfterMs uint64
 }
 
-// SessionListResult is what became of a request. SessionListStatusStored says that the change stands and has
-// every field, Later only where there are such topics. SessionListStatusChanged says that another change came
-// first, and has List. SessionListStatusNoList and SessionListStatusEnded have nothing else. Added are topics
-// that the path before had and the request did not name. Replaced has a word on each session of the request's
-// Replaces, and is nil where the request had none. PathChangeSaved says to the service alone which move the answer
-// covers: the host saves it with the answer, and nobody else reads it. It is empty where there is none.
+// SessionListResult is what became of a request. SessionListStatusStored says that the change stands, and has List,
+// Added, Refused, and Later only where there are such topics. SessionListStatusChanged says that another change came
+// first, and has List and ContextID, the hash of the rights under which that list was stored: they can be other ones
+// than the caller's. SessionListStatusNoList says that the service has no list on which the request could rest. Both
+// have Lacks, which is nil where nothing was left out. SessionListStatusEnded has nothing else.
+//
+// Added are topics that the path before had and the request did not name. Replaced has a word on each session of the
+// request's Replaces, and is nil where the request had none. PathChangeSaved says to the service alone which move the
+// answer covers: the host saves it with the answer, and nobody else reads it. It is empty where there is none.
 type SessionListResult struct {
 	Status          string
 	List            *SessionList
+	ContextID       string
+	Lacks           *SessionListLacks
 	Added           []string
 	Refused         []SessionTopicRefusal
 	Later           *SessionTopicsLater
@@ -258,6 +270,18 @@ func (r *recordReader) sessionList() *SessionList {
 	return l
 }
 
+func (r *recordReader) lacks() *SessionListLacks {
+	if !r.has("lacks") {
+		return nil
+	}
+	left := r.object("lacks", r.fields["lacks"])
+	lacks := &SessionListLacks{Projects: left.texts("projects"), Others: left.boolean("others")}
+	if len(lacks.Projects) == 0 && !lacks.Others {
+		return nil
+	}
+	return lacks
+}
+
 func (r *recordReader) anyText(key string) string {
 	var text string
 	r.decode(key, &text, "a string")
@@ -278,11 +302,16 @@ func (l SessionList) object() *markObject {
 
 func (r *recordReader) listResult() SessionListResult {
 	result := SessionListResult{Status: r.word("status", sessionListStatuses)}
-	if r.failed() != nil || result.Status == SessionListStatusNoList || result.Status == SessionListStatusEnded {
+	if r.failed() != nil || result.Status == SessionListStatusEnded {
+		return result
+	}
+	if result.Status == SessionListStatusNoList {
+		result.Lacks = r.lacks()
 		return result
 	}
 	result.List = r.object("list", r.fields["list"]).sessionList()
 	if result.Status == SessionListStatusChanged {
+		result.ContextID, result.Lacks = r.matching("context_id", ValidContextID, "a context id"), r.lacks()
 		return result
 	}
 	result.Added = r.texts("added")
@@ -336,6 +365,12 @@ func (s SessionListResult) object() *markObject {
 	if s.List != nil {
 		o.object("list", s.List.object())
 	}
+	if s.Status == SessionListStatusChanged {
+		o.text("context_id", s.ContextID)
+	}
+	if s.Lacks != nil {
+		o.object("lacks", newMarkObject().texts("projects", s.Lacks.Projects).boolean("others", s.Lacks.Others))
+	}
 	if s.Status != SessionListStatusStored {
 		return o
 	}
@@ -367,8 +402,9 @@ func DecodeSessionListAnswer(raw []byte) (SessionCallAnswer[SessionListResult], 
 // session, does not have.
 func EncodeSessionListAnswer(a SessionCallAnswer[SessionListResult]) ([]byte, error) {
 	if s := a.Result; s != nil {
-		listed := s.Status == SessionListStatusStored || s.Status == SessionListStatusChanged
-		if !listed && s.List != nil || s.Status != SessionListStatusStored && (len(s.Added)+len(s.Refused) != 0 || s.Later != nil || s.Replaced != nil || s.PathChangeSaved != "") {
+		stored, changed, none := s.Status == SessionListStatusStored, s.Status == SessionListStatusChanged, s.Status == SessionListStatusNoList
+		if s.List != nil && !stored && !changed || s.ContextID != "" && !changed || s.Lacks != nil && !changed && !none ||
+			!stored && (len(s.Added)+len(s.Refused) != 0 || s.Later != nil || s.Replaced != nil || s.PathChangeSaved != "") {
 			return nil, fmt.Errorf("native: the result %q of a list has a field of another one", s.Status)
 		}
 		for _, r := range s.Replaced {
