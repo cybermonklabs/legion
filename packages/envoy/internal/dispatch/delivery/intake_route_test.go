@@ -90,6 +90,118 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 	_ = settings
 }
 
+func TestIntakeKeepsAnAttributedMergeFinalized(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		readFirst bool
+	}{
+		{name: "newer unmerged close"},
+		{name: "merge webhook after confirming read", readFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const number = 7416
+			const mergedAt = "2026-11-23T21:10:00Z"
+			const mergedHead = "1212121212121212121212121212121212121212"
+			const otherHead = "3434343434343434343434343434343434343434"
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			seedDefaultBranch(t, ctx, pool)
+			issue := seedHeadIssue(t, ctx, pool, number)
+			dependent := seedHeadIssue(t, ctx, pool, number+1)
+			if _, err := pool.Exec(ctx, `
+				insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`,
+				dependent, issue); err != nil {
+				t.Fatalf("make %s depend on %s: %v", dependent, issue, err)
+			}
+
+			merge := pullRequestWebhook(issue, "closed", number, mergedHead, "main", finalizedMerge, mergedAt, mergedAt)
+			pull := merge["pull_request"].(map[string]any)
+			pull["created_at"] = "2026-11-23T21:00:00Z"
+			pull["user"] = map[string]any{"login": "octocat"}
+			pull["labels"] = []any{map[string]any{"name": "non-task"}}
+			fake := newFakeGitHub(t)
+			pullPath := fmt.Sprintf("GET /repos/%s/pulls/%d", deliveryRepo, number)
+			fake.handle(pullPath, func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, pull)
+			})
+			fake.handle(pullPath+"/commits", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("page") == "2" {
+					mustEncode(t, w, []any{})
+					return
+				}
+				mustEncode(t, w, []any{map[string]any{"sha": mergedHead, "commit": map[string]any{
+					"message": "feat: a widget", "author": map[string]any{"date": pull["created_at"]},
+				}}})
+			})
+			github := fake.newTestClient()
+			broker, attributor := events.NewBroker(), NewAttributor()
+			natsClient := intakeTestClient(t)
+			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool),
+				github, broker, loadedSettingsCache(t, ctx, pool), attributor))
+			awaitBoundDurable(t, natsClient)
+			deliver := func(body map[string]any) {
+				t.Helper()
+				publishPullRequestEnvelope(t, natsClient, "acme", "widgets", number, envelopePayload(t, body))
+				awaitAcknowledged(t, natsClient)
+			}
+			wantFinalized := PullRequestFinalizedEventPayload{
+				Repository: deliveryRepo, Number: number, Head: mergedHead, Merge: finalizedMerge,
+				State: "merged", Base: "main", Protected: true,
+			}
+			requireFinalization := func(stage string) {
+				t.Helper()
+				head := readHead(t, ctx, pool, deliveryRepo, number)
+				if head.State != "merged" || head.HeadSHA != mergedHead || head.IssueKey == nil || *head.IssueKey != issue {
+					t.Fatalf("%s: #%d is %s at %s for %v, want merged at %s for %s",
+						stage, number, head.State, head.HeadSHA, head.IssueKey, mergedHead, issue)
+				}
+				finalized := finalizedPayloads(t, ctx, pool, issue)
+				var notices, named int
+				if err := pool.QueryRow(ctx, `
+					select count(*), count(*) filter (where payload->>'key' = $1)
+					from events where issue_key = $1 and type = $2`,
+					dependent, model.IssueEligibilityChangedEventType).Scan(&notices, &named); err != nil {
+					t.Fatalf("%s: read the eligibility notices of %s: %v", stage, dependent, err)
+				}
+				if len(finalized) != 1 || finalized[0] != wantFinalized || notices != 1 || named != 1 {
+					t.Fatalf("%s: finalizations = %+v, eligibility notices = %d (%d naming %s); want one %+v and one notice naming %s",
+						stage, finalized, notices, named, dependent, wantFinalized, dependent)
+				}
+			}
+
+			deliver(pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
+			stage := "after the merge webhook"
+			if tc.readFirst {
+				readAt := mergeTestTime(t, mergedAt).Add(time.Minute)
+				if err := attributor.RefreshPullRequestHead(ctx, pool, github, broker, nil, deliveryRepo, number, readAt); err != nil {
+					t.Fatalf("read the merge of #%d from GitHub: %v", number, err)
+				}
+				requireFinalization("after the confirming GitHub read")
+				head := readHead(t, ctx, pool, deliveryRepo, number)
+				if head.CheckedAt == nil || !head.CheckedAt.Equal(readAt) {
+					t.Fatalf("after the confirming GitHub read #%d is checked at %v, want %v", number, head.CheckedAt, readAt)
+				}
+				stage = "after replaying the merge webhook"
+			}
+			deliver(merge)
+			requireFinalization(stage)
+			stored, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+`
+				from delivery_pull_requests where repo = $1 and number = $2`, deliveryRepo, number))
+			if err != nil || stored.Partial || stored.MergeCommitSHA == nil || *stored.MergeCommitSHA != finalizedMerge {
+				t.Fatalf("%s: verified delivery of #%d = %+v, %v; want a complete delivery of %s", stage, number, stored, err, finalizedMerge)
+			}
+			if !tc.readFirst {
+				close := pullRequestStateEvent(issue, "closed", "closed", number, "2026-11-23T21:15:00Z")
+				close["pull_request"].(map[string]any)["head"].(map[string]any)["sha"] = otherHead
+				deliver(close)
+				requireFinalization("after the newer unmerged close")
+			}
+		})
+	}
+}
+
 func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
