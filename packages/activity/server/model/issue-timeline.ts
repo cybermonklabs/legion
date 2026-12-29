@@ -64,16 +64,23 @@ export function holdIssueTimelineVisibility(db: Database, generation: string) {
   );
 }
 
+export function requireIssueTimelineReceipt(
+  answer: IssueTimelineRead | null,
+  observedAt: number
+): IssueTimelineRead {
+  if (!answer?.checkpoint?.visibilityGeneration || !answer.checkpoint.cursor)
+    throw new IssueTimelineReadError("missing");
+  if (answer.checkpoint.observedAt !== observedAt) throw new IssueTimelineReadError("stale");
+  return answer;
+}
+
 export function stageIssueTimeline(
   db: Database,
   cut: ReadCut,
   previous: IssueTimelineCheckpoint | null,
-  answer: IssueTimelineRead | null
+  answer: IssueTimelineRead
 ): WriteGeneration {
-  if (!answer?.checkpoint?.visibilityGeneration || !answer.checkpoint.cursor)
-    throw new IssueTimelineReadError("missing");
   const { base, checkpoint, replacements } = answer;
-  if (checkpoint.observedAt !== cut.observedAt) throw new IssueTimelineReadError("stale");
   if (
     !Array.isArray(replacements) ||
     (base !== null &&

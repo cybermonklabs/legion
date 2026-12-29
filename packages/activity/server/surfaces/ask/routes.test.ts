@@ -204,6 +204,10 @@ test("a visibility withdrawal invalidates saved Ask answers that used issue even
     expect((await settle(handle, count)).status).toBe("complete");
     await model.refresh(data, cut, signal);
     expect((await status(handle, old)).status).toBe("complete");
+    await expect(
+      model.refresh({ ...data, issueTimeline: async () => null }, cut, signal)
+    ).rejects.toThrow("visibility receipt");
+    expect((await status(handle, old)).status).toBe("complete");
     proved = false;
     await expect(model.refresh(data, cut, signal)).rejects.toThrow("visibility receipt");
     const unknown = { status: "failed", error: { code: "source_unavailable" } };

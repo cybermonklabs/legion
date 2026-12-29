@@ -293,10 +293,9 @@ export interface Sources {
     signal: AbortSignal
   ): AsyncIterable<SessionIntervals>;
   /**
-   * The projects whose Dispatch rows the store shows now: of `kept`, each whose named issue the
-   * store still shows, and every other project it shows. A visibility change writes no Dispatch
-   * row, so the writer reads this each refresh and keeps the Dispatch rows it read before only
-   * while the answer allows it (`keepsVisibleRows`). A source without it shows every project.
+   * The projects whose Dispatch rows the store shows now, with one public issue per project.
+   * Prefer each kept issue while it is visible. Check for a replacement before omitting a
+   * kept project. A source without this read shows every project.
    */
   visibleProjects?(kept: readonly VisibleProject[], signal: AbortSignal): Promise<VisibleProject[]>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;

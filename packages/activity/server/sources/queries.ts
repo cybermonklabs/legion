@@ -434,6 +434,10 @@ export const queries = {
   WHERE project NOT IN {keptProjects:Array(String)}
     OR (project, issue_key) IN (SELECT arrayJoin(arrayZip({keptProjects:Array(String)}, {keptIssues:Array(String)})))
   GROUP BY project ORDER BY project`,
+  /** A moved or removed issue can leave its project with a different public witness. */
+  visibleProjectWitnesses: `SELECT project, min(issue_key) AS issueKey FROM events.issue_lives_public
+  WHERE project IN {projects:Array(String)}
+  GROUP BY project ORDER BY project`,
   /**
    * Each issue with public events, with the project of its newest event and its newest snapshot,
    * each with its event's place in the order of the issue's events as text that sorts in that

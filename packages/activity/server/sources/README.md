@@ -65,8 +65,8 @@ The event window is `[from,to)`.
 Each incremental read whose lower bound is a store stamp (a load time, a Dispatch write time, a link version, an invalidation or epoch time) starts `storeVisibilityMarginMs` (15 minutes) before the previous cut.
 Rows read again replace the same keys.
 A change of a project's or repository's visibility writes no row, and the store's `_public` views apply it at read time, so an incremental read cannot see it.
-The project visibility read (`visibleProjects`) names the projects whose Dispatch rows the store shows, each kept project by its kept issue and every other one by its least issue key, from `events.issue_lives_public`; `visibleRepositories` names, of the given repositories, those with a workflow run in `events.ci_runs_public`.
-A reader keeps rows from an earlier read only while that set is the one it saw then (`keepsVisibleRows`); otherwise it reads all again.
+The project visibility read (`visibleProjects`) looks up the saved issue for each kept project and one issue for each new project in `events.issue_lives_public`. For a kept project whose issue disappears, a second query searches only that project for another public issue. `visibleRepositories` names, of the given repositories, those with a workflow run in `events.ci_runs_public`.
+The core writer reuses its Dispatch rows while the same projects remain visible with the same saved issues. A replacement issue or a changed project set triggers a full Dispatch read.
 The store gives no upper bound on how long a write can take to become visible on the reading replica.
 The session-change read names each session with a write since then and has no upper bound: batches loaded or still loading, non-usage resets in those batches, invalidations, and links written in any state.
 A write after the observation that the refresh's reads see is named too, so a classifier answer it uncertifies is read again.

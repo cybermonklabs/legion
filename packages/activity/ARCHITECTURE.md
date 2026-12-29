@@ -56,6 +56,7 @@ When the last connection closes, SQLite removes the WAL index, and the next conn
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
 If the writer observes that the source withdrew project or repository visibility, Timeline withholds saved stage visits and pull openings and reports unknown coverage. The last certified checkpoint stays available for recovery.
+A missing or stale receipt leaves the saved generation readable when the source has given no evidence of a visibility withdrawal.
 The observation cut includes loads committed before it.
 Each refresh samples the readable backing tables' replication status before reading source rows, and accepts answers only from the backend that answered the checks.
 A readable source with replica lag or a response from another backend leaves the saved data, its age and its read checkpoint in place.

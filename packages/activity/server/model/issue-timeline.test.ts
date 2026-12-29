@@ -10,12 +10,13 @@ import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel } from "./index";
 import { IssueTimelineReadError } from "./issue-timeline";
 
-test.each(["project", "repository", "legacy project"] as const)(
+test.each(["project", "repository", "repository with rejected update", "legacy project"] as const)(
   "holds saved Timeline marks after the source withdraws %s visibility proof",
   async (scope) => {
     const model = openModel(":memory:", migrations);
     let proved = true;
     let failEarlier = false;
+    let publicIssueKey = "DEMO-1";
     const savedStage = {
       id: "stage-native",
       at: 20,
@@ -36,7 +37,9 @@ test.each(["project", "repository", "legacy project"] as const)(
         yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
       },
       async visibleProjects() {
-        return !proved && scope !== "repository" ? [] : [{ project: "DEMO", issueKey: "DEMO-1" }];
+        return !proved && (scope === "project" || scope === "legacy project")
+          ? []
+          : [{ project: "DEMO", issueKey: publicIssueKey }];
       },
       async *memberships() {},
       async *activity() {},
@@ -57,7 +60,7 @@ test.each(["project", "repository", "legacy project"] as const)(
           return scope === "project"
             ? null
             : {
-                base: null,
+                base: scope === "repository with rejected update" ? "saved" : null,
                 checkpoint: {
                   cursor: "withdrawn",
                   visibilityGeneration: "repository-withdrawn",
@@ -145,9 +148,17 @@ test.each(["project", "repository", "legacy project"] as const)(
           })
         );
       }
+      if (scope === "project") {
+        publicIssueKey = "DEMO-2";
+        failEarlier = true;
+        await expect(model.refresh(data, second, signal())).rejects.toThrow("reading issues");
+        expect((await get(saved.id)).markers.rows).toEqual(allowed.markers.rows);
+        expect(await getLane(saved.id)).toEqual([[{ bucket: 0, kind: "pull.opened" }]]);
+        failEarlier = false;
+      }
       proved = false;
       const refused = expect(model.refresh(data, second, signal())).rejects;
-      if (scope === "project")
+      if (scope === "project" || scope === "repository with rejected update")
         await refused.toMatchObject({ cause: expect.any(IssueTimelineReadError) });
       else await refused.toThrow(scope === "repository" ? "reading markers" : "reading issues");
       const held = await get(saved.id);
@@ -231,7 +242,7 @@ test("the writer replaces both mark sets and the checkpoint only after a certifi
         base: mode === "hide" ? null : base,
         checkpoint: {
           cursor: mode === "hide" ? "hidden" : mode === "empty" ? "cleared" : "kept",
-          visibilityGeneration: mode === "hide" ? "changed" : "same",
+          visibilityGeneration: mode === "hide" || mode === "stale" ? "changed" : "same",
           observedAt: mode === "stale" ? first.observedAt : cut.observedAt,
         },
         replacements: mode === "hide" ? [] : mode === "empty" ? [empty] : base ? [] : [old],
@@ -291,6 +302,12 @@ test("the writer replaces both mark sets and the checkpoint only after a certifi
     expect(model.current()?.id).toBe(kept.id);
     expect(checkpoint(model)).toEqual({ cursor: "kept", observed_at: 300 });
     expect(marks(model)).toEqual(["pull-new-opened", "pull-old-opened", "stage-history"]);
+    expect(visibility()).toBeUndefined();
+    expect(model.db.query("SELECT id FROM visible_markers ORDER BY id").values().flat()).toEqual([
+      "pull-new-opened",
+      "pull-old-opened",
+      "stage-history",
+    ]);
     mode = "missing";
     await expect(model.refresh(fixture, second, signal())).rejects.toMatchObject({
       cause: expect.any(IssueTimelineReadError),
@@ -298,6 +315,12 @@ test("the writer replaces both mark sets and the checkpoint only after a certifi
     expect(model.current()?.id).toBe(kept.id);
     expect(checkpoint(model)).toEqual({ cursor: "kept", observed_at: 300 });
     expect(receipt().refreshError).toEqual(expect.any(String));
+    expect(visibility()).toBeUndefined();
+    expect(model.db.query("SELECT id FROM visible_markers ORDER BY id").values().flat()).toEqual([
+      "pull-new-opened",
+      "pull-old-opened",
+      "stage-history",
+    ]);
 
     mode = "empty";
     await model.refresh(fixture, second, signal());

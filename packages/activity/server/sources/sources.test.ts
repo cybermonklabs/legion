@@ -11,6 +11,7 @@ import {
 import { queries } from "./queries";
 import {
   formFieldLimitBytes,
+  type Params,
   type StoreReader,
   StoreResponseError,
   UnreadIssuesError,
@@ -35,6 +36,35 @@ async function collect<T>(rows: AsyncIterable<T>) {
   for await (const row of rows) out.push(row);
   return out;
 }
+
+test("looks for new public issue witnesses only in projects whose saved issue disappeared", async () => {
+  const calls: Params[] = [];
+  const read: StoreReader = async function* (_sql, params, decode) {
+    calls.push(params);
+    yield decode(
+      "keptProjects" in params
+        ? { project: "OPEN", issueKey: "OPEN-1" }
+        : { project: "DEMO", issueKey: "DEMO-2" }
+    );
+  };
+  const source = createSources({}, read);
+  const kept = [
+    { project: "DEMO", issueKey: "DEMO-1" },
+    { project: "GONE", issueKey: "GONE-1" },
+    { project: "OPEN", issueKey: "OPEN-1" },
+  ] as const;
+  const signal = new AbortController().signal;
+  expect(await source.visibleProjects?.(kept, signal)).toEqual([
+    { project: "DEMO", issueKey: "DEMO-2" },
+    { project: "OPEN", issueKey: "OPEN-1" },
+  ]);
+  expect(await source.visibleProjects?.([kept[2]], signal)).toEqual([kept[2]]);
+  expect(calls).toEqual([
+    { keptProjects: ["DEMO", "GONE", "OPEN"], keptIssues: ["DEMO-1", "GONE-1", "OPEN-1"] },
+    { projects: ["DEMO", "GONE"] },
+    { keptProjects: ["OPEN"], keptIssues: ["OPEN-1"] },
+  ]);
+});
 
 // How many rows the fake store adds to its membership answer that the schema refuses.
 let brokenMembershipRows = 0;

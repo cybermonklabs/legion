@@ -566,17 +566,27 @@ export function createSources(
     ...(read.proveReplica === undefined ? {} : { proveReplica: read.proveReplica }),
     experimentHosts: { modern: "linux-experiments", legacy: legacy?.host ?? null },
     experimentDefinition: experimentSourceDefinition(legacy),
-    visibleProjects(kept, signal) {
-      return Array.fromAsync(
+    async visibleProjects(kept, signal) {
+      const decode = decoder("visible project", visibleProject);
+      const visible = await Array.fromAsync(
         read(
           queries.visibleProjects,
           {
             keptProjects: kept.map(({ project }) => project),
             keptIssues: kept.map(({ issueKey }) => issueKey),
           },
-          decoder("visible project", visibleProject),
+          decode,
           signal
         )
+      );
+      const found = new Set(visible.map(({ project }) => project));
+      const projects = kept.map(({ project }) => project).filter((project) => !found.has(project));
+      if (projects.length === 0) return visible;
+      const replacements = await Array.fromAsync(
+        read(queries.visibleProjectWitnesses, { projects }, decode, signal)
+      );
+      return [...visible, ...replacements].sort((left, right) =>
+        left.project.localeCompare(right.project)
       );
     },
     issues(cut, signal) {

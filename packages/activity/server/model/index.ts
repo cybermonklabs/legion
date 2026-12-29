@@ -54,6 +54,7 @@ import {
   IssueTimelineReadError,
   issueTimelineRefusal,
   issueTimelineState,
+  requireIssueTimelineReceipt,
   stageIssueTimeline,
 } from "./issue-timeline";
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
@@ -1642,14 +1643,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const visible = await sources.visibleProjects(kept, signal);
           signal.throwIfAborted();
           stageEach(visible, ({ project, issueKey }) => visibleProject.run(project, issueKey));
-          const visibleKeys = new Set(visible.map(({ project }) => project));
-          if (previous && kept.some(({ project }) => !visibleKeys.has(project)))
+          const witnesses = new Map(visible.map(({ project, issueKey }) => [project, issueKey]));
+          if (previous && kept.some(({ project }) => !witnesses.has(project)))
             holdIssueTimelineVisibility(db, previous.id);
-          sameProjectsVisible = keepsVisibleRows(
-            kept.map(({ project }) => project),
-            visible.map(({ project }) => project),
-            keptIssueProjects.all().map(({ project }) => project)
-          );
+          sameProjectsVisible =
+            kept.every(({ project, issueKey }) => witnesses.get(project) === issueKey) &&
+            keepsVisibleRows(
+              kept.map(({ project }) => project),
+              witnesses.keys(),
+              keptIssueProjects.all().map(({ project }) => project)
+            );
         }
         const dispatchDelta = sameProjectsVisible ? delta : null;
         operation = stage("reading issues");
@@ -2263,15 +2266,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (sources.issueTimeline) {
           operation = stage("reading certified issue timeline marks");
           const base = sameProjectsVisible && !visibilityHeld ? lastTimeline : null;
-          const answer = await sources.issueTimeline(cut, base, signal);
+          const received = await sources.issueTimeline(cut, base, signal);
           signal.throwIfAborted();
-          writeIssueTimeline = stageIssueTimeline(db, cut, base, answer);
+          const answer = requireIssueTimelineReceipt(received, observedAt);
           if (
             previous &&
             lastTimeline &&
-            answer?.checkpoint.visibilityGeneration !== lastTimeline.visibilityGeneration
+            answer.checkpoint.visibilityGeneration !== lastTimeline.visibilityGeneration
           )
             holdIssueTimelineVisibility(db, previous.id);
+          writeIssueTimeline = stageIssueTimeline(db, cut, base, answer);
         } else if (lastTimeline) {
           throw new IssueTimelineReadError("missing");
         }
@@ -2953,12 +2957,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // the first generation, also before the writer's own report reaches it.
         db.transaction(() => {
           if (writeFailure.run(reason, previous?.id ?? null).changes === 0) return;
-          if (
-            previous &&
-            error instanceof IssueTimelineReadError &&
-            issueTimelineState(db).checkpoint
-          )
-            holdIssueTimelineVisibility(db, previous.id);
           if (error instanceof HostCoverageError)
             recordExperimentRefusal(
               db,
