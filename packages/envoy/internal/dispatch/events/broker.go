@@ -389,6 +389,8 @@ func Quiet(e model.Event) bool {
 		if quietCheckState(e.Payload) {
 			return true
 		}
+	case model.NodeChangedEventType:
+		return e.Actor.Kind != "user"
 	case "artifact.version":
 		return !namedVersion(e.Payload)
 	}
