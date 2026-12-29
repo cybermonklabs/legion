@@ -84,10 +84,14 @@ func requireFanoutException(t *testing.T, exceptions []contracts.Envelope, item 
 
 // The bus ends a try that no stream takes shortly before the try's deadline. A deadline that has
 // passed ends such a try after one send, while the try's own context goes on.
-type passedDeadlines struct{ *routeBounds }
+type passedDeadlines struct {
+	*clocktest.Fake
+	bounds []time.Duration
+}
 
-func (c passedDeadlines) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	return c.routeBounds.WithTimeout(drainDeadline{Context: ctx, at: time.Now()}, d)
+func (c *passedDeadlines) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.bounds = append(c.bounds, d)
+	return c.Fake.WithTimeout(drainDeadline{Context: ctx, at: time.Now()}, d)
 }
 
 func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T) {
@@ -118,8 +122,8 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 			client := setupPublishTestClientOn(t, proxy.URL(), bus.WithStreamMaxBytes(16<<10))
 			harness := newListenerDeliveryHarnessOn(t, client)
 			watch := setupPublishTestClientOn(t, url, bus.WithStreamMaxBytes(16<<10))
-			cfg, clk := harness.config, &routeBounds{Fake: clocktest.New(time.Now())}
-			cfg.clock = passedDeadlines{clk}
+			cfg, clk := harness.config, &passedDeadlines{Fake: clocktest.New(time.Now())}
+			cfg.clock = clk
 			heard := subscribeExceptionFrames(t, watch, lane)
 			if row.full {
 				bustest.FillStream(t, client)
@@ -151,13 +155,13 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
 			// The first bound is the one that the tries share.
-			tries := clk.since(0)[1:]
+			tries := clk.bounds[1:]
 			if want := row.untaken + row.sends; len(tries) != want {
 				t.Errorf("the exception had %d tries, want %d", len(tries), want)
 			}
-			for _, try := range tries {
-				if took := try.due.Sub(try.armed); took != bus.PublishBound/3 {
-					t.Errorf("a try had %s, want a third of the %s one publish may take", took, bus.PublishBound)
+			for _, bound := range tries {
+				if bound != bus.PublishBound/3 {
+					t.Errorf("a try had %s, want a third of the %s one publish may take", bound, bus.PublishBound)
 				}
 			}
 
