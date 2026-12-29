@@ -946,6 +946,9 @@ export default function ConversationTreeTab({
       }
       return;
     }
+    /** The [[ picker stands inside the row being written: its own rows take the press, and the
+        tree neither selects a row nor leaves the line the writer is still writing. */
+    if (target.closest('[role="option"], [role="listbox"]') !== null) return;
     const rowElement = target.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`);
     const id = rowElement?.getAttribute(ROW_ATTRIBUTE);
     if (id == null) return;

@@ -286,3 +286,31 @@ test("tree-delete: Delete in the menu takes away the reader's own post, and Ctrl
   const words = (await readNodes(key)).filter((node) => node.kind === "comment");
   expect(words.length, "the post stands again beside the one that was kept").toBeGreaterThan(1);
 });
+
+// SLOW(>=2s): one page load; a row written under another, with the picker opened and pressed.
+test("tree-pick: [[ in a row offers this tree's own rows, and a press on one with the pointer writes its reference", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Point at a row of this tree");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const rule = await propose(
+    key,
+    `dispatch://${key}/comment/${post}`,
+    "Each reader reads its own lease."
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const ruleRow = rowOf(page, nodeRow(rule.address));
+  await expect(ruleRow).toBeVisible();
+  await ruleRow.click();
+  await ruleRow.press("Enter");
+  const field = page.locator("[data-tree-line]").getByRole("textbox").first();
+  await expect(field).toBeVisible();
+  await field.pressSequentially("[[lease");
+  const option = page.getByRole("option").first();
+  await expect(option).toBeVisible();
+  await option.click();
+  await expect(field, "the line stays open with the row's address in it").toHaveValue(
+    /dispatch:\/\/requirement\//
+  );
+});
