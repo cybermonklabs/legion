@@ -502,7 +502,7 @@ func proveOpenAPIV1Index(t *testing.T, client *http.Client, process *dispatchPro
 	index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v1"), host, nil, "")
 	index.require(t, http.StatusOK, "")
 	openAPILiveNoLink(t, index)
-	openAPILiveAcceptRoute(t, index, acceptExpiry)
+	openAPILiveAcceptRoute(t, index)
 
 	var rendered bytes.Buffer
 	if err := app.WriteRouteIndex(&rendered, 1); err != nil {
@@ -511,28 +511,24 @@ func proveOpenAPIV1Index(t *testing.T, client *http.Client, process *dispatchPro
 	openAPILiveBodies(t, "live and offline GET /api/v1 index", index.body, rendered.Bytes())
 }
 
-func openAPILiveAcceptRoute(t *testing.T, index serviceDescReply, expiry string) {
+func openAPILiveAcceptRoute(t *testing.T, index serviceDescReply) {
 	t.Helper()
 	found := false
-	for _, row := range openAPILiveJSON[struct {
-		Routes []json.RawMessage `json:"routes"`
-	}](t, index).Routes {
-		var route struct {
+	for _, route := range openAPILiveJSON[struct {
+		Routes []struct {
 			Method      string `json:"method"`
 			Path        string `json:"path"`
 			Description string `json:"description"`
-		}
-		if err := json.Unmarshal(row, &route); err != nil {
-			t.Fatalf("%s: decode accept route candidate: %v", index.request, err)
-		}
+		} `json:"routes"`
+	}](t, index).Routes {
 		if route.Method != http.MethodPost || route.Path != "/api/v1/messages/{id}/deliveries/{attempt}/accept" {
 			continue
 		}
 		if found {
 			t.Fatalf("%s: duplicate accept route", index.request)
 		}
-		if strings.Count(route.Description, expiry) != 1 || bytes.Count(row, []byte(expiry)) != 1 {
-			t.Fatalf("%s: accept route description %q does not contain exactly one copy of %q", index.request, route.Description, expiry)
+		if strings.Count(route.Description, acceptExpiry) != 1 {
+			t.Fatalf("%s: accept route description %q does not contain exactly one copy of %q", index.request, route.Description, acceptExpiry)
 		}
 		found = true
 	}

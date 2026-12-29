@@ -74,23 +74,13 @@ cleanup() {
     "$run_label: FAIL at $check after $((SECONDS - started))s${work:+ (logs: $work)}"
 }
 
-call() { call_as bearer "$@"; }
-
-call_person() { call_as person "$@"; }
-
-call_as() {
-  local as=$1 method=$2 path=$3 body=${4:-} out status header=''
-  local -a credential data=()
-  if [ "$as" = person ]; then
-    credential=(-b "$work/person-cookies" -H "Origin: $target_url")
-  else
-    credential=(-H @-)
-    header="Authorization: Bearer $agent_token"
-  fi
+call() {
+  local method=$1 path=$2 body=${3:-} out status
+  local -a data=()
   [ -z "$body" ] || data=(-H 'Content-Type: application/json' -d "$body")
   out=$(mktemp "$work/call.XXXXXX")
-  status=$(printf '%s' "$header" | curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
-    "${credential[@]}" "${data[@]}" "$target_url$path") || status=000
+  status=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
+    -H @- "${data[@]}" "$target_url$path") || status=000
   case "$status" in
     2??)
       cat "$out"
