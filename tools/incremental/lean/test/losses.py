@@ -2582,7 +2582,7 @@ EQUATION = "theorem twin (n : Nat) : n = n := rfl\n"
 case("same-late-prop", "same", "all have the header, and the theorem is an equation", *second_theorem(EQUATION, EQUATION, "First Second Used"), {})
 case("same-late-level", "same", "a second module states a theorem with another name for the universe",
      *second_theorem("theorem twin.{u} (a : Type u) (x : a) : x = x := rfl\n", "theorem twin.{v} (a : Type v) (x : a) : x = x := rfl\n"), REFUSED, "Used")
-case("same-late-block", "same", "a second module proves a theorem together with another one", *second_theorem(EQUATION, """mutual
+TOGETHER = """mutual
 theorem twin (n : Nat) : n = n := by
   cases n with
   | zero => rfl
@@ -2592,7 +2592,13 @@ theorem twin.two (n : Nat) : n = n := by
   | zero => rfl
   | succ n => exact congrArg Nat.succ (twin n)
 end
-"""), REFUSED, "Used")
+"""
+case("same-late-block", "same", "a second module proves a theorem together with another one", *second_theorem(EQUATION, TOGETHER), REFUSED, "Used")
+AXIOM, EQUAL = "axiom twin (p : Prop) (h : p) : p\n", "axiom twin (n : Nat) : n = n\n"
+case("same-late-axiom", "same", "a second module has an axiom that states what the theorem of the first does", *second_theorem(VARIABLE, AXIOM), {})
+case("same-late-theorem", "same", "the same, and the theorem is in the second", *second_theorem(AXIOM, VARIABLE), {})
+case("same-late-axioms", "same", "a second module states the same axiom, which ends in a variable", *second_theorem(AXIOM, AXIOM), REFUSED, "Used")
+case("same-late-axiom-block", "same", "a second module proves what an axiom states together with another theorem", *second_theorem(EQUAL, TOGETHER), REFUSED, "Used")
 
 case("module-renamed", "import", "a module has another name, and the one that imports it follows", """
 == Give
