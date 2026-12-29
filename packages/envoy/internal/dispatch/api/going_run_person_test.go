@@ -26,6 +26,25 @@ func (w commandWitness) claimed(t *testing.T, as http.Handler, words string) que
 	return questionWork{&changeWork{a: planner, run: *claim.Run}}
 }
 
+func TestAQuestionReadsThroughAnyHandlerOfTheReads(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	run := w.claimed(t, w.bob, "what is FERRY-1 about")
+	reads, served := w.server.agentReads, 0
+	w.server.agentReads = http.HandlerFunc(func(res http.ResponseWriter, r *http.Request) {
+		served++
+		reads.ServeHTTP(res, r)
+	})
+	read, err := run.Get(t.Context(), "Read FERRY-1", "/api/v2/issues/FERRY-1")
+	if err != nil || read.Status != http.StatusOK || served != 1 {
+		t.Errorf("a read through a wrapped handler answers %d, %v after %d calls, want 200 after 1", read.Status, err, served)
+	}
+	if _, err := run.Get(t.Context(), "Read nothing", "/api/v2/no-such-route"); err == nil || served != 1 {
+		t.Errorf("a read of no route answers %v after %d calls, want a refusal and no call", err, served)
+	}
+}
+
 func TestARunWhosePersonSignedOutReadsAndSaysNothingMore(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), newCommandWitness(t)

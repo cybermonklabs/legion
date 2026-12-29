@@ -155,9 +155,7 @@ func (a *AgentListener) readPattern(ctx context.Context, path string) string {
 	if err != nil {
 		return ""
 	}
-	_, pattern := a.s.agentReads.(interface {
-		Handler(*http.Request) (http.Handler, string)
-	}).Handler(probe)
+	_, pattern := a.s.agentReadRoutes.Handler(probe)
 	return strings.TrimPrefix(pattern, http.MethodGet+" ")
 }
 
