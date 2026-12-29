@@ -26,15 +26,15 @@ func TestTheBatchedReadsAnswerOnARequestPool(t *testing.T) {
 		asks[issue] = decodeBody[model.Ask](t, sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
 			"question": "Which way for " + issue + "?", "asked_of": brokerTestPerson, "actor": sessionActor(),
 		})).ID
-		createThreadComment(t, rig.handler, issue, map[string]any{"body": "It is urgent.", "ask_id": asks[issue]}, "")
+		sessionComment(t, rig.handler, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "It is urgent.", "ask_id": asks[issue]})
 	}
 	root := createThreadComment(t, rig.handler, seen, map[string]any{"body": "The first remark.\n\nThe second one."}, brokerTestPerson).ID
-	createThreadComment(t, rig.handler, seen, map[string]any{"body": "Agreed.", "reply_to": root}, "")
+	sessionComment(t, rig.handler, "/api/v1/issues/"+seen+"/comments", map[string]any{"body": "Agreed.", "reply_to": root})
 	awaitBackgroundWrites(t, rig.served)
 	rig.makePrivate(t)
 	past := databaseCut(t, rig.database)
 
-	who := model.Actor{Kind: "user", ID: brokerTestPerson}
+	who := model.Actor{Kind: "user", ID: brokerTestPerson, Credential: personCredential, Proven: true}
 	viewer := model.Viewer{Person: brokerTestPerson, Sees: []string{brokerTestProject}, AnyPrivate: true}
 	who.Viewer = &viewer
 	owner, requests := rig.deps, rig.deps
