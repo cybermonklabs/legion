@@ -26,6 +26,7 @@ go_test(
         "change_test.go",
         "concurrent_test.go",
         "fence_test.go",
+        "first_side_test.go",
         "refusal_test.go",
         "store_test.go",
     ],

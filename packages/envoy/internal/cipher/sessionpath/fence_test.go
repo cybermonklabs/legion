@@ -394,7 +394,7 @@ func TestTheLinkOfALapsedRowMovesNoSession(t *testing.T) {
 	const session = "example-session"
 	s := fixture(t)
 	lapsed := connect(t, s, session, Legacy).Link
-	away(t, s, session, "32 days")
+	away(t, s, session, "34 days")
 	refuseExactly(t, s, offered, forANewLink(session, Legacy, lapsed), RefusedNoPath)
 	present := connect(t, s, session, Legacy).Link
 	late := change(session, 1, Legacy, Native)
