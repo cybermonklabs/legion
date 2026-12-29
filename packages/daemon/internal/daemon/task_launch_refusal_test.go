@@ -670,11 +670,18 @@ func TestAnImportedStartRefusedAfterItsAdoptionIsDeliveredOnce(t *testing.T) {
 	}
 	p.nextPacedRead(2)
 	p.waiting(2, staleLaunch.Code)
-	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+	const later = "Build it with the names of the later plan."
+	p.dispatch.change(func() {
+		p.dispatch.snapshot.Attempts[0].Definition.Text = later
+		p.dispatch.refuse = func(report.Binding) error { return nil }
+	})
 	p.nextPacedRead(4)
 	worker := p.readyWorker()
 	p.deliverSettled()
 	p.told(worker)
+	if sent := p.conn.Prompts()[0].Message; !strings.Contains(sent, later) {
+		t.Fatalf("the adopted task was sent as %q, want the instructions the plan held when the launch was confirmed", sent)
+	}
 }
 
 func TestAReadyWorkerKeepsItsTaskWhileDispatchRefusesItsSession(t *testing.T) {

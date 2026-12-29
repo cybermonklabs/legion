@@ -43,15 +43,7 @@ func composedLaunchIdentity(t *testing.T) {
 	f.home.boot()
 	f.admitWithApprovedSpec(f.home, issue)
 	pull := f.openDeliveryPull(listener, issue.Key, claim.IssueBranch(issue.Key), "main")
-	testwait.Eventually(t, "the opened pull to reach the running daemon", func() bool {
-		var stored bool
-		if err := f.home.pool.QueryRow(t.Context(), `select exists (
-			select 1 from pull_requests where lower(repo) = $1 and number = $2 and head_sha = $3 and issue = $4
-		)`, composedSourceRepo, pull.number, pull.head, issue.Key).Scan(&stored); err != nil {
-			t.Fatal(err)
-		}
-		return stored
-	})
+	f.waitForPullOfIssue(pull, issue.Key)
 	team := f.planTeam(f.home, issue.Key)
 	plan := f.publishPlan("launch-identity-plan-document", team, issue.Key, composedPlanMarkdown("a"))
 	build := composedOutsideTask("a")
@@ -128,6 +120,24 @@ func composedLaunchIdentity(t *testing.T) {
 		return
 	}
 	f.finish([]composedWorkerStart{worker.start}, []report.Receipt{receipt})
+}
+
+func (f *composedOutside) waitForPullOfIssue(pull composedPull, issue string) {
+	f.t.Helper()
+	conn, err := pgx.Connect(f.t.Context(), f.board.database)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer conn.Close(f.t.Context())
+	testwait.WithinPolling(f.t, time.Minute, testwait.Poll, "Dispatch to store the opened pull for its issue", func() bool {
+		var stored bool
+		if err := conn.QueryRow(f.t.Context(), `select exists (
+			select 1 from pull_request_heads where lower(repo) = $1 and number = $2 and head_sha = $3 and issue_key = $4 and attribution_complete
+		)`, composedSourceRepo, pull.number, pull.head, issue).Scan(&stored); err != nil {
+			f.t.Fatal(err)
+		}
+		return stored
+	})
 }
 
 func (f *composedOutside) launchConfirmations(mark int, issue string) []proxyRecord {
