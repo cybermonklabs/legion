@@ -357,6 +357,7 @@ go_test(
         "takeover_denied_test.go",
         "takeover_fallback_test.go",
         "takeover_start_test.go",
+        "task_binding_claims_test.go",
         "task_pull_evidence_test.go",
         "tester_continuation_failures_test.go",
         "tester_incomplete_reviews_test.go",
