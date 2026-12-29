@@ -1,2 +1,0 @@
-﻿- [x] Shipped.
-- [ ] Announce it.

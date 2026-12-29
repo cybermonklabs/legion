@@ -1,2 +1,0 @@
-- [ ] BEFORE <!-- -->
-  # Heading CHARLIE

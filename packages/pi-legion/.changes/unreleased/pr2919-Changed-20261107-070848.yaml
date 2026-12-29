@@ -1,5 +1,0 @@
-kind: Changed
-body: The plugin added support for daemon API contract 56, including `retired` in the former stranded-claim report.
-time: 2026-11-07T07:08:48.139777543Z
-custom:
-    Issue: pr2919

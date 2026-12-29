@@ -1,2 +1,0 @@
--- replaces: 20261224001500_pull_request_heads_ci_read_whole.up.sql sha256:400dc75fd2564f7f0498279d550b2795299e0e7483eec002c9e2e74315031eb1
-alter table pull_request_heads add column ci_read_whole_sha text;

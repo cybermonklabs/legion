@@ -1,5 +1,0 @@
-kind: Added
-body: The Dispatch contract has what an agent's program needs to end a follow that a person asked it to end. The v2 API lists the session's open unsubscribe requests and takes the report of each one, with the refusal code UNSUBSCRIBE_REQUEST_NOT_FOUND, a subscriber row can carry unsubscribe_requested, and the payload of subscription.removed can carry reported.
-time: 2026-12-27T13:20:00Z
-custom:
-  Issue: INFRA-9377

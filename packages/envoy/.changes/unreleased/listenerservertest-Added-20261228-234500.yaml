@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  A public test package, `listenerservertest`, runs the listener's own binary on a NATS server and an OIDC issuer of its own, for the tests of a listener client outside `cmd/listener`.
-time: 2026-12-28T23:45:00Z
-custom:
-  Issue: listenerservertest

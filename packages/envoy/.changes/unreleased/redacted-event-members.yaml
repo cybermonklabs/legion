@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  An event, or a frame of the listener's edge, that leaves something out for its reader keeps the rest of its members in
-  their stored order, where they came in alphabetical order, and each value in its stored spelling, where `<`, `>` and
-  `&` came as `\u003c`, `\u003e` and `\u0026`. It carries no `references_changed` when each changed reference is hidden
-  from the reader, where it carried an empty list.
-time: 2026-12-28T17:40:00Z

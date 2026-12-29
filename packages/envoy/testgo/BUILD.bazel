@@ -1,8 +1,0 @@
-load("//bazel/go:defs.bzl", "go_library")
-
-go_library(
-    name = "testgo",
-    srcs = ["testgo.go"],
-    importpath = "github.com/sjawhar/envoy/testgo",
-    visibility = ["//visibility:public"],
-)

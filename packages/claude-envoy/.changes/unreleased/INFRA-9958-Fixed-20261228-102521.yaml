@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Claude Code now checks whether a message reached the conversation before confirming
-  delivery. After a restart, it restores a missing message and keeps a message that was
-  already visible from appearing twice.
-time: 2026-12-28T10:25:21Z
-custom:
-    Issue: INFRA-9958

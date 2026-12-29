@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A role publish whose hand-off to a Legion daemon fails, such as one too large to hand off, no longer
-  names the stopped session in its answer to a caller whose token may not see that session: the answer
-  says `(hidden)` in its place, and the listener's log keeps the name.
-time: 2026-12-26T23:05:00Z
-custom:
-    Issue: INFRA-9529

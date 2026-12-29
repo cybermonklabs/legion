@@ -27,10 +27,6 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 	if fact.Type == "" && fact.Status == "todo" && parkedVerificationRoot(issue) && !personMovesToTodo(issue, fact) {
 		return true
 	}
-	// The history is read for an issue without a parent alone, so a fact that names one never has it.
-	if fact.Parent != "" {
-		return false
-	}
 	read := fact.TaskRootHistory
 	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) || fact.Status == "triage" ||
 		fact.Status != record.DoneStatus && !fact.HandedOver

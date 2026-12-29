@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  A subagent in a `subagents` frame can carry a `transcriptCursor`: a history request that sends it
-  as its `before` asks for pages of that subagent's own transcript, in the history page the session
-  already answers with. `isAgentStreamHistoryCursor` tells whether a value is a cursor a history
-  request takes.
-time: 2026-12-28T22:06:17Z
-custom:
-  Issue: LINUX-2501

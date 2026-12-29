@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch: a restricted member of an access group now sees each project whose access list names
-  that group, as a full member of it does. Before, the group admitted its full members only, and a
-  group's write refused a restricted member. A restricted member still sees no other public
-  project, and still owns no project and no group.
-time: 2026-12-28T19:30:00Z
-custom:
-  Issue: group-admits-restricted-members

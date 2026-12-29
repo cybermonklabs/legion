@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch proxy` exits 128 plus the signal's number when a signal that Bun reports by number,
-  such as a real-time signal, ends its command. Before, it failed with `ERR_OUT_OF_RANGE` and
-  exited 1.
-time: 2026-12-28T11:33:01Z
-custom:
-    Issue: INFRA-9398
