@@ -135,6 +135,14 @@ var readerAgentListColumns = []string{
 	"user_agent_unread_fill.singleton",
 }
 
+var readerSearchColumns = []string{
+	"related_checks.cross_project_drop_reason",
+	"related_checks.cross_project_dropped",
+	"related_checks.cross_project_ms",
+	"search_records.degraded",
+	"search_records.degraded_cause",
+}
+
 var issueListVersions = []int{20261204160000, 20261218234549, issueListTimesVersion}
 
 var readerIssueListColumns = []string{
@@ -369,7 +377,7 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	want := slices.Concat(readerAgentListColumns, readerIssueListColumns, readerColumnsBeforeTheCutover)
+	want := slices.Concat(readerAgentListColumns, readerSearchColumns, readerIssueListColumns, readerColumnsBeforeTheCutover)
 	slices.Sort(want)
 	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
 		t.Errorf("reader cannot read %v at the cutover, want %v; name non-secret columns in the grant migration", unread, want)
@@ -444,6 +452,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"pull_request_heads.commit_trailer_keys",
 				"pull_request_heads.read_inputs_digest",
 			})
+			wantUnread = append(wantUnread, readerSearchColumns...)
 			slices.Sort(wantUnread)
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); !slices.Equal(unread, wantUnread) {
