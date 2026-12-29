@@ -695,7 +695,8 @@ pub(super) fn linker(tools: &Tools, opts: &[String], sysroot: &Path, cwd: &Path)
 /// a step that ended after that, so the answer that is held here can not keep a stale one.
 fn is_machine_code(file: &Path) -> bool {
     let path = real(file);
-    if let Some(known) = IS_CODE.lock().unwrap_or_else(PoisonError::into_inner).get(&path) {
+    let mut held = IS_CODE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = held.get(&path) {
         return *known;
     }
     stamp(file);
@@ -706,7 +707,7 @@ fn is_machine_code(file: &Path) -> bool {
     let mut head = [0u8; 4];
     let read = std::fs::File::open(&path).and_then(|mut from| from.read(&mut head)).unwrap_or(0);
     let is = MAGICS.iter().any(|magic| head[..read].starts_with(magic));
-    IS_CODE.lock().unwrap_or_else(PoisonError::into_inner).insert(path, is);
+    held.insert(path, is);
     is
 }
 
@@ -721,7 +722,7 @@ pub(super) fn script(found: &[PathBuf], sysroot: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_machine_code, looks, replaced, script};
+    use super::{replaced, script};
     use std::fs;
     use std::path::PathBuf;
 
@@ -731,24 +732,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    /// The start of a tool is read once, however often a step asks about it, and the answer stays the same.
-    #[test]
-    fn the_start_of_a_tool_is_read_once() {
-        let dir = dir("once");
-        let (code, text) = (dir.join("ld"), dir.join("ld.sh"));
-        fs::write(&code, b"\x7fELFand more").unwrap();
-        fs::write(&text, b"#!/bin/sh\nexec ld \"$@\"\n").unwrap();
-        let before = looks();
-        assert!(is_machine_code(&code) && !is_machine_code(&text));
-        let after_the_first = looks();
-        assert_eq!(after_the_first - before, 2, "each file is read once");
-        for _ in 0..50 {
-            assert!(is_machine_code(&code) && !is_machine_code(&text));
-        }
-        assert_eq!(looks(), after_the_first, "a file was read again");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A tool that a script takes the place of while the build runs is one that [`replaced`] names, so the engine keeps

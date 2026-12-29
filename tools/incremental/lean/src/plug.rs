@@ -75,29 +75,32 @@ enum Work {
 }
 
 /// Why no record of a step can be kept, where that is so, for each step of the project. The answer of a step does not
-/// move within a run, so it is found once; an answer is held only where the tools of every step it asked could be read,
-/// because a failure that comes of the machine says nothing of the tools and would else make a step look keepable for the
-/// rest of the run. The answer is held by the step, not by the library: the programs of a link come from the linker with
-/// that step's own options, so what one step of a library found says nothing of another.
+/// move within a run, so it is found once. It is held only where the tools of every step that it asked could be read: a
+/// failure that comes of the machine says nothing of the tools, and would else make a step look keepable for the rest of
+/// the run. The answer is held by the step, not by the library: the programs of a link come from the linker with that
+/// step's own options, so what one step of a library found says nothing of another.
 #[derive(Debug, Default)]
-struct Unbound(Vec<OnceLock<Option<String>>>);
+struct Unbound(Vec<Mutex<Option<Option<String>>>>);
 
 impl Unbound {
     /// One for each step.
     fn of(steps: usize) -> Self {
-        Self((0..steps).map(|_| OnceLock::new()).collect())
+        Self((0..steps).map(|_| Mutex::default()).collect())
     }
 
-    /// What was held for this step, where an answer was told before.
-    fn held(&self, step: usize) -> Option<Option<String>> {
-        self.0.get(step)?.get().cloned()
-    }
-
-    /// Holds the answer of this step for the run, where it was told.
-    fn hold(&self, step: usize, why: &Option<String>, told: bool) {
-        if told && let Some(one) = self.0.get(step) {
-            let _ = one.set(why.clone());
+    /// The answer of this step, and whether it was told: the one that is held, or else what `find` says, which is held
+    /// where it was told. Who asks while another finds it waits for that one: with the steps in the order of what they need,
+    /// none waits for itself.
+    fn answer(&self, step: usize, find: impl FnOnce() -> (Option<String>, bool)) -> (Option<String>, bool) {
+        let mut held = locked(&self.0[step]);
+        if let Some(why) = &*held {
+            return (why.clone(), true);
         }
+        let (why, told) = find();
+        if told {
+            *held = Some(why.clone());
+        }
+        (why, told)
     }
 }
 
@@ -254,27 +257,22 @@ impl Shared {
     /// What [`Shared::unbound`] says, and whether every step that it asked could tell. Only an answer that was told is
     /// held for the run: a step whose tools could not be read this time asks anew the next time.
     fn unbound_told(&self, step: usize) -> (Option<String>, bool) {
-        if let Some(known) = self.unbound_of.held(step) {
-            return (known, true);
-        }
-        let of = &self.steps[step];
-        let (mut why, mut told) = match native::told(&self.project, of) {
-            Ok(why) => (why, true),
-            Err(_) => (None, false),
-        };
-        if why.is_none() {
-            let made = of.needs.iter().filter_map(|need| self.step_of.get(need)).filter(|need| **need != step);
-            for need in made.copied().collect::<Vec<_>>() {
-                let (below, below_told) = self.unbound_told(need);
-                told &= below_told;
-                if below.is_some() {
-                    why = below;
-                    break;
+        self.unbound_of.answer(step, || {
+            let of = &self.steps[step];
+            let mut told = match native::told(&self.project, of) {
+                Ok(None) => true,
+                Ok(why) => return (why, true),
+                Err(_) => false,
+            };
+            for need in of.needs.iter().filter_map(|need| self.step_of.get(need)).filter(|need| **need != step) {
+                let (why, need_told) = self.unbound_told(*need);
+                told &= need_told;
+                if why.is_some() {
+                    return (why, told);
                 }
             }
-        }
-        self.unbound_of.hold(step, &why, told);
-        (why, told)
+            (None, told)
+        })
     }
 
     /// Why this module can not be compiled here, where that is so.
@@ -863,6 +861,9 @@ impl Plugin for Lake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     /// The records name it, so another one would compile the whole project once.
     #[test]
@@ -877,35 +878,41 @@ mod tests {
     }
 
     /// A step whose tools could not be read holds nothing: the next compile that asks gets the answer that was told, not
-    /// the silence of the failure.
+    /// the silence of the failure. The answer that was told stays.
     #[test]
     fn an_answer_that_was_not_told_is_not_held() {
-        let held = Unbound::of(2);
-        held.hold(0, &None, false);
-        assert_eq!(held.held(0), None, "a failure was held as 'nothing unbound'");
-        held.hold(0, &Some("it runs a script".to_owned()), true);
-        assert_eq!(held.held(0), Some(Some("it runs a script".to_owned())));
+        let (held, script) = (Unbound::of(1), Some("it runs a script".to_owned()));
+        assert_eq!(held.answer(0, || (None, false)), (None, false));
+        assert_eq!(held.answer(0, || (script.clone(), true)), (script.clone(), true), "a failure was held as 'none'");
+        assert_eq!(held.answer(0, || (None, true)), (script, true), "it was asked again");
     }
 
     /// The answer of one step says nothing of another, even of the same library: a link runs other programs than a
     /// compile of an object does.
     #[test]
     fn each_step_holds_its_own_answer() {
-        let held = Unbound::of(2);
-        held.hold(0, &None, true);
-        held.hold(1, &Some("it runs a script".to_owned()), true);
-        assert_eq!((held.held(0), held.held(1)), (Some(None), Some(Some("it runs a script".to_owned()))));
+        let (held, script) = (Unbound::of(2), Some("it runs a script".to_owned()));
+        assert_eq!(held.answer(0, || (None, true)), (None, true));
+        assert_eq!(held.answer(1, || (script.clone(), true)), (script, true));
+        assert_eq!(held.answer(0, || unreachable!("it is held")), (None, true));
     }
 
-    /// The answer that was told first stays, and a step that no project has holds nothing.
+    /// Compiles that ask one step at the same time get one answer, which one of them finds while the others wait.
     #[test]
-    fn what_is_held_stays_and_a_step_that_is_none_holds_nothing() {
-        let held = Unbound::of(1);
-        held.hold(0, &Some("it runs a script".to_owned()), true);
-        held.hold(0, &None, true);
-        assert_eq!(held.held(0), Some(Some("it runs a script".to_owned())));
-        assert_eq!(held.held(7), None);
-        held.hold(7, &None, true);
-        assert_eq!(held.held(7), None);
+    fn a_step_that_many_ask_at_once_is_asked_once() {
+        let (held, asked, together) = (Unbound::of(1), AtomicUsize::new(0), Barrier::new(8));
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    together.wait();
+                    held.answer(0, || {
+                        asked.fetch_add(1, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(100));
+                        (None, true)
+                    })
+                });
+            }
+        });
+        assert_eq!(asked.into_inner(), 1, "each of them did the work");
     }
 }
