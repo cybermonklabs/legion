@@ -18,10 +18,10 @@ import (
 // sees it, because pgx drops each prepared statement of a batch whose callback fails.
 func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	if err := refuseOneTripOptions(batch); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return p.conn.SendBatchInOneTrip(ctx, batch)
 }
@@ -38,7 +38,7 @@ func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.
 // saw.
 func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	if err := refuseOneTripOptions(batch); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return p.conn.SendTxBatchInOneTrip(ctx, tx, batch)
 }
@@ -46,7 +46,7 @@ func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.B
 func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	tx, err := pooledTx(tx)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	results, prepared := keepOwnErrors(batch)
 	results.BatchResults = tx.SendBatch(ctx, prepared)
@@ -58,10 +58,10 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	tx, err := pooledTx(tx)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	if err := tx.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	if batch.Len() == 0 {
 		return &unnamedResults{}

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,7 +22,7 @@ import (
 func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
 	posts := searchAsOfPosts
 	if ranksFirst {
-		posts = searchAsOfRankedTexts(searchAsOfLiteral(versions), seen, "$7", kinds.candidateKinds()) + searchAsOfKeptTexts
+		posts = searchAsOfRankedTexts(searchAsOfLiteral(versions), seen, "$7", kinds.candidateKinds()) + ",\n" + searchAsOfKeptTexts
 	}
 	return searchAsOfMatchedTexts(versions, ranksFirst, kinds) + posts + searchAsOfIssues(ranksFirst, kinds.candidateKinds())
 }
@@ -159,8 +158,7 @@ text_bounds as materialized (
 ` + bound("message") + `
   union all
 ` + bound("issue") + documentBound + `
-),
-`
+)`
 }
 
 var searchAsOfKeptTexts = `text_candidates as materialized (
@@ -192,7 +190,7 @@ func searchAsOfWordsQuery(versions store.TextVersions, kinds searchKinds) string
 		documents = `(select coalesce(json_agg(d), '[]') from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r)`
 	}
 	return searchQOpener(5, true) + searchAsOfMatchedTexts(versions, true, kinds) +
-		strings.TrimSuffix(searchAsOfRankedTexts(searchAsOfLiteral(versions), 9, searchWordsDepthParam, kinds.candidateKinds()), ",\n") + `
+		searchAsOfRankedTexts(searchAsOfLiteral(versions), 9, searchWordsDepthParam, kinds.candidateKinds()) + `
 select json_build_object(
          'standing', (select coalesce(json_agg(w), '[]') from text_standing w),
          'bounds', (select json_agg(b) from text_bounds b),
@@ -523,22 +521,6 @@ func searchAsOfPostFilters(table, post, cut string) string {
                  and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
                            when ` + post + `.edited_at >= q.updated_since then ` + searchAsOfEditedAt(table, post+".id") + ` >= q.updated_since
                            else false end)`
-}
-
-func searchAsOfIssueThen(cut string, columns ...string) string {
-	now := make([]string, len(columns))
-	then := make([]string, len(columns))
-	for index, column := range columns {
-		now[index] = "present_issue." + column
-		then[index] = "x." + column
-	}
-	return `
-                cross join lateral (select ` + asof.IssueUnchangedAfter("present_issue", cut) + ` as unchanged offset 0) i_unchanged
-                cross join lateral (
-                  select ` + strings.Join(now, ", ") + ` where i_unchanged.unchanged
-                  union all
-                  select ` + strings.Join(then, ", ") + ` from issues x where x.key = present_issue.key and not i_unchanged.unchanged
-                ) i`
 }
 
 func searchAsOfVersionThen(kind, post, cut string) string {
