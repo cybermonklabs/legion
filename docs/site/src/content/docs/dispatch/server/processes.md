@@ -22,6 +22,11 @@ A release before `legion-envoy-v51.5.9` also reads tables that migration `202612
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
+The qualified-need floor requires every serving process to support block schema 25.
+The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.
+Until the deployment records that confirmation, Dispatch refuses a new need into another issue with `400 PLAN_INPUT` and refuses a take of a task that needs another issue with `503 TASK_TAKE_FLEET_BEHIND`.
+After confirmation, the database refuses registration below block schema 25, even after qualified authoring is disabled or all qualified needs are removed.
+
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
 The next `envoy-dispatch migrate` run, step-off start, or step-on start of a process whose roles include `worker` repairs them ([The parent status repair](#parent-status-repair)).
@@ -89,7 +94,7 @@ Room sync takes membership from the named listener connections, not `server_proc
 - **Edits.**
   Every durable change that moves a document's head or replaces its history notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id, "g": history generation}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it, and so does a prune's second transaction; the statement that notifies also writes the document's `doc_room_state` row, but for that second transaction, which moves neither the head nor the generation.
   A compaction or a snapshot, which moves neither, notifies nothing.
-  Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
+  Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch, or closes the room where the stored history was replaced.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
@@ -158,10 +163,20 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them; extending either Rewrite request therefore needs a new route.
+  Deploy Dispatch before enabling clients that send plan `cancellations` or `fixes_defect`.
+  A previous build can accept the write after discarding those fields. Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
+  Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
 - **Routes.**
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
   A no-route answer closes its connection, because kube-proxy picks a process for each connection, not for each request: a retry on the same connection would reach the same build.
+
+- **Verified close.**
+  Dispatch can still verify delivery for a task report accepted by a build that did not record GitHub IDs on reports.
+  The report's repository and pull request number must match exactly one pull request attributed to its issue, and Dispatch must have observed both GitHub IDs for that pull request.
+  The background refresh revisits previously checked merged pull requests to collect the IDs.
+  Verified close may return `CLOSE_DELIVERY_MISSING` until that refresh reaches the pull request.
+  A report from a build that checks identity at acceptance uses the IDs recorded at acceptance.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
@@ -195,6 +210,11 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
+
+  - This build serves and creates manifest version 25.
+    A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
+    Its `role`, `agent` and `model` are readable from version 25.
+    Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.

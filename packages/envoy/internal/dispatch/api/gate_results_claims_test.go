@@ -28,12 +28,14 @@ func (p *gatePulls) set(number int, title, branch, commit, headRepo, body string
 	if p.pulls == nil {
 		p.pulls = map[int]map[string]any{}
 	}
+	const baseRepo = "acme/widgets"
+	baseID, pullID := testPullIDs(baseRepo, number)
 	p.pulls[number] = map[string]any{
-		"number": number, "title": title, "body": body,
-		"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		"id": pullID, "number": number, "title": title, "body": body,
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", baseRepo, number),
 		"state":    "open", "merged": false, "updated_at": updated.UTC().Format(time.RFC3339),
-		"head": map[string]any{"ref": branch, "sha": commit, "repo": map[string]any{"full_name": headRepo}},
-		"base": map[string]any{"ref": "main"},
+		"head": map[string]any{"ref": branch, "sha": commit, "repo": map[string]any{"id": testRepositoryIDOf(headRepo), "full_name": headRepo}},
+		"base": map[string]any{"ref": "main", "repo": map[string]any{"id": baseID, "full_name": baseRepo}},
 	}
 }
 
