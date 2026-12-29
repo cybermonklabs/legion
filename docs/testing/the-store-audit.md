@@ -25,10 +25,10 @@ Each target starts two hubs.
 
 - **The full hub** holds what the three makers made: `envoy-infra buckets create`, the topology table and a start of the hub's session listener.
   There the process must ask for at least its floor of stores and name none as missing.
+  The webhook listener also runs with `ENVOY_CI_EVENTS` taken from that hub, where it must make nothing, and must name the stream if it stops or does not serve.
 
 - **The start hub** holds only the eight stores that may hold up a start, one of them `KV_envoy_listener`, for a listener's delivery lease.
   There the process must serve and do its work, also with a grant that names no other store.
-  The webhook listener also runs without `ENVOY_CI_EVENTS`, where it must make nothing, and must name the stream if it stops or does not serve.
 
 Run one target on the build cluster, at a pushed commit:
 
