@@ -24,6 +24,9 @@ import {
   type SkillSource,
 } from "@legion/pi-shared/role-skills"
 import { CODEX_EXPLICIT_SKILLS } from "../../../scripts/codex-skill-transform"
+
+export { CODEX_EXPLICIT_SKILLS }
+
 import { pluginSkills } from "../../../scripts/plugin-skills"
 import { thirdPartyNotices } from "../../../scripts/third-party-notices"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"

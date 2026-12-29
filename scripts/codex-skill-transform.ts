@@ -143,21 +143,21 @@ export function enforcePolicyYaml(content: string): string {
   if (!policyPairNode || !isMap(policyPairNode.value)) {
     if (!policyPairNode) {
       const policyMap = new YAMLMap();
-      policyMap.add(new Pair(new Scalar("allow_implicit_invocation"), new Scalar(false)));
-      root.add(new Pair(new Scalar("policy"), policyMap));
+      policyMap.add(new Pair(new Scalar("allow_implicit_invocation"), new Scalar(false)) as never);
+      root.add(new Pair(new Scalar("policy"), policyMap) as never);
     } else {
       const policyMap = new YAMLMap();
-      policyMap.add(new Pair(new Scalar("allow_implicit_invocation"), new Scalar(false)));
+      policyMap.add(new Pair(new Scalar("allow_implicit_invocation"), new Scalar(false)) as never);
       policyPairNode.value = policyMap;
     }
     return doc.toString({ flowCollectionPadding: false });
   }
 
   const policyMap = policyPairNode.value;
-  let aiValueNode: { range?: [number, number, number]; value: unknown } | undefined;
+  let aiValueNode: Scalar | undefined;
   for (const child of policyMap.items) {
     if (isPair(child) && isScalar(child.key) && child.key.value === "allow_implicit_invocation") {
-      if (isScalar(child.value)) aiValueNode = child.value;
+      if (isScalar(child.value)) aiValueNode = child.value as Scalar;
     }
   }
 
@@ -166,7 +166,7 @@ export function enforcePolicyYaml(content: string): string {
     return `${content.slice(0, start)}false${content.slice(valueEnd)}`;
   }
 
-  policyMap.add(new Pair(new Scalar("allow_implicit_invocation"), new Scalar(false)));
+  policyMap.add(new Pair(new Scalar("allow_implicit_invocation"), new Scalar(false)) as never);
   return doc.toString({ flowCollectionPadding: false });
 }
 
