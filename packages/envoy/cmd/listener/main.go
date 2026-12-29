@@ -1068,6 +1068,7 @@ func main() {
 		store.WithRequestWait(storeRequestWait()),
 		store.WithReaperCounters(checkCounters.reaper()),
 		store.WithInterestStaleBound(listenerListStaleBound),
+		store.WithUnreadableSubjects(unreadableSubjects),
 		store.WithInterestScanIdleTimeout(listenerInterestScanIdle),
 		store.WithServiceSince(func() time.Time {
 			if deliveryLease != nil {
