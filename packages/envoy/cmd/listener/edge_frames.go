@@ -156,7 +156,7 @@ func ownSubjectFrameVerdict(projects []string, scope copyScope) frameVerdict {
 		return frameUnread(text.RoleErr)
 	}
 	if text.Frame.Role != "" {
-		if verdict, judged := roleFrameVerdict(text.Frame, projects); judged {
+		if verdict, judged := roleFrameVerdict(scope, projects); judged {
 			return verdict
 		}
 	}
@@ -185,14 +185,15 @@ func projectFrameVerdict(projects []string, subject, topic string) frameVerdict 
 	return framePasses()
 }
 
-func roleFrameVerdict(frame roleframe.Frame, projects []string) (frameVerdict, bool) {
+func roleFrameVerdict(scope copyScope, projects []string) (frameVerdict, bool) {
+	frame := scope.text.Frame
 	topic, _ := roleframe.FieldText("topic", frame.Topic)
 	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
 		if markRole := store.RoleClaimKeyOf(mark); markRole != "" && !roleOfProjects(markRole, projects) {
 			return frameDrops(withheldProjectNotHeld), true
 		}
 	}
-	if _, lane := roleframe.RoleOfTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
+	if _, lane := roleframe.RoleOfTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) && !scope.topicIsFormersOwn() {
 		return frameDrops(withheldProjectNotHeld), false
 	}
 	if roleOfProjects(frame.Role, projects) {

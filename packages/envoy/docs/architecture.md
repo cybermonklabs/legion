@@ -2356,10 +2356,12 @@ frame whose payload is no event of a project the token lists, unless it is a per
 the session in its own conversation (`directMessageSession`) or a post to the session that a later
 Dispatch build writes as a comment with no issue and no document (`directPostSession`), on its own
 agent subject or its own Dispatch form. It then
-judges a role message by its role only when its topic is a role lane or an agent subject in the old
+judges a role message by its role only when its topic is a role lane, an agent subject in the old
 form or in the new form under one of the token's projects (`roleFrameVerdict`,
-`roleMarkOnAgentSubject`); a role-marked frame with any other topic, or none, it judges by its
-topic, as a frame with no role mark.
+`roleMarkOnAgentSubject`), or the agent subject of no project of the session whose own per-session
+form the copy was first read on (`copyScope.topicIsFormersOwn`); a role-marked frame with any other
+topic, or none, it judges by its topic, as a frame with no role mark. So the role's next holder
+gets a copy that the former holder got on its own form.
 
 A session that replaces another of its own principal (below) gets the replaced session's unread
 messages, whether or not the replaced session's claim of the role still stands. The role claim

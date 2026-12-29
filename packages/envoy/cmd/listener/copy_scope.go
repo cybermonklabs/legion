@@ -103,6 +103,11 @@ func (s copyScope) topicIsOwn(projects []string) bool {
 	return scoped && target == s.reader && (project == contracts.NoProject && s.ownForm() || slices.Contains(projects, project))
 }
 
+func (s copyScope) topicIsFormersOwn() bool {
+	form, ok := contracts.PerSessionFormOf(s.origin)
+	return ok && s.text.Topic == contracts.AgentSubject(contracts.NoProject, form.Session)
+}
+
 func (s copyScope) originVerdict(repositories *edgeRepositories, projects []string) frameVerdict {
 	if s.origin == s.subject {
 		return framePasses()

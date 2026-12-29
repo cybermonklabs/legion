@@ -550,3 +550,46 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 		})
 	}
 }
+
+// TestEdgeFrameVerdictOfARolesCopyFromAFormerHoldersFormOfNoProject holds the edge's rule on a role's
+// copy whose topic is the former holder's agent subject of no project: the role's new holder gets it when
+// the copy was first read on that same session's own form, and only for the token's role and project.
+func TestEdgeFrameVerdictOfARolesCopyFromAFormerHoldersFormOfNoProject(t *testing.T) {
+	t.Parallel()
+	const reader, previous = "ses_v", "ses_w"
+	const privRole, pubRole = "legion-priv-priv-1-tester", "legion-pub-pub-1-tester"
+	own, topic := contracts.LegacyAgentSubject(reader), contracts.AgentSubject(contracts.NoProject, previous)
+	form := formSubject(t, contracts.NoProject, previous)
+	notHeld := frameDrops(withheldProjectNotHeld)
+	for _, row := range []struct {
+		name, origin, role, project string
+		want                        frameVerdict
+	}{
+		{"first read on the former holder's form", form, privRole, "PRIV", framePasses()},
+		{"first read on another session's form", formSubject(t, contracts.NoProject, "ses_x"), privRole, "PRIV", notHeld},
+		{"first read on the agent subject itself", topic, privRole, "PRIV", notHeld},
+		{"with no first subject named", own, privRole, "PRIV", notHeld},
+		{"for another project's role", form, pubRole, "PRIV", notHeld},
+		{"of another project's event", form, privRole, "PUB", notHeld},
+		{"for no role", form, "", "PRIV", notHeld},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			event, err := json.Marshal(issueEvent(row.project, "comment.created", comment(row.project+"-1", "The build is green.")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := map[string]string{"source": "dispatch", "topic": topic, "payload": string(event)}
+			if row.role != "" {
+				fields["role"] = row.role
+			}
+			data, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if verdict := edgeFrameVerdict(nil, []string{"PRIV"}, copyScopeOf(reader, own, row.origin, data)); verdict != row.want {
+				t.Fatalf("edgeFrameVerdict(origin=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					row.origin, data, verdict.action, verdict.reason, row.want.action, row.want.reason)
+			}
+		})
+	}
+}
