@@ -16,8 +16,8 @@ The auth service and the GCP hubs add the stack's protected-consumer denies wher
 A hub user with `permissions` is the exception: the hub adds none of these denies to its rules ([The hub's users](nats-hub.md#the-hubs-users)).
 The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
-The held operator keeps the delete of `dispatch-ci` and `clickhouse-notifications` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer; outside a hold it keeps none.
-The topology service keeps the create of `clickhouse-notifications`, so its Job can make again a consumer that the held operator deleted, and the operator keeps that create in no phase.
+The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer; outside a hold it keeps none.
+The topology service keeps the create of `clickhouse-notifications`, so its Job can make that consumer, and the operator keeps neither its create nor its delete in any phase.
 No grant owns catch-up's durables, `catchup-retirements` on `ENVOY_NOTIFICATIONS` and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
 The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
