@@ -91,6 +91,7 @@ func (s *server) tryIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
+	intent.FoundNobody = state.foundNobody
 	switch {
 	case state.laterRelease:
 		return model.IntentOutcome{LeftToLaterRelease: true}, nil
@@ -150,7 +151,8 @@ func (s *server) tryIntent(
 	if !now.Before(state.deadline(intent, attempt.createdAt(), now)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
-	if state.firstTry(intent) == nil {
+	first := state.firstTry(intent) == nil
+	if first {
 		stamped, err := s.stampFirstTry(ctx, intent.ID)
 		if err != nil || stamped == nil {
 			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
@@ -165,6 +167,11 @@ func (s *server) tryIntent(
 		if outcome = s.sendResolvedDelivery(ctx, prepared); outcome.leftUnsent() {
 			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
 				return model.IntentOutcome{}, undoErr
+			}
+			if first {
+				if _, err := s.deps.Store.Pool.Exec(ctx, clearFirstTrySQL, intent.ID); err != nil {
+					return model.IntentOutcome{}, err
+				}
 			}
 			return model.IntentOutcome{}, model.ErrFencePassed
 		}
@@ -247,10 +254,15 @@ type relayAttemptState struct {
 	claim         attemptClaim
 	firstTried    *time.Time
 	connectedOnly bool
+	foundNobody   bool
 }
 
 func (s relayAttemptState) firstTry(intent model.DeliveryIntent) *time.Time {
 	return cmp.Or(s.firstTried, intent.FirstTriedAt)
+}
+
+func (s relayAttemptState) nothingLeft(intent model.DeliveryIntent) bool {
+	return s.firstTry(intent) == nil || s.foundNobody && rolesend.LastingCause(deref(intent.LastError)) == ""
 }
 
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
@@ -328,7 +340,7 @@ func (s *server) settleRelayIntent(
 		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
 			return model.IntentOutcome{}, err
 		}
-		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in); err != nil {
+		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent, in); err != nil {
 			return model.IntentOutcome{}, err
 		}
 		intentState, lastError = in.intentState, in.failure
@@ -379,6 +391,11 @@ func (s *server) settleRelayIntent(
 			Role: routeRole(intent.Target), Known: *in.undelivered, Post: attempt.post(), Attempts: []int{intent.Attempt},
 		}); err != nil {
 			return model.IntentOutcome{}, err
+		}
+	}
+	if intentState == model.IntentQueued && lastError == nil && routeRole(intent.Target) != "" {
+		if cause := rolesend.LastingCause(earlierCause(intent)); cause != "" {
+			lastError = &cause
 		}
 	}
 	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, receipt == nil, fence, comment); err != nil {
@@ -446,9 +463,9 @@ func commitSettledIntent(
 }
 
 func keptDeliveryExpired(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string, in relaySettle,
+	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, intent model.DeliveryIntent, in relaySettle,
 ) (relaySettle, error) {
-	role := routeRole(target)
+	role := routeRole(intent.Target)
 	if role == "" || in.attemptState != model.DeliveryStateQueued || in.envelopeID == nil {
 		return in, nil
 	}
@@ -458,7 +475,9 @@ func keptDeliveryExpired(
 		return in, err
 	}
 	in.intentState, in.attemptState, in.envelopeID = model.IntentFailed, model.DeliveryStateFailed, nil
-	in.failure, in.undelivered = new(model.KeptDeliveryExpiredError(forwardUnconfirmed)), new(rolesend.TellExpiry(forwardUnconfirmed))
+	kept := earlierCause(intent)
+	in.failure = new(cmp.Or(rolesend.LastingCause(kept), model.KeptDeliveryExpiredError(forwardUnconfirmed)))
+	in.undelivered = new(rolesend.TellExpiry(kept, forwardUnconfirmed))
 	return in, nil
 }
 
@@ -485,6 +504,10 @@ func (s *server) stampFirstTry(ctx context.Context, intentID string) (*time.Time
 	}
 	return stamped, err
 }
+
+const clearFirstTrySQL = `
+		update delivery_intents set first_tried_at = null
+		where id = $1 and state = 'pending' and attempt_count = 0 and last_error is null`
 
 const markCommentListSQL = `
 		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`

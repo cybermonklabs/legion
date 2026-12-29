@@ -32,7 +32,7 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 			Wake: state.wakes.privateProjects, Compared: compared,
 		}).Run(state.ctx)
 	})
-	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
+	return func() { closeNATSOnExit(clock.Real(), natsExitClient{"private-projects", bucket.Close}) }
 }
 
 func (state *startupState) awaitPrivateProjects() {
