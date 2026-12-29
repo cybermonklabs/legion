@@ -628,6 +628,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 					ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Ship it.",
 				}},
 			})
+			unmark(t, database, event.ID)
 			publisher := &recordingPublisher{failTopic: "notifications.agent.session-old"}
 			deps := Deps{Store: database, Publisher: publisher}
 			holder := holding(t, deps).instance
