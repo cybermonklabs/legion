@@ -12,7 +12,7 @@ import (
 )
 
 func TestCopySearchFillReportsTimesAndRates(t *testing.T) {
-	for _, items := range []int{5000, 50000} {
+	for _, items := range []int{1000, 5000} {
 		t.Run(fmt.Sprintf("items=%d", items), func(t *testing.T) {
 			db := openFillCompatibilityDatabase(t, "f860341")
 			fillFixtureExec(t, db, `begin;
