@@ -107,6 +107,7 @@ export function CorrectTitle({
       formLabel="Correct title"
       idle={
         <Button
+          data-acts-at-once=""
           onClick={
             heldPress(false, () => {
               setTitle(artifact.name);

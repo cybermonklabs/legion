@@ -29,7 +29,7 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -39,7 +39,7 @@ import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/rou
 import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { endedStopped, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { STOPPED_UPLOAD_WORDS, UPLOAD_FAILED_TEXT } from "./upload-words";
+import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./upload-words";
 
 export const CLOSED_ISSUE_UPLOAD_REFUSAL = "This issue is closed. Reopen it to upload.";
 
@@ -540,6 +540,7 @@ export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload 
       ) : (
         <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
           <Button
+            data-acts-at-once=""
             onClick={heldPress(false, upload.openPicker).onClick}
             refused={
               upload.refusal === null ? undefined : { id: ownRefusalId, words: upload.refusal }
@@ -568,6 +569,7 @@ export function ArtifactUploadStaging({
   readonly upload: ArtifactUpload;
 }): ReactNode {
   const line = useRef<HTMLDivElement>(null);
+  const summaryHeldId = useId();
   const noteFocus = useFocusPlace(
     () => line.current,
     () => handBack?.() ?? null
@@ -586,9 +588,13 @@ export function ArtifactUploadStaging({
         {upload.pendingFile.name}
       </span>
       <div className="min-w-40 flex-1 touch-floor:min-w-11">
-        <Field label="Summary (optional)" labelHidden>
+        <Field
+          describedBy={upload.summaryHeld ? summaryHeldId : undefined}
+          label="Summary (optional)"
+          labelHidden
+        >
           <Input
-            disabled={upload.summaryHeld}
+            {...heldField(upload.summaryHeld)}
             onChange={(event) => upload.setSummary(event.target.value)}
             placeholder="Summary (optional)"
             value={upload.summary}
@@ -609,6 +615,11 @@ export function ArtifactUploadStaging({
       >
         Cancel
       </Button>
+      {upload.summaryHeld ? (
+        <p className={`w-full text-xs ${textMutedOnSurface}`} id={summaryHeldId}>
+          {SUMMARY_HELD_TEXT}
+        </p>
+      ) : null}
       {status}
     </div>
   );

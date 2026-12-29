@@ -17,6 +17,7 @@ export function StopTrying({
   return (
     <PaletteScope name={tooltips ? null : "page"}>
       <Button
+        data-acts-at-once=""
         onClick={heldPress(stopping, onStop).onClick}
         refused={stopping ? STOPPING_REASON : undefined}
         variant="secondary-compact"
