@@ -621,7 +621,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -645,6 +645,9 @@ cmd_prepare() {
   scratch_sql_check prepare create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"}
   scratch_part "$part-m1" ||
     die "prepare: PART '$part' leaves no room for the 1x clone's part $part-m1, at most $SCRATCH_PART_MAX characters"
+  [[ ${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT} =~ ^[1-9][0-9]*[mh]$ ]] &&
+    (($(duration_seconds "${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}") >= 1800)) ||
+    die "prepare: --m1-life '${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}' must be whole minutes or hours, at least 30m"
   PREPARE_GRAPH_BUILD_TIMEOUT=${OPT[graph-build-timeout]:-$PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT}
   valid duration "$PREPARE_GRAPH_BUILD_TIMEOUT" ||
     die "prepare: --graph-build-timeout '$PREPARE_GRAPH_BUILD_TIMEOUT' is not a whole number of s, m or h: the most the fill and each meaning-graph build may take"
@@ -1072,9 +1075,11 @@ prepare_search_build_wait() {
 
 prepare_m1_clone() {
   local started line end copy_end
-  started=$(utc_ms) end=$(($(now) + PREPARE_M1_HOURS * 3600))
+  started=$(utc_ms) end=$(($(now) + $(duration_seconds "${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}")))
   copy_end=$(date -u -d "${OPT[delete-after]}" +%s) || die "prepare: reading --delete-after '${OPT[delete-after]}' failed"
-  scratch_clone "$1" "$2-m1" "$(hold_at $((end < copy_end ? end : copy_end)))"
+  PREPARE_M1_DELETE_AFTER=$(hold_at $((end < copy_end ? end : copy_end)))
+  note "prepare: the 1x clone's --m1-life ${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT} ends at $PREPARE_M1_DELETE_AFTER, no later than the copy's --delete-after"
+  scratch_clone "$1" "$2-m1" "$PREPARE_M1_DELETE_AFTER"
   PREPARE_M1=$SCRATCH_SQL_NAME line=$RUN_DIR/instance-$SCRATCH_SQL_NAME.json
   PREPARE_M1_ADDRESS=$(jq -er '.address | strings' "$line") && PREPARE_M1_SECRET=$(jq -er '.secret | strings' "$line") ||
     die "prepare: reading the 1x clone $PREPARE_M1's address and login Secret from $line failed"
@@ -1082,7 +1087,7 @@ prepare_m1_clone() {
 }
 
 prepare_m1_build() {
-  local started at image=""
+  local started at image="" left bound rc
   at="DSN_HOST=$PREPARE_M1_ADDRESS"$'\n'"DSN_INSTANCE=$PREPARE_M1"
   SCRATCH_STEPS='[]'
   copy_load_state
@@ -1094,9 +1099,21 @@ prepare_m1_build() {
   prepare_natsfree_apply "${P}dispatch-m1" "$PREPARE_M1_ADDRESS" "$PREPARE_M1_SECRET" "$PREPARE_M1"
   scale_to "${P}dispatch-m1" 1
   note "prepare: building the meaning graphs at multiple 1 on the clone $PREPARE_M1 (dispatch-m1, then loadgen seed-finish -only meaning_vectors)"
+  left=$(($(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s) - $(now) - PREPARE_M1_MARGIN_SECONDS))
+  ((left > 0)) ||
+    die "prepare: --m1-life leaves less than five minutes before the 1x clone $PREPARE_M1's delete time $PREPARE_M1_DELETE_AFTER while its meaning graphs were still building"
+  bound=$((left < SEED_FINISH_JOB_SECONDS ? left : SEED_FINISH_JOB_SECONDS))
   # shellcheck disable=SC2016
-  copy_detached prepare-m1-seed-finish "$SEED_FINISH_JOB_SECONDS" "loadgen seed-finish -only meaning_vectors on the clone $PREPARE_M1" \
-    "$(printf '# prepare-m1-seed-finish\n%s\n%s\n/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors%s -timeout %s\n' "$at" "$COPY_DSN_ENV_PREFIX" "$image" "$SEED_FINISH_TIMEOUT")"
+  runner_start prepare-m1-seed-finish sh -c \
+    "$(printf '# prepare-m1-seed-finish\n%s\n%s\n/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors%s -timeout %s\n' "$at" "$COPY_DSN_ENV_PREFIX" "$image" "$SEED_FINISH_TIMEOUT")" sh
+  rc=$(runner_wait prepare-m1-seed-finish "$bound") || rc=no-exit-status
+  if [ "$rc" != 0 ]; then
+    if { [ "$rc" = timeout ] && ((bound == left)); } ||
+      (($(now) >= $(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s) - PREPARE_M1_MARGIN_SECONDS)); then
+      die "prepare: --m1-life reached five minutes before the 1x clone $PREPARE_M1's delete time $PREPARE_M1_DELETE_AFTER while its meaning graphs were still building"
+    fi
+    die "prepare: the 1x clone $PREPARE_M1's meaning graph build ended with $rc; see $RUN_DIR/logs/prepare-m1-seed-finish.log"
+  fi
   prepare_natsfree_delete "${P}dispatch-m1"
   scratch_step graph-build-1x "$started"
   runner_exec mkdir -p "$COPY_DIR" || die "prepare: mkdir $COPY_DIR in the runner failed"
@@ -1470,7 +1487,7 @@ prepare_ship() {
     --slurpfile dbs <(printf '%s\n' "$PREPARE_DATABASES") --rawfile si <(printf '%s' "$PREPARE_SEARCH_INDEX") --arg fz "$SCRATCH_FROZEN_AT" \
     --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
-    --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") '
+    --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") '
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
     | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
@@ -1484,7 +1501,7 @@ prepare_ship() {
       seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
       steps: $steps, frozen_at: $fz, fill_resumes: ($state.fill_resumes // {}), mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
       database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: ($state.dispatch_env // {}),
-      build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t,
+      build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
       search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb}' >"$RUN_DIR/prepare.json" ||
