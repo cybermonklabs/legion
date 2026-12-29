@@ -186,7 +186,9 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
           frame.done();
           if (envelope.event_id === barrierID) barrier.resolve();
         },
-        gap: (notice) => failures.push(notice.message),
+        gap: (notice) => {
+          failures.push(notice.message);
+        },
         log: (message, error) => failures.push(`${message}: ${String(error)}`),
       },
       publish: (reply, body) => {
