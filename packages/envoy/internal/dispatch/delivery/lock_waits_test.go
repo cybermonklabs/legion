@@ -30,6 +30,12 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	deploys := func(ctx context.Context, tx pgx.Tx) error {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
+	checkedProgramSet := func(ctx context.Context, tx pgx.Tx) error {
+		return LockCheckedDeploys(ctx, tx, "example/wait", nil)
+	}
+	checkedPrograms := func(ctx context.Context, tx pgx.Tx) error {
+		return LockCheckedDeploys(ctx, tx, "example/wait", []string{"renderer"})
+	}
 	changes := func(ctx context.Context, tx pgx.Tx) error {
 		batch := &pgx.Batch{}
 		var locks advisorystore.Batch
@@ -47,8 +53,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return lockRepositoryHeadWrites(ctx, tx, []string{repo})
 	}
 	exclusiveRepositoryLock := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
-			from (values ($1::text)) named(repo)`, repo)
+		_, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx)
 		return err
 	}
 	parks := func(ctx context.Context, tx pgx.Tx) error {
@@ -78,6 +83,8 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
+		{Name: "a close's check of a repository's deploys behind a deploy write (LockCheckedDeploys)", Hold: deploys, Wait: checkedProgramSet},
+		{Name: "a close's check of a program's deploys behind its deploy write (LockCheckedDeploys)", Hold: deploys, Wait: checkedPrograms},
 		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
 		{Name: "the change log (queueLockChanges)", Hold: changes, Wait: changes},
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},

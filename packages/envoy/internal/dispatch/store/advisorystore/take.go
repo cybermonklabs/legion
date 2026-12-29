@@ -3,6 +3,7 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -244,8 +245,17 @@ func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
 }
 
-func LockDeployProgram(repo, program string) Take {
-	return take(&DeployProgram, Exclusive, Transaction, repo+":"+program, repo, program)
+// LockDeployProgram takes the lock of program's deploys of repo in mode: exclusive for a deploy
+// write, shared for a close that compares the program's current deploys.
+func LockDeployProgram(repo, program string, mode Mode) Take {
+	return take(&DeployProgram, mode, Transaction, repo+":"+program, repo, program)
+}
+
+// LockDeployProgramSet takes the lock of repo's set of deploy programs in mode: shared for a deploy
+// write, before its program's lock (LockDeployProgram), and exclusive for a close whose check of
+// the live deploy names no program.
+func LockDeployProgramSet(repo string, mode Mode) Take {
+	return take(&DeployProgramSet, mode, Transaction, repo, repo)
 }
 
 func LockDeliverySessionGroups() Take {
@@ -375,6 +385,27 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	for i, number := range numbers {
 		t.keys = append(t.keys, repos[i]+"#"+strconv.Itoa(number))
 	}
+	return t
+}
+
+// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
+// repository's default branch does before it records the branch.
+func LockRepositoryDefaultBranch(repo string) Take {
+	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
+}
+
+// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
+// statement that takes each repository's key once, its name in lower case, as a pull request's
+// head write does for its repository and the walk of stored merged pull requests does for the
+// repositories it writes, before their link-read locks.
+func LockRepositoryHeadWrites(repos []string) Take {
+	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
+	t.keys = make([]string, 0, len(repos))
+	for _, repo := range repos {
+		t.keys = append(t.keys, strings.ToLower(repo))
+	}
+	slices.Sort(t.keys)
+	t.keys = slices.Compact(t.keys)
 	return t
 }
 

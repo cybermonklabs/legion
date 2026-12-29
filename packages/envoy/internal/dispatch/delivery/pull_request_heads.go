@@ -470,7 +470,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete && head.keep == nil
 	readIssue, readSource := head.IssueKey, head.AttributionSource
-	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
+	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
@@ -955,13 +955,13 @@ func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int)
 	return err
 }
 
-var pullRequestHeadWriteLocks = `
-	with repository_locked as materialized (
-		select pg_advisory_xact_lock_shared(` + repositoryBranchLockKey + `)
-		from (values ($1::text)) named(repo)
-	)
-	select pg_advisory_xact_lock(` + refs.PullRequestHeadLockKey + `)
-	from repository_locked cross join (values ($2::bigint)) pr(number)`
+func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	batch := &pgx.Batch{}
+	var locks advisorystore.Batch
+	locks.Queue(batch, advisorystore.LockRepositoryHeadWrites([]string{repo}))
+	locks.Queue(batch, advisorystore.LockPullRequestLinkRead(repo, number))
+	return locks.Send(ctx, tx, batch).Close()
+}
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
 
