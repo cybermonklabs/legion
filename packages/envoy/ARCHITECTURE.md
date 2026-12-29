@@ -78,6 +78,11 @@ The three share one module, which pins their dependency versions, and one image;
   The shared assembly (`NewDeps`, `register` and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization and log lines.
   A field that several modules read stays in the shared struct.
 
+- `internal/dispatch/api/core` holds the server state, shared request handling and both route registries.
+  The GitHub HTTP handlers and their route declarations live in `internal/dispatch/api/github`.
+  `api/allroutes` imports each package that registers routes.
+  The `api` and `app` packages import it before they mount routes or render the route index and OpenAPI documents.
+
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
@@ -219,10 +224,10 @@ The three share one module, which pins their dependency versions, and one image;
 - Remove a route in the release after its last caller stops using it.
   Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
 
-- Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
+- Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
 
-- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/routes_table.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
+- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
@@ -418,7 +423,7 @@ The three share one module, which pins their dependency versions, and one image;
   It leaves the record alone where the request is reported by then, since the program can have followed the topic again.
   A change that is already on its way to the listener can still take such a new follow out of the record: the program puts it back with its next heartbeat, at most 90 seconds later, and most messages published in between do not reach it.
   A request has no time limit, and only the program's report ends it, a `subscription.removed` event with `reported: true`; no page or route says "unsubscribed" before that.
-  The events are the only record of a request: no table, setting or sweep holds a second copy, and `unsubscribeRequests` (`internal/dispatch/api/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
+  The events are the only record of a request: no table, setting or sweep holds a second copy, and `UnsubscribeRequests` (`internal/dispatch/api/core/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
