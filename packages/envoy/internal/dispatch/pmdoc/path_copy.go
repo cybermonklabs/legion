@@ -45,20 +45,14 @@ func copyHolding(node *Node, children []*Node) *Node {
 }
 
 func (d ValidDocument) validateChanged(out *Node) error {
-	if d.layout != nil && d.layout.Schema() != ServedSchema() {
-		return ErrSchemaChangedTwice
-	}
 	first, end := changedBlocks(d.doc, out)
 	for _, block := range out.Children[first:end] {
-		if err := validateNodeWithLayout(block, 1, d.layout); err != nil {
+		if err := validateNode(block, 1); err != nil {
 			return err
 		}
 	}
-	if contentBreakWithStandIns(BlockContentBlocks, out.Children, d.layout != nil) != "" {
-		return validateNodeWithLayout(out, 0, d.layout)
-	}
-	if d.layout != nil && d.layout.Schema() != ServedSchema() {
-		return ErrSchemaChangedTwice
+	if contentBreak(BlockContentBlocks, out.Children) != "" {
+		return validateNode(out, 0)
 	}
 	return nil
 }
@@ -67,11 +61,7 @@ func (d ValidDocument) validateChangedTransform(out *Node) error {
 	if err := d.validateChanged(out); err != nil {
 		return err
 	}
-	err := refuseUncreatableIn(out.Children, func() *Node { return d.doc }, true, d.layout)
-	if d.layout != nil && d.layout.Schema() != ServedSchema() {
-		return ErrSchemaChangedTwice
-	}
-	return err
+	return refuseUncreatable(out.Children, func() *Node { return d.doc })
 }
 
 func changedBlocks(doc, out *Node) (first, end int) {

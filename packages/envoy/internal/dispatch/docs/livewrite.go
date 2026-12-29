@@ -57,14 +57,7 @@ type liveWrite struct {
 	lostVerdict        bool
 	done               chan struct{}
 	finished           bool
-	owedIndex          bool
-	totalsMeasured     bool
-	totalsCause        string
-	indexHeld          bool
-	totals             *heldTotals
-	batchLayout        *pmdoc.Layout
 	layout             *pmdoc.Layout
-	versionState       *versionState
 	registration       *liveWriteRegistration
 	roomNames          map[string]roomName
 	parked             []byte

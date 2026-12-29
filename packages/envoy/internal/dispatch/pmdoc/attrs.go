@@ -390,19 +390,6 @@ type attrEntry struct {
 
 func valueAs[T any](v any) (T, bool) { out, ok := v.(T); return out, ok }
 
-func appendTokenEntry[T any](dst []attrEntry, name string, value T) []attrEntry {
-	entry := attrEntry{name: name}
-	switch held := any(value).(type) {
-	case string:
-		entry.kind, entry.text = tokenString, held
-	case float64:
-		entry.kind, entry.number = tokenNumber, held
-	default:
-		entry.value = value
-	}
-	return append(dst, entry)
-}
-
 func coreNumber(v any) (float64, bool) {
 	switch n := v.(type) {
 	case float64:
@@ -468,7 +455,6 @@ const (
 	rewriteAttrs
 	checkNul
 	matchAttrs
-	rawTokenEntries
 )
 
 type attrVisit struct {
@@ -538,29 +524,18 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 		case attrNull:
 			v.entries = append(v.entries, attrEntry{name: decl.name, core: true})
 		}
-	case rawTokenEntries:
-		raw, ok := v.raw[decl.name]
-		if !ok || raw == nil {
-			return
-		}
-		decoded, ok := decode(raw)
-		if !ok {
-			v.entries = append(v.entries, attrEntry{name: decl.name, value: raw})
-			return
-		}
-		switch held := raw.(type) {
-		case string:
-			v.entries = append(v.entries, attrEntry{name: decl.name, kind: tokenString, text: held})
-		case float64:
-			v.entries = append(v.entries, attrEntry{name: decl.name, kind: tokenNumber, number: held})
-		case bool:
-			v.entries = append(v.entries, attrEntry{name: decl.name, value: raw})
-		default:
-			v.entries = appendTokenEntry(v.entries, decl.name, decoded)
-		}
 	case tokenAttrsOnly:
 		if attr.state == attrHeld {
-			v.entries = appendTokenEntry(v.entries, decl.name, attr.value)
+			e := attrEntry{name: decl.name}
+			switch value := any(attr.value).(type) {
+			case string:
+				e.kind, e.text = tokenString, value
+			case float64:
+				e.kind, e.number = tokenNumber, value
+			default:
+				e.value = attr.value
+			}
+			v.entries = append(v.entries, e)
 		}
 	case mapAttrs:
 		if attr.state == attrHeld {

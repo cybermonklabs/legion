@@ -17,8 +17,6 @@ type Layout struct {
 	folded      bool
 	spanCells   int
 	incremental bool
-	partial     *partialRecords
-	records     *layoutRecords
 	wholeCause  string
 
 	readerRefused []int
@@ -39,7 +37,6 @@ const (
 	blockOrderedList
 	blockOtherListMarker
 	blockVerbatimText
-	blockUnheldSpread
 )
 
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
@@ -53,25 +50,21 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
-	schema := ServedSchema()
 	r, err := renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}
-	r.layout.records.schema = schema
-	r.layout.records.rootEmpty = len(writtenAttrs(doc)) == 0
 	return r.b.String(), r.blockOffsets, r.layout, nil
 }
 
 func newLayout(blocks int) *Layout {
-	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true, records: &layoutRecords{schema: ServedSchema(), rootEmpty: true}}
+	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
 }
 
 func onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{
 		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph},
 		wholeCause: causeFewerThanTwoBlocks,
-		records: &layoutRecords{schema: ServedSchema(), rootEmpty: true, readAlone: true},
 	}
 }
 
@@ -91,27 +84,7 @@ func renderedFlags(written *Node, other bool) blockFlags {
 	if holdsFootnoteDefinition(written) {
 		flags |= blockHoldsFootnoteDefinition
 	}
-	if holdsUnheldSpread(written) {
-		flags |= blockUnheldSpread
-	}
 	return flags
-}
-
-func holdsUnheldSpread(node *Node) bool {
-	if derivedAttribute(node.Type) == "spread" {
-		if _, held := listSpread(node).Get(); !held {
-			return true
-		}
-	}
-	if isTextblock(node.Type) {
-		return false
-	}
-	for _, child := range writtenChildren(node) {
-		if holdsUnheldSpread(child) {
-			return true
-		}
-	}
-	return false
 }
 
 func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
@@ -124,9 +97,6 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 }
 
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
-	l.records.rootEmpty = len(writtenAttrs(written)) == 0
-	l.records.bareEmptyCode = r.bareEmptyCode
-	l.records.readAlone = len(written.Children) > 0 && !opensFrontMatterItLeavesOpen(written.Children[0], r.b.Bytes())
 	l.spanCells = spanCells - r.spanBudget
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort

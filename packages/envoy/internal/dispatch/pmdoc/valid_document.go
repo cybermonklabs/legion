@@ -3,8 +3,7 @@ package pmdoc
 import "fmt"
 
 type ValidDocument struct {
-	doc    *Node
-	layout *Layout
+	doc *Node
 }
 
 func ValidateDocument(doc *Node, operation string) (ValidDocument, error) {
@@ -26,15 +25,8 @@ func (d ValidDocument) Node() *Node {
 }
 
 func (d ValidDocument) validateTransformed(out, doc *Node) error {
-	if d.layout != nil && d.layout.Schema() != ServedSchema() {
-		return ErrSchemaChangedTwice
-	}
-	if err := validateNodeWithLayout(out, 0, d.layout); err != nil {
+	if err := validateNode(out, 0); err != nil {
 		return err
 	}
-	err := refuseUncreatableIn(out.Children, func() *Node { return doc }, true, d.layout)
-	if d.layout != nil && d.layout.Schema() != ServedSchema() {
-		return ErrSchemaChangedTwice
-	}
-	return err
+	return refuseUncreatable(out.Children, func() *Node { return doc })
 }

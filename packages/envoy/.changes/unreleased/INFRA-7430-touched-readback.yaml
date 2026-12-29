@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Document edits can read back the blocks they change using measurements from their
-  rendering. Stored differences, parser refusals and table-padding limits retain
-  the whole-document verdict when block-local facts cannot decide it.
-time: 2026-12-29T00:00:00Z
-custom:
-    Issue: INFRA-7430

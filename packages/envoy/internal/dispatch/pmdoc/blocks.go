@@ -794,7 +794,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	if fragment == nil || fragment.Type != "doc" {
 		return nil, nil, fmt.Errorf("%w: invalid insert into block %q", ErrSchema, blockID)
 	}
-	if err := refuseUncreatableIn(fragment.Children, func() *Node { return d.doc }, false, d.layout); err != nil {
+	if err := refuseUncreatableFragment(fragment.Children, func() *Node { return d.doc }); err != nil {
 		return nil, nil, err
 	}
 	out, block := pathCopy(d.doc, path)

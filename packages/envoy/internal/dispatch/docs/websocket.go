@@ -526,13 +526,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	default:
 		askBlocks = loaded.askBlocks
 	}
-	if renderErr == nil && rendered.rendering != nil {
-		withTotals, err := s.roomTotalsOf(ctx, rooms, room, doc, rendered.tree, rendered.rendering)
-		if err != nil {
-			s.log().Warn("dispatch: a room loaded without its rendering's stored totals", "room", room, "error", LoggedError(err))
-		}
-		rendered.rendering = withTotals
-	}
 	s.countResidentBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err

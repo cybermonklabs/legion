@@ -7,11 +7,9 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const BlockIDAttr = text.BlockIDAttr
+const BlockIDAttr = "blockId"
 
 var blockIDGenerator = struct {
 	sync.RWMutex
@@ -70,10 +68,6 @@ func EnsureBlockIDs(tree *Node) bool {
 func RepeatedBlockID(live, next, named *Node) error {
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)
-	return repeatedBlockID(held, written, named)
-}
-
-func repeatedBlockID(held, written map[string]int, named *Node) error {
 	var repeated error
 	walkBlockIDs(named, func(id string) bool {
 		if written[id] > 1 && written[id] > held[id] {
@@ -128,47 +122,31 @@ func EnsureBlockIDsCount(tree *Node) (stamped int) {
 	return ensureBlockIDs(tree, mintBlockID)
 }
 
-type blockIDClaims interface {
-	claim(string) bool
-}
-
-type blockIDSet map[string]struct{}
-
-func (s blockIDSet) claim(id string) bool {
-	if _, duplicate := s[id]; duplicate {
-		return false
-	}
-	s[id] = struct{}{}
-	return true
-}
-
-func ensureBlockIDs(tree *Node, mint func() string) int {
-	return ensureBlockIDsSeen(tree, blockIDSet{}, mint)
-}
-
-func ensureBlockIDsSeen(tree *Node, seen blockIDClaims, mint func() string) (stamped int) {
+func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
+	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
-		if id, replace := claimBlockID(node, seen, mint); replace {
-			node.Attrs = node.Attrs.withID(id)
-			stamped++
+		if node.Type == "doc" || isInlineNodeType(node.Type) {
+			return true
 		}
+		if id, ok := storedBlockID(node); ok {
+			if _, duplicate := seen[id]; !duplicate {
+				seen[id] = struct{}{}
+				return true
+			}
+		}
+		var id string
+		for {
+			id = mint()
+			if _, duplicate := seen[id]; !duplicate && id != "" {
+				break
+			}
+		}
+		node.Attrs = node.Attrs.withID(id)
+		seen[id] = struct{}{}
+		stamped++
 		return true
 	})
 	return stamped
-}
-
-func claimBlockID(node *Node, seen blockIDClaims, mint func() string) (string, bool) {
-	if node.Type == "doc" || isInlineNodeType(node.Type) || node.unfilled() {
-		return "", false
-	}
-	if id, ok := storedBlockID(node); ok && seen.claim(id) {
-		return id, false
-	}
-	for {
-		if id := mint(); id != "" && seen.claim(id) {
-			return id, true
-		}
-	}
 }
 
 func storedBlockID(node *Node) (string, bool) {

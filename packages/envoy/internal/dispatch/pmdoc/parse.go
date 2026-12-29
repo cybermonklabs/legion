@@ -198,16 +198,16 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // ParseFragmentReadingDefinitions is ParseFragmentHolding, and reports whether the parse read a link
 // reference definition in markdown, where it then refuses markdown too.
 func ParseFragmentReadingDefinitions(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (doc *Node, found bool, err error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget, nil)
+	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
 }
 
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	doc, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget, nil)
+	doc, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
 	return doc, err
 }
 
 func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
-	doc, _, err := parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget, nil)
+	doc, _, err := parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
 	return doc, err
 }
 
@@ -225,12 +225,7 @@ func settledWithoutDefinitions(doc *Node, found bool) *Node {
 	return SettleDerived(&Node{Type: "doc"}, doc, nil)
 }
 
-func parseForWriteHoldingLayout(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (*Node, error) {
-	doc, _, err := parseForWriteHolding(markdown, live, held, readFrontmatter, within, leading, budget, layout)
-	return doc, err
-}
-
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (doc *Node, found bool, err error) {
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (doc *Node, found bool, err error) {
 	doc, definitions, err := parseWrite(markdown, leading, readFrontmatter, within, budget)
 	found = definitions.found
 	if err != nil {
@@ -242,7 +237,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, found, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held, layout); err != nil {
+	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held); err != nil {
 		return nil, found, err
 	}
 	carryBlockIDs(doc, live)

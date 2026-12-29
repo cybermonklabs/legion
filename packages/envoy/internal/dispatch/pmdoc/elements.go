@@ -28,7 +28,6 @@ type elementCount struct {
 	limit, made int
 	nodes       int
 	standIn     int
-	measuring   bool
 }
 
 func newElementCount(limit int) elementCount {
@@ -40,7 +39,6 @@ type parseCount struct {
 	at, last        int
 	stopped         bool
 	server, standIn int
-	measuring       bool
 	parent          ast.Node
 	children        int
 }
@@ -51,7 +49,7 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	if c.limit == 0 {
 		return nil
 	}
-	count := &parseCount{write: c, at: -1, server: server, standIn: c.standIn, measuring: c.measuring}
+	count := &parseCount{write: c, at: -1, server: server, standIn: c.standIn}
 	pc.Set(elementCountKey, count)
 	return count
 }
@@ -214,29 +212,22 @@ func (s DocumentSize) TooLong() bool { return s.Bytes > MaxDocumentBytes }
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
 func MeasureDocument(markdown string) DocumentSize {
-	_, _, _, size := measureMarkdown(markdown)
-	return size
-}
-
-func measureMarkdown(markdown string) (weight, nodes, padding int, size DocumentSize) {
-	size.Bytes = len(markdown)
+	size := DocumentSize{Bytes: len(markdown)}
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(unmarked)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
-	budget := NewWriteBudget()
-	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, budget, 0)
-	nodes, padding = budget.elements.nodes, budget.cells
+	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
 	if err != nil || count.passed() {
-		return 0, nodes, padding, size
+		return size
 	}
 	if refused, _ := pc.Get(tablePaddingErrorKey).(error); refused != nil {
-		return 0, nodes, padding, size
+		return size
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		weight += nodeWeight(node, source[rest:])
+		size.Elements += nodeWeight(node, source[rest:])
 	}
-	size.Elements, size.Counted = weight, true
-	return weight, nodes, padding, size
+	size.Counted = true
+	return size
 }
 
 func (p *parseCount) weigh(root ast.Node, source []byte) {
@@ -249,12 +240,7 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 				continue
 			}
 		}
-		weight := nodeWeight(node, source)
-		if p.measuring {
-			p.write.made += weight
-			continue
-		}
-		if !p.write.spend(weight, 0) {
+		if !p.write.spend(nodeWeight(node, source), 0) {
 			p.at = nodeOffset(node)
 			return
 		}

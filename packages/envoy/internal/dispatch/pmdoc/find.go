@@ -125,7 +125,7 @@ type QuoteFinder struct {
 	valid          bool
 	prepared       bool
 	err            error
-	text           *documentText
+	text           flattenedText
 	inOneTextblock bool
 	textblocks     []Range
 	textblocksDone bool
@@ -157,7 +157,7 @@ func (f *QuoteFinder) FindSpelling(quote string, occurrence, near *int) (Range, 
 	if err != nil {
 		return Range{}, Spelling{}, err
 	}
-	return match.Range, f.text.flattened().spelling(match), nil
+	return match.Range, f.text.spelling(match), nil
 }
 
 func (f *QuoteFinder) OccurrenceOf(quote string, r Range) (occurrence, matches int, found bool) {
@@ -220,7 +220,7 @@ func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelli
 	if err != nil {
 		return Range{}, Spelling{}, err
 	}
-	return match.Range, f.text.flattened().spelling(match), nil
+	return match.Range, f.text.spelling(match), nil
 }
 
 func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, near *int) (quoteMatch, error) {
@@ -250,7 +250,7 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, nea
 	}
 
 	candidates := make([]Candidate, 0, len(matches))
-	around := contexts16{value: f.text.flattened().value}
+	around := contexts16{value: f.text.value}
 	for _, match := range matches {
 		candidates = append(candidates, Candidate{
 			Range:   match.Range,
@@ -295,7 +295,7 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	return f.cascade(quoteCascade[:], quote), nil
 }
 
-func (f *QuoteFinder) cascade(matchers []quoteMatcher, quote string) []quoteMatch {
+func (f *QuoteFinder) cascade(matchers []func(flattenedText, string) []quoteMatch, quote string) []quoteMatch {
 	var spans []quoteMatch
 	for _, matcher := range matchers {
 		matches := matcher(f.text, quote)
@@ -357,7 +357,7 @@ func (f *QuoteFinder) prepare() error {
 			f.err = f.doc.Validate()
 		}
 		if f.err == nil {
-			f.text = &documentText{held: f.doc.Children}
+			f.text = buildFlattenedText(f.doc, false)
 		}
 	}
 	return f.err
@@ -385,7 +385,7 @@ func ParseListItemQuote(quote string) ListItemQuote {
 	return item
 }
 
-func listItemQuoteMatches(doc *Node, text *documentText, item ListItemQuote) []quoteMatch {
+func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []quoteMatch {
 	type start struct{ from, end int }
 	var starts []start
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
@@ -541,6 +541,10 @@ type textForms struct {
 	normalized     []rune
 	spans          []range16
 	normalizedDone bool
+	doc            *Node
+	endSpaces      []Range
+	endSpacesDone  bool
+	lacking        map[inlineMarkup]lackingRunes
 }
 
 func (t flattenedText) units16() []uint16 {
@@ -559,100 +563,106 @@ func (t flattenedText) normalizedForm() ([]rune, []range16) {
 	return t.forms.normalized, t.forms.spans
 }
 
-type documentText struct {
-	held  []*Node
-	start int
-	text  *flattenedText
-	err   error
-}
-
-func (d *documentText) matches(stream quoteStream) []quoteMatch {
-	recorder := &textRecorder{}
-	var target quoteTarget = &recorder.matchList
-	if d.text == nil {
-		target = recorder
+func (t flattenedText) endSpaces() []Range {
+	if !t.forms.endSpacesDone {
+		t.forms.endSpaces = textblockEndSpaces(t.forms.doc)
+		t.forms.endSpacesDone = true
 	}
-	if err := scanQuotes(&blockWalk{held: d.held, start: d.start}, stream, target); err != nil && d.err == nil {
-		d.err = err
-	}
-	if d.text == nil {
-		d.text = recorder.flattened()
-	}
-	return recorder.matches
+	return t.forms.endSpaces
 }
 
-func (d *documentText) flattened() *flattenedText {
-	if d.text == nil {
-		d.matches(noQuote{})
-	}
-	return d.text
-}
-
-type matchList struct {
-	matches []quoteMatch
-}
-
-func (*matchList) enterElement(elementView, int)      {}
-func (*matchList) leaveElement(elementView, int, int) {}
-func (*matchList) closeTextNode(int, int)             {}
-func (l *matchList) add(match quoteMatch)             { l.matches = append(l.matches, match) }
-
-type textRecorder struct {
-	matchList
-	marked    bool
-	value     strings.Builder
-	positions []int
-	marks     []inlineMarkup
-}
-
-func (r *textRecorder) unit(char rune, pos, _, width int, markup inlineMarkup) {
-	r.value.WriteRune(char)
-	for offset := range width {
-		r.positions = append(r.positions, pos+offset)
-		if r.marked {
-			r.marks = append(r.marks, markup)
-		}
-	}
-}
-
-func (r *textRecorder) flattened() *flattenedText {
-	return &flattenedText{value: r.value.String(), positions: r.positions, marks: r.marks, forms: &textForms{}}
-}
-
-type noQuote struct{}
-
-func (noQuote) collect(func(quoteMatch))               {}
-func (noQuote) take(rune, int, int, int, inlineMarkup) {}
-func (noQuote) throughEndSpace() bool                 { return false }
-
-func quoteText(parsed *Node) flattenedText {
-	recorder := &textRecorder{marked: true}
-	_ = scanQuotes(&blockWalk{held: parsed.Children}, noQuote{}, recorder)
-	flat := recorder.flattened()
-	flat.links = linkedUnitsOf(parsed, flat.positions)
-	return *flat
-}
-
-func linkedUnitsOf(doc *Node, positions []int) []linkedUnits {
-	var linked []linkedUnits
-	unit := 0
+func textblockEndSpaces(doc *Node) []Range {
+	var spaces []Range
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if node.Type != "text" || nodeInlineMarkup(node)&inlineMarkupLink == 0 {
+		if !isTextblock(node.Type) {
 			return true
 		}
-		for unit < len(positions) && positions[unit] < pos {
-			unit++
+		from := end - 1
+		for index := len(node.Children) - 1; index >= 0 && node.Children[index].Type == "text"; index-- {
+			value := node.Children[index].Text
+			kept := strings.TrimRightFunc(value, unicode.IsSpace)
+			from -= text.Units16(value[len(kept):])
+			if kept != "" {
+				break
+			}
 		}
-		from := unit
-		for unit < len(positions) && positions[unit] < end {
-			unit++
-		}
-		if unit > from {
-			linked = append(linked, linkedUnits{from: from, to: unit, link: linkOf(node.Marks)})
+		if from < end-1 {
+			spaces = append(spaces, Range{From: from, To: end - 1})
 		}
 		return true
 	})
-	return linked
+	return spaces
+}
+
+func (t flattenedText) throughEndSpace(matches []quoteMatch) []quoteMatch {
+	if len(matches) == 0 {
+		return matches
+	}
+	spaces := t.endSpaces()
+	for index, match := range matches {
+		at := sort.Search(len(spaces), func(index int) bool { return spaces[index].From > match.To }) - 1
+		if at < 0 || match.To >= spaces[at].To {
+			continue
+		}
+		matches[index].textTo += spaces[at].To - match.To
+		matches[index].To = spaces[at].To
+	}
+	return matches
+}
+
+func flattenedTextSize(doc *Node) (units, bytes int) {
+	texts := 0
+	Walk(doc, func(node *Node) bool {
+		if node.Type != "text" {
+			return true
+		}
+		texts++
+		units += text.Units16(node.Text)
+		bytes += len(node.Text) + 2*strings.Count(node.Text, "\x00")
+		return true
+	})
+	if texts > 0 {
+		units += texts - 1
+		bytes += texts - 1
+	}
+	return units, bytes
+}
+
+func buildFlattenedText(doc *Node, links bool) flattenedText {
+	units, bytes := flattenedTextSize(doc)
+	var out strings.Builder
+	out.Grow(bytes)
+	positions := make([]int, 0, units)
+	marks := make([]inlineMarkup, 0, units)
+	var linked []linkedUnits
+	lastEnd := -1
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type != "text" {
+			return true
+		}
+		if lastEnd >= 0 && lastEnd != pos {
+			out.WriteByte(' ')
+			positions = append(positions, lastEnd)
+			marks = append(marks, 0)
+		}
+		markup := nodeInlineMarkup(node)
+		from := len(positions)
+		for _, char := range nulAsReplacement(node.Text) {
+			out.WriteRune(char)
+			width := text.RuneUnits16(char)
+			for offset := range width {
+				positions = append(positions, pos+offset)
+				marks = append(marks, markup)
+			}
+			pos += width
+		}
+		if links && markup&inlineMarkupLink != 0 {
+			linked = append(linked, linkedUnits{from: from, to: len(positions), link: linkOf(node.Marks)})
+		}
+		lastEnd = end
+		return true
+	})
+	return flattenedText{value: out.String(), positions: positions, marks: marks, links: linked, forms: &textForms{doc: doc}}
 }
 
 func linkOf(marks []Mark) linkTarget {
@@ -752,20 +762,26 @@ func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 	}
 	return written && !bare, own
 }
-type quoteMatcher func(text *documentText, quote string) []quoteMatch
-
 
 var (
-	quoteCascade   = [...]quoteMatcher{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
+	quoteCascade   = [...]func(flattenedText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
 	writtenCascade = quoteCascade[:2]
 )
 
-func exactQuoteMatches(text *documentText, quote string) []quoteMatch {
-	stream := newExactStream(quote)
-	if stream == nil {
-		return nil
+func exactQuoteMatches(flat flattenedText, quote string) []quoteMatch {
+	needle := text.Encode16(quote)
+	var matches []quoteMatch
+	for _, offset := range findAllUnits(flat.units16(), needle) {
+		matches = append(matches, quoteMatch{
+			Range: Range{
+				From: flat.positions[offset],
+				To:   flat.positions[offset+len(needle)-1] + 1,
+			},
+			textFrom: offset,
+			textTo:   offset + len(needle),
+		})
 	}
-	return text.matches(stream)
+	return matches
 }
 
 type range16 struct {
@@ -773,20 +789,42 @@ type range16 struct {
 	to   int
 }
 
-func normalizedQuoteMatches(text *documentText, quote string) []quoteMatch {
-	stream := newNormalizedStream(quote)
-	if stream == nil {
+func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
+	normalizedText, textSpans := text.normalizedForm()
+	needle, quoteSpans := normalizedRanges(quote)
+	if len(needle) == 0 || len(textSpans) == 0 || len(quoteSpans) == 0 {
 		return nil
 	}
-	return text.matches(stream)
+
+	var matches []quoteMatch
+	for _, offset := range findAllRunes(normalizedText, needle) {
+		from := textSpans[offset].from
+		to := textSpans[offset+len(needle)-1].to
+		matches = append(matches, quoteMatch{
+			Range: Range{
+				From: text.positions[from],
+				To:   text.positions[to-1] + 1,
+			},
+			textFrom: from,
+			textTo:   to,
+		})
+	}
+	if unicode.IsSpace(lastRune(quote)) {
+		return text.throughEndSpace(matches)
+	}
+	return matches
 }
 
-func markdownQuoteMatches(text *documentText, quote string) []quoteMatch {
-	stream := newMarkdownStream(quote)
-	if stream == nil {
+func markdownQuoteMatches(text flattenedText, quote string) []quoteMatch {
+	rendered, marked := renderedMarkdownQuote(quote)
+	if !marked {
 		return nil
 	}
-	return text.matches(stream)
+	matches := normalizedMarkdownQuoteMatches(text, &rendered)
+	if unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value)) {
+		return text.throughEndSpace(matches)
+	}
+	return matches
 }
 
 func renderedMarkdownQuote(quote string) (flattenedText, bool) {
@@ -794,7 +832,7 @@ func renderedMarkdownQuote(quote string) (flattenedText, bool) {
 	if err != nil {
 		return flattenedText{}, false
 	}
-	rendered := quoteText(parsed)
+	rendered := buildFlattenedText(parsed, true)
 	if rendered.value == quote || !hasInlineMarkup(rendered.marks) && !holdsCharacterReference(quote) {
 		return flattenedText{}, false
 	}
@@ -823,6 +861,108 @@ func hasInlineMarkup(marks []inlineMarkup) bool {
 	return false
 }
 
+func normalizedMarkdownQuoteMatches(text flattenedText, quote *flattenedText) []quoteMatch {
+	normalizedText, textSpans := text.normalizedForm()
+	needle, quoteSpans := quote.normalizedForm()
+	if len(needle) == 0 || len(textSpans) == 0 || len(quoteSpans) == 0 {
+		return nil
+	}
+
+	offsets := findAllRunes(normalizedText, needle)
+	if len(offsets) == 0 {
+		return nil
+	}
+	checks := quoteMarkupChecks(text, *quote)
+	var matches []quoteMatch
+	for _, offset := range offsets {
+		if slices.ContainsFunc(checks, func(check markupCheck) bool { return !check.holdsAt(offset) }) {
+			continue
+		}
+		from := textSpans[offset].from
+		to := textSpans[offset+len(needle)-1].to
+		matches = append(matches, quoteMatch{
+			Range: Range{
+				From: text.positions[from],
+				To:   text.positions[to-1] + 1,
+			},
+			textFrom: from,
+			textTo:   to,
+			quote:    quote,
+			offset:   offset,
+		})
+	}
+	return matches
+}
+
+type markupCheck struct {
+	carried []uint64
+	text    lackingRunes
+}
+
+type lackingRunes struct {
+	bits []uint64
+	next []int
+}
+
+func quoteMarkupChecks(text, quote flattenedText) []markupCheck {
+	_, spans := quote.normalizedForm()
+	var checks []markupCheck
+	for _, mark := range [...]inlineMarkup{inlineMarkupCode, inlineMarkupStrong, inlineMarkupEmphasis, inlineMarkupLink} {
+		carried := runeBits(quote.marks, spans, func(markup inlineMarkup) bool { return markup&mark != 0 })
+		if slices.ContainsFunc(carried, func(word uint64) bool { return word != 0 }) {
+			checks = append(checks, markupCheck{carried: carried, text: text.runesLacking(mark)})
+		}
+	}
+	return checks
+}
+
+func (c markupCheck) holdsAt(offset int) bool {
+	first, shift := offset/64, offset%64
+	words := uint64(0)
+	defer func() { findWork.Add(words) }()
+	for word := c.text.next[first]; word <= first+len(c.carried); word = c.text.next[word+1] {
+		words++
+		lacking, index := c.text.bits[word], word-first
+		if index < len(c.carried) && c.carried[index]&(lacking>>shift) != 0 {
+			return false
+		}
+		if index > 0 && c.carried[index-1]&(lacking<<(64-shift)) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (t flattenedText) runesLacking(mark inlineMarkup) lackingRunes {
+	lacking, done := t.forms.lacking[mark]
+	if !done {
+		_, spans := t.normalizedForm()
+		lacking.bits = runeBits(t.marks, spans, func(markup inlineMarkup) bool { return markup&mark == 0 })
+		lacking.next = make([]int, len(lacking.bits)+1)
+		lacking.next[len(lacking.bits)] = math.MaxInt
+		for word := len(lacking.bits) - 1; word >= 0; word-- {
+			lacking.next[word] = lacking.next[word+1]
+			if lacking.bits[word] != 0 {
+				lacking.next[word] = word
+			}
+		}
+		if t.forms.lacking == nil {
+			t.forms.lacking = map[inlineMarkup]lackingRunes{}
+		}
+		t.forms.lacking[mark] = lacking
+	}
+	return lacking
+}
+
+func runeBits(marks []inlineMarkup, spans []range16, holds func(inlineMarkup) bool) []uint64 {
+	bits := make([]uint64, len(spans)/64+1)
+	for index, span := range spans {
+		if holds(markupInRange(marks, span)) {
+			bits[index/64] |= 1 << (index % 64)
+		}
+	}
+	return bits
+}
 
 func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
 	var markup inlineMarkup
@@ -866,7 +1006,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	return nearest
 }
 
-func headingQuoteMatches(doc *Node, text *documentText, title string) []quoteMatch {
+func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMatch {
 	if strings.TrimSpace(title) == "" {
 		return nil
 	}
@@ -884,7 +1024,7 @@ func headingQuoteMatches(doc *Node, text *documentText, title string) []quoteMat
 		var matches []quoteMatch
 		for _, match := range candidates {
 			index := sort.Search(len(headings), func(index int) bool { return headings[index].To > match.From })
-			if index < len(headings) && wholeText(text.flattened(), match, headings[index]) {
+			if index < len(headings) && wholeText(text, match, headings[index]) {
 				matches = append(matches, match)
 			}
 		}
@@ -898,7 +1038,7 @@ func headingQuoteMatches(doc *Node, text *documentText, title string) []quoteMat
 	return nil
 }
 
-func wholeText(text *flattenedText, match quoteMatch, block Range) bool {
+func wholeText(text flattenedText, match quoteMatch, block Range) bool {
 	if match.From < block.From || match.To > block.To {
 		return false
 	}
@@ -957,6 +1097,44 @@ func firstRunes(value string, count int) string {
 	return value
 }
 
+func findAllUnits(haystack, needle []uint16) []int {
+	return findAll(haystack, needle)
+}
+
+func findAllRunes(haystack, needle []rune) []int {
+	return findAll(haystack, needle)
+}
+
+func findAll[E comparable](haystack, needle []E) []int {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return nil
+	}
+	borders := make([]int, len(needle))
+	for index, length := 1, 0; index < len(needle); index++ {
+		for length > 0 && needle[index] != needle[length] {
+			length = borders[length-1]
+		}
+		if needle[index] == needle[length] {
+			length++
+		}
+		borders[index] = length
+	}
+	var matches []int
+	matched := 0
+	for index, element := range haystack {
+		for matched > 0 && element != needle[matched] {
+			matched = borders[matched-1]
+		}
+		if element == needle[matched] {
+			matched++
+		}
+		if matched == len(needle) {
+			matches = append(matches, index-len(needle)+1)
+			matched = borders[matched-1]
+		}
+	}
+	return matches
+}
 
 func normalizedRanges(value string) ([]rune, []range16) {
 	out := make([]rune, 0, len(value))
