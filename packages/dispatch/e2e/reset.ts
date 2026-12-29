@@ -53,6 +53,7 @@ const tables = [
   "ci_head_evidence",
   "pull_request_event_window_checks",
   "check_states_owed",
+  "check_state_pull_scope_owed",
   "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
@@ -90,10 +91,12 @@ const tables = [
   "issue_folds",
   "issues_never_appended",
   "projects",
+  "project_repository_ids",
   "project_rank_orders",
   "core_outage_items",
   "delivery_rank_issue_revisions",
   "delivery_rank_project_revisions",
+  "delivery_rank_order_wakes",
   "people",
   "priority_tuples",
   "priority_nodes",
@@ -155,6 +158,8 @@ const tables = [
   "github_snippet_files",
   "github_snippet_refs",
   "github_read_claims",
+  "repository_default_branch_read_retries",
+  "repository_default_branches",
   "pull_request_attribution_moves",
   "pull_request_link_reads",
   "pull_request_moves_owed",
@@ -184,6 +189,7 @@ const tables = [
   "merge_window_queues",
   "merge_window_readiness_check_runs",
   "merge_window_readiness_policy_fences",
+  "workflow_task_readiness_base_tips",
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
@@ -314,6 +320,10 @@ const kept: Readonly<Record<string, string>> = {
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
     "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
+  qualified_need_activation:
+    "the deployment's activation fence and approval time for cross-issue plan needs, which the migration seeds and the deployment updates",
+  qualified_need_legacy_instances:
+    "the deployment's census of server processes below the qualified-needs schema floor, which activation checks before it accepts cross-issue plan needs",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
@@ -339,6 +349,8 @@ const kept: Readonly<Record<string, string>> = {
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   session_projects_filled: "marks a fill done",
+  workflow_task_readiness_repositories:
+    "Dispatch writes the repositories whose task readiness it watches at startup, and the same server uses those settings after each reset (cmd/dispatch/startup_database.go)",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
@@ -448,6 +460,8 @@ async function resetDatabaseOnce(): Promise<void> {
         IF cardinality(ended) > 0 THEN
           RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
+        PERFORM pg_advisory_xact_lock(1280266064, hashtext('merge-window-reconcile'));
+        UPDATE duty_lease_generations SET generation = generation + 1 WHERE name = 'merge-window-reconcile';
         -- The closure the deletes below reach (truncated, above this function).
         ${truncated()}
         SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;

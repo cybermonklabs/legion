@@ -83,7 +83,7 @@ func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *ev
 			} else {
 				failures = append(failures, fmt.Errorf("read the default branch of %s: %w", repo, err))
 			}
-			if _, err := pool.Exec(ctx, `
+			if _, err := duty.ExecFenced(ctx, pool, `
 				insert into repository_default_branch_read_retries (repo, retry_at) values ($1, $2)
 				on conflict (repo) do update set retry_at = excluded.retry_at`, repo, readAt.Add(delay)); err != nil {
 				failures = append(failures, fmt.Errorf("delay the next default branch read of %s: %w", repo, err))
