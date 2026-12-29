@@ -1,6 +1,6 @@
 """matrix.py <dsn> <out.jsonl> <name=port> ...: one typical and the worst-size request of every route and read shape that production
 read at a past time without a search (past-time-reads.tsv), and every kind of issue list, at a recent and at the oldest past time."""
-import datetime, json, subprocess, sys, urllib.parse as u, urllib.request as r
+import datetime, json, os, subprocess, sys, urllib.parse as u, urllib.request as r
 DEADLINE = 10; SPAN = 74 * 86_400; OLDEST = 2_462_568
 dsn, dry = sys.argv[1], '--facts' in sys.argv
 def sql(text):
@@ -68,6 +68,17 @@ out, servers, counts = open(sys.argv[2], 'a'), [a.split('=') for a in sys.argv[3
 newest, oldest, early = (datetime.datetime.fromisoformat(t) for t in (newest, oldest, early)); stamp = lambda t: t.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 CUTS = [('an hour', newest - datetime.timedelta(hours=1)), ('the oldest of production', newest - (newest - oldest) * (OLDEST / SPAN))]
 LIST_CUTS = CUTS[:1] + [('a day', newest - datetime.timedelta(days=1))] + CUTS[1:] + [('a quarter of the log', early)]
+SHARES = [float(s) for s in os.environ.get('LIST_SHARES', '').split(',') if s]  # past times of the lists by the share of the issues that changed since, for a database whose issues change faster than production's
+if SHARES:
+    LIST_CUTS = []
+    for share in SHARES:
+        low, high = oldest, newest
+        for _ in range(40):
+            mid = low + (high - low) / 2; then, changed = map(int, sql(f"select count(*), count(*) filter (where updated_at > '{stamp(mid)}') from public.issues where created_at <= '{stamp(mid)}'")[0])
+            if then and changed / then > share: low = mid
+            else: high = mid
+        then, changed = map(int, sql(f"select count(*), count(*) filter (where updated_at > '{stamp(high)}') from public.issues where created_at <= '{stamp(high)}'")[0]); LIST_CUTS.append((f'{share:.0%} changed', high)); print(f'CUT {share:.0%}: {stamp(high)}, {(newest - high).total_seconds():.0f} s back, {changed} of {then} issues changed since', flush=True)
+    ROUTES = []
 def get(port, path, who='alice', timeout=900, more={}):
     try:
         with r.urlopen(r.Request(f'http://127.0.0.1:{port}{path}', headers={'Z-As': who, **more}), timeout=timeout) as a: return a.status, a.read()
@@ -82,7 +93,7 @@ def measure(kind, route, shape, size, at, cut, target, who='alice'):
     target += ('&' if '?' in target else '?') + 'as_of=' + q(stamp(cut)); line = []
     huge = False
     for name, port in sorted(servers, key=lambda s: s[0] == 'main') if kind == 'list' else servers:
-        if kind == 'list' and name == 'main' and not huge: continue  # main reads the lists that their size leaves out, for the guard against a slower largest list, and no other
+        if kind == 'list' and name == 'main' and not huge and not SHARES: continue  # main reads the lists that their size leaves out, for the guard against a slower largest list, and no other
         reads = []
         while len(reads) < 4 and not (reads and reads[-1][1] == 'closed'): reads.append(ask(name, port, target, who))
         reads = reads[1:] or reads; ms = sorted(x[0] for x in reads); status = sorted({str(x[1]) for x in reads}); size_of = reads[-1][2]
