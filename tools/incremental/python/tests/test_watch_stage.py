@@ -374,6 +374,8 @@ FOUND = {
     "os.path.getsize('words.txt')": {},
     "open('no')": {"no": None},
     "open('words.txt')": {},
+    "os.path.exists('words.txt'); open('words.txt')": {},
+    "os.path.isdir('notes'); os.open('notes', os.O_RDONLY)": {},
     "os.mkdir('notes')": {"notes": "directory"},
     "os.remove('no')": {"no": None},
     # Somebody else makes it: after the look, and between two of them.
