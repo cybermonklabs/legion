@@ -158,10 +158,15 @@ func TestCommandBarAnswersNothingFromAProjectThePersonMayNotSee(t *testing.T) {
 
 func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 	t.Parallel()
-	w := newCommandWitness(t)
+	ctx, w := t.Context(), newCommandWitness(t)
 	key := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
-	var listener *AgentListener
-	startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { listener = a })
+	w.ask(t, goingRunInput{Words: "what is open on the ferry", Line: "ask"})
+	planner := w.server.changePlanner(ctx)
+	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "mounted-reads"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	work := questionWork{&changeWork{a: planner, run: *claim.Run}}
 	for _, read := range []struct {
 		path    string
 		mounted bool
@@ -172,8 +177,12 @@ func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 		{"/api/v2/going-runs", false},
 		{"/api/v2/issues/" + key + "/no-such-read", false},
 	} {
-		if mounted := listener.readsMounted(t.Context(), read.path); mounted != read.mounted {
-			t.Errorf("the command bar reads %s: %t, want %t", read.path, mounted, read.mounted)
+		got, err := work.Get(ctx, "Read "+read.path, read.path)
+		switch {
+		case read.mounted && (err != nil || got.Status != http.StatusOK):
+			t.Errorf("the command bar reads %s: status %d, %v; want 200", read.path, got.Status, err)
+		case !read.mounted && err == nil:
+			t.Errorf("the command bar reads %s: status %d and no error, want an error that it reads no such route", read.path, got.Status)
 		}
 	}
 }
