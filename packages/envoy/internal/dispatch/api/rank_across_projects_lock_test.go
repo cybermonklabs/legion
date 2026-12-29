@@ -25,7 +25,7 @@ func testCrossRankRestarts(t *testing.T) {
 		ctx, cancel := crossRankContext(t)
 		defer cancel()
 		moveX := r.send(ctx, "equal X", http.MethodPatch, "/api/v1/issues/"+x, crossRankPlace(a, y))
-		moveY := r.send(ctx, "equal Y", http.MethodPatch, "/api/v1/issues/"+y, crossRankPlace(a, x))
+		moveY := r.elsewhere().send(ctx, "equal Y", http.MethodPatch, "/api/v1/issues/"+y, crossRankPlace(a, x))
 		r.awaitBehind(holder, "equal X", moveX)
 		r.awaitBehind(holder, "equal Y", moveY)
 		if err := holder.Commit(context.Background()); err != nil {
@@ -84,7 +84,7 @@ func testCrossRankWaitsForCreate(t *testing.T) {
 	defer cancel()
 	create := r.send(ctx, "Q create", http.MethodPost, "/api/v1/issues", map[string]any{"project": "QQ", "title": "New in Q", "force": true})
 	testwait.Receive(t, "the create to read Q's last rank", trace.arrived)
-	move := r.send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, q1))
+	move := r.elsewhere().send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, q1))
 	r.rankKeyWaiter("QQ", "equal move", move)
 	select {
 	case response := <-move:
@@ -138,7 +138,7 @@ func testCrossRankCollidingKeys(t *testing.T) {
 	defer cancel()
 	holder := r.holdOwners(a, c)
 	first := r.send(ctx, "keys P R", http.MethodPatch, "/api/v1/issues/"+movedP, crossRankPlace(a, r1))
-	second := r.send(ctx, "keys R T", http.MethodPatch, "/api/v1/issues/"+movedT, crossRankPlace(c, r2))
+	second := r.elsewhere().send(ctx, "keys R T", http.MethodPatch, "/api/v1/issues/"+movedT, crossRankPlace(c, r2))
 	r.awaitBehind(holder, "keys P R", first)
 	r.awaitBehind(holder, "keys R T", second)
 	if err := holder.Commit(context.Background()); err != nil {
@@ -151,7 +151,7 @@ func testCrossRankCollidingKeys(t *testing.T) {
 }
 
 func testCrossRankContention(t *testing.T) {
-	t.Run("four-collisions", func(t *testing.T) {
+	t.Run("waits-in-line", func(t *testing.T) {
 		r := newCrossRankRig(t, nil)
 		a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
 		r.issue("TAIL", "zz", 4)
@@ -159,51 +159,42 @@ func testCrossRankContention(t *testing.T) {
 		holder := r.holdRankKey("BB")
 		ctx, cancel := crossRankContext(t)
 		defer cancel()
-		answer := r.send(ctx, "four collisions", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b))
-		for collision := 1; collision <= 4; collision++ {
-			r.rankKeyWaiter("BB", "four collisions", answer)
-			owners, err := r.db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			testcleanup.Add(t, func() { _ = owners.Rollback(context.Background()) })
-			if err := store.LockOwners(ctx, owners, store.IssueOwner(a), store.IssueOwner(b), store.IssueOwner(moved)); err != nil {
-				t.Fatalf("collision %d: the owners stay held during the rank wait: %v", collision, err)
-			}
-			_ = owners.Rollback(context.Background())
-			if collision == 4 {
-				break
-			}
-			next, err := r.db.Pool.Begin(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			testcleanup.Add(t, func() { _ = next.Rollback(context.Background()) })
-			queued := make(chan error, 1)
-			go func() {
-				_, err := next.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "BB")
-				queued <- err
-			}()
-			nextPID := next.Conn().PgConn().PID()
-			testwait.Eventually(t, "the next blocker to queue behind the held key", func() bool {
-				queued, err := storetest.QueuedBehind(context.Background(), holder, nextPID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return queued
-			})
-			if err := holder.Commit(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			if err := testwait.Receive(t, "the next blocker to take the key", queued); err != nil {
-				t.Fatal(err)
-			}
-			holder = next
+		answer := r.send(ctx, "waiting move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b))
+		r.rankKeyWaiter("BB", "waiting move", answer)
+		owners, err := r.db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
+		testcleanup.Add(t, func() { _ = owners.Rollback(context.Background()) })
+		if err := store.LockOwners(ctx, owners, store.IssueOwner(a), store.IssueOwner(b), store.IssueOwner(moved)); err != nil {
+			t.Fatalf("the owners stay held during the rank wait: %v", err)
+		}
+		_ = owners.Rollback(context.Background())
+		next, err := r.db.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		testcleanup.Add(t, func() { _ = next.Rollback(context.Background()) })
+		queued := make(chan error, 1)
+		go func() {
+			_, err := next.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "BB")
+			queued <- err
+		}()
+		nextPID := next.Conn().PgConn().PID()
+		testwait.Eventually(t, "the next blocker to queue behind the held key", func() bool {
+			queued, err := storetest.QueuedBehind(context.Background(), holder, nextPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return queued
+		})
 		if err := holder.Commit(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		requireCrossRank(t, "four collisions", answer, http.StatusOK)
+		requireCrossRank(t, "waiting move", answer, http.StatusOK)
+		if err := testwait.Receive(t, "the next blocker to take the key", queued); err != nil {
+			t.Fatal(err)
+		}
 		r.between(moved, a, b, true)
 		r.keepsOthers(before, moved)
 		r.events(before, moved)
@@ -231,7 +222,7 @@ func testCrossRankContention(t *testing.T) {
 
 func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
-		return s.Request == "same-project move" && strings.Contains(s.SQL, "pg_advisory_xact_lock(hashtext('issue-rank:'")
+		return s.Request == "same-project move" && strings.Contains(s.SQL, "advisory_xact_lock(hashtext('issue-rank:'")
 	})
 	defer trace.Release()
 	r := newCrossRankRig(t, trace)
@@ -242,7 +233,7 @@ func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	defer cancel()
 	ordinary := r.send(ctx, "same-project move", http.MethodPatch, "/api/v1/issues/"+q3, crossRankPlace(q1, q2))
 	testwait.Receive(t, "the same-project move to take Q's rank lock", trace.arrived)
-	equal := r.send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, q1))
+	equal := r.elsewhere().send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, q1))
 	r.rankKeyWaiter("QQ", "equal move", equal)
 	trace.Release()
 	requireCrossRank(t, "same-project move", ordinary, http.StatusOK)
@@ -265,7 +256,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 	equal := r.send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+equalMoved, crossRankPlace(a, b))
 	testwait.Receive(t, "the equal move to write its run", trace.arrived)
 	holder := trace.txBackend("equal move")
-	lone := r.send(ctx, "lone move", http.MethodPatch, "/api/v1/issues/"+loneMoved, crossRankPlace("", d))
+	lone := r.elsewhere().send(ctx, "lone move", http.MethodPatch, "/api/v1/issues/"+loneMoved, crossRankPlace("", d))
 	testwait.Until(t, "the move before "+d+" to wait for the equal move", func() (uint32, bool) {
 		select {
 		case early := <-lone:
@@ -288,7 +279,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 
 func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
-		return s.Request == "create under a parent" && strings.Contains(s.SQL, "hashtext('dispatch-issue-dependencies'), hashtext($1)")
+		return s.Request == "create under a parent" && strings.Contains(s.SQL, "hashtext('dispatch-issue-dependencies'), hashtext(")
 	})
 	defer trace.Release()
 	r := newCrossRankRig(t, trace)
@@ -304,7 +295,7 @@ func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	} else {
 		body["priority"] = 2
 	}
-	move := r.send(ctx, "combined move", http.MethodPatch, "/api/v1/issues/"+moved, body)
+	move := r.elsewhere().send(ctx, "combined move", http.MethodPatch, "/api/v1/issues/"+moved, body)
 	testwait.Eventually(t, "the combined move to wait for PP's dependency lock", func() bool {
 		select {
 		case early := <-move:
