@@ -120,6 +120,7 @@ async function commentOn(page: Page, quote: string, body: string): Promise<void>
   const composer = page.getByRole("form", { name: "Comment composer" });
   await composer.getByLabel("Comment").fill(body);
   await composer.getByRole("button", { exact: true, name: "Send" }).click();
+  await expect(composer).toBeHidden();
 }
 
 // SLOW(>=2s): a comment, a clipboard copy and paste and a paragraph split, each a live write.
@@ -144,9 +145,36 @@ test("a copy of commented text above the original leaves the comment on the orig
     const { anchor, id } = await anchoredComment(issue.key, artifactId, "Hold these words.");
 
     await selectEditorText(page, "gamma.");
+    await expect(documentEditor(page)).toBeFocused();
+    const probe = (step: string) =>
+      page.evaluate(async (step) => {
+        const selection = window.getSelection();
+        let clipboard: unknown = null;
+        try {
+          clipboard = await Promise.all(
+            (await navigator.clipboard.read()).map(async (item) => ({
+              types: item.types,
+              texts: await Promise.all(item.types.map(async (type) => (await (await item.getType(type)).text()).slice(0, 400))),
+            }))
+          );
+        } catch (error) {
+          clipboard = String(error);
+        }
+        return JSON.stringify({
+          active: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName,
+          clipboard,
+          selection: selection?.toString(),
+          step,
+        });
+      }, step);
+    testInfo.annotations.push({ description: await probe("before copy"), type: "probe" });
     await page.keyboard.press("ControlOrMeta+C");
+    testInfo.annotations.push({ description: await probe("after copy"), type: "probe" });
     await placeCaret(page, "before", "Intro.");
+    testInfo.annotations.push({ description: await probe("before paste"), type: "probe" });
     await page.keyboard.press("ControlOrMeta+V");
+    testInfo.annotations.push({ description: await probe("after paste"), type: "probe" });
+    for (const note of testInfo.annotations) console.log(`PROBE ${note.type} ${note.description}`);
     await expect(documentEditor(page)).toContainText("gamma.Intro.");
     await placeCaret(page, "before", "gamma.", documentEditor(page).locator("p").nth(2));
     await page.keyboard.press("Enter");
