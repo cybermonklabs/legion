@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import type {
-  RepairContext,
-  ReviewRepairDelivery,
+import {
+  type RepairContext,
+  type ReviewRepairDelivery,
+  replacementOf,
 } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-contract.ts";
 import { dispatchRepair } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-dispatch.ts";
 import { githubRepair } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-github.ts";
@@ -58,6 +59,22 @@ test.each([
   { comment: "Do not choose red. I would choose green.", selected: ["green"], expected: ["green"] },
   { comment: "Choose red.\nSelect: green", selected: ["red"], expected: ["green"] },
   { comment: "If the checks pass, choose red.", selected: ["red"], expected: null },
+  {
+    comment: "Do not choose red. Example to avoid:\n```text\nSelect: red\n```",
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: "Do not choose red.\n~~~text\nChoose red.\n~~~",
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: "Example to avoid:\n\n> Choose red.",
+    selected: ["red"],
+    expected: null,
+  },
+  { comment: "Do not choose red.\n\nSelect: `green`", selected: ["red"], expected: ["green"] },
   { comment: "Do not answer red.", selected: [], proposedText: "red", expected: null },
 ])(
   "a source write requires an affirmative option choice in $comment",
@@ -104,77 +121,151 @@ test.each([
   }
 );
 
-test("approval is sent back at the judged document version and confirmed from its reviews", async () => {
-  const id = "ae65ed3b-dfeb-4424-a68f-d021ba8eb994";
-  const ask = "31aac5ba-7271-4dff-8402-b2523056eb44";
-  const base = `/api/v1/artifacts/${id}`;
-  const documents = [{ artifact_id: id, version: 7 }];
-  const original = {
-    id: "ce921c8f-b620-4438-b641-4289e3d183c8",
-    artifact_id: id,
-    version: 7,
-    state: "approved",
-    created_at: acted,
-    actor: originalActor,
-    ask_id: ask,
+test("approval action must follow the owner's affirmative choice", () => {
+  const { correction } = context("dispatch://FIX-10", {}, null, async () => {
+    throw new Error("The decision parser must not read a source");
+  });
+  correction.kind = "approvals";
+  correction.answer = "Do not approve this. Request changes because the rollback step is missing.";
+  const replacement = {
+    kind: "approval",
+    action: "approved",
+    reason: "the rollback step is missing",
   };
-  let review: Record<string, unknown> = original;
+  correction.owner_answer = { replacement };
+  expect(replacementOf(correction)).toBeUndefined();
+  correction.owner_answer = { replacement: { ...replacement, action: "changes_requested" } };
+  expect(replacementOf(correction)).toMatchObject({ action: "changes_requested" });
+  correction.answer = `${correction.answer}\n\nSelect: changes_requested`;
+  correction.owner_answer = { replacement };
+  expect(replacementOf(correction)).toMatchObject({ action: "changes_requested" });
+  correction.answer = "The rollback step is missing.\n\n```\nSelect: approved\n```";
+  expect(replacementOf(correction)).toBeUndefined();
+});
+
+test("a closed approval repair binds the complete request and confirms every member", async () => {
+  const id = "ae65ed3b-dfeb-4424-a68f-d021ba8eb994";
+  const sibling = "9450ed76-2835-4b66-8010-3ab02c1357ba";
+  const ask = "31aac5ba-7271-4dff-8402-b2523056eb44";
+  const documents = [
+    { artifact_id: id, version: 7 },
+    { artifact_id: sibling, version: 3 },
+  ];
+  const originalAnswer = {
+    at: acted,
+    user: "owner@example.com",
+    selected: ["Approve"],
+    text: "Initial approval",
+    act: { session: "judging", token_id: "original-token" },
+  };
+  const observedAsk = {
+    id: ask,
+    issue_key: "FIX-10",
+    kind: "approval",
+    state: "answered",
+    edited_at: null as string | null,
+    author: { kind: "user", id: "asker@example.com" },
+    approval: { documents },
+    answer: originalAnswer,
+  };
+  const mainReview = "ce921c8f-b620-4438-b641-4289e3d183c8";
+  const otherReview = "4270b7f2-cbe6-4f84-9d5b-2fd751e33867";
+  const priorReview = (artifact_id: string, version: number, reviewId: string) => ({
+    artifact_id,
+    version,
+    id: reviewId,
+    state: "approved",
+    reason: "Initial approval",
+    created_at: acted,
+    actor: { ...originalActor, act: originalAnswer.act },
+    ask_id: ask,
+  });
+  const priorMain = priorReview(id, 7, mainReview);
+  const priorSibling = priorReview(sibling, 3, otherReview);
+  const priorReviews = [priorMain, priorSibling];
+  const sourceReviews = new Map(priorReviews.map((review) => [review.artifact_id, review]));
+  let sourceAsk = observedAsk;
   const ctx = context(
     `dispatch://FIX-10/ask/${ask}`,
-    { review: original },
+    undefined,
     { documents },
     async ({ path }) => {
-      if (path === `/api/v1/asks/${ask}`)
-        return {
-          ask: {
-            id: ask,
-            issue_key: "FIX-10",
-            kind: "approval",
-            state: "answered",
-            author: { kind: "user", id: "asker@example.com" },
-            approval: { documents },
-          },
-        };
-      if (path === base)
-        return {
-          id,
-          issue_key: "FIX-10",
-          approval: { state: review.state, latest_version: 7, at: review.created_at },
-        };
-      if (path === `${base}/reviews`) return [review];
+      if (path === `/api/v1/asks/${ask}`) return { ask: sourceAsk };
+      for (const document of documents) {
+        if (path === `/api/v1/artifacts/${document.artifact_id}/reviews`)
+          return [sourceReviews.get(document.artifact_id)];
+      }
       throw new Error(`Unexpected path ${path}`);
     }
   );
-  const change = await dispatchRepair(ctx, {
-    kind: "approval",
-    action: "changes_requested",
-    reason: "Add a rollback step.",
-  });
+  ctx.original.judge_session = "judging";
+  ctx.original.token_id = "original-token";
+  ctx.original.read_back = { ask: observedAsk, answer: originalAnswer, reviews: priorReviews };
+  const prepare = () =>
+    dispatchRepair(ctx, {
+      kind: "approval",
+      action: "changes_requested",
+      reason: "Add a rollback step.",
+    });
+  sourceReviews.set(sibling, { ...priorSibling, id: "competing-review" });
+  expect((await prepare()).current).toBe(false);
+  sourceReviews.set(sibling, priorSibling);
+  sourceAsk = { ...observedAsk, edited_at: corrected };
+  expect((await prepare()).current).toBe(false);
+  sourceAsk = { ...observedAsk, answer: { ...originalAnswer, at: corrected } };
+  expect((await prepare()).current).toBe(false);
+  sourceAsk = observedAsk;
+  const change = await prepare();
   expect(change.current).toBe(true);
   expect(change.operation.write?.("fix")).toMatchObject({
     authority: "owner",
-    path: `${base}/versions/7/reviews`,
+    path: `/api/v2/asks/${ask}/approval-review-corrections`,
     body: {
+      expected_edited_at: null,
+      expected_answer_at: acted,
+      documents: [
+        { artifact_id: id, version: 7, expected_review_id: mainReview },
+        { artifact_id: sibling, version: 3, expected_review_id: otherReview },
+      ],
       state: "changes_requested",
       reason:
         "Add a rollback step.\n\nThe owner's proxy wrote this.\n\n<!-- owner-proxy-repair:fix -->",
+      actor: { kind: "session", id: "repair" },
     },
   });
-  review = {
-    ...original,
-    id: "a6875b43-77b9-40c9-8749-0ded3daa09f5",
-    ask_id: null,
-    state: "changes_requested",
-    reason:
-      "Add a rollback step.\n\nThe owner's proxy wrote this.\n\n<!-- owner-proxy-repair:fix -->",
-    created_at: repaired,
-    actor: { ...originalActor, act: { session: "repair" } },
+  const repairActor = { session: "repair", token_id: "new-token" };
+  const reason =
+    "Add a rollback step.\n\nThe owner's proxy wrote this.\n\n<!-- owner-proxy-repair:fix -->";
+  sourceAsk = {
+    ...observedAsk,
+    answer: {
+      at: repaired,
+      user: "owner@example.com",
+      selected: ["Request changes"],
+      text: reason,
+      act: repairActor,
+    },
   };
-  expect(await change.readBack("repair", "wrong-key")).toBeUndefined();
-  expect(await change.readBack("repair", "fix")).toEqual({
-    id: "a6875b43-77b9-40c9-8749-0ded3daa09f5",
+  const replacementReview = {
+    state: "changes_requested",
+    reason,
+    created_at: repaired,
+    actor: { ...originalActor, act: repairActor },
+  };
+  sourceReviews.set(id, { ...priorMain, ...replacementReview, id: "new-main-review" });
+  expect(await change.readBack("repair", "fix", "new-token")).toBeUndefined();
+  sourceReviews.set(sibling, {
+    ...priorSibling,
+    ...replacementReview,
+    id: "new-sibling-review",
+  });
+  expect(await change.readBack("repair", "wrong-key", "new-token")).toBeUndefined();
+  expect(await change.readBack("repair", "fix", "different-token")).toBeUndefined();
+  expect(await change.readBack("repair", "fix", "new-token")).toEqual({
+    id: `${ask}:${repaired}`,
     at: repaired,
-    link: `dispatch://FIX-10/artifact/${id}@v7`,
+    link: `dispatch://FIX-10/ask/${ask}`,
+    decision: "Request changes",
   });
 });
 

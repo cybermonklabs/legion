@@ -1,6 +1,6 @@
 import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
-import { type ProxyEntry, registerEntryType } from "./entry.ts";
+import type { ProxyEntry } from "./entry.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -8,16 +8,6 @@ export interface DailyWindow {
   day: string;
   from: Date;
   to: Date;
-}
-
-for (const type of [
-  "daily_review",
-  "daily_report",
-  "review_unreviewed",
-  "review_withdrawn",
-  "review_repaired",
-]) {
-  registerEntryType(type, () => undefined);
 }
 
 export function dailyWindow(now: Date, reviewAt: string): DailyWindow | undefined {

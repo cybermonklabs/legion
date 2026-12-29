@@ -1,5 +1,5 @@
 import type { ProxyConfig } from "./config.ts";
-import { explicitReviewChoices } from "./daily-review-choices.ts";
+import { explicitReviewChoices, reviewApprovalAction } from "./daily-review-choices.ts";
 import type { ReviewComment } from "./daily-review-dispatch.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
@@ -125,19 +125,17 @@ export function replacementOf(correction: ProxyEntry): Replacement | undefined {
         ...(text(value.text) && { text: value.text.replace(/\r\n?/g, "\n") }),
       };
     }
-    case "approval":
-      if (
-        (value.action === "approved" || value.action === "changes_requested") &&
-        text(value.reason) &&
-        excerpt(value.reason)
-      ) {
+    case "approval": {
+      const action = reviewApprovalAction(comment, value.action);
+      if (action && text(value.reason) && excerpt(value.reason)) {
         return {
           kind: "approval",
-          action: value.action,
+          action,
           reason: value.reason.replace(/\r\n?/g, "\n").trim(),
         };
       }
       break;
+    }
     case "pull_request":
       if (text(value.follow_up) && excerpt(value.follow_up))
         return { kind: "pull_request", follow_up: value.follow_up.trim() };

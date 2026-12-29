@@ -1,6 +1,6 @@
 import { KINDS, type ProxyConfig } from "./config.ts";
 import { scopedOverturns } from "./daily-overturns.ts";
-import { newEntry, registerEntryType } from "./entry.ts";
+import { newEntry } from "./entry.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import type { Ledger } from "./ledger.ts";
 
@@ -33,9 +33,6 @@ export interface ModeHoldInput {
 
 const RESUME = "Resume decide";
 const KEEP_SHADOW = "Keep shadow";
-
-registerEntryType("mode_hold_ask", () => undefined);
-registerEntryType("mode_hold_notice", () => undefined);
 
 export async function reconcileModeHolds({
   config,

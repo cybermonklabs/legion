@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
-import "./daily-schedule.ts";
 import { authenticated, correctionContext } from "./daily-review-repair-auth.ts";
 import {
   type NoticeTarget,
