@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -64,7 +65,11 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
+var myAnswerItemColumns = inboxsql.AskItemRefExpression + ` as ref,
+		       a.question, a.kind, a.state, a.answer, ` + asks.NodeAnswerColumn("a") + `, a.edited_at,
+		       i.key, i.title, ar.project_key, ar.slug, ar.name, ` + inboxsql.AskedOfPersonExpression + ` as waiting_on_person,
+		       i.project_key, ` + historyRoot("coalesce(a.issue_key, ar.issue_key)") + `,
+		       ` + askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
@@ -84,12 +89,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			from comments c
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
-		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+inboxsql.AskItemRefExpression+` as ref,
-		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
-		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
-		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
-		       `+myAnswerScopeColumns+`
+		select count(*) over () as total, m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
+		       `+myAnswerItemColumns+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
 		where true `+where+`
@@ -99,6 +100,10 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	if err != nil {
 		return displaymodel.MyAnswersResponse{}, err
 	}
+	return s.collectMyAnswers(r, rows, limit, offset)
+}
+
+func (s *server) collectMyAnswers(r *http.Request, rows pgx.Rows, limit, offset int) (displaymodel.MyAnswersResponse, error) {
 	defer rows.Close()
 
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
@@ -115,10 +120,10 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		var replyEditedAt, replyDeletedAt *time.Time
 		var replyDeletedBy []byte
 		var issueKey, issueTitle, project, slug, name, waitingOnPerson *string
-		var total int64
 		var issueProject, root *string
 		var askScope, replyScope *string
 		if err := rows.Scan(
+			&response.Total,
 			&row.At,
 			&row.Kind,
 			&row.AskID,
@@ -143,7 +148,6 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&slug,
 			&name,
 			&waitingOnPerson,
-			&total,
 			&issueProject,
 			&root,
 			&askScope,
@@ -196,7 +200,6 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		}
 		row.AskState = ask.State
 		row.Current = row.Answer != nil && answerIsCurrent(row.Answer.At, ask)
-		response.Total = int(total)
 		response.Rows = append(response.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
