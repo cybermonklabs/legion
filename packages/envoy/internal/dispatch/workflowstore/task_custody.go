@@ -107,11 +107,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	case !errors.Is(err, pgx.ErrNoRows):
 		return report.TaskGrant{}, false, err
 	}
-	if previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
+	if previous != nil && slot.Key != PlanningTaskKey && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
 		!taskAuthorityMatches(previous.Authority, authority)) {
 		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
 	}
-	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
+	if !slot.Ready && slot.Key != PlanningTaskKey || slot.ReadinessRevision != take.ReadinessRevision {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
 	inputs, ready := w.taskInputs(*task)
