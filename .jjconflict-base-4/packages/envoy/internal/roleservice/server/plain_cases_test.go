@@ -257,7 +257,9 @@ func (p *programs) listPrivateProjects(t *testing.T) {
 	writer, err := bus.ConnectPrivateProjects([]string{p.hub}, bus.WithEnvironment(p.environment(t, dispatchAccount)))
 	require.NoError(t, err)
 	defer writer.Close()
-	_, err = writer.Sync(testwait.Context(t), func(context.Context) ([]string, error) { return []string{privateProject}, nil })
+	_, err = writer.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
+		return map[string]bus.ProjectPrivacy{privateProject: {Explained: true, Newest: 1, NewestState: "committed"}}, nil
+	})
 	require.NoError(t, err)
 }
 
