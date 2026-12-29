@@ -45,6 +45,7 @@ type legionHandoffTarget struct {
 	refused     *bool
 	hold        *privateHold
 	unseen      error
+	term        *receiveTerm
 }
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
@@ -117,7 +118,9 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	default:
 		return nil, nil
 	}
-	verdict, err := h.judgeAgent(ctx, *agent, target.envelope)
+	asking, asked := target.term.within(ctx)
+	verdict, err := h.judgeAgent(asking, *agent, target.envelope)
+	asked()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errHandoffUnjudged, err)
 	}
@@ -379,7 +382,8 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	var read legionEntryRead
-	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID, read: &read})
+	term := receiveTermOf(message.ctx)
+	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID, read: &read, term: term})
 	switch {
 	case err != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -390,11 +394,23 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 			},
 			clearAttempt: true,
 		})
-		if metadata := message.metadata; errors.Is(err, errHandoffUnjudged) && (metadata == nil || metadata.NumDelivered >= consumerMaxDeliver) {
+		if !errors.Is(err, errHandoffUnjudged) {
+			cfg.retryFailed(message, item)
+			return true, read
+		}
+		metadata := message.metadata
+		if metadata == nil || metadata.NumDelivered >= durableMaxDeliver {
 			return false, read
 		}
+		delay := handBackDelay
+		if !term.over() {
+			if !cfg.undecided.holdUnjudged(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now()) {
+				return false, read
+			}
+			delay = durableRetryDelay
+		}
 		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		message.retryAfter(delay)
 	case handed != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

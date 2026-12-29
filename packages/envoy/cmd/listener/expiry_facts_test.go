@@ -56,6 +56,15 @@ func (r *expiryRig) nextListener(t *testing.T) *expiryRig {
 	return next
 }
 
+func (r *expiryRig) nextRecipientListener(t *testing.T) *expiryRig {
+	t.Helper()
+	next := r.nextListener(t)
+	next.relays.cfg.sessionAccess = bus.NewDispatchSessionAccess(next.harness.client)
+	next.relays.cfg.privacy = listenerPrivacyAnswer(t, next.harness.client, bus.PrivacyAnswerRestricted)
+	pollPrivacyAnswer(t, next.relays.cfg.privacy)
+	return next
+}
+
 func (c factsChange) owedBefore(t *testing.T) (next *expiryRig, first, second uint64) {
 	t.Helper()
 	rig := expiryRigOn(t, expiryRelay(t))
@@ -163,11 +172,16 @@ func newRecipientExpiryRig(t *testing.T) (*privateRig, *expiryRig, *bustest.Unre
 
 func recipientExpiryRigOn(t *testing.T, access *privateRig) *expiryRig {
 	t.Helper()
-	access.relays.setOwned(false)
-	rig := expiryRigOn(t, access.relayRig)
-	listenerAccessService(t, access, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+	return recipientExpiryRigAsking(t, access, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 	})
+}
+
+func recipientExpiryRigAsking(t *testing.T, access *privateRig, dispatch func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error)) *expiryRig {
+	t.Helper()
+	access.relays.setOwned(false)
+	rig := expiryRigOn(t, access.relayRig)
+	listenerAccessService(t, access, dispatch)
 	token := access.namedToken(privIntruder, "INFRA")
 	rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -241,6 +255,105 @@ func TestOwedNonDispatchMailReadsItsRecipientOnce(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestTheNextHolderReadsNoRecipientThatAnEarlierOneInspected(t *testing.T) {
+	t.Parallel()
+	access, rig, reads := newRecipientExpiryRig(t)
+	rigPrivacyAnswer(t, access, bus.PrivacyAnswerOpen)
+	_, item := expiryCIMail(t)
+	data := marshalListenerEnvelope(t, item)
+	sequence := rig.storeRaw(t, item.Topic, data)
+	candidate := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
+		Sequence: sequence, Subject: item.Topic, Data: data, Time: time.Now(),
+	})
+	if err := rig.relays.recordOwed(testwait.Context(t), rig.sessionID, candidate); err != nil {
+		t.Fatal(err)
+	}
+	rigPrivacyAnswer(t, access, bus.PrivacyAnswerRestricted)
+	requireReads := func(listener *expiryRig, when string, want int) {
+		t.Helper()
+		notice, err := listener.relays.expiryNotice(testwait.Context(t), rig.sessionID, candidate.StreamID, nil, nil)
+		if err != nil || notice != nil {
+			t.Fatalf("%s: mail still stored returned notice %+v, error %v", when, notice, err)
+		}
+		if got := expiryRecipientReads(reads, sequence); got != want {
+			t.Fatalf("%s: the listeners read the owed message %d times, want %d", when, got, want)
+		}
+	}
+	requireReads(rig, "after the first holder's judgment", 1)
+	next := rig.nextRecipientListener(t)
+	requireReads(next, "after the next holder's judgment", 1)
+	if err := next.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+		record.Expiry.Owed[0].RecipientRead = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requireReads(next, "after a judgment of a record that names no inspection", 2)
+}
+
+func TestALossJudgementEndsWithItsTermAndTheNextHolderAsksAgain(t *testing.T) {
+	t.Parallel()
+	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
+	released, release := newRelease(t)
+	asked := make(chan struct{}, 8)
+	var questions atomic.Int32
+	rig := recipientExpiryRigAsking(t, access, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item != nil {
+			questions.Add(1)
+			asked <- struct{}{}
+			select {
+			case <-released:
+			case <-ctx.Done():
+				return bus.DispatchSessionAccessAnswer{}, ctx.Err()
+			}
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	awaitReceivingReports(t, access)
+	data := routed(t, issueEvent("INFRA", "plan.recorded", map[string]string{"issue": "INFRA-1"}), infraEvent, "")
+	lost := rig.relays.expiryCandidate(rig.sessionID, rig.streamID(t), bus.StoredMessage{
+		Sequence: rig.storeRaw(t, infraEvent, data), Subject: infraEvent, Data: data, Time: time.Now(),
+	})
+	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+		record.Expiry.Lose(lost)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := string(mustJSON(t, rig.readExpiry(t, rig.sessionID)))
+	awaitRuns := func(what string, most int) {
+		t.Helper()
+		testwait.Eventually(t, what, func() bool {
+			rig.relays.runs.mu.Lock()
+			defer rig.relays.runs.mu.Unlock()
+			return rig.relays.runs.n <= most
+		})
+	}
+
+	rig.attach(t, nil)
+	testwait.Receive(t, "the first term's question about the loss", asked)
+	rig.relays.setOwned(false)
+	awaitRuns("the session's relay to end", 1)
+	release()
+	awaitRuns("the judgement beside the relay's start to end", 0)
+	if after := string(mustJSON(t, rig.readExpiry(t, rig.sessionID))); after != before {
+		t.Fatalf("the ended term wrote the record on a late answer: %s, want %s", after, before)
+	}
+
+	earlier := questions.Load()
+	next := rig.nextRecipientListener(t)
+	notice, err := next.relays.expiryNotice(testwait.Context(t), rig.sessionID, lost.StreamID, nil, nil)
+	if err != nil || notice == nil {
+		t.Fatalf("the next holder told no loss: notice %+v, error %v", notice, err)
+	}
+	if asks := questions.Load() - earlier; asks != 1 {
+		t.Fatalf("the next holder asked Dispatch %d times about the loss, want once", asks)
+	}
+	if named := next.reported(t, rig.sessionID, lossKey(notice.key)); !slices.Equal(named, []session.ExpiryKey{lost.Key()}) {
+		t.Fatalf("the next holder's notice names %+v, want the loss at %d", named, lost.Sequence)
 	}
 }
 

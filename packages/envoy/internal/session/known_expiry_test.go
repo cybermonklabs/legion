@@ -304,6 +304,54 @@ func TestARegistrationStandsOnARecordOnlyTheExpiryWalkMoved(t *testing.T) {
 	}
 }
 
+func TestAWalkReadsAgainAfterARegistrationThroughAnotherListener(t *testing.T) {
+	t.Parallel()
+	const principal, sessionID = "person:ada@example.com", "ses_registered_under_the_walk"
+	conn := setupNATS(t).Conn
+	at := time.Now()
+	now := func() time.Time { return at }
+	holder, standby := openKnownOn(t, conn, now), openKnownOn(t, conn, now)
+	ctx := testwait.Context(t)
+	registerTopic := func(topic string) error {
+		return register(t, standby, KnownSession{SessionID: sessionID, Topics: []string{topic}, Principal: principal})
+	}
+	if err := registerTopic("notifications.team.before"); err != nil {
+		t.Fatal(err)
+	}
+	report := ExpiryReport{Key: ExpiryKey{StreamID: "report", Sequence: 4}, Losses: []ExpiryKey{{StreamID: "stream-a", Sequence: 12}}}
+	if err := holder.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
+		record.Expiry = &KnownExpiry{StreamID: "stream-a", Reports: []ExpiryReport{report}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	owed, reads := ExpiryCandidate{StreamID: "stream-a", Sequence: 57}, 0
+	if err := holder.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
+		if reads++; reads == 1 {
+			if err := registerTopic("notifications.team.after"); err != nil {
+				return err
+			}
+		}
+		record.Expiry.Owe(owed)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := holder.Read(ctx, sessionID)
+	if err != nil || !found || stored.Expiry == nil {
+		t.Fatalf("read the record: found %t, %+v, %v", found, stored, err)
+	}
+	if reads != 2 {
+		t.Errorf("the walk read the record %d times across the registration, want twice", reads)
+	}
+	if !slices.Equal(stored.Topics, []string{"notifications.team.after"}) {
+		t.Errorf("the record follows %v, want the registration's topic", stored.Topics)
+	}
+	if !stored.Expiry.Owes(owed.Key()) || !reflect.DeepEqual(stored.Expiry.Reports, []ExpiryReport{report}) {
+		t.Errorf("the record's evidence is %+v, want the walk's owed message and the earlier report", stored.Expiry)
+	}
+}
+
 func TestARegistrationOfAKeyStandsOnARecordOnlyTheExpiryWalkMoved(t *testing.T) {
 	t.Parallel()
 	const ada, eve, sessionID, key = "person:ada@example.com", "person:eve@example.com", "ses_keyed_walked_under", "ada-key-thumbprint"

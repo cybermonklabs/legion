@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -138,7 +139,7 @@ func NewEdgeDispatchSessionAccess(client *Client, machineID string) *DispatchSes
 
 // Request answers once Dispatch does, and by the end of ctx or of its own limit. An error authorizes nothing.
 func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error) {
-	ctx, cancel := context.WithTimeout(ctx, dispatchSessionAccessTimeout)
+	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), ctx, dispatchSessionAccessTimeout)
 	defer cancel()
 	data, err := json.Marshal(request)
 	if err != nil {
