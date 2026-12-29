@@ -1,6 +1,11 @@
 import { newEntry, type ProxyEntry } from "../../skills/owner-proxy/scripts/lib/entry.ts";
 import { DISAGREEMENT_LIMIT } from "./policy-round";
-import type { ShadowKind } from "./shadow-sample";
+import {
+  type OpenedSample,
+  type SampleAnswer,
+  type ShadowKind,
+  scoreShadow,
+} from "./shadow-sample";
 import { clopperPearsonUpper, DEFAULT_CONFIDENCE } from "./stats";
 
 interface ShadowReportEvidence {
@@ -13,15 +18,26 @@ interface ShadowReportEvidence {
   interval: { lower: number; upper: number; confidence: number } | null;
 }
 
-type GitHubShadowMeasurement = ShadowReportEvidence & {
+type GitHubShadowMeasurement = Pick<ShadowReportEvidence, "project" | "report"> & {
   kind: "code_owner_reviews" | "deployments";
   measuredAt: string;
+  owner: string;
+  samples: readonly OpenedSample[];
+  answers: readonly SampleAnswer[];
 };
+
+const dispatchAsk =
+  /^dispatch:\/\/[A-Z][A-Z0-9]*(?:-\d+)?(?:\/artifact\/[a-zA-Z0-9._-]+)?\/ask\/[a-f0-9-]{36}$/;
+
+function mentionsReport(question: string, report: string): boolean {
+  const links = question.match(/(?:dispatch|https):\/\/[^\s<>"'()[\]]+/g) ?? [];
+  return links.some((link) => link === report || link.replace(/[.,!?;:]+$/, "") === report);
+}
 
 function checkShadowCounts(shadow: ShadowReportEvidence, minimum: number) {
   if (
     ![shadow.sampled, shadow.answered, shadow.matched, minimum].every(Number.isSafeInteger) ||
-    minimum < 1 ||
+    minimum < 0 ||
     shadow.answered > shadow.sampled ||
     shadow.answered < shadow.matched ||
     shadow.matched < 0 ||
@@ -37,11 +53,11 @@ function checkShadowCounts(shadow: ShadowReportEvidence, minimum: number) {
   }
 }
 
-export function makeShadowRoundReceipt(
+export async function makeShadowRoundReceipt(
   shadow: GitHubShadowMeasurement,
   writer: { session: string; actor: string; at: string },
   minimum: number
-): ProxyEntry {
+): Promise<ProxyEntry> {
   if (
     !["code_owner_reviews", "deployments"].includes(shadow.kind) ||
     !/^(dispatch:\/\/|https:\/\/)/.test(shadow.report) ||
@@ -49,15 +65,39 @@ export function makeShadowRoundReceipt(
   ) {
     throw new Error("A GitHub shadow round needs the dated report that measured it");
   }
-  checkShadowCounts(shadow, minimum);
-  const disagreements = shadow.answered - shadow.matched;
-  const upperDisagreement = shadow.answered
-    ? clopperPearsonUpper(disagreements, shadow.answered, DEFAULT_CONFIDENCE)
+  const measuredAt = Date.parse(shadow.measuredAt);
+  const samples = shadow.samples.filter(
+    ({ item }) => item.kind === shadow.kind && (!shadow.project || item.project === shadow.project)
+  );
+  if (
+    samples.some(
+      (sample) => !dispatchAsk.test(sample.ask) || !Number.isFinite(Date.parse(sample.openedAt))
+    )
+  ) {
+    throw new Error("A GitHub shadow round needs dated Dispatch sample asks");
+  }
+  const opened = samples.filter((sample) => Date.parse(sample.openedAt) <= measuredAt);
+  const itemRevisions = new Set(
+    opened.map(({ item }) => JSON.stringify([item.key, item.revision]))
+  );
+  if (itemRevisions.size !== opened.length)
+    throw new Error("A GitHub shadow round counts each sampled item and revision at most once");
+  const score = await scoreShadow(
+    opened,
+    shadow.answers.filter((answer) => Date.parse(answer.at) <= measuredAt),
+    shadow.kind,
+    shadow.owner,
+    async (sample, answer) => sample.item.verdict.choice === answer.choice
+  );
+  checkShadowCounts({ ...score, report: shadow.report }, minimum);
+  const disagreements = score.answered - score.matched;
+  const upperDisagreement = score.answered
+    ? clopperPearsonUpper(disagreements, score.answered, DEFAULT_CONFIDENCE)
     : null;
   const state =
-    shadow.answered < minimum
+    score.answered < minimum || upperDisagreement === null
       ? "unmeasured"
-      : upperDisagreement !== null && upperDisagreement <= DISAGREEMENT_LIMIT
+      : upperDisagreement <= DISAGREEMENT_LIMIT
         ? "met"
         : "unmet";
   return newEntry({
@@ -67,12 +107,13 @@ export function makeShadowRoundReceipt(
     kind: shadow.kind,
     project: shadow.project,
     state,
-    owner_answers: shadow.answered,
-    total: shadow.sampled,
+    owner_answers: score.answered,
+    total: score.sampled,
     disagreements,
     confidence: DEFAULT_CONFIDENCE,
     disagreement_limit: DISAGREEMENT_LIMIT,
     upper_disagreement: upperDisagreement,
+    interval: score.interval,
     measured_at: shadow.measuredAt,
     report: shadow.report,
   });
@@ -98,11 +139,9 @@ export function makeShadowReportReceipt(
   minimum: number
 ): ProxyEntry {
   if (
-    !/^dispatch:\/\/[A-Z][A-Z0-9]*-\d+(?:\/artifact\/[a-zA-Z0-9._-]+)?\/ask\/[a-f0-9-]{36}$/.test(
-      ask.ref
-    ) ||
+    !dispatchAsk.test(ask.ref) ||
     !/^(dispatch:\/\/|https:\/\/)/.test(shadow.report) ||
-    !ask.question.includes(shadow.report)
+    !mentionsReport(ask.question, shadow.report)
   ) {
     throw new Error("The Dispatch ask must contain the shadow report it acknowledges");
   }
@@ -157,7 +196,10 @@ export function makeShadowReportReceipt(
     owner_answers: shadow.answered,
     unanswered: shadow.sampled - shadow.answered,
     matched: shadow.matched,
-    interval: shadow.interval,
+    interval:
+      shadow.kind === "code_owner_reviews" || shadow.kind === "deployments"
+        ? round.interval
+        : shadow.interval,
     state: round.state,
   });
 }

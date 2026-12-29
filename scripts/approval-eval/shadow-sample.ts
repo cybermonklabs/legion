@@ -6,6 +6,7 @@ export type ShadowKind = "approvals" | "questions" | "code_owner_reviews" | "dep
 export interface SampleItem {
   key: string;
   kind: ShadowKind;
+  project?: string;
   revision: string;
   source: "dispatch" | "github";
   arrivedAt: string;
@@ -28,7 +29,7 @@ interface FixedSample {
   hash: string;
 }
 
-type OpenedSample = FixedSample & { ask: string; openedAt: string };
+export type OpenedSample = FixedSample & { ask: string; openedAt: string };
 
 export function chooseSamples(items: readonly SampleItem[], share: number, random = Math.random) {
   if (!(0 <= share && share <= 1)) throw new Error("The sample share needs a number from 0 to 1");
@@ -47,6 +48,7 @@ export function fixSample(item: SampleItem, fixedAt: string): FixedSample {
       JSON.stringify({
         item: fixed.key,
         kind: fixed.kind,
+        project: fixed.project,
         revision: fixed.revision,
         source: fixed.source,
         question: fixed.question,

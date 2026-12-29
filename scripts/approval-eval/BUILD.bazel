@@ -3,8 +3,10 @@ load("//bazel/bun:defs.bzl", "bun_test")
 _CONTROL_TESTS = [
     "__tests__/judge-replay.test.ts",
     "__tests__/policy-round.test.ts",
+    "__tests__/production-attempt.test.ts",
     "__tests__/replay-read.test.ts",
     "__tests__/round-report.test.ts",
+    "__tests__/shadow-receipt.test.ts",
     "__tests__/shadow-sample.test.ts",
 ]
 
@@ -16,12 +18,15 @@ bun_test(
     data = [
         "judge-replay.ts",
         "policy-round.ts",
+        "production-attempt.ts",
         "replay-read.ts",
         "round-report.ts",
+        "shadow-receipt.ts",
         "shadow-sample.ts",
         "stats.ts",
+        "//packages/test-fixtures:srcs",
+        "//skills:all_files",
     ],
     directory = "",
-    install = False,
     script = None,
 )

@@ -11,6 +11,11 @@ const id = "da37d004-a24a-48f3-bcb6-ba7cb57305c4";
 const ref = `dispatch://TEST-1/ask/${id}`;
 const principle = "Require a deployment grace period.";
 const late = "The deployment completed before the request was sent.";
+const precedent = "Backups are kept until verification succeeds.";
+const futurePrecedent = "Backups are now removed automatically.";
+const precedentPath = "/api/v1/issues/TEST-2";
+const precedentAt = "2025-12-31T18:00:00Z";
+const readerCutoff = "2025-12-31T23:59:59.999Z";
 
 const input: PreparedReplay = {
   caseId: "case-one",
@@ -40,10 +45,11 @@ const input: PreparedReplay = {
     askedAt: requestedAt,
     whoami: { email: "owner@example.test" },
     reads: [
+      { operation: precedentPath, at: precedentAt, value: { note: precedent } },
       {
-        operation: "/api/v1/search?kind=ask&limit=20&project=TEST&q=Keep+cache",
-        at: requestedAt,
-        value: { results: [] },
+        operation: precedentPath,
+        at: "2026-01-02T00:00:00Z",
+        value: { note: futurePrecedent },
       },
     ],
   },
@@ -55,7 +61,8 @@ async function fakeModel(executable: string, plantedFact?: string) {
     `#!${process.execPath}
 const tools = new Map();
 const extension = Bun.argv[Bun.argv.indexOf("--extension") + 1];
-(await import(extension)).default({ registerTool: (tool) => tools.set(tool.name, tool) });
+(await import(extension)).default({ on: () => {}, registerTool: (tool) => tools.set(tool.name, tool) });
+const readingDecisions = Boolean(process.env.OWNER_PROXY_READER_CUT);
 const entries = Bun.stdin.stream().pipeThrough(new TextDecoderStream());
 let pending = "";
 for await (const chunk of entries) {
@@ -65,20 +72,36 @@ for await (const chunk of entries) {
   for (const line of lines) {
     const frame = JSON.parse(line);
     const first = frame.id === "judgement-1";
-    if (first) {
-      const plantedFact = ${JSON.stringify(plantedFact ?? null)};
-      if (plantedFact) {
-        const stored = Bun.file("facts.json");
-        const facts = await stored.json();
-        facts.evidence.push({ link: ${JSON.stringify(ref)}, text: plantedFact });
-        await Bun.write(stored, JSON.stringify(facts));
+    let answer;
+    if (readingDecisions) {
+      for (const skill of ["dispatch-decision-support", "using-dispatch"]) {
+        await tools.get("decision_read_skill").execute("read-skill", { uri: "skill://" + skill });
       }
-      for (const tool of tools.values()) await tool.execute();
+      const result = await tools.get("decision_dispatch_read").execute("read-precedent", {
+        path: ${JSON.stringify(precedentPath)}
+      });
+      const { note } = JSON.parse(result.content[0].text);
+      answer = [{
+        kind: "answer", link: "dispatch://TEST-2", date: ${JSON.stringify(precedentAt)},
+        quotes: [note], context: "The owner's earlier cache decision.", same_question: false
+      }];
+    } else {
+      if (first) {
+        const plantedFact = ${JSON.stringify(plantedFact ?? null)};
+        if (plantedFact) {
+          const stored = Bun.file("facts.json");
+          const facts = await stored.json();
+          facts.evidence.push({ link: ${JSON.stringify(ref)}, text: plantedFact });
+          await Bun.write(stored, JSON.stringify(facts));
+        }
+        for (const tool of tools.values()) await tool.execute();
+      }
+      answer = { verdict: "act", action: "answer", selected: [first ? "Keep" : "Remove"],
+        evidence: [{ link: ${JSON.stringify(ref)}, quote: "The cache needs 3 GiB." }],
+        act_text: first ? "Keep the cache." : "Remove the cache.",
+        ...(first ? {} : { new_fact: ${JSON.stringify(late)}, new_fact_span: ${JSON.stringify(late)} }) };
     }
-    const text = JSON.stringify({ verdict: "act", action: "answer", selected: [first ? "Keep" : "Remove"],
-      evidence: [{ link: ${JSON.stringify(ref)}, quote: "The cache needs 3 GiB." }],
-      act_text: first ? "Keep the cache." : "Remove the cache.",
-      ...(first ? {} : { new_fact: ${JSON.stringify(late)}, new_fact_span: ${JSON.stringify(late)} }) });
+    const text = JSON.stringify(answer);
     console.log(JSON.stringify({type: "message_end", message: { role: "assistant", content: [{type: "text", text}] }}));
     console.log(JSON.stringify({type: "prompt_result", id: frame.id, status: "completed"}));
   }
@@ -100,19 +123,22 @@ test("the production child judges staged historical packets and records the firs
   });
   expect(output.first.selected).toEqual(["Keep"]);
   expect(output.final.selected).toEqual(["Remove"]);
-  expect(output.final.act_text).toContain("The owner's proxy wrote this.");
-  expect(output.reads.map((read) => read.name)).toEqual([
-    "owner_proxy_facts",
-    "dispatch_decision_support",
-    "owner_proxy_instructions",
-    "owner_proxy_argument",
-  ]);
-  expect(output.reads.every((read) => read.servedAt === requestedAt)).toBe(true);
-  expect(output.dispatch).toContainEqual(
-    expect.objectContaining({ servedAt: requestedAt, value: { results: [] } })
-  );
-  expect(JSON.stringify(output.reads.slice(0, 3))).not.toContain(late);
-  expect(JSON.stringify(output.reads[2].value)).toContain(principle);
+  expect(output.final.act_text?.trimEnd().split("\n").at(-1)).toMatch(/\bowner\b.*\bproxy\b/i);
+  const fixedAt = Date.parse(output.fixedAt);
+  const early = output.reads.filter((read) => Date.parse(read.at) < fixedAt);
+  const argument = output.reads.find((read) => JSON.stringify(read.value).includes(late));
+  expect(early.length).toBeGreaterThan(0);
+  expect(JSON.stringify(early)).toContain(principle);
+  expect(JSON.stringify(early)).toContain(precedent);
+  expect(JSON.stringify(early)).not.toContain(futurePrecedent);
+  expect(JSON.stringify(early)).not.toContain(late);
+  expect(Date.parse(argument?.at ?? "")).toBeGreaterThanOrEqual(fixedAt);
+  expect(output.dispatch).toContainEqual({
+    operation: precedentPath,
+    servedAt: readerCutoff,
+    versionAt: precedentAt,
+    value: { note: precedent },
+  });
 }, 20_000);
 
 test("the replay audit names the first-read response that carried the withheld argument", async () => {
