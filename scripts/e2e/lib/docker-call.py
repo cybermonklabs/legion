@@ -239,6 +239,8 @@ def run(seconds, control, notice, argv):
             finish(status, "exit")
         wake.wait(min(TICK, deadline - now))
 
+    if cause == "deadline":
+        time.sleep(2)  # planted: a runner slow past its deadline
     issue += send(_signal.SIGKILL)
     if reap(pid, REAP_GRACE) is None:
         issue += f"bounded call: cleanup incomplete: could not reap child {pid}\n"
