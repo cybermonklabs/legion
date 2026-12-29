@@ -579,7 +579,9 @@ and does not register.
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.
 - The live view reads the session's transcript file into the frames the Agents page draws
-  (`src/codex/codex-transcript.ts`, `src/codex/codex-agent-stream.ts`).
+  (`src/codex/codex-transcript.ts`, `src/codex/codex-agent-stream.ts`). While a subagent's row
+  shows, it also reads that subagent's own rollout in the session's Codex home for its turn starts
+  and ends (`src/codex/codex-child-rollouts.ts`).
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the

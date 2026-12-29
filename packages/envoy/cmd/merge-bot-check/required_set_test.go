@@ -455,7 +455,7 @@ jobs:
 func TestRequiredSetPackageJobs(t *testing.T) {
 	t.Parallel()
 	const prepare = `  prepare-packages:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')
     runs-on: ubuntu-24.04
     steps: [{run: 'prepare'}]
 `
@@ -476,7 +476,7 @@ func TestRequiredSetPackageJobs(t *testing.T) {
   ci:
     name: ` + ciReadyName + `
     needs: [prepare-packages, package-part]
-    if: always() && (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    if: (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     steps: &checks
       - run: 'test'
@@ -511,12 +511,15 @@ func TestRequiredSetPackageJobs(t *testing.T) {
 		{"ci ignores worker", ciNeeds, "    needs: [prepare-packages]\n", 1, `job "ci" must have needs`},
 		{"ci repeats worker", ciNeeds, "    needs: [package-part, package-part]\n", 1, `job "ci" must have needs`},
 		{"prepare threshold", "!inputs.selection", "!inputs.selection && github.event.pull_request.changed_files >= 6", 1, `job "prepare-packages" must run with if:`},
-		{"prepare ignores selection", " && !inputs.selection", "", 1, `job "prepare-packages" must run with if:`},
+		{"prepare ignores selection", " && (!inputs.selection || inputs.selection == 'required')", "", 1, `job "prepare-packages" must run with if:`},
+		{"prepare skips explicit required", "(!inputs.selection || inputs.selection == 'required')", "!inputs.selection", 1, `job "prepare-packages" must run with if:`},
 		{"worker on push", "github.event_name == 'pull_request' && needs.", "needs.", 1, `job "package-part" must run with if:`},
 		{"worker on empty parts", "outputs.parts != ''", "outputs.parts == ''", 1, `job "package-part" must run with if:`},
-		{"ci skips after skipped helpers", "always() && (" + ciReadyCondition + ")", ciReadyCondition, 1, `job "ci" must run with if: always()`},
-		{"ci skips on push", "always() && (github.event_name == 'push' || ", "always() && (", 1, `job "ci" must run with if:`},
-		{"ci skips on failure", "always()", "success()", 1, `job "ci" must run with if:`},
+		{"ci skips after skipped helpers", ciJoinCondition, ciReadyCondition, 1, `job "ci" must run with if:`},
+		{"ci skips on push", ") && (github.event_name == 'push' || ", ") && (", 1, `job "ci" must run with if:`},
+		{"ci skips on failure", "!cancelled()", "success()", 1, `job "ci" must run with if:`},
+		{"ci skips cancelled workers", " || needs.package-part.result == 'cancelled'", "", 1, `job "ci" must run with if:`},
+		{"ci ignores superseding heads", ciJoinCondition, "always() && (" + ciReadyCondition + ")", 1, `job "ci" must run with if:`},
 		{"missing ci condition", "    if: " + ciJoinCondition + "\n", "", 1, `job "ci" must run with if:`},
 		{"missing prepare condition", "    if: " + ciPrepareCondition + "\n", "", 1, `job "prepare-packages" must run with if:`},
 		{"missing worker condition", "    if: " + ciPartCondition + "\n", "", 1, `job "package-part" must run with if:`},

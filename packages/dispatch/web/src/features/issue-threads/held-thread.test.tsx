@@ -19,19 +19,26 @@ function Probe({
 }: {
   readonly reads: Readonly<Record<string, IssueThreadOpening>>;
 }): ReactNode {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const record = pathname.split("/").at(-1);
   const looped = useHeldThread(KEY, record, record === undefined ? undefined : reads[record]);
   return (
     <p data-testid="probe">
-      {pathname} {looped ? "looped" : "going"}
+      {pathname}
+      {search} {looped ? "looped" : "going"}
     </p>
   );
 }
 
-function renderAt(record: string, reads: Readonly<Record<string, IssueThreadOpening>>): void {
+function renderAt(
+  record: string,
+  reads: Readonly<Record<string, IssueThreadOpening>>,
+  search = ""
+): void {
   render(
-    <MemoryRouter initialEntries={[buildIssuePath({ key: KEY, kind: "threads", record })]}>
+    <MemoryRouter
+      initialEntries={[`${buildIssuePath({ key: KEY, kind: "threads", record })}${search}`]}
+    >
       <Probe reads={reads} />
     </MemoryRouter>
   );
@@ -67,6 +74,16 @@ test("a thread held by itself stops at once", async () => {
   await waitFor(() =>
     expect(screen.getByTestId("probe").textContent).toBe(
       `${buildIssuePath({ key: KEY, kind: "threads", record: "a" })} looped`
+    )
+  );
+});
+
+test("a reply's address keeps the list's view when it steps to its thread", async () => {
+  const view = "?threads=1&section=mine&q=budget&state=closed&sort=urgency";
+  renderAt("b", { a: { kind: "missing" }, b: { kind: "held", thread: "a" } }, view);
+  await waitFor(() =>
+    expect(screen.getByTestId("probe").textContent).toBe(
+      `${buildIssuePath({ key: KEY, kind: "threads", record: "a" })}${view} going`
     )
   );
 });
