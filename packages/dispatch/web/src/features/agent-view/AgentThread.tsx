@@ -110,7 +110,7 @@ import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
-import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
+import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { type LineHold, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
@@ -1178,7 +1178,7 @@ export function AgentThread({
           <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
             {}
             <div
-              className={`relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full ${BOX_WITH_KEYBOARD}`}
+              className={`relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full ${BOX_LIMIT_WITH_KEYBOARD}`}
             >
               <LiveMessageBox
                 box={inputRef}

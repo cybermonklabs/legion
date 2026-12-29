@@ -7,7 +7,7 @@ export type GrowingTextareaProps = Omit<
 > &
   (
     | { readonly id: string; readonly label?: undefined }
-    | { readonly id?: string; readonly label: string }
+    | { readonly id?: undefined; readonly label: string }
   );
 
 export function GrowingTextarea({ label, ...props }: GrowingTextareaProps) {

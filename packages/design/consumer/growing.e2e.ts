@@ -100,7 +100,10 @@ test("a growing text area in a place with little room stops at the lower limit o
   page,
 }) => {
   await open(page, 1440);
-  const field = page.getByRole("textbox", { name: "Notes where there is little room" });
+  const field = page.getByRole("textbox", {
+    exact: true,
+    name: "Notes where there is little room",
+  });
   expect(await drawn(page, field)).toEqual({ height: 44, scrolls: false });
   await field.fill("word\n".repeat(40));
   expect(await drawn(page, field)).toEqual({ height: 96, scrolls: true });
