@@ -1,6 +1,6 @@
 # The audit reader
 
-`envoy-audit-reader` records each write of a stream on the Envoy hub.
+`envoy-audit-reader` records each write of a stream on the Envoy hub, and each request for a stream that the hub lacks.
 nats-server publishes an audit event on `$JS.EVENT.ADVISORY.API` for an answer of its JetStream API, a success or an error, in the account that serves the request.
 The reader subscribes to that subject and writes one JSON object for each line of its standard output.
 A deployment's alert policies read those lines.
@@ -50,8 +50,9 @@ The readiness reply checks for a connection close again after writing any heartb
 
 This is the one description of the lines' form.
 Every line holds `"schema":"envoy.audit-reader.v1"`, its `kind`, and `replica`, the `--replica` of the reader that wrote it.
-A change of any line's keys changes the schema name, so a policy that matches the old name sees no heartbeat and its alert opens.
-`TestAChangeOfALinesKeysChangesTheSchemaName` in `internal/auditreader` holds each schema name to its keys.
+A change of a kind's keys changes the schema name, so a policy that matches the old name sees no heartbeat and its alert opens.
+A new kind keeps the name: whoever reads the lines selects by `kind` and passes over a kind that it does not know.
+`TestAChangeOfALinesKeysChangesTheSchemaName` in `internal/auditreader` holds each schema name to its kinds and their keys.
 Times are RFC 3339 in UTC.
 No line reaches 16 KiB, at which containerd splits one.
 
@@ -78,6 +79,21 @@ One for each audit event that answers a stream's create, update, delete or resto
 The line holds no request and no answer.
 `client.user` is always whole: only the hub sets it.
 Each of the other texts is cut at 1 KiB of JSON.
+
+### `missing_stream`
+
+One for each audit event that answers a request with JetStream's error 10059, "stream not found", from any client.
+An answer to a stream's create, update, delete or restore gives a `write` line instead, which holds the refusal.
+No line is merged, sampled or limited, so two equal requests give two, and one request can give several where more than one server answers it, as each does a `CONSUMER.UNPIN`.
+
+| Key | Value |
+| --- | --- |
+| `event_id`, `event_time`, `server`, `client` | as in a `write` line |
+| `subject` | the request's subject as the event holds it, after the hub's mapping of a domain's prefix |
+| `stream_name` | the stream that was asked for, also where the request is for a consumer; empty for a request that the reader does not list |
+
+It has no `verb`, `answer` or `maker`, so no filter on writes takes it for one.
+Its texts are cut as those of a `write` line.
 
 ### `heartbeat`
 
@@ -127,4 +143,4 @@ The minute in which a reader dies has no heartbeat, and neither has a minute in 
 
 ## Test it against a hub
 
-[The harness](../../internal/auditreader/cmd/harness/README.md) runs two readers on a hub of three servers with the broker's own auth callout, does writes and server stops, and keeps each reader's lines beside its own steps.
+[The harness](../../internal/auditreader/cmd/harness/README.md) runs two readers on a hub of three servers with the broker's own auth callout, does writes, requests for streams that the hub lacks and server stops, and keeps each reader's lines beside its own steps.
