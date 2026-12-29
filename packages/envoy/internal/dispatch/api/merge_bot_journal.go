@@ -51,8 +51,7 @@ func mergeBotRefusedKindSentence() string {
 	if len(kinds) > 1 {
 		named = strings.Join(kinds[:len(kinds)-1], ", ") + " or " + named
 	}
-	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none, and for a caller who cannot read every project also empty unless refused_kind is " +
-		mergebot.RefusedMergedOutside + ", since GitHub's words can name any pull request."
+	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none."
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +67,7 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, tx, viewer, err := s.beginItemRead(withRequestViewer(r.Context(), caller))
+	ctx, tx, _, err := s.beginItemRead(withRequestViewer(r.Context(), caller))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -88,9 +87,6 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		layers := make([]mergeBotJournalLayerV2, len(a.Layers))
 		for j, l := range a.Layers {
 			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt)}
-		}
-		if a.RefusedKind != mergebot.RefusedMergedOutside && !mergeBotReadsEveryProject(viewer) {
-			a.Refused = ""
 		}
 		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
 			RefusedKind: a.RefusedKind, RefusedReason: a.Refused, IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),

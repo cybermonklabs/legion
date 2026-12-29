@@ -53,6 +53,7 @@ func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
 	}
 	var numbers []int
 	for _, check := range answer.TreeChecks {
+		numbers = append(numbers, mergeBotBranchNumber(check.HeadRef))
 		for _, member := range check.Members {
 			numbers = append(numbers, member.Number)
 		}
@@ -66,7 +67,7 @@ func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
 		for i := range answer.TreeChecks {
 			row := &answer.TreeChecks[i]
 			row.Members = slices.DeleteFunc(row.Members, func(m mergeBotQueueEntryV2) bool { return !visible.sees(m.Number) })
-			row.HeadRef = ""
+			row.HeadRef = visible.branch(row.HeadRef)
 		}
 	}
 	WriteJSON(w, http.StatusOK, answer)

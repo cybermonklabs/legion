@@ -157,7 +157,7 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visible.staging(&answer, named)
-	if err := s.withholdRelationshipText(ctx, tx, mergeBotStagingCauses(&answer)...); err != nil {
+	if err := s.withholdRelationshipText(ctx, tx, mergeBotStagingCauses(&answer, named)...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -232,7 +232,9 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 			}
 			if visible {
 				entry.Test = l.Test
-				named[mergeBotDeparture{row.ID, l.Number, l.Head}] = l.Named
+				if mergebot.NamesOthers(l.Reason) {
+					named[mergeBotDeparture{row.ID, l.Number, l.Head}] = l.Named
+				}
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
 				}
