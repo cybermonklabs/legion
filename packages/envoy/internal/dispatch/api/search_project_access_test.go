@@ -600,7 +600,7 @@ func TestASearchOfAProjectItsCallerMayNotReadComparesNoTextOfIt(t *testing.T) {
 	embedder := held.served.deps.Embedder.(*fakeEmbedder)
 	target := "/api/v1/search/results?q=" + projectAccessWord + "&project=VAULT"
 	for _, at := range []struct{ name, target string }{{"now", target}, {"at the cut", withAsOf(t, target, held.cut)}} {
-		for login, want := range map[string]int{"bob": 0, "alice": 1} {
+		for login, want := range map[string]int{"bob": 0, "alice": queryEmbeddingCalls} {
 			before := embedderCalls(embedder)
 			found := held.search(t, at.target, login)
 			if made := embedderCalls(embedder) - before; made != want {
