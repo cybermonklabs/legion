@@ -2873,7 +2873,7 @@ func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
 	pacing := &commitPullPacing{pool: pool}
-	pulls, err := a.readCommitPulls(githubapp.WithRESTInstallationPermit(ctx, pacing.permit), pool, client, messages, repoFull, sha, now)
+	pulls, err := a.readCommitPulls(ctx, pool, client, messages, repoFull, sha, now)
 	if !pacing.refused.Load() && !errors.Is(err, ErrCommitPullPaced) {
 		return pulls, err
 	}
