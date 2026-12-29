@@ -13,9 +13,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "going-lines", Kind: kindComputation, NoRequestKey: true,
 		Description: "Name the first line of the command bar for the words a person typed: search when they name a thing " +
 			"to find, ask when they ask a question, do when they ask to change what Dispatch holds, and file when they ask " +
-			"only for new issues. An issue key alone is search with no decision. The typed decision model reads the words " +
-			"with the questions the change planner asks first; when it gives no answer within 500 ms the line is ask and " +
-			"decided is false. context is the page, as a command-bar run takes it. It writes nothing.",
+			"only for new issues. An issue key alone is search with no decision. Other words cost two typed-decision calls, " +
+			"made at the same time and no chat-model call: the questions the change planner asks first, and one that tells " +
+			"a question from a search. The server keeps no cache and no budget for them, so a page asks only after a pause " +
+			"in typing, and never twice for the same words. When the decisions give no answer within 500 ms the line is " +
+			"ask and decided is false. context is the page, as a command-bar run takes it. It writes nothing.",
 		Handler:     s.postGoingLine,
 		GoingExempt: goingWriteReadAsPost,
 		Body:        requestBody{Kind: bodyJSON, Type: goingLineInput{}},
