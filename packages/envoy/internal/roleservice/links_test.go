@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -163,11 +164,45 @@ func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 			}
 		})
 	}
-	s := newPassScene(t)
-	link(t, s, "ses_b", "ses_a", "person-1")
-	s.world.LoseMarks("owner-1")
-	if got := s.chain(chainOf("ses_b")); got.Outcome != native.RoleChainOutcomePage || got.Rows[0].State != gone {
-		t.Errorf("a session that no owner has an answer for: the chain = %+v, want gone", got)
+}
+
+// The store of the links holds no answer for the replaced session: no owner ever had one, or the backup that was put
+// back is from before it.
+func TestTheChainWithoutAnAnswerAfterALossOfTheSuspendMarks(t *testing.T) {
+	const gone = native.RoleChainStateGone
+	restored := func(after time.Duration) func(s *passScene) {
+		return func(s *passScene) {
+			s.world.Serve(roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideListener, RestoredAt: s.world.Now().Add(after)}})
+		}
+	}
+	for _, row := range []struct {
+		what       string
+		groups     func(s *passScene)
+		incomplete []string
+		want       string
+	}{
+		{"nothing was restored", func(*passScene) {}, []string{"owner-1"}, gone},
+		{"the link is newer than the restore", restored(-time.Minute), []string{"owner-1"}, gone},
+		{"the link is older than the restore", restored(time.Minute), []string{"owner-1"}, ""},
+		{"the clocks do not say which is older", restored(-5 * time.Second), []string{"owner-1"}, ""},
+		{"the link is older, and each owner has completed its marks", restored(time.Minute), nil, gone},
+		{"a record of a group is missing", func(s *passScene) {
+			s.world.Serve(roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}})
+		}, []string{"owner-1"}, ""},
+		{"nobody can read the records of the groups", func(s *passScene) {
+			s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Groups.Read")))
+		}, []string{"owner-1"}, ""},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := newPassScene(t)
+			link(t, s, "ses_b", "ses_a", "person-1")
+			s.world.LoseMarks(row.incomplete...)
+			row.groups(s)
+			got := s.chain(chainOf("ses_b"))
+			if row.want == "" && got.Outcome != native.RoleChainOutcomeUnavailable || row.want != "" && (got.Outcome != native.RoleChainOutcomePage || got.Rows[0].State != row.want) {
+				t.Errorf("the chain = %+v, want %q", got, row.want)
+			}
+		})
 	}
 }
 

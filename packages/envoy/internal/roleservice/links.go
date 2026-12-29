@@ -56,7 +56,7 @@ func (e *Engine) chain(ctx context.Context, session string) (rows []native.RoleC
 	}
 	marks := sync.OnceValues(func() (AllMarks, error) { return e.stores.Marks.All(ctx) })
 	for _, link := range links {
-		state, err := e.stateOf(ctx, link.Replaced, processes[link.Replaced], marks)
+		state, err := e.stateOf(ctx, link, processes[link.Replaced], marks)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -112,10 +112,12 @@ func (a AllMarks) on(session string) rolelease.Mark {
 	return found
 }
 
-// markOn is the mark that counts for a session. A lost store of marks says nothing of whose mark it held, but the
-// answers lie in another store, and no agent sleeps before its owner has one. So a mark is unknown if it is
-// missing under an owner that has an answer and has not completed its marks again.
-func (e *Engine) markOn(ctx context.Context, all AllMarks, session string) (rolelease.Mark, error) {
+// markOn is the mark that counts for the replaced session of a link. A lost store of marks says nothing of whose
+// mark it held, but the answers lie in another store, and no agent sleeps before its owner has one. So a mark is
+// unknown if it is missing under an owner that has an answer and has not completed its marks again. A backup can
+// hold the link and no answer that came after it, so with a link from before a restore every missing mark is unknown.
+func (e *Engine) markOn(ctx context.Context, all AllMarks, link rolelease.Link) (rolelease.Mark, error) {
+	session := link.Replaced
 	found := all.on(session)
 	if found.Stands == rolelease.Yes || len(all.Incomplete) == 0 {
 		return found, nil
@@ -131,14 +133,22 @@ func (e *Engine) markOn(ctx context.Context, all AllMarks, session string) (role
 			return rolelease.Mark{Stands: rolelease.Unknown}, nil
 		}
 	}
+	groups, err := e.stores.Groups.Read(ctx)
+	if err != nil {
+		return rolelease.Mark{}, err
+	}
+	if groups.Small.Side == SideMissing || groups.Rest.Side == SideMissing || link.MayBeRestored(rolelease.Latest(groups.Small.RestoredAt, groups.Rest.RestoredAt)) {
+		return rolelease.Mark{Stands: rolelease.Unknown}, nil
+	}
 	return found, nil
 }
 
-func (e *Engine) stateOf(ctx context.Context, session string, processes []string, marks func() (AllMarks, error)) (native.HolderState, error) {
+func (e *Engine) stateOf(ctx context.Context, link rolelease.Link, processes []string, marks func() (AllMarks, error)) (native.HolderState, error) {
 	if len(processes) == 0 {
 		processes = []string{""}
 	}
 	slices.Sort(processes)
+	session := link.Replaced
 	var last rolelease.Presence
 	for _, process := range processes {
 		presence, err := e.stores.Presence.Read(ctx, session, process)
@@ -156,9 +166,9 @@ func (e *Engine) stateOf(ctx context.Context, session string, processes []string
 		if err != nil {
 			return "", fmt.Errorf("read the suspend marks: %w", err)
 		}
-		mark, err := e.markOn(ctx, all, session)
+		mark, err := e.markOn(ctx, all, link)
 		if err != nil {
-			return "", fmt.Errorf("read the answers to the suspend marks of session %s: %w", session, err)
+			return "", fmt.Errorf("say whose the missing marks of session %s are: %w", session, err)
 		}
 		state = rolelease.Shown(last, mark, now)
 	}
