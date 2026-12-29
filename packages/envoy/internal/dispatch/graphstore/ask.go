@@ -94,3 +94,15 @@ func AskRowNode(id string, marked bool) (nodeKind, nodeAddress *string) {
 	kind := KindAsk
 	return &kind, &id
 }
+
+// PlacedUnder is the part_of tuple that stands an ask or a comment under the node of its issue's
+// conversation tree it was written under: the issue itself, or an ask, a comment, a message or
+// another node of that issue. The document an ask block stands in is the other part_of an ask
+// holds (askRelations), and no ask holds both: an ask in a document's text takes no place in the
+// tree, so neither AskClaims nor this tuple retracts the other.
+func PlacedUnder(kind, id, toKind, toID string, who model.Actor, at time.Time, event int64) Tuple {
+	return Tuple{
+		FromKind: kind, FromID: id, Kind: TuplePartOf, ToKind: toKind, ToID: toID,
+		At: at, Who: who, SourceEvent: event, Asserted: true,
+	}
+}

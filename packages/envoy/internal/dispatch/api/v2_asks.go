@@ -65,6 +65,11 @@ const askRowText = "The ask's own fields at top level, ref (its dispatch:// addr
 	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
 	"caller's mark on it."
 
+type askCreatedV2 struct {
+	askWriteV2
+	Under string `json:"under,omitempty" description:"The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under."`
+}
+
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
 var v2AskList = listBounds{}
@@ -908,7 +913,7 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written := s.newWrittenAskV2(r)
-	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack, &written.people)
+	opened, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack, &written.people)
 	if !ok {
 		return
 	}
@@ -917,5 +922,5 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withSuggestions(row, advice, suggestions))
+	WriteJSON(w, http.StatusCreated, withSuggestions(askCreatedV2{askWriteV2: row, Under: opened.under}, advice, suggestions))
 }
