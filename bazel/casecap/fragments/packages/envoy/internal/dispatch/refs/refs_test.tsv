@@ -205,7 +205,6 @@
 ["TestScopeSourcesSeedArmsAnswerTheOneSeed"]	900
 ["TestScopeSourcesSeedReadsCommentsThroughItsIndexes"]	900
 ["TestSharedRepositoryNameTable"]	900
-["TestSplitGitHubRepoBoundsTheNameAsTheGitHubPathCarriesIt"]	900
 ["TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestTargetOfStoresRecordsAndNeitherURLsNorParties"]	900
 ["TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAlone"]	900
