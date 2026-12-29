@@ -168,7 +168,8 @@ WITH
     newest AS (
         SELECT project, repo, seq, any(p.version) AS version, any(p.run_at) AS run_at,
                any(p.registration_version) AS registration_version, any(p.repository_id) AS repository_id, any(p.ref) AS ref,
-               any(p.facts) AS facts, any(p.segments) AS segments
+               any(p.facts) AS facts, any(p.segments) AS segments,
+               getSetting('select_sequential_consistency') AS sequential
         FROM events.git_merge_publications AS p
         WHERE phase = 'commit' AND (project, repo, seq) IN (
             SELECT project, repo, max(seq) FROM events.git_merge_publications WHERE phase = 'commit' GROUP BY project, repo)
@@ -217,6 +218,7 @@ SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest
        length(newest.facts) AS facts,
        multiIf(
            getSetting('select_sequential_consistency'), 'sequential_read_forced',
+           NOT newest.sequential, 'sequential_read_ignored',
            histories.ambiguous, 'publication_ambiguous',
            NOT histories.claimed, 'publication_unclaimed',
            histories.broken, 'base_not_predecessor',

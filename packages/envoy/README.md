@@ -108,10 +108,18 @@ That code does not show these limits, which the deployment sets:
 `EVENT_JOBS_COVERAGE_REPOSITORIES` names the repositories whose merge coverage the job publishes, as `owner/name` entries separated by commas or white space.
 Empty, the default, publishes none.
 `cmd/event-jobs/gitfacts_coverage.go` and the `gitfacts_coverage_*.go` files beside it hold the rules.
-That code does not show these requirements on the event store and its readers:
+That code does not show these requirements on the event store and its readers.
+Where one of the first three is not met, nobody may report that a repository had no proof merges:
 
 - Whatever writes `events.git_merge_proofs` writes each row with a quorum of all replicas, and never writes two results for one commit with one `run_at`.
   The job cannot see a result that ClickHouse merged away before a run read it, and publishes the one that is left as complete.
+  That writer must be shown to meet this first.
+
+- A publication names every merge that its base named, or gives the interval `merge_missing`; after a base that it cannot use, it gives `publication_unusable`.
+  The job does this, and the store cannot: `events.git_merge_newest` does not notice a merge that a publication leaves out.
+
+- No other project published results for the same repository ID.
+  The job and the store compare a result only with those of the same project, so after the registry moves a repository to another project, an older result can count again.
 
 - Every merge since a repository's `start_at` needs a row in `events.git_merge_proofs`.
   The job never passes a merge without one, so the coverage ends before that merge.
