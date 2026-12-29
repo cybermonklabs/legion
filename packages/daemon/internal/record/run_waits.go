@@ -123,7 +123,7 @@ func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (
 		return Run{}, false, errors.New("read a wait: its issue and id are required")
 	}
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+`
-		from step_starts where issue = $1 and declared_wait->>'id' = $2`, issue, id))
+		from retained_runs where issue = $1 and declared_wait->>'id' = $2`, issue, id))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read wait %s of %s: %w", id, issue, err)
 	}
@@ -135,7 +135,7 @@ func (s *Postgres) RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, 
 		return Run{}, false, errors.New("read a reported wait: its issue and id are required")
 	}
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+`
-		from step_starts where issue = $1 and claim = $2 and declared_wait->>'id' = $3`, issue, string(token), id))
+		from retained_runs where issue = $1 and claim = $2 and declared_wait->>'id' = $3`, issue, string(token), id))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read wait %s of %s on %s: %w", id, token, issue, err)
 	}
@@ -146,7 +146,7 @@ func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) (
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from retained_runs
 		where declared_wait is not null and not (declared_wait ? 'endedAt')
 		and issue in (select key from issues where project = $1)
 		order by issue, task, kind, place, starts`, project)
@@ -161,7 +161,7 @@ type waitStateReader interface {
 	Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error)
 	StepStands(context.Context, pgx.Tx, string, uint64, claim.Token, phase.Phase, string) (bool, error)
 	ClaimSession(context.Context, pgx.Tx, claim.Token) (string, plan.AgentID, error)
-	RunRetro(context.Context, pgx.Tx, string, uint64) (*RunRetro, error)
+	RetroOfTask(context.Context, pgx.Tx, TaskRetroKey) (*RunRetro, error)
 }
 
 type waitRunKey struct {
@@ -183,7 +183,7 @@ type waitPhaseRows struct {
 type waitStateRows struct {
 	issues    map[string]*Issue
 	phases    map[string]waitPhaseRows
-	retros    map[waitRunKey]*RunRetro
+	retros    map[TaskRetroKey]*RunRetro
 	standings map[waitStepKey]bool
 	sessions  map[claim.Token]string
 }
@@ -197,8 +197,8 @@ func (r waitStateRows) Phases(_ context.Context, _ pgx.Tx, issue string) ([]Phas
 	return result.rows, result.err
 }
 
-func (r waitStateRows) RunRetro(_ context.Context, _ pgx.Tx, issue string, generation uint64) (*RunRetro, error) {
-	return r.retros[waitRunKey{issue, generation}], nil
+func (r waitStateRows) RetroOfTask(_ context.Context, _ pgx.Tx, key TaskRetroKey) (*RunRetro, error) {
+	return r.retros[key], nil
 }
 
 func (r waitStateRows) StepStands(_ context.Context, _ pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, _ string) (bool, error) {
@@ -258,6 +258,7 @@ func readWaitState(ctx context.Context, tx pgx.Tx, project string, runs []Run) (
 	tokens := make([]string, 0, len(runs))
 	var retroIssues []string
 	var retroGenerations []int64
+	var retroTasks []string
 	steps := make([]string, 0, len(runs))
 	generations := make([]int64, 0, len(runs))
 	claims := make([]string, 0, len(runs))
@@ -268,6 +269,7 @@ func readWaitState(ctx context.Context, tx pgx.Tx, project string, runs []Run) (
 		if run.Ref.Kind() == PlaceRetro {
 			retroIssues = append(retroIssues, run.Ref.Issue())
 			retroGenerations = append(retroGenerations, int64(run.Ref.Generation()))
+			retroTasks = append(retroTasks, run.Ref.Task().String())
 		}
 		if at, ok := run.Phase(); ok {
 			steps = append(steps, run.Ref.Issue())
@@ -285,15 +287,16 @@ func readWaitState(ctx context.Context, tx pgx.Tx, project string, runs []Run) (
 		state.issues[issues[i].Key] = &issues[i]
 	}
 	if len(retroIssues) > 0 {
-		retros, err := queryRunRetros(ctx, tx, "read the retros of waiting runs", `select `+runRetroColumns+` from run_retros
-			where (issue, generation) in (select * from unnest($1::text[], $2::bigint[]))`, retroIssues, retroGenerations)
+		retros, err := queryRunRetros(ctx, tx, "read the retros of waiting runs", taskRetroRead+`
+			where (l.issue, l.generation, l.task) in (select * from unnest($1::text[], $2::bigint[], $3::text[]))`,
+			retroIssues, retroGenerations, retroTasks)
 		if err != nil {
 			return nil, err
 		}
-		state.retros = make(map[waitRunKey]*RunRetro, len(retros))
+		state.retros = make(map[TaskRetroKey]*RunRetro, len(retros))
 		for i := range retros {
 			row := &retros[i]
-			state.retros[waitRunKey{row.Issue, row.Generation}] = row
+			state.retros[TaskRetroKey{Issue: row.Issue, Generation: row.Generation, Task: row.Task}] = row
 		}
 	}
 	if len(steps) > 0 {
@@ -431,7 +434,7 @@ func retroOfNoPhase(ctx context.Context, records waitStateReader, tx pgx.Tx, run
 	if run.Ref.Kind() != PlaceRetro {
 		return false, nil
 	}
-	retro, err := records.RunRetro(ctx, tx, run.Ref.Issue(), run.Ref.Generation())
+	retro, err := records.RetroOfTask(ctx, tx, TaskRetroKey{Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String()})
 	if err != nil || retro == nil {
 		return false, err
 	}

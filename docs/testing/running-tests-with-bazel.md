@@ -6,7 +6,7 @@ Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
 bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
-bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its six parts
+bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its four parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
@@ -62,12 +62,12 @@ When `with-tools.sh` or `bazel run //bazel/tools:publish_bun_checkout` publishes
 The publisher stages missing install members in an ignored `.bun-checkout.*` directory at the checkout root so it can rename them into place on the same filesystem.
 
 Targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
-A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
-Set `package_test_files = False` when the target's `data` names all the files it opens.
+A Go test gets no package files by default.
+List the files it opens at runtime in `data`, including any Go source it reads as text.
 A tagged test still gets the local Go test sources that its tag selector scans.
 Declare any other file the test opens, such as an adjacent extract or the package's `BUILD.bazel`, in that target's `data`.
 An edit to an undeclared file does not invalidate the test; an edit to the test's own attributes, such as its arguments, dependencies or data, still does.
-One that lists the directory it runs in lists only the files it reads (`filepath.Glob("*.go")` for its Go files, which `test_files` holds), since a listing of everything would see fewer files there and could pass having read less.
+A test that lists its working directory should look for the files it actually reads, such as `filepath.Glob("*.go")` when it examines Go sources, and declare that same set in `data`.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
@@ -87,6 +87,10 @@ For an uncached full-suite run on a native build pod, use `legion-remote-test.sh
 The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel.
 It stops if the limits are missing or unlimited.
 Give it an explicit Bazel label to test the invocation without running the whole suite.
+
+For a `legion-remote-test.sh --bazel` run of about 200 labels, pass `--work-disk 160Gi`.
+A build that fills the default 48 GiB loses the pod and every result in it.
+To cancel a run, send SIGTERM to the tool's own process and wait for its line `deleted job`: without that line the Job can go on in the cluster.
 
 ## How many tests an edit reruns
 
