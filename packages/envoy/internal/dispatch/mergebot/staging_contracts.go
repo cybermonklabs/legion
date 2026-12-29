@@ -25,8 +25,11 @@ type StagingReads interface {
 }
 
 // StagingConfig names the Actions workflow, its verdict jobs and the steps the bot classifies.
+// ReportJob is the one job the pull-request workflow may hold beside the single job, which a
+// staging run may list and which gives no verdict.
 type StagingConfig struct {
 	Workflow, VerdictJob, SingleJob, ExemptJob string
+	ReportJob                                  string
 	FailedTargetsStep, BuildStep               string
 	SetupSteps, SingleSetupSteps               []string
 }

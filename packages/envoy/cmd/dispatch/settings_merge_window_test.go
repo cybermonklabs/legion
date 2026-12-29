@@ -20,6 +20,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	stagingVerdict:                          TestMergeBotActionsSettings,
 	stagingSingle:                           TestMergeBotActionsSettings,
 	stagingExempt:                           TestMergeBotActionsSettings,
+	stagingReport:                           TestMergeBotActionsSettings,
 	stagingFailedTargetsStep:                TestMergeBotActionsSettings,
 	stagingBuildStep:                        TestMergeBotActionsSettings,
 	stagingSetupSteps:                       TestMergeBotActionsSettings,
@@ -61,7 +62,7 @@ func retiredMergeBotCISetting(t *testing.T) {
 func withMergeBotFixtureEnv(t testing.TB, overrides map[string]string) map[string]string {
 	t.Helper()
 	fixture := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile))
-	for _, name := range []string{stagingWorkflow, stagingVerdict, stagingSingle, stagingExempt,
+	for _, name := range []string{stagingWorkflow, stagingVerdict, stagingSingle, stagingExempt, stagingReport,
 		stagingFailedTargetsStep, stagingBuildStep, stagingSetupSteps, stagingSingleSetupSteps,
 		ownCIWorkflow, ownCIJob, ownCIBuildStep} {
 		if _, set := overrides[name]; !set {
@@ -79,14 +80,15 @@ func TestMergeBotActionsSettings(t *testing.T) {
 		"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=stage",
 		"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
 		stagingWorkflow:                    "groups.yml", stagingVerdict: "Final verdict", stagingSingle: "Test all",
-		stagingExempt: "Release notes", stagingFailedTargetsStep: "Compare targets", stagingBuildStep: "Exercise group",
+		stagingExempt: "Release notes", stagingReport: "Send the report", stagingFailedTargetsStep: "Compare targets", stagingBuildStep: "Exercise group",
 		stagingSetupSteps: `["Prepare runner, sandbox"]`, stagingSingleSetupSteps: `["Start runner"]`,
 		ownCIWorkflow: "heads.yaml", ownCIJob: "Test head", ownCIBuildStep: "Exercise head",
 	}
 	boot := resolveWith(t, env)
 	staging, own := boot.MergeBotStaging, boot.MergeBotOwnCI
 	if staging.Workflow != "groups.yml" || staging.VerdictJob != "Final verdict" || staging.SingleJob != "Test all" ||
-		staging.ExemptJob != "Release notes" || staging.FailedTargetsStep != "Compare targets" || staging.BuildStep != "Exercise group" ||
+		staging.ExemptJob != "Release notes" || staging.ReportJob != "Send the report" ||
+		staging.FailedTargetsStep != "Compare targets" || staging.BuildStep != "Exercise group" ||
 		!staging.IsSetupStep("Prepare runner, sandbox", false) || !staging.IsSetupStep("Start runner", true) ||
 		own.Workflow != "heads.yaml" || own.Job != "Test head" || own.BuildStep != "Exercise head" {
 		t.Fatalf("read staging settings %+v and own CI settings %+v", staging, own)

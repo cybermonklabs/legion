@@ -84,8 +84,13 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
 		if job != contracts.CIJob {
-			// Other jobs can run beside ci; the bot reads ci among a staging run's jobs. A job that
-			// takes ci's check name would make a run list ci twice.
+			// A staging push's run lists ci, and the one configured job beside it, and no other
+			// job, since GitHub lists a job its condition skips too. A job that takes ci's check
+			// name would make a run list ci twice.
+			if target.ReportJob == "" || job != target.ReportJob {
+				out.fail("%s has the job %q; a staging push's run lists %s%s, and no other job, since GitHub lists a job it skips too",
+					target.Workflow, job, contracts.CIJob, besideCIJob(target.ReportJob))
+			}
 			judgeEvidence(out, func() {
 				if name := fields.Field("name").OptionalText(); name == contracts.CIJob || name == ciReadyName {
 					out.fail("%s job %q takes the check name %s, so a run would list two jobs named %s", target.Workflow, job, contracts.CIJob, contracts.CIJob)
@@ -117,6 +122,14 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	if jobs.Field(contracts.CIJob).Missing() {
 		out.fail("%s has no job %s", target.Workflow, contracts.CIJob)
 	}
+}
+
+// besideCIJob names the configured job the workflow may hold beside ci, for a failure message.
+func besideCIJob(report string) string {
+	if report == "" {
+		return ""
+	}
+	return fmt.Sprintf(", and may list %q", report)
 }
 
 func checkCIExecution(job evidence.Value) {

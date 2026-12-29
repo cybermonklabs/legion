@@ -26,8 +26,8 @@ Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
 Use the Actions settings in effect for the runs being audited.
 `workflow` is the filename under `.github/workflows/`, such as `verify.yml`.
-The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep` and `buildStep` as display names, and `setupSteps` and `singleSetupSteps` as arrays of display names.
-A run that lists the job named `singleJob` exactly once and no job named `verdictJob` is a one-job run, and that job is its work job. Other jobs can run beside it: a failure of one fails the run, and its evidence is missing. When `singleJob` and `verdictJob` name the same job, a run that lists that job alone is a one-job run, and a run that lists other jobs too is a split run.
+The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `reportJob`, `failedTargetsStep` and `buildStep` as display names, and `setupSteps` and `singleSetupSteps` as arrays of display names.
+A run that lists the job named `singleJob` exactly once and no job named `verdictJob` is a one-job run, and that job is its work job. `reportJob` is the one job the pull-request workflow may hold beside it, which a staging run may list once and which gives no verdict; a failure of a job beside the work job fails the run, and its evidence is missing. When `singleJob` and `verdictJob` name the same job, a run that lists that job alone is a one-job run, and a run that lists other jobs too is a split run.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.
@@ -144,9 +144,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   A branch beside `automation/merge-bot/**`, such as `main`, passes. The branches are read in
   GitHub's order, where the last pattern that matches a ref decides: an exclusion that takes a
   staging push back fails, and an exclusion of other refs, or one a later pattern undoes, passes. Other jobs
-  may run beside `ci`: the bot reads `ci` among a staging run's jobs and counts a failure of
-  another job as missing evidence. A workflow with no `ci` job fails, and so does another job
-  that takes the check name `ci`, since its run would list `ci` twice. `ci` waits for no job and runs on every staging push and every pull
+  may not run beside `ci`: a staging push's run lists `ci`, and the job `--report-job` names,
+  and no other job, since GitHub lists a job its condition skips too. The bot reads `ci` among a
+  staging run's jobs and counts a failure of another job as missing evidence. A workflow with no
+  `ci` job fails, and so does another job that takes the check name `ci`, since its run would
+  list `ci` twice. `ci` waits for no job and runs on every staging push and every pull
   request that is not a draft, at each of its heads:
   - Under the name `ci`, or with no name, it has no `if`. Its `pull_request` trigger's `types`
     include `opened`, `synchronize` and `reopened`, GitHub's default when `types` is left out.

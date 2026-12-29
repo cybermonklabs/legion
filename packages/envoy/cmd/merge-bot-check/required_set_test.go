@@ -42,7 +42,7 @@ func legionRequiredSetFlags() []string {
 func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
 	t.Helper()
 	r.Target = &requiredSetTarget{
-		RulesetID: 12331919, Branch: "main", Workflow: ".github/workflows/ci.yaml",
+		RulesetID: 12331919, Branch: "main", Workflow: ".github/workflows/ci.yaml", ReportJob: "report",
 		CIAppID: githubActionsAppID, MergeBotAppID: legionAppID,
 	}
 	return replayRequiredSet(t, r, raw)
@@ -384,7 +384,8 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		{"missing pull request", strings.Replace(workflow, "  pull_request:\n", "", 1), nil, 1, "has no pull_request trigger"},
 		{"missing staging push", strings.Replace(workflow, stagingPush, "", 1), nil, 1, "has no push trigger for automation/merge-bot/**"},
 		{"old queue trigger", strings.Replace(workflow, "  pull_request:\n", "  pull_request:\n  merge_group:\n", 1), nil, 1, "has a merge_group trigger"},
-		{"a second pull-request job beside ci", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 0, ""},
+		{"the configured job beside ci", workflow + "  report: {runs-on: ubuntu-24.04}\n", nil, 0, ""},
+		{"a second pull-request job beside ci", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 1, `has the job "other"; a staging push's run lists ci, and may list "report", and no other job`},
 		{"renaming the pull-request check fails", strings.Replace(workflow, "  ci:\n", "  ci:\n    name: other\n", 1), nil, 1, `job "ci" must keep the check name "ci"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -444,8 +445,8 @@ jobs:
 		{"tag pushes", strings.Replace(workflow, push, push+"    tags: ['*']\n", 1), 1, notBranches},
 		{"a path filter on staging pushes", strings.Replace(workflow, push, push+"    paths: ['docs/**']\n", 1), 1, notBranches},
 		{"a push trigger with no filter", strings.Replace(workflow, push, "  push:\n", 1), 1, notBranches},
-		{"main cache job beside ci", workflow + mainCache, 0, ""},
-		{"additional unguarded job", workflow + "  extra: {runs-on: ubuntu-24.04}\n", 0, ""},
+		{"main cache job beside ci", workflow + mainCache, 1, `has the job "main-cache"; a staging push's run lists ci, and may list "report", and no other job`},
+		{"additional unguarded job", workflow + "  extra: {runs-on: ubuntu-24.04}\n", 1, `has the job "extra"; a staging push's run lists ci, and may list "report", and no other job`},
 		{"a report job beside ci", workflow + "  report:\n    if: always() && github.event_name == 'push'\n    runs-on: ubuntu-24.04\n", 0, ""},
 		{"ci listed twice", workflow + "  ci: {runs-on: ubuntu-24.04}\n", 3, `repeats the key "ci"`},
 		{"another job takes the check name ci", workflow + "  report:\n    name: ci\n    runs-on: ubuntu-24.04\n", 1, `job "report" takes the check name ci`},
@@ -903,7 +904,7 @@ func operatorRequiredSetRecord(t *testing.T) requiredSetRecord {
 	fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
 	fixture.Repo = "acme/widgets"
 	fixture.Target = &requiredSetTarget{
-		RulesetID: rulesetID, Branch: "release/stable", Workflow: ".github/workflows/verify.yml",
+		RulesetID: rulesetID, Branch: "release/stable", Workflow: ".github/workflows/verify.yml", ReportJob: "report",
 		CIAppID: ciApp, MergeBotAppID: mergeBotApp,
 	}
 	fixture.Ruleset.ID = rulesetID

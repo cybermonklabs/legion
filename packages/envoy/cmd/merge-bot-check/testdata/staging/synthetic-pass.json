@@ -5,6 +5,7 @@
     "verdictJob": "ci-ok",
     "singleJob": "ci",
     "exemptJob": "private-names",
+    "reportJob": "report",
     "failedTargetsStep": "Judge this leg",
     "buildStep": "Build and test",
     "setupSteps": ["Set up job", "Initialize containers", "Run actions/checkout"],

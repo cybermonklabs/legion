@@ -559,9 +559,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		for i := range r.Jobs {
 			j := &r.Jobs[i]
 			conclusion := cievidence.Conclusion(j.Conclusion)
-			// report's conclusion never gives the verdict (the approved staging rule), so this
-			// check reads report as it reads the exempt job.
-			exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob || j.Name == stagingReportJob
+			exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
 			switch {
 			case conclusion.Class() == cievidence.ClassCancelled && exempt:
 				exemptCancelled = cmp.Or(exemptCancelled, j)

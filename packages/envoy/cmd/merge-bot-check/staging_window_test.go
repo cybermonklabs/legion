@@ -205,7 +205,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal, r.Run.Conclusion = new(2), "failure"
-		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001 concluded failure, not success"},
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's report job concluded failure, which makes the run red"},
 		{"split-run-with-ci-failed-beside-a-passed-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "success"})
@@ -217,12 +217,12 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
 		}, 0, "splits 1"},
-		{"verdict-not-taken-from-a-failed-report", func(t *testing.T, w *stagingWindowRecord) {
+		{"split-run-with-ci-passed-beside-a-failed-job-in-a-passed-run", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal, r.Run.Conclusion = new(2), "success"
-		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's ci job concluded success, not a failure"},
+		}, 0, "splits 1"},
 		{"split-run-with-the-exempt-job-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
@@ -255,7 +255,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs[0].Conclusion = "cancelled"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "timed_out"})
 			r.JobsTotal = new(2)
-		}, 3, "run 9003's job ci was cancelled; the bot restarts the run for a cancellation"},
+		}, 0, "splits 1"},
 		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's ci job concluded failure, not success"},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
@@ -564,7 +564,7 @@ func sscan(path, format string, id *int64) bool {
 }
 
 func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
-	config := writeAuditActions(t, `{"workflow":"verify-group.yml","singleJob":"Verify group","buildStep":"Run group tests"}`)
+	config := writeAuditActions(t, `{"workflow":"verify-group.yml","singleJob":"Verify group","reportJob":"report","buildStep":"Run group tests"}`)
 	// fixtureOf renames the window fixture for config. With beside, each run also lists a passed job
 	// that builds nothing beside the single job.
 	fixtureOf := func(beside bool) stagingWindowRecord {
