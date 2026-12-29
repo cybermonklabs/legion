@@ -4,9 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
+	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys},
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/near-copy-checks/{id}",
 	Caller:      callerRule{Kind: callerSignedIn},

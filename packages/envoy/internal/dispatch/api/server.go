@@ -1828,7 +1828,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	handler = s.withinSeenTarget(route, handler)
 	handler = s.resolveIDPrefixes(route, handler)
 	if !route.Caller.Kind.facts().noCredential {
-		handler = s.viewRequest(handler)
+		handler = s.viewRequest(s.hideSessionActors(handler))
 	}
 	if route.Method == http.MethodGet {
 		handler = s.readAgainWhereGrantsChanged(route.Pattern, handler)

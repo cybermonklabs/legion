@@ -14,9 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type agentResponse struct {
@@ -222,29 +224,8 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 }
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	seen := make(map[string]bool, len(ids))
-	if access.SeesEveryRow(viewer) || len(ids) == 0 {
-		for _, id := range ids {
-			seen[id] = true
-		}
-		return seen, nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan a session the caller sees: %w", err)
-		}
-		seen[id] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate the sessions the caller sees: %w", err)
-	}
-	return seen, nil
+	seen, _, err := sessionRows(ctx, s.deps.Store.Pool, ids, viewer)
+	return seen, err
 }
 
 const ownedPodSessionsStatement = `select listed.id
@@ -382,4 +363,130 @@ func checkAgentStatesQuery(query agentStatesQuery) error {
 		}
 	}
 	return nil
+}
+
+func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[string]string, error) {
+	return s.visibleSessionTitlesOn(ctx, s.deps.Store.Pool, ids)
+}
+
+func (s *server) visibleSessionTitlesOn(ctx context.Context, q store.Queryer, ids []string) (map[string]string, error) {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, copying := ctx.Value(contentProtectionKey{}).(*contentProtection)
+	if access.SeesEveryRow(viewer) && !copying {
+		return nil, nil
+	}
+	untitled, err := untitledAgents(ctx, q, viewer, ids)
+	if err != nil {
+		return nil, err
+	}
+	selected := access.SessionContentClause("listed.id", "$2")
+	if copying {
+		selected += `, title_source.project_key, title_source.owner, title_source.parties,
+			held.project_key, held.owner, held.parties, held.target_project_keys,
+			(select entry->>'title' from public.route_roster roster,
+				jsonb_array_elements(roster.sessions) entry where entry->>'session_id' = listed.id limit 1)`
+	} else {
+		selected = `(` + selected + ` or not exists (select from public.agent_sessions kept where kept.id = listed.id))`
+	}
+	selected += `
+		from unnest($1::text[]) listed(id)
+		left join lateral public.session_title_readable(listed.id, $2::jsonb) stored on true`
+	if copying {
+		selected += `
+			left join public.session_titles title_source on title_source.session_id = listed.id
+				and title_source.title = stored.title
+			left join public.agent_sessions held on held.id = listed.id`
+	}
+	rows, err := q.Query(ctx, `
+		select listed.id, stored.present, stored.title, `+selected, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	titles := make(map[string]string, len(ids))
+	for rows.Next() {
+		var id string
+		var present *bool
+		var title *string
+		var content bool
+		var rosterTitle *string
+		var titleSource, transcriptSource displaymodel.SearchProtection
+		destinations := []any{&id, &present, &title, &content}
+		if copying {
+			destinations = append(destinations, &titleSource.Project, &titleSource.Owner, &titleSource.Parties,
+				&transcriptSource.Project, &transcriptSource.Owner, &transcriptSource.Parties, &transcriptSource.TargetProjectKeys, &rosterTitle)
+		}
+		if err := rows.Scan(destinations...); err != nil {
+			return nil, err
+		}
+		if access.SeesEveryRow(viewer) {
+			if rosterTitle != nil {
+				titles[id] = *rosterTitle
+			} else {
+				titles[id] = ""
+			}
+			collectContentProtection(ctx, store.SourceOf("agent_sessions", id, transcriptSource))
+			continue
+		}
+		if title == nil && !copying && viewer.Session != "" && id == viewer.Session {
+			continue
+		}
+		if untitled(id) {
+			titles[id] = ""
+			continue
+		}
+		if present != nil && *present {
+			if title == nil {
+				titles[id] = ""
+			} else {
+				titles[id] = *title
+				if copying {
+					collectContentProtection(ctx, store.SourceOf("session_titles", id, titleSource))
+				}
+			}
+		} else if !content {
+			titles[id] = ""
+		} else if copying {
+			if rosterTitle != nil {
+				titles[id] = *rosterTitle
+			} else {
+				titles[id] = ""
+			}
+			collectContentProtection(ctx, store.SourceOf("agent_sessions", id, transcriptSource))
+		}
+	}
+	return titles, rows.Err()
+}
+
+func sessionRows(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (seen map[string]bool, unrecorded []string, err error) {
+	seen = make(map[string]bool, len(ids))
+	if access.SeesEveryRow(viewer) || len(ids) == 0 {
+		for _, id := range ids {
+			seen[id] = true
+		}
+		return seen, nil, nil
+	}
+	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, nil, fmt.Errorf("query the sessions the caller sees: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var recorded bool
+		if err := rows.Scan(&id, &recorded); err != nil {
+			return nil, nil, fmt.Errorf("scan a session the caller sees: %w", err)
+		}
+		seen[id] = true
+		if !recorded {
+			unrecorded = append(unrecorded, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("iterate the sessions the caller sees: %w", err)
+	}
+	return seen, unrecorded, nil
 }

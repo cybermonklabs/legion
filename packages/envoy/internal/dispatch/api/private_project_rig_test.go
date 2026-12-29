@@ -896,3 +896,5 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 		})
 	}
 }
+
+const secondPrivateProject = "PRIVTWO"

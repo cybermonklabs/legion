@@ -613,3 +613,7 @@ func reachRow(route apiRoute, paths []string) bool {
 	path, ok := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
 	return ok && route.Sight == sightPath && route.ProjectOf == projectPathProject && slices.Contains(paths, path)
 }
+
+func canonicalIDs(param string) string {
+	return `any(array(select ` + store.CanonicalUUID("named.id") + ` from unnest(` + param + `::text[]) named(id)))`
+}

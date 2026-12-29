@@ -9,7 +9,7 @@ import (
 )
 
 var routePostV1MessagesIdReply = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerRecordsReachedSession, store.OwnerStatesDerivedGraph, store.OwnerAnswersReceivedMessage},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/messages/{id}/reply",
 	Caller:     callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden},

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -293,4 +294,27 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	}
 	s.publish(ctx, event)
 	return stored, nil
+}
+
+func (s *server) shownController(ctx context.Context, record projectControllerRecord, sent ...*string) (projectControllerRecord, error) {
+	named := func(session *string) bool {
+		return slices.ContainsFunc(sent, func(id *string) bool { return id != nil && *id == *session })
+	}
+	stored := make([]**string, 0, 2)
+	var ids []string
+	for _, session := range [...]**string{&record.Session, &record.StatusSession} {
+		if *session != nil && !named(*session) {
+			stored, ids = append(stored, session), append(ids, **session)
+		}
+	}
+	shown, err := s.shownSessions(ctx, ids)
+	if err != nil {
+		return projectControllerRecord{}, err
+	}
+	for _, session := range stored {
+		if !shown(**session) {
+			*session = nil
+		}
+	}
+	return record, nil
 }

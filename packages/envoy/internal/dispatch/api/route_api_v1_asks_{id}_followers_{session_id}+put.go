@@ -4,9 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePutV1AsksIdFollowersSessionId = declareRoute(routeDecl{
+	OwnerRules:  []store.OwnerRule{store.OwnerStatesDerivedGraph},
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Caller:      callerRule{Kind: callerFollower},

@@ -13,9 +13,9 @@ func TestDocumentClauseAndItemClauseAnswerAsItemOwnerClauseOverEveryOwner(t *tes
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
-		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub_carol', 'PUB');
-		insert into session_owners (session_id, login) values ('ses_priv', 'carol@example.com'), ('ses_pub_carol', 'carol@example.com');
+		insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+			('ses_priv', 'PRIV', true, 'carol@example.com', array['PRIV']),
+			('ses_pub_carol', 'PUB', true, 'carol@example.com', array['PUB']);
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('PRIV-1', 'PRIV', 1, 'One', '{"kind":"user","id":"olga@example.com"}', 'U');
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -26,6 +26,8 @@ func TestDocumentClauseAndItemClauseAnswerAsItemOwnerClauseOverEveryOwner(t *tes
 		values ('ses_priv', 'plan', 'plan.md', 'doc', '{"kind":"session","id":"ses_priv"}');
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ('ses_pub_carol', 'shot', 'shot.png', 'image', '{"kind":"session","id":"ses_pub_carol"}');
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ('ses_unplaced', 'party', 'party.png', 'image', '{"kind":"user","id":"bob@other.example"}');
 		insert into comments (id, issue_key, artifact_id, author, body)
 		select gen_random_uuid(), null, id, created_by, slug from artifacts
 		union all select gen_random_uuid(), key, null, created_by, key from issues;
@@ -51,8 +53,9 @@ func TestDocumentClauseAndItemClauseAnswerAsItemOwnerClauseOverEveryOwner(t *tes
 		"PRIV-1": {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 		"spec":   {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 		"notes":  {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"plan":   {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"shot":   {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"plan":   {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
+		"shot":   {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"party":  {"alice": true, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 	}
 	owned := []struct {
 		kind, clause, owner, rows string

@@ -7,7 +7,7 @@ import (
 )
 
 var routePostV1AgentsSessionIdArtifacts = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerAllocatesArtifactAddress, store.OwnerFindsOutsidersFiles, store.OwnerNumbersArtifactVersion, store.OwnerStatesDerivedGraph},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/agents/{session_id}/artifacts",
 	Caller:     callerRule{Kind: callerOwnSession},

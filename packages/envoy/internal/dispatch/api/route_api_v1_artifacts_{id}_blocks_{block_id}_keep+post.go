@@ -5,9 +5,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
+	OwnerRules:   []store.OwnerRule{store.OwnerStatesDerivedGraph},
 	Method:       http.MethodPost,
 	Pattern:      "/api/v1/artifacts/{id}/blocks/{block_id}/keep",
 	Caller:       callerRule{Kind: callerPersonApprove},

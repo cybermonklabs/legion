@@ -33,6 +33,10 @@ func readAttemptOf(ctx context.Context) *readAttempt {
 	return attempt
 }
 
+func withoutReadAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readAttemptKey{}, (*readAttempt)(nil))
+}
+
 func (s *server) readAgainWhereGrantsChanged(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	wildcards := PatternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {

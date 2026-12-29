@@ -5,13 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/search/results",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightFiltered,
+	OwnerRules: []store.OwnerRule{store.OwnerReadsSearchCandidates},
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/search/results",
+	Caller:     callerRule{Kind: callerSignedIn},
+	Sight:      sightFiltered,
 	Description: searchDescription(searchDeclaresTen) +
 		" In v1 this route declares all ten search parameters. Clients send number_project, status, author, " +
 		"updated_since, and keywords_only here. A build before those parameters returns 404 NOT_FOUND for " +

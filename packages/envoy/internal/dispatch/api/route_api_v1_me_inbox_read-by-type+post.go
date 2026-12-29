@@ -7,7 +7,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules:  []store.OwnerRule{store.OwnerReadsIssueInheritance},
+	OwnerRules:  []store.OwnerRule{store.OwnerReadsIssueInheritance, store.OwnerRecordsAgentMarkEvent},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/me/inbox/read-by-type",
 	Caller:      callerRule{Kind: callerPerson},

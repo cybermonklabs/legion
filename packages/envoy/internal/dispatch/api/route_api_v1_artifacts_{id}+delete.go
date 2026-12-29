@@ -4,9 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routeDeleteV1ArtifactsId = declareRoute(routeDecl{
+	OwnerRules:  []store.OwnerRule{store.OwnerChecksDocumentRemoval, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/artifacts/{id}",
 	Caller:      callerRule{Kind: callerPerson},

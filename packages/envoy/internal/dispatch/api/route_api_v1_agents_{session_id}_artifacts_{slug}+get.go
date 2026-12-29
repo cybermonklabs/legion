@@ -4,9 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
+	OwnerRules:   []store.OwnerRule{store.OwnerFindsOutsidersFiles},
 	Method:       http.MethodGet,
 	Pattern:      "/api/v1/agents/{session_id}/artifacts/{slug}",
 	Caller:       callerRule{Kind: callerSignedIn},

@@ -4,9 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
+	OwnerRules:  []store.OwnerRule{store.OwnerAnswersReceivedMessage},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/messages/{id}/deliveries/{attempt}/accept",
 	Caller:      callerRule{Kind: callerBearer, Refusal: apicode.AcceptForbidden},

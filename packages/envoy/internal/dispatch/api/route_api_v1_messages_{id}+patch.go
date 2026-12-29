@@ -9,7 +9,7 @@ import (
 )
 
 var routePatchV1MessagesId = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 	Method:     http.MethodPatch,
 	Pattern:    "/api/v1/messages/{id}",
 	Caller:     callerRule{Kind: callerSignedIn},

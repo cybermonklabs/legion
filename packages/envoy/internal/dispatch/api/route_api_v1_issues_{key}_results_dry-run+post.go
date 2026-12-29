@@ -7,7 +7,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+	OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerJudgesChecks},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues/{key}/results/dry-run",
 	Caller:     callerRule{Kind: callerSignedIn},

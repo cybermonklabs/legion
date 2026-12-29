@@ -2,9 +2,12 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
+	OwnerRules:  []store.OwnerRule{store.OwnerRecordsAgentMarkEvent},
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/me/agents/{session_id}/state",
 	Caller:      callerRule{Kind: callerPerson},

@@ -7,7 +7,7 @@ import (
 )
 
 var routePostV1AgentsSessionIdMessages = declareRoute(routeDecl{
-	OwnerRules:  []store.OwnerRule{store.OwnerWritesTextReferences},
+	OwnerRules:  []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/agents/{session_id}/messages",
 	Caller:      callerRule{Kind: callerPerson},
