@@ -456,10 +456,10 @@ export const REFERENCE_TARGETS_MAX = 256;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
- * different for every new press. Dispatch accepts it, optionally, on the routes that take a key
- * (`keyedMethod` in `packages/envoy/internal/dispatch/api/request_keys.go`). The `/api/v1` `DELETE`
- * of a subscriber stores an unsubscribe request of its own at each call, so a caller that repeats
- * one uses `/api/v2` and a key. A repeat with the same key and the same request, once the first has
+ * different for every new press. Dispatch accepts it on the routes that take a key (`keyedMethod`
+ * in `packages/envoy/internal/dispatch/api/request_keys.go`). The `/api/v1` `DELETE` of a
+ * subscriber stores an unsubscribe request of its own at each call, so a caller that repeats one
+ * uses `/api/v2` and a key. A repeat with the same key and the same request, once the first has
  * finished, is answered from the first's stored answer, with `IDEMPOTENCY_REPLAYED_HEADER`; the
  * same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first
  * still holds it is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks
@@ -472,7 +472,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * receives the refusal again and never writes the handoff after a later settle. Keys belong to the
  * signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`. A repeat of a failed sync
  * of a project's architecture sources imports what the first attempt did not, and is never
- * `409 IDEMPOTENCY_KEY_COMMITTED`. Five routes answer a repeat from the record they made rather
+ * `409 IDEMPOTENCY_KEY_COMMITTED`. Some routes answer a repeat from the record they made rather
  * than the stored body: `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`,
  * `POST /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and
  * `POST /api/v1/artifacts/{id}/comments` answer `201` with `IDEMPOTENCY_REPLAYED_HEADER` and the
@@ -493,10 +493,10 @@ export const REFERENCE_TARGETS_MAX = 256;
  * is not replayed once it holds a comment or an issue message that is deleted (an object whose own
  * id is the post, such as a related-item hit with its snippet) or a document version a delete
  * renamed: such a repeat is the first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where
- * one of the five routes above answers a repeat of an answer a delete so ended from what it made,
- * that replay keeps none of the first answer's other members, such as its `advice`. A post named
- * only in a text, a citation, holds no part of it and ends nothing, and a stored refusal is
- * replayed as it was. A write without the header is run as it always was, with no replay (the IETF
+ * one of these routes answers a repeat of an answer a delete so ended from what it made, that
+ * replay keeps none of the first answer's other members, such as its `advice`. A post named only in
+ * a text, a citation, holds no part of it and ends nothing, and a stored refusal is replayed as it
+ * was. A write without the header is run as it always was, with no replay (the IETF
  * `Idempotency-Key` draft; Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
