@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // importedPull is what Dispatch stores for the number that an import sends.
@@ -18,6 +19,8 @@ type importedPull struct {
 	stored, hidden, foreign bool
 	// produced makes the prepared task one that produces work, whose first confirmation adds GitHub's ids.
 	produced bool
+	// anchored makes the input's launch and the stored pull hold GitHub's ids, which make the pull a review's input.
+	anchored bool
 	// decided makes the earlier review its attempt's report, which the next review's launch gets with its confirmation.
 	decided bool
 }
@@ -47,6 +50,13 @@ func importPull(t *testing.T, pull importedPull, more ...map[string]any) (prepar
 
 	attempts := f.body["attempts"].([]map[string]any)
 	f.reportSource()
+	if pull.anchored {
+		anchor := f.want
+		anchor.RepositoryID, anchor.PullID = testPullIDs(preparedFixtureRepo, preparedPlacementNumber)
+		attempts[0]["launches"].([]map[string]any)[0]["placement"] = anchor
+		seedExec(t, f.database, "record the pull's ids", `update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
+			where repo = $1 and number = $2`, preparedFixtureRepo, preparedPlacementNumber, anchor.RepositoryID, anchor.PullID)
+	}
 	reviewer, earlier := f.worker(t, "session-imported-review"), uuid.NewString()
 	review := map[string]any{
 		"id": earlier, "task": preparedPlacementTask, "team_run": f.team, "current": false, "started_at": "2026-12-01T10:00:00Z",
@@ -59,6 +69,10 @@ func importPull(t *testing.T, pull importedPull, more ...map[string]any) (prepar
 	}
 	switch {
 	case pull.decided:
+		// Without a worker for comparisons, a launch names no earlier review.
+		worker := httptest.NewServer(http.NotFoundHandler())
+		t.Cleanup(worker.Close)
+		f.served.deps.ConflictWorker = conflicts.NewClient(worker.URL, worker.Client())
 		review["decision"] = "pass"
 		review["report"].(map[string]any)["status"] = report.Applied
 	case !pull.produced:
@@ -260,6 +274,7 @@ func TestACheckerStartsAtTheCommitThatItsTeamReported(t *testing.T) {
 	}{
 		{"imported, on an unknown pull", "i", imported(importedPull{hidden: true})},
 		{"imported, on a hidden pull", "i", imported(importedPull{stored: true, hidden: true})},
+		{"imported, on a hidden pull with its ids", "i", imported(importedPull{stored: true, hidden: true, anchored: true})},
 		{"from a worker, on an unknown pull", "work", func(t *testing.T) (taskWorkflowRig, string) {
 			f := newTaskSettlementFixture(t, append(checkers("work"), map[string]any{"id": "work", "role": "implementer", "merges": true})...)
 			f.serveTaskPullIdentity(settlementRepo, preparedPlacementNumber)
