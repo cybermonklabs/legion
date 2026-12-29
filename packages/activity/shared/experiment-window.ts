@@ -22,15 +22,17 @@ function utcNanos(value: string): bigint | string {
 
 function readBounds(from: string, to: string) {
   const lower = utcNanos(from);
-  if (typeof lower === "string") return lower;
+  if (typeof lower === "string") return { message: lower, field: "from" };
   const upper = utcNanos(to);
-  if (typeof upper === "string") return upper;
-  return lower < upper ? { from: lower, to: upper } : "Use a start time before the end time.";
+  if (typeof upper === "string") return { message: upper, field: "to" };
+  return lower < upper
+    ? { from: lower, to: upper }
+    : { message: "Use a start time before the end time." };
 }
 
 export function experimentBounds({ from, to }: Window) {
   const bounds = readBounds(from, to);
-  return typeof bounds === "string" ? null : bounds;
+  return bounds.message === undefined ? bounds : null;
 }
 
 export function floorMillis(ns: bigint): bigint {
@@ -53,6 +55,6 @@ export const experimentWindowSchema = z
 export function parseExperimentWindow(from: string, to: string): Window {
   if (/^[+-]/.test(from) || /^[+-]/.test(to)) throw new SelectionError(timestampSyntax);
   const bounds = readBounds(from, to);
-  if (typeof bounds === "string") throw new SelectionError(bounds);
+  if (bounds.message !== undefined) throw new SelectionError(bounds.message, bounds.field);
   return { from: formatExperimentTime(bounds.from), to: formatExperimentTime(bounds.to) };
 }

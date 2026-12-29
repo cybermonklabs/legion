@@ -114,16 +114,17 @@ describe("the Experiment routes' windows", () => {
     }
   });
 
-  test("both routes name the date and day of an invalid calendar bound", async () => {
+  test.each([
+    ["from", { from: "2026-02-30T00:00:00+05:30", to: "2026-03-02T00:00:00Z" }],
+    ["to", { from: "2026-04-29T00:00:00Z", to: "2026-04-31T00:00:00-08:00" }],
+  ] as const)("both routes identify an invalid calendar bound in %s", async (field, bounds) => {
     using model = experimentModel();
     for (const name of ["item", "list"] as const) {
-      const result = await routesByName[name](model, {
-        from: "2026-02-30T00:00:00+05:30",
-        to: "2026-03-02T00:00:00Z",
+      expect(refusal(await routesByName[name](model, bounds))).toEqual({
+        status: 400,
+        code: "invalid_selection",
+        field,
       });
-      expect(result.status).toBe(400);
-      expect(result.body.error?.message).toContain("2026-02-30");
-      expect(result.body.error?.message).toContain("day 30");
     }
   });
 
