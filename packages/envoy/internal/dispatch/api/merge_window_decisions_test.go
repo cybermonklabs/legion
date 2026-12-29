@@ -668,7 +668,9 @@ func TestMergeWindowDecisionsProjectsEventsWithoutPassProof(t *testing.T) {
 
 func TestMergeWindowPassTablesRefuseRawRequestRoleReads(t *testing.T) {
 	t.Parallel()
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createTestProject(t, handler, "PRIV")
+	seedExec(t, database, "a project that a reader may not see", `update projects set owner = 'carol', visibility = 'private' where key = 'PRIV'`)
 	if !served.deps.Store.Pool.IsRequest() {
 		t.Fatal("the merge-window raw-read control does not use the HTTP server's request pool")
 	}

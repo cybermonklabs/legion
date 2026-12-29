@@ -515,14 +515,8 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 			}
 			visible = visible[1:]
 		} else {
-			run := shadowRunOf(t, report, 101)
-			if run.Members != nil {
-				t.Errorf("bob reads members of the mixed queue snapshot: %+v", run.Members)
-			}
-			for _, difference := range run.Differences {
-				if difference.Number == 21 || difference.Number == 23 {
-					t.Errorf("bob's differences list a hidden member: %+v", difference)
-				}
+			if slices.ContainsFunc(report.Runs, func(run mergeBotShadowRunV2) bool { return run.ID == 101 }) {
+				t.Errorf("bob reads the run of the mixed queue snapshot: %+v", report.Runs)
 			}
 		}
 		if len(visible) != 1 || visible[0].ID != records.groups[1].ID.String() ||
