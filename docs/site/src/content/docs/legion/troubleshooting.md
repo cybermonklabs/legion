@@ -2403,7 +2403,13 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
   both causes). That count can miss a message the server has stored and not yet counted, so a held
   root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
-  held until a read answers.
+  held until a read answers or the consumer has acknowledged every message up to the hold's target.
+  The same get finds the last stored message of the Dispatch consumer's subjects, up to which a
+  reconcile holds those roots. When it does not answer, the reconcile waits for the last message of
+  the whole stream, which can hold the roots longer (WARN line `where the Dispatch consumer's stored
+  messages end is not known`). A subject that holds no message is no fault, but NATS answers its read
+  with an error code, so each reconcile's read writes one line `envoy.jetstream_api_error` with
+  `family=STREAM.MSG.GET` and `code=10037` for each such subject.
 
 ## A message the intake gave up
 
@@ -2416,8 +2422,14 @@ minutes. When a retry calls for a longer wait, the daemon waits that long. Each 
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. A Dispatch event takes these five steps
-before every other step, for its read-back
+the step that failed.
+
+An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
+`intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
+`error`. It carries no `retry_in`: the event comes again after the same short delay each time.
+
+A Dispatch event that the issue worker does not take, such as one of a project, takes these four
+steps before every other step, for its read-back
 ([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)):
 
 - `read whether the Dispatch fact is applied`: the daemon's database did not answer whether the
@@ -2430,12 +2442,20 @@ before every other step, for its read-back
   An empty issue-feed page confirms a miss instead, including for a watched foreign issue.
 - `decode the Dispatch event read back`: Dispatch stores the event, and the daemon cannot decode
   what Dispatch answered for it.
-- `delete the open failure of a Dispatch fact Dispatch does not store`: Dispatch does not store
-  the event, and the database did not take the delete of the message's recorded failure, which
-  the daemon makes before it drops the message.
 
-The daemon then logs the preparation that failed, `prepare the issue's repository` or `prepare
-the review's issue`, or `retryable intake processing failure` for a failure in the transaction.
+A failure in the transaction that applies a message logs `retryable intake processing failure`.
+
+A hand-off, a message for a stopped agent that the listener gives to its daemon, has one step of its
+own:
+
+- `hand-off not recorded; it is delivered again`: the daemon did not record what it did with the
+  message.
+
+A message that changes nothing by itself has one more step, such as an event that Dispatch does not
+store, and an issue event that the daemon's issue worker has settled:
+
+- `delete the open failure of a message acknowledged unapplied`: the database did not take the
+  delete of the message's recorded failure, which the daemon makes before it acknowledges the message.
 
 Three more name a write of the record itself, which failed, so the message waits for its next
 delivery rather than being given up: `record the give-up of a message that does not decode`,
@@ -2947,8 +2967,9 @@ A person can end the repeated line with an edit or move that writes the issue's 
   daemon to reconcile the issue from Dispatch.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept` and
-  the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
+  five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`,
+  `-private-project` and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

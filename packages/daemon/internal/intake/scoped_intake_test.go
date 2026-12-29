@@ -216,7 +216,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if _, found := intakeRecordOf(t, pool, rankDurable, projectSent.Sequence); found {
 		t.Fatal("successful rank delivery did not clear its migrated failure")
 	}
-	assertAcknowledgedThrough(t, stream, WakeConsumerName(spec.Project), wakeSent)
+	assertAcknowledgedThrough(t, stream, wakeConsumerName(spec.Project), wakeSent)
 	assertAcknowledgedThrough(t, stream, keptConsumerName(spec.Project), noticeSent)
 	privateWake := publish(t, adminJS, "private.CAPTURE.notifications.legion.wake", envelopeJSON(t, "private-scope-wake", "envoy",
 		fmt.Sprintf(`{"kind":%q,"session":"ses_private_scope_wake","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
@@ -241,7 +241,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	consumers.Close()
 	consumers.js.Conn().Close()
 
-	if err := stream.DeleteConsumer(ctx, WakeConsumerName(spec.Project)); err != nil {
+	if err := stream.DeleteConsumer(ctx, wakeConsumerName(spec.Project)); err != nil {
 		t.Fatal(err)
 	}
 	later := publish(t, adminJS, legionWakeSubject, nativeWakeEnvelope(t, "wake-after-recovery"))
@@ -263,7 +263,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal(err)
 	}
 	stopRecovery := runConsumers(t, recovered, handler)
-	assertAcknowledgedThrough(t, stream, WakeConsumerName(spec.Project), later)
+	assertAcknowledgedThrough(t, stream, wakeConsumerName(spec.Project), later)
 	private := publish(t, adminJS, "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated",
 		envelopeJSON(t, "dispatch-2001", "dispatch", `{"id":2001,"issue_key":"CAPTURE-3","seq":27,"type":"issue.updated","payload":{"status":"todo"}}`))
 	const privateDispatch = "legion-go-CAPTURE-private-dispatch"
@@ -476,7 +476,7 @@ func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
 	}
 	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js, stream: scoped,
 		names: cutScopedNaming{names}, remade: remade, created: scoped.CachedInfo().Created}
-	err = cut.openScoped(ctx)
+	err = cut.openLanes(ctx, dispatchConsumerConfig(spec, nil))
 	cut.Close()
 	if !errors.Is(err, errMigrationInterrupted) {
 		t.Fatalf("fresh split did not reach the interruption before narrowing Dispatch: %v", err)
@@ -635,7 +635,7 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldWake, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
-		Durable: WakeConsumerName(spec.Project), FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
+		Durable: wakeConsumerName(spec.Project), FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -662,7 +662,7 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 		}
 	}
 	wake := publish(t, admin, legionWakeSubject, []byte("prior shared wake"))
-	ackFloor(oldWake, WakeConsumerName(spec.Project), wake.Sequence)
+	ackFloor(oldWake, wakeConsumerName(spec.Project), wake.Sequence)
 	privateWake := publish(t, admin, rows[2].subject, []byte("above wake floor but below Dispatch floor"))
 	public := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte("prior public issue"))
 	ackFloor(old, dispatchConsumerName(spec.Project), public.Sequence)
@@ -871,14 +871,7 @@ func TestAScopedDaemonClearsAMovedFailureBeforeItAcknowledgesAnUnwatchedProject(
 	waitOpenFailures(t, pool, dispatchConsumerName(spec.Project), sent.Sequence)
 	stop()
 
-	for _, statement := range []string{
-		`create function refuse_clear() returns trigger language plpgsql as $$ begin raise exception 'the store refuses the delete'; end $$`,
-		`create trigger refuse_clear before delete on intake_failures for each row execute function refuse_clear()`,
-	} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
+	accept := refuseFailureDeletes(t, pool)
 	spec.Scoped = true
 	runConsumers(t, openIntake(t, js, pool, spec), fails)
 	lane := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
@@ -886,9 +879,7 @@ func TestAScopedDaemonClearsAMovedFailureBeforeItAcknowledgesAnUnwatchedProject(
 	if info := consumerInfo(t, stream, lane); info.AckFloor.Stream >= sent.Sequence {
 		t.Fatalf("the consumer passed message %d while its open failure stands: %+v", sent.Sequence, info)
 	}
-	if _, err := pool.Exec(ctx, `drop trigger refuse_clear on intake_failures`); err != nil {
-		t.Fatal(err)
-	}
+	accept()
 	assertAcknowledgedThrough(t, stream, lane, sent)
 	if failure, found := intakeRecordOf(t, pool, lane, sent.Sequence); found {
 		t.Fatalf("the acknowledged message leaves %+v", failure)

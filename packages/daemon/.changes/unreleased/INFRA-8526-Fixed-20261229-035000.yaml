@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The warning that a reconcile waits for the stream's last message names a missing `STREAM.MSG.GET` right only when a read of a message got no answer.
+  It also named that right when the count of a subject, or the consumer's own state, got no answer.
+  The read of the consumer's state now counts in the five seconds of the whole read.
+time: 2026-12-29T03:50:00Z
+custom:
+  Issue: INFRA-8526
