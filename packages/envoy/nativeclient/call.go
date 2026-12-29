@@ -279,6 +279,9 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	switch c.verb {
 	case native.RoleCallVerbRead:
 		h.looked(c.went, v.epoch)
+		if a, err := native.DecodeRoleLeaseRead(raw); err == nil && a.Result != native.LeaseResultNotAllowed {
+			h.sees(c.went, a.Holder)
+		}
 	case native.RoleCallVerbClaim:
 		h.renewed, h.answeredEpoch = c.went, max(h.answeredEpoch, v.epoch)
 		h.out = slices.DeleteFunc(h.out, func(t try) bool { return t.number == mine })
@@ -309,6 +312,15 @@ func (h *holder) said(c *call) {
 }
 
 func (h *holder) decided(c *call, v verdict) {
+	if c.verb == native.RoleCallVerbClaim {
+		if (v.do == lose || v.do == pend) && c.went.Before(h.heard.asked) {
+			h.refusedLate(c)
+			return
+		}
+		if v.do == lose || v.do == hold {
+			h.sees(c.went, v.holder)
+		}
+	}
 	h.said(c)
 	if c.verb == native.RoleCallVerbClaim {
 		h.leaseGone = false

@@ -17,6 +17,11 @@ type look struct {
 	epoch uint64
 }
 
+type sighting struct {
+	asked  time.Time
+	holder *native.RoleLeaseHolder
+}
+
 func unsettled(out []try, asked time.Time, settles time.Duration, found look, answered uint64) []try {
 	left := slices.DeleteFunc(slices.Clone(out), func(t try) bool { return !asked.Before(t.went.Add(settles)) })
 	if len(left) == 1 && found.epoch > answered && found.asked.After(left[0].went) {
@@ -37,6 +42,26 @@ func (h *holder) looked(asked time.Time, epoch uint64) {
 		h.found = look{asked: asked, epoch: epoch}
 	}
 	h.settle()
+}
+
+func (h *holder) sees(asked time.Time, holder *native.RoleLeaseHolder) {
+	if !asked.Before(h.heard.asked) {
+		h.heard = sighting{asked: asked, holder: holder}
+	}
+}
+
+func (h *holder) refusedLate(c *call) {
+	h.forget(c)
+	if !h.answers(c) || !h.wanted || h.ending || h.hasLease() || h.claimIsDue() {
+		return
+	}
+	if o := h.heard.holder; o != nil && o.Session != h.s.cfg.Session {
+		h.endWish(c)
+		h.lose(o)
+		return
+	}
+	h.wish.blind = false
+	h.claimSoon(h.now(), routine)
 }
 
 func (h *holder) searches() bool {

@@ -65,6 +65,7 @@ type holder struct {
 	claimWhy      purpose
 	claimSent     time.Time
 	found         look
+	heard         sighting
 	lookedAt      time.Time
 	renewed       time.Time
 	out           []try
@@ -421,6 +422,7 @@ func (h *holder) react(c *call, v verdict) {
 			h.giveUp(v.epoch, now)
 		}
 	case claimAgain:
+		h.sees(c.went, nil)
 		h.claimAgain(now)
 	case askHolder:
 		h.superseded(now)
