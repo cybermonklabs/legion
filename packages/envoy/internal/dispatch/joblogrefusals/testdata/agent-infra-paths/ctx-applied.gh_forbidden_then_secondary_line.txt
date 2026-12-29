@@ -1,0 +1,35 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run bash .github/scripts/ctx-applied.sh theorem-labs/agent-infra
+2026-12-28T10:00:00.0002026Z bash .github/scripts/ctx-applied.sh theorem-labs/agent-infra
+2026-12-28T10:00:00.0003039Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0004052Z env:
+2026-12-28T10:00:00.0005065Z   GH_TOKEN: ***
+2026-12-28T10:00:00.0006078Z   CTX_RUN_TOKEN: ***
+2026-12-28T10:00:00.0007091Z ##[endgroup]
+2026-12-28T10:00:00.0008104Z gh: Forbidden (HTTP 403)
+2026-12-28T10:00:00.0009117Z You have exceeded a secondary rate limit
+2026-12-28T10:00:00.0010130Z github-rate-refusal class=secondary credential=actions-job-token answer=1 words=gh: Forbidden (HTTP 403)
+2026-12-28T10:00:00.0011143Z ##[error]Process completed with exit code 2.
+2026-12-28T10:00:00.0012156Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0013169Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0014182Z if [ -e "$marks" ]; then
+2026-12-28T10:00:00.0015195Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:00.0016208Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:00.0017221Z fi
+2026-12-28T10:00:00.0018234Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:00.0019247Z   state=lost
+2026-12-28T10:00:00.0020260Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:00.0021273Z fi
+2026-12-28T10:00:00.0022286Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:00.0023299Z   state=lost
+2026-12-28T10:00:00.0024312Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:00.0025325Z fi
+2026-12-28T10:00:00.0026338Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:00.0027351Z rm -f -- "$marks.probe"
+2026-12-28T10:00:00.0028364Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:00.0029377Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0030390Z ##[endgroup]
+2026-12-28T10:00:00.0031403Z github-rate-refusal class=secondary credential=actions-job-token answer=1 words=gh: Forbidden (HTTP 403)
+2026-12-28T10:00:00.0032416Z ##[group]Run true
+2026-12-28T10:00:00.0033429Z true
+2026-12-28T10:00:00.0034442Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0035455Z ##[endgroup]

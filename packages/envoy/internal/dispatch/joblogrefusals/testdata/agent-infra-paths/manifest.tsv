@@ -1,0 +1,9 @@
+log	path	case	records	classes	receipt	finding
+ci-lane-state-read.gh_forbidden_then_secondary_line.txt	ci-lane-state-read	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+sessions-renovate-alert.gh_forbidden_then_secondary_line.txt	sessions-renovate-alert	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+renovate-debian-snapshot.gh_forbidden_then_secondary_line.txt	renovate-debian-snapshot	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+ctx-applied.gh_forbidden_then_secondary_line.txt	ctx-applied	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+fenced-receipt.gh_forbidden_then_secondary_line.txt	fenced-receipt	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+candidate-pass.gh_forbidden_then_secondary_line.txt	candidate-pass	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+billing-load.gh_forbidden_then_secondary_line.txt	billing-load	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+spend-actions-load.gh_forbidden_then_secondary_line.txt	spend-actions-load	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
