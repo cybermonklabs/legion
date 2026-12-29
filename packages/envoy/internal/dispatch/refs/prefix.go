@@ -216,6 +216,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	defer rows.Close()
 	var found []Candidate
 	var asks []string
+	var recipients recipientSet
 	for rows.Next() {
 		var id, project, body string
 		var issueKey, named, rootTarget *string
@@ -234,6 +235,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 			switch {
 			case asked:
 				ask = *rootTarget
+				recipients.add(ask)
 			case !reads:
 				continue
 			}
@@ -252,20 +254,19 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		return nil, err
 	}
 	rows.Close()
-	replaced := map[string]bool{}
-	for _, target := range asks {
-		if target != "" {
-			replaced[target] = false
-		}
+	if len(recipients) == 0 {
+		return found, nil
 	}
-	viewer.Conversations.replacedEach(ctx, replaced)
-	read := found[:0]
-	for index, candidate := range found {
-		if asks[index] == "" || replaced[asks[index]] {
-			read = append(read, candidate)
+	read := prepared(recipients, func(allowed map[string]bool) []Candidate {
+		result := make([]Candidate, 0, len(found))
+		for index, candidate := range found {
+			if asks[index] == "" || allowed[asks[index]] {
+				result = append(result, candidate)
+			}
 		}
-	}
-	return read, nil
+		return result
+	})
+	return read.Resolve(ctx, viewer.Conversations), nil
 }
 
 var candidateScopeColumns = sync.OnceValue(func() map[string]string {

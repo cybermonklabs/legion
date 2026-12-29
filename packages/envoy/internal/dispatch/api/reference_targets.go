@@ -83,10 +83,11 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		target, _ := refs.TargetOf(ref)
 		named[index] = target
 	}
-	names, err := refs.TargetNames(ctx, s.deps.Store.Pool, who, named, s.deps.Origins)
+	read, err := refs.PrepareTargetNames(ctx, s.deps.Store.Pool, who, named, s.deps.Origins)
 	if err != nil {
 		return nil, err
 	}
+	names := read.Resolve(ctx, refs.ConversationsOf(ctx))
 	var unresolved []refs.DocumentBlockAddress
 	var unresolvedAnswers []int
 	for index, target := range named {

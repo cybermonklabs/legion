@@ -356,15 +356,24 @@ type linkRow struct {
 }
 
 func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
-	argument, err := readerAccess(who)
+	read, err := PrepareClosure(ctx, q, who, issueKey, origins)
 	if err != nil {
 		return References{}, err
+	}
+	return read.Complete(nil), nil
+}
+
+// PrepareClosure captures the closure before resolving conversation access.
+func PrepareClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (Prepared[References], error) {
+	argument, err := readerAccess(who)
+	if err != nil {
+		return Prepared[References]{}, err
 	}
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
 	out, err := readLinkRows(ctx, tagged, linksOutQuery(), args)
 	if err != nil {
-		return References{}, fmt.Errorf("read the links out of %s's own content: %w", issueKey, err)
+		return Prepared[References]{}, fmt.Errorf("read the links out of %s's own content: %w", issueKey, err)
 	}
 	inQuery := linksInQuery()
 	if argument != nil {
@@ -372,7 +381,7 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	}
 	in, err := readLinkRows(ctx, tagged, inQuery, args)
 	if err != nil {
-		return References{}, fmt.Errorf("read the links into %s and its own content: %w", issueKey, err)
+		return Prepared[References]{}, fmt.Errorf("read the links into %s and its own content: %w", issueKey, err)
 	}
 	lookups := make([]edgeRow, 0, len(out)+len(in))
 	for _, rows := range [...][]linkRow{out, in} {
@@ -383,10 +392,21 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 			}
 		}
 	}
-	nodes, err := resolveNodes(ctx, tagged, who, true, allScopes, lookups)
+	nodes, err := prepareNodes(ctx, tagged, who, true, allScopes, lookups)
 	if err != nil {
-		return References{}, err
+		return Prepared[References]{}, err
 	}
+	recipients := nodeRecipients(nodes)
+	return prepared(recipients, func(allowed map[string]bool) References {
+		held := nodes
+		if len(recipients) != 0 {
+			held = completeNodes(nodes, allowed)
+		}
+		return linkClosure(out, in, held, origins)
+	}), nil
+}
+
+func linkClosure(out, in []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins) References {
 	members := []Member{}
 	for _, row := range out {
 		node, found := nodes[[2]string{row.kind, row.id}]
@@ -408,7 +428,7 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		Members:    members,
 		Links:      related(out, nodes, origins),
 		LinkedFrom: related(in, nodes, origins),
-	}, nil
+	}
 }
 
 func closureArgs(issueKey string, who model.Actor) []any {

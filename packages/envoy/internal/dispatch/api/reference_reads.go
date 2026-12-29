@@ -140,7 +140,8 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 		!strings.HasPrefix(target.Path, "/api/v1/") || path.Clean(target.Path) != target.Path {
 		return nil, "", referenceReadRefusal(read)
 	}
-	sub := r.Clone(ctx)
+	// A v1 member reads its own URL, so hide the outer v2 query from its handlers.
+	sub := r.Clone(context.WithValue(ctx, v2RequestKey{}, nil))
 	sub.Method = http.MethodGet
 	sub.URL = &url.URL{Path: target.Path, RawPath: target.RawPath, RawQuery: target.RawQuery}
 	sub.RequestURI = read

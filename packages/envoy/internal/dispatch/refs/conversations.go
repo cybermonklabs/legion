@@ -2,6 +2,9 @@ package refs
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -59,11 +62,70 @@ func (c Conversations) admits(rootTarget *string, replied bool) (reads, ask bool
 	return false, rootTarget != nil && c.Replaced != nil
 }
 
-func (c Conversations) replacedEach(ctx context.Context, targets map[string]bool) {
-	for target := range targets {
-		replaced, err := c.Replaced(ctx, target)
-		targets[target] = err == nil && replaced
+// Prepared holds the SQL result and can complete it after the caller releases its transaction.
+type Prepared[T any] struct {
+	recipients []string
+	finish     func(map[string]bool) T
+}
+
+// Recipients lists the original recipient routes whose replacements can affect this result.
+func (p Prepared[T]) Recipients() []string { return slices.Clone(p.recipients) }
+
+// Complete filters the captured result with the answers for this reader.
+func (p Prepared[T]) Complete(allowed map[string]bool) T {
+	return p.finish(allowed)
+}
+
+// Resolve completes the read using its own conversation admission after the SQL phase.
+func (p Prepared[T]) Resolve(ctx context.Context, conversations Conversations) T {
+	return p.Complete(conversations.ResolveRecipients(ctx, p.recipients))
+}
+
+// ResolveRecipients decides admission for only this reader, using the original recipient routes.
+func (c Conversations) ResolveRecipients(ctx context.Context, recipients []string) map[string]bool {
+	if len(recipients) == 0 || c.Replaced == nil {
+		return nil
 	}
+	allowed := make(map[string]bool, len(recipients))
+	if len(recipients) == 1 {
+		replaced, err := c.Replaced(ctx, recipients[0])
+		allowed[recipients[0]] = err == nil && replaced
+		return allowed
+	}
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	jobs := make(chan string)
+	for range min(8, len(recipients)) {
+		workers.Go(func() {
+			for target := range jobs {
+				replaced, err := c.Replaced(ctx, target)
+				mu.Lock()
+				allowed[target] = err == nil && replaced
+				mu.Unlock()
+			}
+		})
+	}
+	for _, target := range recipients {
+		jobs <- target
+	}
+	close(jobs)
+	workers.Wait()
+	return allowed
+}
+
+type recipientSet map[string]struct{}
+
+func (s *recipientSet) add(recipient string) {
+	if recipient != "" {
+		if *s == nil {
+			*s = make(recipientSet)
+		}
+		(*s)[recipient] = struct{}{}
+	}
+}
+
+func prepared[T any](recipients recipientSet, finish func(map[string]bool) T) Prepared[T] {
+	return Prepared[T]{recipients: slices.Collect(maps.Keys(recipients)), finish: finish}
 }
 
 func conversationThreads(seed string) string {

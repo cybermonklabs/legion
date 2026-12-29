@@ -206,6 +206,7 @@ type testServerOptions struct {
 	pushPublicKey            string
 	pushEndpointOrigins      []string
 	store                    *store.Store
+	referenceReadGate        func(http.Handler) http.Handler
 	ciStamps                 CIStamps
 	telemetry                *telemetry.Reader
 	mergeWindowRepos         []string
@@ -598,6 +599,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		notices = newNoticeHub(database)
 	}
 	deps.Notices = options.notices
+	deps.ReferenceReadGate = options.referenceReadGate
 	if options.pageWaits != nil {
 		deps.Attributor.WithPageWaits(options.pageWaits)
 	}

@@ -22,6 +22,9 @@ func FindNodeUnderIssue(ctx context.Context, q store.Queryer, who model.Actor, k
 	if !ok {
 		return model.GraphNode{}, nodeNotFound(key, id)
 	}
+	if kind == string(refs.ItemMessage) {
+		ctx = refs.MessageUnderIssue(ctx, key)
+	}
 	node, found, err := nodeOf(ctx, q, who, key, kind, address)
 	if err != nil {
 		return model.GraphNode{}, err

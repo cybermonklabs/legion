@@ -918,6 +918,7 @@ func (s *server) replacedRecipient(ctx context.Context, r *http.Request, actor m
 
 func (s *server) withConversations(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(withSuccessorLookups(r.Context()))
 		caller, _, _ := admittedCallerOf(r)
 		session := requestSession(r)
 		next(w, r.WithContext(refs.WithConversations(r.Context(), refs.Conversations{

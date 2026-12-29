@@ -145,7 +145,7 @@ func (s *server) readReferences(
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
 			}
-			if node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
+			if node, found, err = readReferenceNode(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
@@ -840,11 +840,20 @@ func documentAtAddress(ctx context.Context, q store.Queryer, who model.Actor, re
 	return refs.Node(ctx, q, who, graphstore.KindArtifact, id, false)
 }
 
+func readReferenceNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id string, byRefKey bool) (model.GraphNode, bool, error) {
+	read, err := refs.PrepareNode(ctx, q, who, kind, id, byRefKey)
+	if err != nil {
+		return model.GraphNode{}, false, err
+	}
+	node := read.Resolve(ctx, refs.ConversationsOf(ctx))
+	return node.Node, node.Found, nil
+}
+
 func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	kind := refs.ItemKind(ref.Item)
 	noun := itemBlockNoun(ref.Item)
-	item, found, err := refs.Node(ctx, pool, who, ref.Item, ref.ID, true)
+	item, found, err := readReferenceNode(ctx, pool, who, ref.Item, ref.ID, true)
 	if err != nil {
 		return model.GraphNode{}, err
 	}
@@ -1066,26 +1075,30 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 
 func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
 	list := graphEdgeList{edges: []refs.Edge{}}
+	var edges refs.Prepared[[]refs.Edge]
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
+		edges, err = refs.PrepareEdges(ctx, tx, who, query, func(ready []refs.Edge) error {
+			if query.Direction == "in" {
+				if err := documentMentionExcerpts(ctx, tx, who, query, ready); err != nil {
+					return err
+				}
+			}
+			if viewerHidesRows(ctx) {
+				if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, ready); err != nil {
+					return err
+				}
+			}
+			if trees {
+				list.texts, err = graphExcerptBlockTexts(ctx, tx, who, ready)
+			}
 			return err
-		}
-		if query.Direction == "in" {
-			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
-				return err
-			}
-		}
-		if viewerHidesRows(ctx) {
-			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
-				return err
-			}
-		}
-		if trees {
-			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
-		}
+		})
 		return err
 	})
+	if err == nil {
+		list.edges = edges.Resolve(ctx, refs.ConversationsOf(ctx))
+	}
 	return list, err
 }
 

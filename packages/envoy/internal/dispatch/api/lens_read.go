@@ -593,11 +593,11 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	}
 	resolved := make(map[refs.Target]model.GraphNode, len(targets))
 	for batch := range slices.Chunk(targets, lensReadBatch) {
-		held, err := refs.Nodes(ctx, q, who, batch)
+		read, err := refs.PrepareNodes(ctx, q, who, batch)
 		if err != nil {
 			return nodeLenses{}, err
 		}
-		maps.Copy(resolved, held)
+		maps.Copy(resolved, read.Resolve(ctx, refs.ConversationsOf(ctx)))
 	}
 
 	whole := func(id string) lensRead {
@@ -654,11 +654,11 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 		return documentAtAddress(ctx, q, who, id)
 	}
 	ref, parsed := text.ParseRef(address, text.Origins{})
-	if !parsed || ref.Pin == 0 {
+	if (!parsed || ref.Pin == 0) && kind == refs.BlockNodeKind {
 		return nodeOf(ctx, q, who, "", kind, id)
 	}
-	node, found, err := refs.Node(ctx, q, who, kind, id, true)
-	if err != nil || found || !slices.Contains(pinnedKinds, kind) {
+	node, found, err := readReferenceNode(ctx, q, who, kind, id, true)
+	if err != nil || found || !parsed || ref.Pin == 0 || !slices.Contains(pinnedKinds, kind) {
 		return node, found, err
 	}
 	var removed model.GraphNode
@@ -670,7 +670,7 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 		}
 		removed, err = pinnedBlockNode(ctx, q, who, document, node, false, id, ref)
 	} else {
-		item, held, readErr := refs.Node(ctx, q, who, ref.Item, ref.ID, true)
+		item, held, readErr := readReferenceNode(ctx, q, who, ref.Item, ref.ID, true)
 		if readErr != nil || !held {
 			return model.GraphNode{}, false, readErr
 		}

@@ -8,17 +8,21 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func directConversation(t *testing.T) (http.Handler, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
@@ -543,6 +547,237 @@ func TestTheSessionThatReplacedARecipientReadsItsDirectMessageByReference(t *tes
 	if node, edge, name := reads("s-new"); node != http.StatusServiceUnavailable || edge || name != "" {
 		t.Errorf("s-new while the listener is silent reads node %d, edge %t, name %q; want 503 and neither the edge nor the text", node, edge, name)
 	}
+}
+
+func TestTheListenerIsAskedWhoReplacedARecipientWithNoTransactionOpen(t *testing.T) {
+	t.Parallel()
+	fixture := storetest.Open(t)
+	const poolName = "dm-successor-requests"
+	statements := &storetest.StatementCounter{}
+	requests := storetest.Reopened(t, fixture, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["application_name"] = poolName
+		config.ConnConfig.Tracer = statements
+	})
+	type observation struct {
+		session, transactions string
+		count                 int
+		err                   error
+	}
+	probe := func(ctx context.Context) (seen observation) {
+		seen.err = fixture.Pool.QueryRow(ctx, `
+			select count(*), coalesce(string_agg(state || ': ' || left(query, 120), ' | '), '')
+			from pg_stat_activity
+			where datname = current_database() and application_name like $1 || '%'
+			  and xact_start is not null and pid <> pg_backend_pid()
+		`, poolName).Scan(&seen.count, &seen.transactions)
+		return seen
+	}
+	ctx := context.Background()
+	tx, err := requests.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "select 1 /* successor transaction control */"); err != nil {
+		t.Fatal(err)
+	}
+	if seen := probe(ctx); seen.err != nil || seen.count == 0 || !strings.Contains(seen.transactions, "successor transaction control") {
+		t.Fatalf("open transaction control cannot see its query: %+v", seen)
+	} else {
+		t.Logf("open transaction control: %d (%s)", seen.count, seen.transactions)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle := func(t *testing.T) {
+		t.Helper()
+		testwait.Until(t, "no request transaction open", func() (observation, bool) {
+			seen := probe(ctx)
+			if seen.err != nil {
+				t.Fatal(seen.err)
+			}
+			return seen, seen.count == 0
+		})
+	}
+	waitIdle(t)
+	t.Log("idle transaction control: 0")
+
+	listener := newRoleRouteListener(t)
+	listener.replace("s-old", "s-new")
+	listener.replace("s-z-last", "s-new")
+	var mu sync.Mutex
+	var calls []observation
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/sessions/") && strings.HasSuffix(r.URL.Path, "/successors") && r.Method == http.MethodGet {
+			seen := probe(r.Context())
+			seen.session = strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/successors")
+			mu.Lock()
+			calls = append(calls, seen)
+			mu.Unlock()
+		}
+		listener.serve(w, r)
+	}))
+	testcleanup.Add(t, server.Close)
+	takeCalls := func() []observation {
+		mu.Lock()
+		defer mu.Unlock()
+		taken := calls
+		calls = nil
+		return taken
+	}
+	rig := newReasoningRigOn(t, testServerOptions{envoyURL: server.URL, store: requests})
+	seedMessage := func(id, session string) string {
+		seedExec(t, fixture, "direct message to "+session, `
+			insert into messages (id, issue_key, author, body, target)
+			values ($1::uuid, null, '{"kind":"user","id":"alice"}'::jsonb, 'Where is the dashboard?', $2)
+		`, id, "session:"+session)
+		return "dispatch://" + rig.issue + "/message/" + id
+	}
+	const direct = "00000000-0000-4000-8000-000000000545"
+	reference := seedMessage(direct, "s-old")
+	comment := createReferenceAPIComment(t, rig.handler, rig.issue, "See "+reference+".")
+	createIssueMessage(t, rig.handler, rig.issue, map[string]any{"body": "See " + reference + "."}, "alice")
+	from := "?from=" + url.QueryEscape("dispatch://"+rig.issue+"/comment/"+comment.ID)
+	issueRoute := "/issues/" + rig.issue + "/references"
+	premortem := rig.invoke(rig.requirement, graphstore.LensKindPreMortem, "alice", nil)
+	riskBody := func(address, session string) map[string]any {
+		return map[string]any{"lens": premortem.Address, "heading": "A delivery stalls.", "early_warning": "No receipt.",
+			"prevention": "Check the response.", "prevented_by": address, "actor": model.Actor{Kind: "session", ID: session}}
+	}
+	risk := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/risks?session=s-old", riskBody(rig.check, "s-old"))
+	if risk.Code != http.StatusCreated {
+		t.Fatalf("recipient can write a risk with a check: status=%d body=%s", risk.Code, risk.Body)
+	}
+	riskAddress := decodeBody[riskWritten](t, risk).Address
+	get := func(t *testing.T, path, session string) *httptest.ResponseRecorder {
+		t.Helper()
+		return readDirectAs(rig.handler, bearerCaller(session, "agent-token", session), path, false)
+	}
+	if response := get(t, "/api/v1/messages/"+direct, "s-new"); response.Code != http.StatusOK {
+		t.Fatalf("conversation does not admit the successor: status=%d body=%s", response.Code, response.Body)
+	}
+	if response := get(t, "/api/v1/messages/"+direct, "s-other"); response.Code != http.StatusForbidden ||
+		decodeBody[refusalAnswer](t, response).Code != "THREAD_FORBIDDEN" {
+		t.Fatalf("conversation does not refuse an outsider: status=%d body=%s", response.Code, response.Body)
+	}
+	capture := func(t *testing.T, run func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, []observation) {
+		t.Helper()
+		waitIdle(t)
+		takeCalls()
+		before := statements.Count()
+		response := run()
+		seen := takeCalls()
+		t.Logf("status=%d statements=%d successor lookups=%d", response.Code, statements.Count()-before, len(seen))
+		return response, seen
+	}
+	checkCalls := func(t *testing.T, calls []observation, target string) {
+		t.Helper()
+		if !slices.ContainsFunc(calls, func(seen observation) bool { return seen.session == target }) {
+			t.Errorf("request never reached the listener for %s: %+v", target, calls)
+		}
+		for _, seen := range calls {
+			if seen.err != nil {
+				t.Errorf("could not observe %s's lookup: %v", seen.session, seen.err)
+			} else if seen.count != 0 {
+				t.Errorf("listener asked about %s with %d transaction(s) open: %s", seen.session, seen.count, seen.transactions)
+			} else {
+				t.Logf("listener asked about %s with 0 transactions open", seen.session)
+			}
+		}
+	}
+	t.Run("direct node read", func(t *testing.T) {
+		response, calls := capture(t, func() *httptest.ResponseRecorder {
+			return get(t, "/api/v1/references?view=node&to="+url.QueryEscape(reference), "s-new")
+		})
+		if response.Code != http.StatusOK || decodeBody[graphReferencesRead](t, response).Node.ID != direct {
+			t.Fatalf("successor node read: status=%d body=%s", response.Code, response.Body)
+		}
+		checkCalls(t, calls, "s-old")
+	})
+	for _, row := range []struct{ name, path, member string }{
+		{"v1 edges", "/api/v1/references" + from, "edges"},
+		{"v2 edges", "/api/v2/references" + from, "items"},
+		{"v1 issue links", "/api/v1" + issueRoute, "links"},
+		{"v2 issue links", "/api/v2" + issueRoute + "?relation=links", "items"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			list := func(response *httptest.ResponseRecorder) (present bool, total int) {
+				t.Helper()
+				if response.Code != http.StatusOK {
+					t.Fatalf("read %s: status=%d body=%s", row.path, response.Code, response.Body)
+				}
+				body := decodeBody[struct {
+					Edges, Items, Links []model.ReferenceLink
+					Total               int
+				}](t, response)
+				members := map[string][]model.ReferenceLink{"edges": body.Edges, "items": body.Items, "links": body.Links}[row.member]
+				return slices.ContainsFunc(members, func(link model.ReferenceLink) bool { return link.Node.ID == direct }), body.Total
+			}
+			bob := readDirectAs(rig.handler, personCaller("a person", "bob"), row.path, false)
+			present, total := list(bob)
+			if !present {
+				t.Fatalf("person control does not list the direct message at %s: %s", row.path, bob.Body)
+			}
+			response, calls := capture(t, func() *httptest.ResponseRecorder { return get(t, row.path, "s-new") })
+			if got, n := list(response); !got || n != total {
+				t.Errorf("successor does not have the same visible result as the person: %s", response.Body)
+			}
+			checkCalls(t, calls, "s-old")
+		})
+	}
+	for _, row := range []struct {
+		name, path string
+		body       func(address, session string) map[string]any
+	}{
+		{"pointer refusal", "/api/v1/issues/" + rig.issue + nodePath(riskAddress, "pointers"), func(address, session string) map[string]any {
+			return map[string]any{"kind": "prevented_by", "action": "append", "to": address, "actor": model.Actor{Kind: "session", ID: session}}
+		}},
+		{"pointer retarget refusal", "/api/v1/issues/" + rig.issue + nodePath(riskAddress, "pointers"), func(address, session string) map[string]any {
+			return map[string]any{"kind": "prevented_by", "action": "retarget", "to": rig.check, "from": address, "actor": model.Actor{Kind: "session", ID: session}}
+		}},
+		{"risk refusal", "/api/v1/issues/" + rig.issue + "/risks", riskBody},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			write := func(session string) *httptest.ResponseRecorder {
+				return bearerRequest(t, rig.handler, http.MethodPost, row.path+"?session="+session, row.body(reference, session))
+			}
+			recipient, recipientCalls := capture(t, func() *httptest.ResponseRecorder { return write("s-old") })
+			if recipient.Code < http.StatusBadRequest || recipient.Code >= http.StatusInternalServerError || len(recipientCalls) != 0 {
+				t.Fatalf("recipient control: status=%d lookups=%+v body=%s", recipient.Code, recipientCalls, recipient.Body)
+			}
+			want := decodeBody[refusalAnswer](t, recipient).Code
+			t.Logf("recipient refusal: %s", recipient.Body)
+			successor, calls := capture(t, func() *httptest.ResponseRecorder { return write("s-new") })
+			if got := decodeBody[refusalAnswer](t, successor).Code; successor.Code != recipient.Code || got != want {
+				t.Errorf("successor refusal differs from recipient: status=%d body=%s", successor.Code, successor.Body)
+			}
+			checkCalls(t, calls, "s-old")
+		})
+	}
+	t.Run("successor among unrelated recipients", func(t *testing.T) {
+		refs := make([]string, 0, 10)
+		for index := range 9 {
+			id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 600+index)
+			refs = append(refs, seedMessage(id, fmt.Sprintf("s-a%d", index)))
+		}
+		const last = "00000000-0000-4000-8000-000000000699"
+		refs = append(refs, seedMessage(last, "s-z-last"))
+		comment := createReferenceAPIComment(t, rig.handler, rig.issue, "See "+strings.Join(refs, " ")+".")
+		path := "/api/v1/references?from=" + url.QueryEscape("dispatch://"+rig.issue+"/comment/"+comment.ID)
+		person := readDirectAs(rig.handler, personCaller("a person", "bob"), path, false)
+		if person.Code != http.StatusOK || len(decodeBody[graphReferencesRead](t, person).Edges) != len(refs) {
+			t.Fatalf("person control does not see all %d seeded edges: status=%d body=%s", len(refs), person.Code, person.Body)
+		}
+		response, calls := capture(t, func() *httptest.ResponseRecorder { return get(t, path, "s-new") })
+		if response.Code != http.StatusOK {
+			t.Fatalf("successor edge read: status=%d body=%s", response.Code, response.Body)
+		}
+		edges := decodeBody[graphReferencesRead](t, response).Edges
+		if len(edges) != 1 || edges[0].Node.ID != last {
+			t.Errorf("successor must see their one edge among %d unrelated targets: %s", len(refs)-1, response.Body)
+		}
+		checkCalls(t, calls, "s-z-last")
+	})
 }
 
 func unreadReplies(t *testing.T, handler http.Handler, login, sessionID string) userAgentState {

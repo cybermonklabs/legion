@@ -27,13 +27,16 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 	started := s.clock().Now()
 	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
-	var references refs.References
+	var references refs.Prepared[refs.References]
 	err := s.inSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
 		var err error
-		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
+		references, err = refs.PrepareClosure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
 		return err
 	})
-	return references, err
+	if err != nil {
+		return refs.References{}, err
+	}
+	return references.Resolve(ctx, refs.ConversationsOf(ctx)), nil
 }
 
 const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)"

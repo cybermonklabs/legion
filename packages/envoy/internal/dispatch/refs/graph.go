@@ -70,7 +70,9 @@ var AskBacklinkExclusions = []string{"replies_to", "part_of"}
 // referenced-by shape still reports.
 type resolvedEdge struct {
 	Edge
-	refKey string
+	refKey          string
+	recipient       string
+	parentRecipient string
 }
 
 // Edge carries a graph edge and the source its excerpt was cut from. The unexported source stays
@@ -461,18 +463,66 @@ func blockKindAt(kind string) string {
 // the excerpt from it, and a document block's text_sha256 where the excerpt is the block's stored
 // one.
 func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]Edge, error) {
-	resolved, err := resolveEdges(ctx, q, who, query)
+	read, err := PrepareEdges(ctx, q, who, query, nil)
 	if err != nil {
 		return nil, err
 	}
-	edges := make([]Edge, len(resolved))
-	for index := range resolved {
-		edges[index] = resolved[index].Edge
+	return read.Complete(nil), nil
+}
+
+// PrepareEdges captures the edges and enriches the edges that need further SQL while q is held.
+func PrepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query, enrich func([]Edge) error) (Prepared[[]Edge], error) {
+	rows, err := prepareEdges(ctx, q, who, query)
+	if err != nil {
+		return Prepared[[]Edge]{}, err
 	}
-	return edges, nil
+	var recipients recipientSet
+	ready := make([]Edge, 0, len(rows))
+	for _, row := range rows {
+		recipients.add(row.recipient)
+		recipients.add(row.parentRecipient)
+		if row.recipient == "" {
+			edge := row.Edge
+			if row.parentRecipient != "" {
+				edge.Node.Parent = nil
+			}
+			ready = append(ready, edge)
+		}
+	}
+	if enrich != nil {
+		if err := enrich(ready); err != nil {
+			return Prepared[[]Edge]{}, err
+		}
+	}
+	return prepared(recipients, func(allowed map[string]bool) []Edge {
+		if len(recipients) == 0 {
+			return ready
+		}
+		edges := make([]Edge, 0, len(rows))
+		index := 0
+		for _, row := range rows {
+			edge := row.Edge
+			if row.recipient == "" {
+				edge = ready[index]
+				index++
+			} else if !allowed[row.recipient] {
+				continue
+			}
+			if row.parentRecipient != "" && allowed[row.parentRecipient] {
+				edge.Node.Parent = row.Node.Parent
+			}
+			edges = append(edges, edge)
+		}
+		return edges
+	}), nil
 }
 
 func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
+	rows, err := prepareEdges(ctx, q, who, query)
+	return slices.DeleteFunc(rows, func(row resolvedEdge) bool { return row.recipient != "" }), err
+}
+
+func prepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
 	rows, err := readEdgeRows(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -484,7 +534,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			lookups = append(lookups, edgeRow{otherKind: atKind, otherID: *row.atBlock})
 		}
 	}
-	nodes, err := resolveNodes(ctx, q, who, query.Direction == "out", allScopes, lookups)
+	nodes, err := prepareNodes(ctx, q, who, query.Direction == "out", allScopes, lookups)
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +552,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 				CreatedAt: row.createdAt,
 				SourceSeq: row.sourceSeq,
 			}},
-			refKey: node.refKey,
+			refKey: node.refKey, recipient: node.recipient, parentRecipient: node.parentRecipient,
 		}
 		if row.dependencyKind != nil {
 			edge.DependencyKind = *row.dependencyKind
@@ -801,9 +851,32 @@ func foldsAnswers(query Query) bool {
 // its frames (interactionFrames), read behind that predicate too. An edge at either shows only the
 // head of that text (excerptOf), and an edge at a run no frame of it.
 func Node(ctx context.Context, q store.Queryer, who model.Actor, kind, id string, byRefKey bool) (model.GraphNode, bool, error) {
-	nodes, err := resolveNodes(ctx, q, who, byRefKey, allScopes, []edgeRow{{otherKind: kind, otherID: id}})
+	read, err := PrepareNode(ctx, q, who, kind, id, byRefKey)
 	if err != nil {
 		return model.GraphNode{}, false, err
+	}
+	result := read.Complete(nil)
+	return result.Node, result.Found, nil
+}
+
+// NodeRead is the result of completing a prepared read of one node.
+type NodeRead struct {
+	Node  model.GraphNode
+	Found bool
+}
+
+type messageIssueKey struct{}
+
+// MessageUnderIssue restricts a message node read to the named issue before resolving recipients.
+func MessageUnderIssue(ctx context.Context, issue string) context.Context {
+	return context.WithValue(ctx, messageIssueKey{}, issue)
+}
+
+// PrepareNode reads the node and its frames before resolving any outstanding conversation access.
+func PrepareNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id string, byRefKey bool) (Prepared[NodeRead], error) {
+	nodes, err := prepareNodes(ctx, q, who, byRefKey, allScopes, []edgeRow{{otherKind: kind, otherID: id}})
+	if err != nil {
+		return Prepared[NodeRead]{}, err
 	}
 	node, found := nodes[[2]string{kind, id}]
 	if node.wholeText {
@@ -811,10 +884,18 @@ func Node(ctx context.Context, q store.Queryer, who model.Actor, kind, id string
 	}
 	if found && node.Kind == graphstore.KindInteraction {
 		if node.Frames, err = interactionFrames(ctx, q, who, node.ID); err != nil {
-			return model.GraphNode{}, false, err
+			return Prepared[NodeRead]{}, err
 		}
 	}
-	return node.GraphNode, found, nil
+	var recipients recipientSet
+	recipients.add(node.recipient)
+	recipients.add(node.parentRecipient)
+	return prepared(recipients, func(allowed map[string]bool) NodeRead {
+		if !found || (node.recipient != "" && !allowed[node.recipient]) {
+			return NodeRead{}
+		}
+		return NodeRead{Node: node.completed(allowed).GraphNode, Found: true}
+	}), nil
 }
 
 // Nodes resolves many nodes at once: each target resolved for who through its kind's loader, in
@@ -825,15 +906,28 @@ func Node(ctx context.Context, q store.Queryer, who model.Actor, kind, id string
 // to side of an edge addresses them (TargetOf), so an artifact's id is its ref_key, as in
 // TargetNames.
 func Nodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target) (map[Target]model.GraphNode, error) {
-	resolved, err := resolveTargets(ctx, q, who, true, targets)
+	read, err := PrepareNodes(ctx, q, who, targets)
 	if err != nil {
 		return nil, err
 	}
-	nodes := make(map[Target]model.GraphNode, len(resolved))
-	for key, node := range resolved {
-		nodes[Target{Kind: key[0], ID: key[1]}] = node.GraphNode
+	return read.Complete(nil), nil
+}
+
+// PrepareNodes captures the batch named by the targets before completing conversation admission.
+func PrepareNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target) (Prepared[map[Target]model.GraphNode], error) {
+	resolved, err := prepareNodes(ctx, q, who, true, noScopes, targetRows(targets))
+	if err != nil {
+		return Prepared[map[Target]model.GraphNode]{}, err
 	}
-	return nodes, nil
+	return prepared(nodeRecipients(resolved), func(allowed map[string]bool) map[Target]model.GraphNode {
+		nodes := make(map[Target]model.GraphNode, len(resolved))
+		for key, node := range resolved {
+			if node.recipient == "" || allowed[node.recipient] {
+				nodes[Target{Kind: key[0], ID: key[1]}] = node.completed(allowed).GraphNode
+			}
+		}
+		return nodes
+	}), nil
 }
 
 // ExcerptedNode is one node ExcerptedNodes resolves: the node, and the excerpt an edge at it
@@ -927,25 +1021,52 @@ type TargetName struct {
 // does not name too, costs one statement more per kind of post, which reads whether its post was
 // deleted.
 func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
-	nodes, err := resolveTargets(ctx, q, who, true, targets)
+	read, err := PrepareTargetNames(ctx, q, who, targets, origins)
 	if err != nil {
 		return nil, err
 	}
-	names := make(map[Target]TargetName, len(nodes))
-	for key, node := range nodes {
-		name := TargetName{
-			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
-			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
-		}
-		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
-			name.Author = &node.MadeBy[0]
-		}
-		names[Target{Kind: key[0], ID: key[1]}] = name
+	return read.Complete(nil), nil
+}
+
+// PrepareTargetNames captures target nodes and deleted-block marks before conversation admission.
+func PrepareTargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (Prepared[map[Target]TargetName], error) {
+	nodes, err := prepareNodes(ctx, q, who, true, noScopes, targetRows(targets))
+	if err != nil {
+		return Prepared[map[Target]TargetName]{}, err
 	}
-	if err := deletedPostBlocks(ctx, q, who, targets, names); err != nil {
-		return nil, err
+	deleted, err := prepareDeletedPostBlocks(ctx, q, who, targets, nodes)
+	if err != nil {
+		return Prepared[map[Target]TargetName]{}, err
 	}
-	return names, nil
+	var recipients recipientSet
+	for _, node := range nodes {
+		recipients.add(node.recipient)
+	}
+	for _, node := range deleted {
+		recipients.add(node.recipient)
+	}
+	return prepared(recipients, func(allowed map[string]bool) map[Target]TargetName {
+		names := make(map[Target]TargetName, len(nodes))
+		for key, node := range nodes {
+			if node.recipient != "" && !allowed[node.recipient] {
+				continue
+			}
+			name := TargetName{
+				Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+				AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
+			}
+			if itemTarget(key[0]) && len(node.MadeBy) > 0 {
+				name.Author = &node.MadeBy[0]
+			}
+			names[Target{Kind: key[0], ID: key[1]}] = name
+		}
+		for target, node := range deleted {
+			if node.recipient == "" || allowed[node.recipient] {
+				names[target] = TargetName{Gone: true, EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy}
+			}
+		}
+		return names
+	}), nil
 }
 
 // TargetNode is what TargetNodes answers for one target: its node's dispatch:// address (Ref,
@@ -995,11 +1116,15 @@ func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets 
 // is the one read Nodes, ExcerptedNodes, TargetNames and TargetNodes each make their answer from,
 // keyed by each target's kind and id.
 func resolveTargets(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, targets []Target) (map[[2]string]resolvedNode, error) {
+	return resolveNodes(ctx, q, who, byRefKey, noScopes, targetRows(targets))
+}
+
+func targetRows(targets []Target) []edgeRow {
 	rows := make([]edgeRow, len(targets))
 	for index, target := range targets {
 		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
 	}
-	return resolveNodes(ctx, q, who, byRefKey, noScopes, rows)
+	return rows
 }
 
 // itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
@@ -1011,18 +1136,13 @@ func itemTarget(kind string) bool {
 	})
 }
 
-// deletedPostBlocks enters into names, Gone and under its post's marks (its delete's and its last
-// edit's), each of targets that is a block of a comment or a message
-// (ParseItemBlockNode) with no entry in names, whose post its author deleted. A post targets
-// names too has its marks in names already; the others are read as nodes of their own kind for
-// who (resolveNodes), in one statement per kind of post, and none when every block resolved or
-// every such post is named. A post who may not see resolves to nothing, so its blocks get no
-// entry.
-func deletedPostBlocks(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, names map[Target]TargetName) error {
+// prepareDeletedPostBlocks captures the post a missing block of a comment or message used to name.
+// Reuse any post the targets already named and read the other posts in one statement per kind.
+func prepareDeletedPostBlocks(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, nodes map[[2]string]resolvedNode) (map[Target]resolvedNode, error) {
 	var posts []edgeRow
 	blocks := map[[2]string][]Target{}
 	for _, target := range targets {
-		if _, named := names[target]; named {
+		if _, found := nodes[[2]string{target.Kind, target.ID}]; found {
 			continue
 		}
 		kind, itemID, _, ok := ParseItemBlockNode(target.ID)
@@ -1031,37 +1151,33 @@ func deletedPostBlocks(ctx context.Context, q store.Queryer, who model.Actor, ta
 		}
 		post := [2]string{string(kind), itemID}
 		if _, held := blocks[post]; !held {
-			if _, named := names[Target{Kind: post[0], ID: post[1]}]; !named {
+			if _, found := nodes[post]; !found {
 				posts = append(posts, edgeRow{otherKind: post[0], otherID: post[1]})
 			}
 		}
 		blocks[post] = append(blocks[post], target)
 	}
 	if len(blocks) == 0 {
-		return nil
+		return nil, nil
 	}
-	nodes, err := resolveNodes(ctx, q, who, true, noScopes, posts)
+	parents, err := prepareNodes(ctx, q, who, true, noScopes, posts)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	deleted := make(map[Target]resolvedNode)
 	for post, held := range blocks {
-		marks, named := names[Target{Kind: post[0], ID: post[1]}]
-		if !named {
-			node, found := nodes[post]
-			if !found {
-				continue
-			}
-			marks = TargetName{EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy}
+		node, found := nodes[post]
+		if !found {
+			node = parents[post]
 		}
-		if marks.DeletedAt == nil {
+		if node.DeletedAt == nil {
 			continue
 		}
-		gone := TargetName{Gone: true, EditedAt: marks.EditedAt, DeletedAt: marks.DeletedAt, DeletedBy: marks.DeletedBy}
 		for _, target := range held {
-			names[target] = gone
+			deleted[target] = node
 		}
 	}
-	return nil
+	return deleted, nil
 }
 
 // DocumentBlockAddress is a block of a document by its ref_key and block id. A zero Pin names
@@ -1145,13 +1261,41 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 // and every other node's is "".
 type resolvedNode struct {
 	model.GraphNode
-	text         string
-	textSum      string
-	refKey       string
-	wholeText    bool
-	askPart      string
-	documentName string
-	status       string
+	text            string
+	textSum         string
+	refKey          string
+	wholeText       bool
+	askPart         string
+	documentName    string
+	status          string
+	recipient       string
+	parentRecipient string
+}
+
+func (n resolvedNode) completed(allowed map[string]bool) resolvedNode {
+	if n.parentRecipient != "" && !allowed[n.parentRecipient] {
+		n.Parent = nil
+	}
+	return n
+}
+
+func completeNodes(nodes map[[2]string]resolvedNode, allowed map[string]bool) map[[2]string]resolvedNode {
+	result := make(map[[2]string]resolvedNode, len(nodes))
+	for key, node := range nodes {
+		if node.recipient == "" || allowed[node.recipient] {
+			result[key] = node.completed(allowed)
+		}
+	}
+	return result
+}
+
+func nodeRecipients(nodes map[[2]string]resolvedNode) recipientSet {
+	var recipients recipientSet
+	for _, node := range nodes {
+		recipients.add(node.recipient)
+		recipients.add(node.parentRecipient)
+	}
+	return recipients
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -1171,6 +1315,14 @@ func (n resolvedNode) name(origins text.Origins) string {
 }
 
 func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow) (map[[2]string]resolvedNode, error) {
+	nodes, err := prepareNodes(ctx, q, who, byRefKey, scopes, rows)
+	if err != nil || len(nodeRecipients(nodes)) == 0 {
+		return nodes, err
+	}
+	return completeNodes(nodes, nil), nil
+}
+
+func prepareNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow) (map[[2]string]resolvedNode, error) {
 	return resolveNodesWith(ctx, q, who, byRefKey, scopes, rows, nodeRegistry)
 }
 
@@ -1882,6 +2034,11 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	}
 	readable := itemAccess(ItemMessage, "m", viewer)
 	conversations, guarded := conversationsReadBy(ctx, who)
+	if issue, _ := ctx.Value(messageIssueKey{}).(string); issue != "" {
+		args = append(args, issue)
+		readable += ` and m.issue_key = $` + strconv.Itoa(len(args))
+		guarded = false
+	}
 	threads, conversation := "", ""
 	switch {
 	case guarded && conversations.Session == "":
@@ -1907,7 +2064,6 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		return fmt.Errorf("load message nodes: %w", err)
 	}
 	defer rows.Close()
-	held := map[string][]resolvedNode{}
 	for rows.Next() {
 		var id, project, body string
 		var issueKey, inReplyTo, replyBlock, scope, parentScope *string
@@ -1947,32 +2103,14 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		if issueKey == nil && guarded {
 			reads, ask := conversations.admits(rootTarget, replied)
 			if ask {
-				held[*rootTarget] = append(held[*rootTarget], resolved)
-			}
-			if !reads {
+				resolved.recipient = *rootTarget
+			} else if !reads {
 				continue
 			}
 		}
 		nodes[[2]string{"message", id}] = resolved
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	replaced := make(map[string]bool, len(held))
-	for target := range held {
-		replaced[target] = false
-	}
-	conversations.replacedEach(ctx, replaced)
-	for target, waiting := range held {
-		if !replaced[target] {
-			continue
-		}
-		for _, resolved := range waiting {
-			nodes[[2]string{"message", resolved.ID}] = resolved
-		}
-	}
-	return nil
+	return rows.Err()
 }
 
 var _ = declareNodeKind("component", resolvedKind(loadComponentNodes).withAccess(componentSourceReadable))
