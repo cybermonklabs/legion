@@ -80,6 +80,8 @@ FROM (
     FROM events.issue_design_gate_holds_of(issues = batch_issues)
     UNION ALL
     SELECT tupleElement(x, 1), tupleElement(x, 2), [], [], [], [], [], [] FROM (SELECT arrayJoin(batch) AS x)
+    UNION ALL
+    SELECT project, issue_key, [], [], [], [], [], [] FROM events.dispatch_events WHERE cityHash64(event_id, payload) = 0
 )
 GROUP BY project, issue_key
 SETTINGS join_use_nulls = 0, max_threads = 2, query_plan_join_swap_table = 0;
