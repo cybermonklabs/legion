@@ -662,12 +662,18 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
 
       await onPassClock(async (clock) => {
         session.relay(9, SIDE_QUESTION);
-        await clock.steps(4 * MINUTE, 1_000);
-        const before = standIn.tries.length;
-        await clock.steps(10 * MINUTE, 1_000);
-        const later = standIn.tries.length - before;
-        expect(later).toBeGreaterThan(0);
-        expect(later).toBeLessThanOrEqual(10);
+        await clock.steppingUntil(
+          "ten tries",
+          () => standIn.triedAt.length >= 10,
+          60 * MINUTE,
+          1_000
+        );
+        const waited = standIn.triedAt
+          .slice(1)
+          .map((at, index) => at - (standIn.triedAt[index] ?? at));
+        expect(
+          waited.filter((ms, index) => ms < Math.min(1_000 * 2 ** index, MINUTE))
+        ).toEqual([]);
       });
     })
   );
