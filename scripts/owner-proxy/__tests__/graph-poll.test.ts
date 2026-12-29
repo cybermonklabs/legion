@@ -241,7 +241,8 @@ test("the shipped registration registers graph_items with its cap, due time and 
        import { registeredKind } from "${REGISTRY}";
        const k = registeredKind("graph_items");
        console.log(JSON.stringify({ kind: k?.kind, cap: k?.cap, act: typeof k?.act,
-         report: typeof k?.reportSection, due: typeof k?.verdictDueMs, judge: typeof k?.judge }));`,
+         report: typeof k?.reportSection, due: typeof k?.verdictDueMs, judge: typeof k?.judge,
+         claims: typeof k?.source.claimDispatchQuestions }));`,
     ],
     { env: { ...process.env, PATH: stubPath(current.dir) } }
   );
@@ -253,5 +254,6 @@ test("the shipped registration registers graph_items with its cap, due time and 
     report: "function",
     due: "function",
     judge: "function",
+    claims: "function",
   });
 });

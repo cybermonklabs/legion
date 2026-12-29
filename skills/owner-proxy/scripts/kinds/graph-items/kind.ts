@@ -4,7 +4,7 @@ import type { Ledger } from "../../lib/ledger.ts";
 import type { KindRegistration, SourceResult, SourceScope } from "../registry.ts";
 import type { GraphDeps } from "./deps.ts";
 import { claimGraphJudge, type GraphJudgeJob } from "./kind-judge.ts";
-import { readGraphSource } from "./kind-source.ts";
+import { graphAskClaims, readGraphSource } from "./kind-source.ts";
 import { GRAPH_MAX_RUNNING } from "./listing.ts";
 import { graphReportSection } from "./report.ts";
 
@@ -16,8 +16,9 @@ export interface GraphKindDeps {
   now: () => Date;
 }
 
-// The graph_items kind as the engine registers it (C-hooks): its source, its own
-// --no-tools packet judge, its report lines, its cap of 2 and its verdict deadline.
+// The graph_items kind as the engine registers it (C-hooks): its source and the asks it
+// claims, its own --no-tools packet judge, its report lines, its cap of 2 and its verdict
+// deadline.
 export function createGraphKind(deps: GraphKindDeps): KindRegistration {
   const reads = new WeakMap<SourceScope, Promise<SourceResult>>();
   const read = (scope: SourceScope) => {
@@ -30,7 +31,11 @@ export function createGraphKind(deps: GraphKindDeps): KindRegistration {
   };
   return {
     kind: "graph_items",
-    source: { readWaiting: read, readFull: read },
+    source: {
+      readWaiting: read,
+      readFull: read,
+      claimDispatchQuestions: (scope) => graphAskClaims(scope.config, deps.graph(scope.config)),
+    },
     async judge(work, config) {
       const ledger = deps.ledger(config);
       const job = await claimGraphJudge(work, config, ledger, deps.session(), deps.now());

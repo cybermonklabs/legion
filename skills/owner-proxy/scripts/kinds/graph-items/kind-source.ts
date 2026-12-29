@@ -22,6 +22,19 @@ export function engineRevision(
   return { sha256, work: reason, entry: entry?.id ?? null, at: entry?.at ?? null, mode };
 }
 
+// The asks this kind made are its own (C-sources): the questions source leaves out every
+// ask id one of the kind's records holds, whatever the record's state or a later verdict.
+// A records read that fails throws, and the engine then leaves out no ask.
+export async function graphAskClaims(
+  config: ProxyConfig,
+  deps: GraphDeps
+): Promise<ReadonlySet<string>> {
+  const entries = await readGraphRecords(deps.dispatchGet, config.graph.recordsProject);
+  return new Set(
+    entries.flatMap((e) => (e.act?.type === "ask" && e.act.ask_id !== null ? [e.act.ask_id] : []))
+  );
+}
+
 export const WAKE_RUNNING = "another graph_items wake holds this state directory's wake lock";
 
 // One graph read per wake: the waiting read, the reconcile read and the gap read of
