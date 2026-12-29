@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func JSONKeys(t reflect.Type) []string {
@@ -132,6 +133,7 @@ type Registry struct {
 	legacySubjects        LegacySubjectCounter
 	timers                clock.Clock
 	reaperCounters        ReaperCounters
+	subjectGuard          bus.JetStreamAPI
 }
 
 type OpenOption func(*openOpts)
@@ -149,6 +151,7 @@ type openOpts struct {
 	roleScan       roleScanSeams
 	requestWait    time.Duration
 	staleBound     time.Duration
+	unreadable     *metrics.Counter
 	scanIdle       time.Duration
 }
 
@@ -230,6 +233,14 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 	return func(o *openOpts) { o.legacySubjects = counter }
 }
 
+// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects), which a role claim's write over no entry counts on through its
+// guard (SetRoleWithPrevious), under the writer role_claim. Open exports that series at 0. A
+// registry opened without it counts nothing.
+func WithUnreadableSubjects(counter *metrics.Counter) OpenOption {
+	return func(o *openOpts) { o.unreadable = counter }
+}
+
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
 	opts := newOpenOpts(options)
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
@@ -264,6 +275,8 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		legacySubjects:        opts.legacySubjects,
 		reaperCounters:        opts.reaperCounters,
 	}
+	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}, Unreadable: opts.unreadable}
+	r.subjectGuard.RegisterUnreadableSeries(roleClaimStream(roleKV), roleClaimWriter)
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
