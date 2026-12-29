@@ -544,7 +544,7 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	answer := serveRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read-by-type", map[string]any{
 		"type": []string{"comment"}, "read_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 	}, "bob")
-	storetest.WaitForStatementBehind(t, database, held.tx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`)
+	storetest.WaitForStatementBehind(t, database, held.tx, `select pg_advisory_xact_lock_shared($1::integer, hashtext($2::text))`)
 	makeInboxFixtureProjectPrivate(t, database, deps)
 	for _, query := range []string{"?limit=1", "?state=inbox"} {
 		page := getMyReplies(t, handler, "bob", query)
