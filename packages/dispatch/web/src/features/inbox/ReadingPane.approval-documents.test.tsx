@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -22,6 +22,7 @@ import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DOCUMENT_READ_FAILED } from "./ApprovalDocumentPicks";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { installInboxApiMocks, installInboxIssueAskReads, issueAsk } from "./inbox-fixture";
@@ -134,11 +135,9 @@ beforeEach(() => {
     "artifact-v:1": versionText(1, VERIFICATION_V1),
     "artifact-v:2": versionText(2, VERIFICATION_V2),
   };
-  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id: string) => {
-    const found = DOCUMENTS.find((artifact) => artifact.id === id);
-    if (found === undefined) throw new Error(`no document seeded for ${id}`);
-    return found;
-  });
+  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id: string) =>
+    serveDocuments(id)
+  );
   getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (id: string, number: number) => {
       const text = texts[`${id}:${number}`];
@@ -468,24 +467,114 @@ test("a read of the approved version that failed says the changes could not be r
   }
 });
 
-test("a read of the version that failed says the changes could not be read, with no count", async () => {
+function readFailure(): HTMLElement {
+  const failure = screen.getByText(DOCUMENT_READ_FAILED).closest<HTMLElement>('[role="alert"]');
+  if (failure === null) throw new Error("the card draws no read failure");
+  return failure;
+}
+
+function serveDocuments(id: string): Artifact {
+  const found = DOCUMENTS.find((artifact) => artifact.id === id);
+  if (found === undefined) throw new Error(`no document seeded for ${id}`);
+  return found;
+}
+
+test("a read of the version that failed says so with Retry and counts no change, and Retry draws the version", async () => {
+  const user = userEvent.setup();
+  let refusing = true;
   getArtifactVersion.mockImplementation(async (id: string, number: number) => {
-    if (id === "artifact-1" && number === 4) throw new Error("the version is unread");
+    if (refusing && id === "artifact-1" && number === 4) throw new Error("the version is unread");
     return seededText(id, number);
   });
   const { view } = renderApproval(specApproval());
 
   try {
-    expect(await screen.findByText("Could not load this document version.")).toBeInTheDocument();
+    expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Document version 4")).toBeNull();
+    expect(screen.getByTestId("inbox-pane").textContent).not.toMatch(/\d+ changes? since/);
+
+    refusing = false;
+    await user.click(within(readFailure()).getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
     await waitFor(() =>
-      expect(markingLine().textContent).toContain("spec.md v4: could not read the changes since v3")
+      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
     );
-    expect(markingLine().textContent).not.toMatch(/\d+ changes? since/);
-    expect(nextChangeOnLine()).toBeNull();
+    expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull();
   } finally {
     view.unmount();
   }
 });
+
+test("a read of the request's document that failed says so with Retry, and Retry draws the document", async () => {
+  const user = userEvent.setup();
+  let refusing = true;
+  getArtifact.mockImplementation(async (id: string) => {
+    if (refusing) throw new Error("the document is unread");
+    return serveDocuments(id);
+  });
+  const { view } = renderApproval(specApproval());
+
+  try {
+    expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Document version 4")).toBeNull();
+
+    refusing = false;
+    await user.click(within(readFailure()).getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+    );
+    expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const [read, key, refuse] of [
+  [
+    "the request's document",
+    ["artifact", "artifact-1"],
+    () => getArtifact.mockRejectedValue(new Error("the document is unread")),
+  ],
+  [
+    "the drawn version",
+    ["artifact", "artifact-1", "version", 4],
+    () => getArtifactVersion.mockRejectedValue(new Error("the version is unread")),
+  ],
+] as const) {
+  test(`a read of ${read} that fails once the document is drawn keeps the document, its tabs and its change line under the failure and its Retry`, async () => {
+    const user = userEvent.setup();
+    const { client, view } = renderApproval(twoDocumentApproval());
+
+    try {
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      await waitFor(() =>
+        expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+      );
+
+      refuse();
+      await act(() => client.refetchQueries({ exact: true, queryKey: [...key] }));
+
+      expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
+      expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+      expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
+      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3");
+
+      getArtifact.mockImplementation(async (id: string) => serveDocuments(id));
+      getArtifactVersion.mockImplementation(async (id: string, number: number) =>
+        seededText(id, number)
+      );
+      await user.click(within(readFailure()).getByRole("button", { name: "Retry" }));
+
+      await waitFor(() => expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull());
+      expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 function tabs(): HTMLElement[] {
   return within(screen.getByRole("tablist", { name: "Document shown" })).getAllByRole("tab");
