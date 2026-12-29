@@ -6,14 +6,10 @@ type Layout struct {
 	ends        []uint32
 	flags       []blockFlags
 	labels      []blockLabels
-	sources     []blockLabels
-	marked      []int32
 	charges     []blockCharge
-	footnotes   layoutFootnotes
-	folded      bool
+	footnotes   footnoteLabelSet
 	spanCells   int
 	incremental bool
-	wholeCause  string
 }
 
 type blockCharge struct {
@@ -29,7 +25,6 @@ const (
 	blockBulletList
 	blockOrderedList
 	blockOtherListMarker
-	blockVerbatimText
 )
 
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
@@ -55,7 +50,7 @@ func newLayout(blocks int) *Layout {
 }
 
 func onlyAnEmptyParagraphLayout() *Layout {
-	return &Layout{ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, wholeCause: causeFewerThanTwoBlocks}
+	return &Layout{ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}}
 }
 
 func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {
@@ -63,7 +58,13 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	if uint64(end) > math.MaxUint32 || !r.carriesNothingPastABlock() {
 		l.incremental = false
 	}
-	l.appendRendered(renderedFlags(written, otherMarker), end, spans-r.spanBudget)
+	flags := renderedFlags(written, otherMarker)
+	if flags&blockHoldsFootnoteDefinition != 0 {
+		if labels := FootnoteDefinitionLabels(written); len(labels) > 0 {
+			l.labels = append(l.labels, blockLabels{block: int32(len(l.ends)), labels: labels})
+		}
+	}
+	l.appendRendered(flags, end, spans-r.spanBudget)
 }
 
 func renderedFlags(written *Node, other bool) blockFlags {
@@ -90,17 +91,7 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 	l.spanCells = spanCells - r.spanBudget
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
-	switch {
-	case blankEmptyCode:
-		l.wholeCause = causeBlankEmptyCode
-	case r.spansCutShort:
-		l.wholeCause = causeSpansPastTheBudget
-	case len(written.Children) < 2:
-		l.wholeCause = causeFewerThanTwoBlocks
-	case written.Children[0].Type == "hr":
-		l.wholeCause = causeRuleFirst
-	}
-	l.recordStructure(written, r.b.Bytes(), r.footnoteLabels)
+	l.footnotes = r.footnoteLabels
 	l.compactStructure()
 }
 

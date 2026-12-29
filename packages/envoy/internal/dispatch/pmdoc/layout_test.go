@@ -924,7 +924,7 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 
 func layoutSize(l *Layout) int {
 	size := int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags)*int(unsafe.Sizeof(blockFlags(0)))
-	size += cap(l.marked)*int(unsafe.Sizeof(int32(0))) + cap(l.charges)*int(unsafe.Sizeof(blockCharge{}))
+	size += cap(l.charges) * int(unsafe.Sizeof(blockCharge{}))
 	labels := func(records []blockLabels) int {
 		held := cap(records) * int(unsafe.Sizeof(blockLabels{}))
 		for _, record := range records {
@@ -935,7 +935,7 @@ func layoutSize(l *Layout) int {
 		}
 		return held
 	}
-	size += labels(l.labels) + labels(l.sources)
+	size += labels(l.labels)
 	mapStrings := func(held map[string]bool) int {
 		if len(held) == 0 {
 			return 0
@@ -946,18 +946,6 @@ func layoutSize(l *Layout) int {
 		}
 		return bytes
 	}
-	size += mapStrings(l.footnotes.set.keys) + mapStrings(l.footnotes.set.lowered)
-	keys := l.footnotes.keys
-	size += cap(keys.labels) * int(unsafe.Sizeof(""))
-	for _, label := range keys.labels {
-		size += len(label)
-	}
-	size += cap(keys.keys) * int(unsafe.Sizeof(footnoteKey{}))
-	for _, key := range keys.keys {
-		size += len(key.key) + cap(key.later)*int(unsafe.Sizeof(0))
-	}
-	if len(keys.byHash) > 0 {
-		size += 64 + len(keys.byHash)*(int(unsafe.Sizeof(footnoteKeyHash{}))+int(unsafe.Sizeof(0)))*16/7
-	}
+	size += mapStrings(l.footnotes.keys) + mapStrings(l.footnotes.lowered)
 	return size
 }

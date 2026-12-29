@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -17,6 +18,18 @@ func TestSpliceTakesTheAllowedStructuralChanges(t *testing.T) {
 		{"leading mark becomes first", &Node{Type: "doc", Children: []*Node{paragraph("intro"), paragraph("\ufeffkept"), paragraph("last")}}, func(doc *Node) blockChange { return newBlockChanger(doc, "deleted", "first deleted").remove().done() }},
 		{"leading mark stops being first", &Node{Type: "doc", Children: []*Node{paragraph("\ufeffkept"), paragraph("last")}}, func(doc *Node) blockChange {
 			return newBlockChanger(doc, "inserted", "new first").insert(paragraph("intro")).done()
+		}},
+		{"first list inserted", &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph("kept"))), paragraph("last")}}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "inserted", "new first").insert(bulletList(false, listItem(false, paragraph("intro")))).done()
+		}},
+		{"first list deleted", &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph("intro"))), bulletList(false, listItem(false, paragraph("kept"))), paragraph("last")}}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "deleted", "first deleted").remove().done()
+		}},
+		{"first list changes kind", &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, paragraph("kept"))), paragraph("last")}}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "changed", "first changed").replace(&Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("kept"))}}).done()
+		}},
+		{"closed first front matter edited", &Node{Type: "doc", Children: []*Node{{Type: "frontmatter", Children: []*Node{{Type: "text", Text: "---\ntitle: old\n---"}}}, paragraph("last")}}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "changed", "first edited").replace(&Node{Type: "frontmatter", Children: []*Node{{Type: "text", Text: "---\ntitle: new\n---"}}}).done()
 		}},
 		{"definition text changes", &Node{Type: "doc", Children: []*Node{paragraph("intro"), definition, paragraph("last")}}, func(doc *Node) blockChange {
 			return newBlockChanger(doc, "changed", "definition changed").keep(1).replace(footnoteDefinition("n", paragraph("longer note"))).done()
@@ -53,6 +66,93 @@ func TestSpliceTakesTheAllowedStructuralChanges(t *testing.T) {
 	}
 }
 
+func TestSpliceTakesClosedFirstFrontMatterInsertionAndDeletion(t *testing.T) {
+	t.Parallel()
+	front := &Node{Type: "frontmatter", Attrs: Attrs{BlockID: Some("front")}, Children: []*Node{{Type: "text", Text: "---\ntitle: t\n---"}}}
+	plain, leading, last := paragraph("second"), paragraph("\ufeffsecond"), paragraph("third")
+	plain.Attrs.BlockID, leading.Attrs.BlockID, last.Attrs.BlockID = Some("second"), Some("leading"), Some("third")
+	for _, row := range []struct {
+		name   string
+		blocks []*Node
+		change func(*Node) blockChange
+	}{
+		{"deleted before leading mark", []*Node{front, leading, last}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "deleted", "first deleted").remove().done()
+		}},
+		{"deleted before plain paragraph", []*Node{front, plain, last}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "deleted", "first deleted").remove().done()
+		}},
+		{"inserted before leading mark", []*Node{leading, last}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "inserted", "new first").insert(front).done()
+		}},
+		{"inserted before plain paragraph", []*Node{plain, last}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "inserted", "new first").insert(front).done()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			doc := &Node{Type: "doc", Children: row.blocks}
+			markdown, offsets, layout, err := RenderWithLayout(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			change := row.change(doc)
+			if !assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
+				t.Fatal("closed first front-matter change declined")
+			}
+		})
+	}
+}
+
+func TestSpliceDeclineKeepsTheCallersWholeRender(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{paragraph("intro"), paragraph("last")}}
+	empty := &Node{Type: "doc", Children: []*Node{paragraph("")}}
+	for _, row := range []struct {
+		name, want string
+		doc        *Node
+		change     blockChange
+		refused    bool
+	}{
+		{"block read refused", "intro\n\nlast edited\n", doc, newBlockChanger(doc, "changed", "last edited").keep(1).replace(paragraph("last edited")).done(), true},
+		{"empty rendering gains text", "first\n", empty, newBlockChanger(empty, "changed", "first written").replace(paragraph("first")).done(), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			markdown, offsets, layout, err := RenderWithLayout(row.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := func(index int) (*Node, error) {
+				if row.refused {
+					return nil, errors.New("block read refused")
+				}
+				return row.change.next.Children[index], nil
+			}
+			before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
+			if _, _, _, ok := layout.Splice(markdown, offsets, row.change.runs, read); ok {
+				t.Error("browser splice accepted an unreadable block or unusable layout")
+			}
+			if !reflect.DeepEqual(layout, before) || !reflect.DeepEqual(offsets, offsetsBefore) {
+				t.Fatal("declined splice changed its input layout or offsets")
+			}
+			valid, err := ValidateDocument(row.change.next, "the caller's whole render")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, positions, held, err := valid.RenderWithLayout()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != row.want {
+				t.Errorf("caller rendered %q, want %q", got, row.want)
+			}
+			want, wantOffsets, wantLayout, err := RenderWithLayout(row.change.next)
+			if err != nil || got != want || !reflect.DeepEqual(positions, wantOffsets) || !reflect.DeepEqual(held, wantLayout) {
+				t.Fatalf("caller's fallback differs from the whole render: %v", err)
+			}
+		})
+	}
+}
+
 func spliceSpanTable() *Node {
 	cell := func(kind, value string, columns float64) *Node {
 		return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(columns), Colwidth: Null[[]float64](), Rowspan: Some(1.0)}}, Children: []*Node{paragraph(value)}}
@@ -61,53 +161,4 @@ func spliceSpanTable() *Node {
 		{Type: "table_header_row", Children: []*Node{cell("table_header", "a", 1), cell("table_header", "b", 1)}},
 		{Type: "table_row", Children: []*Node{cell("table_cell", "c", 2)}},
 	}}
-}
-
-func TestSpliceReclassifiesTheVerbatimPredecessor(t *testing.T) {
-	t.Parallel()
-	caller := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "A call of [x] beside "}, spliceHTML("<span>"), {Type: "text", Text: " after."}}}
-	plain := paragraph("last")
-	definition := &Node{Type: "frontmatter", Children: []*Node{{Type: "text", Text: "---\n[x]: https://example.com\n---"}}}
-	before := &Node{Type: "doc", Children: []*Node{paragraph("intro"), caller, plain}}
-	for _, row := range []struct {
-		name   string
-		doc    *Node
-		change blockChange
-		marked bool
-	}{
-		{"replaced follower", before, newBlockChanger(before, "changed", "replace").keep(2).replace(definition).done(), true},
-		{"inserted follower", before, newBlockChanger(before, "inserted", "insert").keep(2).insert(definition).done(), true},
-	} {
-		t.Run(row.name, func(t *testing.T) { assertPredecessorFlag(t, row.doc, row.change, row.marked) })
-	}
-	withDefinition := &Node{Type: "doc", Children: []*Node{paragraph("intro"), caller, definition, plain}}
-	assertPredecessorFlag(t, withDefinition, newBlockChanger(withDefinition, "deleted", "delete").keep(2).remove().done(), false)
-}
-
-func assertPredecessorFlag(t *testing.T, doc *Node, change blockChange, marked bool) {
-	t.Helper()
-	markdown, offsets, layout, err := RenderWithLayout(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, _, next, ok := layout.Splice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
-	if !ok {
-		t.Fatal("room splice declined")
-	}
-	want, _, whole, err := RenderWithLayout(change.next)
-	if err != nil || got != want || !sameSpliceStructure(next, whole) {
-		t.Fatalf("splice differs from whole: %v", err)
-	}
-	if flagged := next.flags[1]&blockVerbatimText != 0; flagged != marked {
-		t.Fatalf("predecessor flagged %t, want %t", flagged, marked)
-	}
-}
-
-func spliceHTML(value string) *Node {
-	return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
-}
-
-func sameSpliceStructure(a, b *Layout) bool {
-	return slices.Equal(a.ends, b.ends) && slices.Equal(a.flags, b.flags) && a.spanCells == b.spanCells && a.incremental == b.incremental &&
-		reflect.DeepEqual(a.labels, b.labels) && reflect.DeepEqual(a.sources, b.sources) && a.folded == b.folded && slices.Equal(a.marked, b.marked)
 }

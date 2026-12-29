@@ -1,10 +1,11 @@
 kind: Changed
 body: |-
-  Resident document rooms can splice changes to footnote-definition text, repeated definitions,
-  table spans and list-marker classes instead of rendering every block. Moving a content U+FEFF
-  into or out of the first position renders that block in its new position. Layouts retain
-  source-spelled footnote labels and check verbatim text with its following block before an
-  agent splice can use it. Whole-document write and stored-version read-back verdicts are unchanged.
+  Browser edits can splice footnote-definition changes when the label set stays equal,
+  tables that fit the remaining span budget, and list marker changes. Moving a kept block
+  into or out of the first position renders it again when its leading byte-order mark changes
+  spelling. Closed first front matter can be inserted or deleted by a splice. Layouts retain
+  the node labels and span charges needed by these browser edits without parsing untouched
+  blocks during a whole render.
 time: 2026-12-29T07:30:00Z
 custom:
     Issue: INFRA-7430

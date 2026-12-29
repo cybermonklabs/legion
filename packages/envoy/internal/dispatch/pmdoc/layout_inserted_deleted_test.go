@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 )
 
@@ -10,9 +9,6 @@ type blockChange struct {
 	kind, name string
 	next       *Node
 	runs       []BlockRun
-	from       []int
-	changed    []bool
-	deleted    []int
 }
 
 type blockChanger struct {
@@ -25,10 +21,8 @@ func newBlockChanger(old *Node, kind, name string) *blockChanger {
 	return &blockChanger{old: old, change: blockChange{kind: kind, name: name, next: &Node{Type: "doc", Attrs: old.Attrs}}}
 }
 
-func (c *blockChanger) add(block *Node, from int, changed bool) {
+func (c *blockChanger) add(block *Node) {
 	c.change.next.Children = append(c.change.next.Children, block)
-	c.change.from = append(c.change.from, from)
-	c.change.changed = append(c.change.changed, changed)
 }
 
 func (c *blockChanger) keep(blocks int) *blockChanger {
@@ -36,7 +30,7 @@ func (c *blockChanger) keep(blocks int) *blockChanger {
 		return c
 	}
 	for range blocks {
-		c.add(c.old.Children[c.at], c.at, false)
+		c.add(c.old.Children[c.at])
 		c.at++
 	}
 	c.change.runs = AppendBlockRun(c.change.runs, BlockKept, blocks)
@@ -44,20 +38,19 @@ func (c *blockChanger) keep(blocks int) *blockChanger {
 }
 
 func (c *blockChanger) replace(block *Node) *blockChanger {
-	c.add(block, c.at, true)
+	c.add(block)
 	c.at++
 	c.change.runs = AppendBlockRun(c.change.runs, BlockChanged, 1)
 	return c
 }
 
 func (c *blockChanger) insert(block *Node) *blockChanger {
-	c.add(block, -1, true)
+	c.add(block)
 	c.change.runs = AppendBlockRun(c.change.runs, BlockInserted, 1)
 	return c
 }
 
 func (c *blockChanger) remove() *blockChanger {
-	c.change.deleted = append(c.change.deleted, c.at)
 	c.at++
 	c.change.runs = AppendBlockRun(c.change.runs, BlockDeleted, 1)
 	return c
@@ -137,46 +130,10 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	case next.Children[0].Type == "hr":
 		return "G3: a rule first"
 	}
-	holdsDefinition := func(block *Node) bool {
-		return len(collect(block, func(n *Node) bool { return n.Type == "footnote_definition" })) > 0
-	}
-	gone := slices.Clone(change.deleted)
-	for index, from := range change.from {
-		if change.changed[index] {
-			if holdsDefinition(next.Children[index]) {
-				return "G4: a footnote definition rendered"
-			}
-			if from >= 0 {
-				gone = append(gone, from)
-			}
-		}
-	}
-	for _, index := range gone {
-		if holdsDefinition(old.Children[index]) {
-			return "G4: a footnote definition changed or deleted"
-		}
-	}
-	oldWritten, nextWritten := asWritten(old).Children, asWritten(next).Children
-	oldOther, nextOther := otherListMarkers(oldWritten), otherListMarkers(nextWritten)
-	for index, from := range change.from {
-		if from < 0 {
-			continue
-		}
-		if change.changed[index] && markerClass(nextWritten[index]) != markerClass(oldWritten[from]) {
-			return "G5: a changed block's marker class"
-		}
-		if nextOther[index] != oldOther[from] {
-			return "G5: a block's other-list-marker flag"
-		}
+	if !sameLabels(FootnoteDefinitionLabels(asWritten(old)), FootnoteDefinitionLabels(asWritten(next))) {
+		return "G4: the footnote label set changed"
 	}
 	_, _, nextLayout, err := RenderWithLayout(next)
-	if err == nil {
-		for index, from := range change.from {
-			if from < 0 && nextLayout.flags[index]&blockChargesSpanCells != 0 {
-				return "G6: an inserted block that charges span cells"
-			}
-		}
-	}
 	if err != nil || !nextLayout.incremental {
 		return "G2, G3, G6, G7 or G8: the new document's whole render is not one Splice continues"
 	}
@@ -245,11 +202,11 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 	body.Children[0].Attrs.Core = cell
 	body.Children = body.Children[:2]
 	for _, row := range []struct {
-		name, guard string
-		doc         *Node
-		spliced     bool
+		name    string
+		doc     *Node
+		spliced bool
 	}{
-		{name: "a footnote definition deleted beside text shaped like its reference", guard: "G4: a footnote definition changed or deleted", doc: defined},
+		{name: "a footnote definition deleted beside text shaped like its reference", doc: defined},
 		{name: "a table that charged span cells deleted", doc: spanned, spliced: true},
 	} {
 		markdown, offsets, layout, err := RenderWithLayout(row.doc)
@@ -263,8 +220,8 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 		if got := assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs); got != row.spliced {
 			t.Errorf("%s: Splice answered %t, want %t", row.name, got, row.spliced)
 		}
-		if guard := spliceGuardOf(row.doc, layout, change); !row.spliced && guard != row.guard {
-			t.Errorf("%s: the guard that names the case is %q, want %q", row.name, guard, row.guard)
+		if !row.spliced && spliceGuardOf(row.doc, layout, change) == "" {
+			t.Errorf("%s: no guard names the declined case", row.name)
 		}
 	}
 }
