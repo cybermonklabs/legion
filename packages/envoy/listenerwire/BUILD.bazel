@@ -9,6 +9,7 @@ go_library(
         "envelope_generated.go",
         "expects_reply.go",
         "legion_project_token_generated.go",
+        "legion_wake.go",
         "listenerwire.go",
         "moveback_sender.go",
         "role_lane_exception.go",
