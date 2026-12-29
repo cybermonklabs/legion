@@ -32,27 +32,29 @@ const (
 
 // TestTheRefusalRuleReadsEachAnswer holds the rule every classifier of GitHub's answers keeps
 // (ReadAnswer): whether an answer is a refusal, of which kind, and whether the body the rule needed
-// was anything but GitHub's envelope decoded whole (gap): a REST error's object with its message, or
-// with errors each naming its type or its message; a query's object with data or errors, each of
+// was anything but GitHub's envelope decoded whole (gap): a REST error's object with its message,
+// or with errors each naming its type or its message; a query's object with data or errors, each of
 // its errors naming its type or its message. A body that is empty, cut off, past the inspection
 // limit, stops short of its JSON, or names no message and holds an error that names neither (an
 // empty error object) is a gap. A 422 is read by a 403's rate evidence and is a refusal on it
 // alone, whatever its message: a 422 of a validation failure, or of a permission's message, with no
 // rate evidence is no refusal, one with X-RateLimit-Remaining 0, a Retry-After or a message that
-// names a limit is a refusal of that class, and one whose body was cut off is a gap of the class its
-// headers name, if any (the named revert: githubrate-rule-drops-the-422-branch). NonRate is the kind
-// of a 403's refusal of no rate, empty for every other answer, any 422 among them. A 403's top-level
-// message that is one of GitHub's non-rate messages comes first (rule (A): on a 403 alone): the
-// answer is no rate refusal, whatever limit its errors array or its headers name, and its NonRate is
-// that message's kind.
-// A non-rate message that an error alone carries makes no answer one of no rate: GitHub's documented
-// exclusion is of a 403's top-level message (rule (A)), so a 403 of no message whose one error is a
-// permission's message is a rate refusal of the kind its headers name, else unclassified. A
-// query's 200 whose errors hold a RATE_LIMITED entry is a rate refusal whatever error is beside it,
-// a FORBIDDEN one of a missing permission among them: a parity row with #13698's reader, not a
-// difference. The named revert: githubrate-rule-limit-words-before-non-rate. The body passes on
-// unchanged. A row with no body is sent as http.NoBody, as net/http hands on an answer of
-// Content-Length 0.
+// names a limit is a refusal of that class, and one whose body was cut off is a gap of the class
+// its headers name, if any (the named revert: githubrate-rule-drops-the-422-branch). NonRate is the
+// kind of a 403's refusal of no rate, empty for every other answer, any 422 among them. A 403 whose
+// top-level message is one of GitHub's non-rate messages (rule (A): on a 403 alone) is no rate
+// refusal, whatever its headers name, and its NonRate is that message's kind, unless its body
+// carries rate evidence: a documented rate message, the top-level one or an error's, or an error
+// typed RATE_LIMITED. Then the rate evidence wins, as on main (POLL 64d65476: the tie goes to
+// counting): the answer is a refusal of the class its headers name, else of the limit its body
+// names, else unclassified, with no NonRate (the named revert:
+// githubrate-rule-non-rate-before-limit-words). A non-rate message that an error alone carries
+// makes no answer one of no rate: GitHub's documented exclusion is of a 403's top-level message
+// (rule (A)), so a 403 of no message whose one error is a permission's message is a rate refusal of
+// the kind its headers name, else unclassified. A query's 200 whose errors hold a RATE_LIMITED
+// entry is a rate refusal whatever error is beside it, a FORBIDDEN one of a missing permission
+// among them: a parity row with #13698's reader, not a difference. The body passes on unchanged. A
+// row with no body is sent as http.NoBody, as net/http hands on an answer of Content-Length 0.
 func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 	t.Parallel()
 	var zipped bytes.Buffer
@@ -115,14 +117,22 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a 403 whose error names neither type nor message", http.StatusForbidden, left, `{"errors":[{}]}`, false, false, "unclassified", true, ""},
 		{"a 429 whose message is empty", http.StatusTooManyRequests, http.Header{}, `{"message":""}`, false, false, "unclassified", true, ""},
 		{"a 403 naming the secondary limit beside an error that names nothing", http.StatusForbidden, http.Header{}, `{"message":"You have exceeded a secondary rate limit.","errors":[{"code":"abuse"}]}`, false, false, "secondary", false, ""},
-		{"a permission's 403 whose errors name the secondary limit", http.StatusForbidden, http.Header{}, beside("Resource not accessible by integration"), false, false, "", false, "permission"},
+		// POLL 64d65476: rate evidence in the body wins over a 403's top-level non-rate message, as on
+		// main: the headers name the class first, then the limit the body names, else unclassified.
+		{"a permission's 403 whose errors name the secondary limit", http.StatusForbidden, http.Header{}, beside("Resource not accessible by integration"), false, false, "secondary", false, ""},
 		{"a SAML enforcement 403 whose errors name the secondary limit", http.StatusForbidden, http.Header{},
-			beside("Resource protected by organization SAML enforcement. You must grant your Personal Access Token access to this organization."), false, false, "", false, "saml_enforcement"},
+			beside("Resource protected by organization SAML enforcement. You must grant your Personal Access Token access to this organization."), false, false, "secondary", false, ""},
 		{"an IP allow list 403 whose errors name the secondary limit", http.StatusForbidden, http.Header{},
-			beside("Although you appear to have the correct authorization credentials, the `o` organization has an IP allow list enabled, and your IP address is not permitted to access this resource."), false, false, "", false, "ip_allow_list"},
-		{"a suspended installation's 403 whose errors name the secondary limit", http.StatusForbidden, http.Header{}, beside("This installation has been suspended"), false, false, "", false, "suspended_installation"},
-		{"a permission's 403 whose errors name the secondary limit, with no request remaining until the reset", http.StatusForbidden, spentReset, beside("Resource not accessible by integration"), false, false, "", false, "permission"},
-		{"a permission's 403 whose errors name the secondary limit, with Retry-After", http.StatusForbidden, waited, beside("Resource not accessible by integration"), false, false, "", false, "permission"},
+			beside("Although you appear to have the correct authorization credentials, the `o` organization has an IP allow list enabled, and your IP address is not permitted to access this resource."), false, false, "secondary", false, ""},
+		{"a suspended installation's 403 whose errors name the secondary limit", http.StatusForbidden, http.Header{}, beside("This installation has been suspended"), false, false, "secondary", false, ""},
+		{"a permission's 403 whose errors name the secondary limit, with no request remaining until the reset", http.StatusForbidden, spentReset, beside("Resource not accessible by integration"), false, false, "primary", false, ""},
+		{"a permission's 403 whose errors name the secondary limit, with Retry-After", http.StatusForbidden, waited, beside("Resource not accessible by integration"), false, false, "secondary", false, ""},
+		{"a permission's 403 whose errors name the installation's limit", http.StatusForbidden, http.Header{},
+			`{"message":"Resource not accessible by integration","errors":[{"message":"API rate limit exceeded for installation ID 7."}]}`, false, false, "primary", false, ""},
+		{"a permission's 403 whose error is typed RATE_LIMITED and names no limit", http.StatusForbidden, http.Header{},
+			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"slow down"}]}`, false, false, "unclassified", false, ""},
+		{"a permission's 403 whose error is typed RATE_LIMITED and names no limit, with Retry-After", http.StatusForbidden, waited,
+			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"slow down"}]}`, false, false, "secondary", false, ""},
 		{"a 403 naming the secondary limit beside an error of a permission's message", http.StatusForbidden, http.Header{}, `{"message":"You have exceeded a secondary rate limit","errors":[{"message":"Resource not accessible by integration"}]}`, false, false, "secondary", false, ""},
 		// Rule (A): only the top-level message counts, so an error's permission message names no kind.
 		{"a 403 of no message whose one error is a permission's message", http.StatusForbidden, http.Header{}, `{"errors":[{"message":"Resource not accessible by integration"}]}`, false, false, "unclassified", false, ""},
@@ -189,18 +199,19 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 	}
 }
 
-// TestTheRefusalRuleReadsGitsTextAnswers holds ReadTextAnswer, the rule read on the text that
-// git's smart HTTP on github.com answers a 403 or a 429 with: X-RateLimit-Remaining 0 is primary,
-// else Retry-After is secondary, else a line that starts with a documented rate message, once
-// trimmed of the space around it, names its limit, and one that starts with one of GitHub's
-// non-rate messages makes a 403 a refusal of no rate of that message's kind (NonRate), whatever
-// limit another line or the headers name: each line is a message of its own, a top-level one, as a
-// JSON envelope's message is. A body that is GitHub's JSON envelope is read as one, its top-level
-// non-rate message before any limit its errors name. The named revert:
-// githubrate-rule-limit-words-before-non-rate. Text in which no line starts with such a message,
-// one that quotes a message after words of its own among them, is a gap, as a body that is empty,
-// cut off, past the inspection limit or of an encoding the reader does not read is. Any other
-// answer, a 200's pack among them, is returned as it was, unread. The body passes on unchanged.
+// TestTheRefusalRuleReadsGitsTextAnswers holds ReadTextAnswer, the rule read on the text that git's
+// smart HTTP on github.com answers a 403 or a 429 with: X-RateLimit-Remaining 0 is primary, else
+// Retry-After is secondary, else a line that starts with a documented rate message, once trimmed of
+// the space around it, names its limit, and one that starts with one of GitHub's non-rate messages
+// makes a 403 a refusal of no rate of that message's kind (NonRate), whatever its headers name,
+// unless another line names a limit: each line is a message of its own, a top-level one, as a JSON
+// envelope's message is, and a rate message wins (POLL 64d65476). A body that is GitHub's JSON
+// envelope is read as one, a limit its errors name before its top-level non-rate message. The named
+// revert: githubrate-rule-non-rate-before-limit-words. Text in which no line starts with such a
+// message, one that quotes a message after words of its own among them, is a gap, as a body that is
+// empty, cut off, past the inspection limit or of an encoding the reader does not read is. Any
+// other answer, a 200's pack among them, is returned as it was, unread. The body passes on
+// unchanged.
 func TestTheRefusalRuleReadsGitsTextAnswers(t *testing.T) {
 	t.Parallel()
 	const (
@@ -242,11 +253,12 @@ func TestTheRefusalRuleReadsGitsTextAnswers(t *testing.T) {
 		{"a 403 with Retry-After naming the installation's limit", http.StatusForbidden, waited, "API rate limit exceeded for installation ID 7.\n", false, "secondary", false, ""},
 		{"a permission's 403 with no request remaining", http.StatusForbidden, spent, "Resource not accessible by integration\n", false, "", false, "permission"},
 		{"a suspended installation's 403 with Retry-After", http.StatusForbidden, waited, suspended, false, "", false, "suspended_installation"},
-		{"a 403 naming a suspended installation and then abuse detection", http.StatusForbidden, http.Header{}, suspended + abuse, false, "", false, "suspended_installation"},
-		{"a 403 naming a permission and then the secondary limit", http.StatusForbidden, http.Header{}, permission + secondary, false, "", false, "permission"},
-		{"a 403 naming the secondary limit and then a permission", http.StatusForbidden, http.Header{}, secondary + permission, false, "", false, "permission"},
+		// POLL 64d65476: a line that names a limit wins over a line of a non-rate message.
+		{"a 403 naming a suspended installation and then abuse detection", http.StatusForbidden, http.Header{}, suspended + abuse, false, "secondary", false, ""},
+		{"a 403 naming a permission and then the secondary limit", http.StatusForbidden, http.Header{}, permission + secondary, false, "secondary", false, ""},
+		{"a 403 naming the secondary limit and then a permission", http.StatusForbidden, http.Header{}, secondary + permission, false, "secondary", false, ""},
 		{"a 403 of GitHub's JSON envelope of a permission's message whose errors name the secondary limit", http.StatusForbidden, http.Header{},
-			`{"message":"Resource not accessible by integration","errors":[{"message":"You have exceeded a secondary rate limit"}]}`, false, "", false, "permission"},
+			`{"message":"Resource not accessible by integration","errors":[{"message":"You have exceeded a secondary rate limit"}]}`, false, "secondary", false, ""},
 		{"a 403 of GitHub's JSON envelope naming abuse detection", http.StatusForbidden, http.Header{}, `{"message":"You have triggered an abuse detection mechanism."}`, false, "secondary", false, ""},
 		{"a 403 of GitHub's JSON envelope naming no limit", http.StatusForbidden, http.Header{}, `{"message":"Repository access blocked"}`, false, "unclassified", false, ""},
 		{"a 403 with no body", http.StatusForbidden, http.Header{}, "", false, "unclassified", true, ""},

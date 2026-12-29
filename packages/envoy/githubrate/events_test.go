@@ -248,9 +248,11 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 			`{"message":"Bad credentials"}`, none, none, []string{"kind=unauthorized"}, false},
 		{"a 401 with none remaining and no reset", http.StatusUnauthorized, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{"message":"Bad credentials"}`,
 			none, none, []string{"kind=unauthorized"}, false},
+		// POLL 64d65476: the limit its errors name wins over its top-level permission message, so the
+		// census counts a rate refusal, of the class its Retry-After names; its hold is unchanged.
 		{"a permission 403 whose errors name a limit, with Retry-After 120", http.StatusForbidden, http.Header{"Retry-After": {"120"}},
 			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`,
-			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"kind=permission"}, false},
+			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
 		{"a headerless 422 of a validation failure", http.StatusUnprocessableEntity, http.Header{}, validation, none, none, nil, false},
 		{"a 422 with Retry-After 120", http.StatusUnprocessableEntity, http.Header{"Retry-After": {"120"}}, validation,
 			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
