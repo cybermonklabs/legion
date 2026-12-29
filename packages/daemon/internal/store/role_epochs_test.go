@@ -198,11 +198,11 @@ func TestAnEpochIsRaisedPastAForwardOnlyOnceItsRecordIsCommitted(t *testing.T) {
 	if raised == nil {
 		t.Fatal("UNKNOWN: the forward queued no record, so this case tests nothing")
 	}
-	if overtaken {
-		t.Fatal("epoch 7 was seen before the forward that was compared with epoch 6 ended, and its record was written all the same")
-	}
 	if err := testwait.Receive(t, "the raise to epoch 7 to commit", raised); err != nil {
 		t.Fatal(err)
+	}
+	if overtaken {
+		t.Fatal("epoch 7 was seen before the forward that was compared with epoch 6 ended, and its record was written all the same")
 	}
 	if highest, err := st.HighestRoleEpoch(t.Context(), string(q.Token)); err != nil || highest != 7 {
 		t.Fatalf("the highest epoch of the role is %d, %v; want 7", highest, err)
