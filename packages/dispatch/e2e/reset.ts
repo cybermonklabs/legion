@@ -5,10 +5,10 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
-import { harnessProcessCount } from "./harness-processes";
+import { dispatchProcesses, harnessProcessCount, serversHaveTestHooks } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
-import { controlPort, restoreProcesses } from "./process-control";
+import { controlPort, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
@@ -620,19 +620,34 @@ ${rewrites
   );
 }
 
+async function resetQuietDatabase(): Promise<void> {
+  if (serversHaveTestHooks) {
+    await quiesceDocuments();
+    await resetDatabaseOnce();
+    await quiesceDocuments();
+    return;
+  }
+  // Only a hook quiets the document rooms of a running server, and a room could write into the
+  // emptied tables.
+  const servers = dispatchProcesses.slice(0, harnessProcessCount);
+  for (const server of servers) await stopProcess(server);
+  try {
+    await resetDatabaseOnce();
+  } finally {
+    for (const server of servers) await startProcess(server);
+  }
+}
+
 export async function resetDatabase(): Promise<void> {
   if (
+    serversHaveTestHooks &&
     harnessProcessCount === 2 &&
     !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
   ) {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () =>
-      quiesceDocuments()
-        .then(resetDatabaseOnce)
-        .then(() => quiesceDocuments())
-    ),
+    measured("reset-sql", resetQuietDatabase),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),
