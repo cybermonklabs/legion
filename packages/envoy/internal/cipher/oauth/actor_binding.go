@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -45,7 +46,12 @@ func (p *Provider) RegisterActorBinding(ctx context.Context, registrar string, b
 	if b.Person != pilot.Person || b.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(b.Projects, []string{pilot.Project}) {
 		return oauthstore.ActorBinding{}, ErrActorGrantBeyondAuthority
 	}
-	return p.store.RegisterActorBinding(ctx, b)
+	stored, from, err := p.store.RegisterActorBinding(ctx, b, pilot.Principal())
+	if err == nil && from != "" {
+		slog.Warn("broker: the actor binding's registration took the pilot's session name from its holder",
+			"session", b.Session, "from", from, "generation", b.Generation)
+	}
+	return stored, err
 }
 
 func (p *Provider) EndActorBinding(ctx context.Context, registrar string, b oauthstore.ActorBinding) error {
