@@ -358,6 +358,7 @@ var checkKinds = map[string]checkClass{
 	"merge_window_label_writes.merge_window_label_writes_action_check":                onlySQL("mergewindow writes the action as the string literals add and remove (labelWrite.action); no exported Go set holds them"),
 	"merge_window_label_writes.merge_window_label_writes_number_check":                numericInvariant,
 	"merge_window_label_writes.merge_window_label_writes_outcome_check":               onlySQL("mergewindow writes the outcome from its unexported constants written, absent and failed"),
+	"merge_window_pass_decisions.merge_window_pass_decisions_verdict_check":           onlySQL("the pass trigger copies the verdict from merge_window_decisions in the same transaction"),
 	"merge_window_stack_lending.merge_window_stack_lending_check":                     rowInvariant,
 	"merge_window_stack_lending.merge_window_stack_lending_check1":                    rowInvariant,
 	"merge_window_stack_lending.merge_window_stack_lending_check2":                    onlySQL("mergewindow's stackLending skips a stack with no number or no trunk inline; no standalone Go predicate checks the stored stack"),

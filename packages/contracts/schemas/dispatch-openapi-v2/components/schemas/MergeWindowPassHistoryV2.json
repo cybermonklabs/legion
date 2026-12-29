@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "next_after_pass_id": {
+      "type": "integer"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "observed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "passes": {
+      "items": {
+        "$ref": "#/components/schemas/MergeWindowPassV2"
+      },
+      "type": "array"
+    },
+    "through_pass_id": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "number",
+    "observed_at",
+    "passes"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "decided_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "input": {
+      "type": "string"
+    },
+    "judgement": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "pass_id": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "input",
+    "decided_at",
+    "judgement"
+  ],
+  "type": "object"
+}
