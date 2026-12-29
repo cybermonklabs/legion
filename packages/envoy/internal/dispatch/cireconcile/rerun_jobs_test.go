@@ -765,22 +765,22 @@ func TestAJobListThatFailsKeepsNoVerifyAnswerBack(t *testing.T) {
 
 func TestALaterRerunSettlesAfterARefusedJobList(t *testing.T) {
 	t.Parallel()
-	third := func() rerunAttempt {
+	third := func(ended time.Time) rerunAttempt {
 		a := rerunAllJobs("success")
-		a.number, a.started, a.ended = 3, "2026-11-05T03:10:00Z", "2026-11-05T03:16:00Z"
+		a.number, a.started, a.ended = 3, ended.Add(-2*time.Minute).Format(time.RFC3339), ended.Format(time.RFC3339)
 		for i := range a.jobs {
 			a.jobs[i].id += 100
-			a.jobs[i].started, a.jobs[i].ended = "2026-11-05T03:11:00Z", "2026-11-05T03:15:00Z"
+			a.jobs[i].started, a.jobs[i].ended = ended.Add(-time.Minute).Format(time.RFC3339), ended.Add(-time.Second).Format(time.RFC3339)
 		}
 		return a
 	}
 	for _, row := range []struct {
-		name      string
-		delivered rerunAttempt
-		within    time.Duration
+		name    string
+		lostEnd bool
+		within  time.Duration
 	}{
-		{"every job's webhook arrived", third(), 20 * time.Second},
-		{"the webhook of one job's end was lost", third().but("test", func(j *rerunJob) { j.ended = "" }), 13 * time.Minute},
+		{"every job's webhook arrived", false, 20 * time.Second},
+		{"the webhook of one job's end was lost", true, 13 * time.Minute},
 	} {
 		for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
 			t.Run(row.name+", "+http.StatusText(status), func(t *testing.T) {
@@ -793,8 +793,13 @@ func TestALaterRerunSettlesAfterARefusedJobList(t *testing.T) {
 					if listed := h.github.countPath(rerunJobsPath); listed == 0 || listed > 2 {
 						t.Fatalf("GitHub was asked for the run's jobs %d times, want 1, or 2 where the first changed the record", listed)
 					}
-					h.rerunListed(third())
-					h.rerunDelivered(row.delivered)
+					// The suite completion is delivered now. Its timestamp drives the held head's read deadline.
+					attempt := third(h.ciClock.Now())
+					h.rerunListed(attempt)
+					if row.lostEnd {
+						attempt = attempt.but("test", func(job *rerunJob) { job.ended = "" })
+					}
+					h.rerunDelivered(attempt)
 					h.wantRerunSettled(settlements, row.within, 2, 0, 2)
 				})
 			})
