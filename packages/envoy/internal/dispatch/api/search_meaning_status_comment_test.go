@@ -250,6 +250,37 @@ func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy(t *testi
 	namesABlock("beside the release before's copy")
 }
 
+func TestASystemCommentThatIsNoStatusCommentIsScoredAsAPersonsIs(t *testing.T) {
+	t.Parallel()
+	const word = "moved"
+	hit := func(author model.Actor) displaymodel.SearchResult {
+		t.Helper()
+		embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
+		rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectorArms: true})
+		id := storeCommentOf(t, rig, rig.issue(t, brokerTestProject, "Parent of a comment", nil), author, "The keel moved.")
+		windowOwedOwners(t, rig.deps)
+		embedWindowsAs(t, rig.database, embedder, "comment_block", "comment/"+id, angledVector(0.9, 3))
+		processAllPending(t, rig.database, embedder)
+		graphs(t, rig.database)
+		drainSearchItems(t, t.Context(), rig.database)
+		response := rig.asPerson(t, http.MethodGet, "/api/v1/search/results?kind=comment&q="+word, nil)
+		requireTaken(t, "search comments by a word", response, http.StatusOK)
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		rig.served.detached.Wait()
+		if shape := oneSearchRecord(t, rig.database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, searchShapeVectors) {
+			t.Fatalf("the search ran as %q, so no arm over meaning_vectors answered it", shape)
+		}
+		if len(answer.Results) != 1 || answer.Results[0].ID != id || answer.Degraded != "" {
+			t.Fatalf("the search answers %+v, marked %q; want the comment %s of %+v alone", answer.Results, answer.Degraded, id, author)
+		}
+		return answer.Results[0]
+	}
+	person, bot := hit(model.BrowserActor("alice")), hit(model.Actor{Kind: "system", ID: "merge-bot"})
+	if bot.Rank != person.Rank {
+		t.Errorf("a comment of the merge bot has the rank %v and the same comment of a person %v, want one rank: its window counts once", bot.Rank, person.Rank)
+	}
+}
+
 // TestATotalCountsOnlyTheCommentsItsReaderCanPageTo holds the total and the reach of a search to the
 // hits its reader is answered, for comments that meaning alone finds and for a status comment that
 // the reader finds by the text it is shown, whether the count reads its index or the hits. The

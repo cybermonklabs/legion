@@ -1235,13 +1235,14 @@ entry with no secret. Unset, nothing of it renders, and the intake's reads prese
 
 ### Meaning search
 
-Six optional plain inputs set how Dispatch searches by meaning and builds its meaning graphs.
+Seven optional plain inputs set how Dispatch searches by meaning and builds its meaning graphs.
 Each renders one variable on the `envoy-dispatch` container, in every mode that runs Dispatch, and
 only when given: with none given, nothing renders and existing pods stay unchanged.
 
 | Input | Variable | Unset, Dispatch uses | What the component accepts |
 | --- | --- | --- | --- |
 | `meaningVectorArms` | `DISPATCH_MEANING_VECTOR_ARMS` | `off` | A boolean: `true` renders `on` and `false` renders `off`. |
+| `meaningSlots` | `DISPATCH_MEANING_SLOTS` | `4` | An integer of at least 2, and at most a fifth of the shared pool of the app that runs `api`: 10 for the default pool of 51. |
 | `meaningPrewarmScope` | `DISPATCH_MEANING_PREWARM_SCOPE` | `graphs` | `graphs` or `rerank`. |
 | `meaningPrewarmSessions` | `DISPATCH_MEANING_PREWARM_SESSIONS` | `1` | An integer of at least 1. |
 | `meaningGraphBuildMemory` | `DISPATCH_MEANING_GRAPH_BUILD_MEMORY` | `1GB` | A whole number and `kB`, `MB`, `GB` or `TB`, such as `44GB`: at least `64MB`, at most `2147483647kB`, and at most `44GB` when `meaningGraphBuildWorkers` is above 0. |
@@ -1250,9 +1251,9 @@ only when given: with none given, nothing renders and existing pods stay unchang
 
 The component refuses a value Dispatch would refuse at boot, naming the input, before it registers
 a resource. As Dispatch does, it ignores whitespace around the two string inputs and takes a blank
-one as unset. Its rules are a copy of Dispatch's own (`meaningGraphBuildBudget` and
-`meaningVectorPrewarm` in `packages/envoy/cmd/dispatch`) that no test compares with them, so a
-change of one changes both.
+one as unset. Its rules are a copy of Dispatch's own (`meaningGraphBuildBudget`,
+`meaningVectorPrewarm`, `meaningSlots` and `checkMeaningSlotConnections` in
+`packages/envoy/cmd/dispatch`) that no test compares with them, so a change of one changes both.
 
 Size the three build inputs by the database, not by the pod: the builds run in PostgreSQL. The
 settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
@@ -1261,7 +1262,7 @@ settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vect
 The component has no input for `DISPATCH_SEARCH_HEDGE_AFTER` and never renders it. Dispatch refuses
 to boot with that setting beside `DISPATCH_MEANING_VECTOR_ARMS=on`.
 
-Changing any of the six replaces the app's pods. `clusterOnly` refuses each of them, since that mode
+Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of them, since that mode
 runs no Dispatch.
 
 Set `meaningVectorArms` to `true` only once the `meaning_vectors` fill is done and the graphs are

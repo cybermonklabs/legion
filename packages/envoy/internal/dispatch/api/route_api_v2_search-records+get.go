@@ -71,6 +71,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"A count within a page query is not timed separately. A keyword-only or built-in search has the same count and page steps, " +
 			"but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
 			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
+			"A meaning search with a vector queue also holds statement_helpers, stored once its helper connections are given back: its " +
+			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
+			"is the sum of the time those that opened were held, which can pass the search's own time. It is there when the search fails " +
+			"too, and names no kind and no project. statement_round_1 leaves out what the helpers do before the join. " +
 			"Completed steps are appended as they end, except embed, whose place is reserved at its start; total_us, " +
 			"embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
