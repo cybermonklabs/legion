@@ -82,6 +82,7 @@ type ghQuotaReceipt struct {
 	Status       int    `json:"status"`
 	At           int64  `json:"observed_timestamp_seconds"`
 	Class        string `json:"class,omitempty"`
+	Kind         string `json:"kind,omitempty"`
 	RequestID    string `json:"request_id,omitempty"`
 	Uninspected  int    `json:"uninspected,omitempty"`
 	*ghQuotaBudget
@@ -94,9 +95,13 @@ type ghQuotaBudget struct {
 	Reset     int64 `json:"reset_timestamp_seconds"`
 }
 
+// writeObservedQuota writes the receipts of one answer as the refusal rule read it: its budget or
+// its rate refusal (legion_gh_quota_response or github_quota_refusal), the kind of a refusal of no
+// rate (github_quota_non_rate_refusal, as githubrate's LogRefusal writes it for Dispatch, the broker
+// and the airlock), and a gap where the rule could not read the body whole.
 func (c *ghCallRecord) writeObservedQuota(answer githubrate.QuotaResponse, inspected bool) {
 	hasQuota := !answer.Reset.IsZero() || answer.Kind != githubrate.NoLimit
-	if !hasQuota && inspected {
+	if !hasQuota && answer.NonRate == "" && inspected {
 		return
 	}
 	base := ghQuotaReceipt{Source: "response", Installation: answer.Installation,
@@ -110,6 +115,11 @@ func (c *ghCallRecord) writeObservedQuota(answer githubrate.QuotaResponse, inspe
 		if class := answer.Kind.RefusalClass(); class != "" {
 			line.Msg, line.Class = githubrate.QuotaRefusalMsg, class
 		}
+		c.writeQuotaReceipt(line)
+	}
+	if answer.NonRate != "" {
+		line := base
+		line.Msg, line.Kind, line.RequestID = githubrate.QuotaNonRateRefusalMsg, answer.NonRate, answer.RequestID
 		c.writeQuotaReceipt(line)
 	}
 	if !inspected {

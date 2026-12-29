@@ -567,8 +567,12 @@ keyed-write answers. `msg: "legion_gh_quota_response"` carries
 GitHub's request ID as `request_id`. A refusal with incomplete budget headers omits the whole tuple.
 The relay reads each answer by the refusal rule that Dispatch, the broker and the airlock use: a
 401, 403, 422 or 429, and an HTTP 200 GraphQL response whose top-level `errors` name a rate limit
-(GitHub's `RATE_LIMITED` type or a documented rate-limit message). A refusal of no rate, such as
-an ordinary permission denial, is not a rate-limit refusal, and the relay writes no record of it.
+(GitHub's `RATE_LIMITED` type or a documented rate-limit message). A refusal of no rate, a 401 or
+a 403 of one of GitHub's non-rate messages such as an ordinary permission denial, is not a
+rate-limit refusal. For it the relay writes `msg: "github_quota_non_rate_refusal"` with
+`source: "response"`, `resource`, `status`, `observed_timestamp_seconds`, its `kind`
+(`unauthorized`, `permission`, `saml_enforcement`, `ip_allow_list` or `suspended_installation`)
+and GitHub's request ID as `request_id`, beside any `legion_gh_quota_response` of its budget.
 A served reply does not count as a refusal even when GitHub sends
 `Retry-After` or reports no remaining points. The relay checks the response as it is read,
 without a second request or a replay copy, and passes identity and gzip bodies on unchanged.
@@ -586,7 +590,8 @@ before parsing these JSON objects. To publish response quota gauges, group recei
 installation, resource and exact reset value; keep the highest `used / limit` with its original
 tuple and observation time, and track the latest observation separately. Keep a bounded slot for
 each retained reset; do not use the reset, request ID or command's process ID as a metric label.
-Count each `github_quota_refusal` entry separately from gauge samples. Leave unidentified calls
+Count each `github_quota_refusal` entry separately from gauge samples, and never count a
+`github_quota_non_rate_refusal` entry as a rate refusal. Leave unidentified calls
 and missing periods unknown. Legion neither sends these logs to a metrics service nor serves a
 scrape from this short-lived command.
 

@@ -83,8 +83,8 @@ body: |-
   (`observed_timestamp_seconds`), as a carried call's line does. The airlock starts its check of a
   scope's token, a call to GitHub, when the rule reads a 401 as unauthorized, so a 401 from a bound
   host whose answers the rule does not read starts none. The `legion gh` relay writes its
-  `github_quota_refusal` and `legion_gh_quota_gap` receipts by the rule too, and it writes no
-  record of a refusal of no rate.
+  `github_quota_refusal` and `legion_gh_quota_gap` receipts by the rule too, and for a refusal of
+  no rate it writes `github_quota_non_rate_refusal` with its `kind`.
 time: 2026-12-24T22:48:02Z
 custom:
   Issue: INFRA-3663

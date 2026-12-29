@@ -577,7 +577,9 @@ inspected, `github_quota_inspection_gap` records the response time, status,
 resource and known installation. Independently valid headers still count.
 
 When `legion gh` can open the worker's log pipe, it logs usable direct GitHub
-budgets as `legion_gh_quota_response` and confirmed refusals as `github_quota_refusal`.
+budgets as `legion_gh_quota_response`, confirmed refusals as `github_quota_refusal`,
+and refusals of no rate, such as a permission denial, as
+`github_quota_non_rate_refusal` with their `kind`.
 No log pipe means no receipt, not no traffic. A `legion_gh_quota_gap` with
 `uninspected` retains the response time, status, resource and known installation
 without claiming a refusal. An `unwritten` gap counts receipts lost before logging;
