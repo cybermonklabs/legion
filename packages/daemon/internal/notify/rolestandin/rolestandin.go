@@ -369,6 +369,15 @@ func (s *Service) Answers(reply Reply) {
 	s.reply = reply
 }
 
+// Redecides is Answers for each send that the service has decided already, too: as the role service answers ended to a
+// message that it delivered and whose recipient refused it since.
+func (s *Service) Redecides(reply Reply) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reply = reply
+	clear(s.decided)
+}
+
 // OnAnswer calls each before the service gives an answer to a send.
 func (s *Service) OnAnswer(each func(Reply)) {
 	s.mu.Lock()

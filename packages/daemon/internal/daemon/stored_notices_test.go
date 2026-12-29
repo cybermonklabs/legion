@@ -415,6 +415,22 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 			c.unread()
 			c.owes(reason, c.approval, c.answer, c.changes)
 		})
+		t.Run("a catch-up, "+reason+" once it was told and the answer to its next send ended it", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.toldAndSentAgain()
+			c.unread()
+			c.ends(reason)
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
+		t.Run("a catch-up, "+reason+" once it was told and before the answer to its next send ended it", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.toldAndSentAgain()
+			c.ends(reason)
+			c.unread()
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
 		t.Run("a catch-up, "+reason+" once the answer to its send ended it and nobody was told since", func(t *testing.T) {
 			t.Parallel()
 			c := newPublishedCatchUp(t)
@@ -585,13 +601,30 @@ func (c *publishedCatchUp) settled() {
 
 func (c *publishedCatchUp) unread() {
 	c.t.Helper()
+	c.sent()
+	c.finished()
+}
+
+func (c *publishedCatchUp) sent() {
+	c.t.Helper()
 	if err := c.runner.notice(c.t.Context(), c.row, c.notice); err != nil {
-		c.t.Fatalf("send the catch-up, which the role service stores: %v", err)
+		c.t.Fatalf("send the catch-up through the role service: %v", err)
 	}
 	if _, sent := c.key(); !sent {
 		c.t.Fatalf("the role service got %v, want the catch-up of row %d", c.service.Keys(), c.row.ID)
 	}
-	c.finished()
+}
+
+// toldAndSentAgain is a catch-up that its architect's session got, whose decisions the daemon forgot for it, and whose
+// row goes out again, since the daemon stopped before it finished the row.
+func (c *publishedCatchUp) toldAndSentAgain() {
+	c.t.Helper()
+	c.service.Answers(rolestandin.Delivers("ses_infra_architect", 0))
+	c.sent()
+	if owed := keptDecisions(c.t, c.pool, c.runner.records, "INFRA-12"); len(owed) != 0 {
+		c.t.Fatalf("the decisions owed after the catch-up told them are %+v, want none", owed)
+	}
+	c.service.Redecides(serviceEnded)
 }
 
 func (c *publishedCatchUp) key() (key string, sent bool) {
