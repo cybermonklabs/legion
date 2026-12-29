@@ -1,10 +1,5 @@
 import type { Actor, DisplayTree } from "../../api/types";
-import {
-  type ConversationNode,
-  type NodeResolution,
-  type NodeState,
-  nodeAddress,
-} from "./conversation-wire";
+import { type ConversationNode, type NodeState, nodeAddress } from "./conversation-wire";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -107,7 +102,7 @@ function finish(draft: Draft, depth: number): TreeRow {
       node,
       parent: draft.parent,
       person: answer?.by.kind === "user",
-      state: "live",
+      state: isRemoved(node.state) ? node.state : "live",
       text: answer?.text ?? "",
       tree: answer?.text_tree,
     };
@@ -283,7 +278,7 @@ export function treeMap(
       requirements: all.filter((row) => row.kind === "requirement" && !isRemoved(row.state)).length,
       sub: false,
       waiting: all.some((row) => waitsOnReader(row, maySettle, reader)),
-      words: firstLine(top.text || top.chosen.join(", ")),
+      words: firstLine(top.text),
     });
     for (const row of all) {
       if (row === top) continue;
@@ -315,17 +310,8 @@ export function rootOf(tree: AssembledTree, id: string): string | undefined {
   return row?.id;
 }
 
-export function closedOf(row: TreeRow): NodeResolution | undefined {
-  return row.kind === "question" && row.node.answer === undefined ? row.node.resolution : undefined;
-}
-
 export function isOpenQuestion(row: TreeRow): boolean {
-  return (
-    row.kind === "question" &&
-    row.node.answer === undefined &&
-    closedOf(row) === undefined &&
-    !isRemoved(row.state)
-  );
+  return row.kind === "question" && row.node.answer === undefined && !isRemoved(row.state);
 }
 
 export function askedBy(row: TreeRow, reader: string | undefined): boolean {

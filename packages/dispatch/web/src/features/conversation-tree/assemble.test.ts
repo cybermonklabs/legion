@@ -5,9 +5,11 @@ import {
   askedBy,
   assembleTree,
   checksServingOnly,
+  firstLine,
   hereOf,
   isRemoved,
   rowIdOf,
+  rowKindOf,
   treeMap,
   visibleRows,
   waitsOnReader,
@@ -329,20 +331,20 @@ test("you are here: what waits on the reader in the branch they wrote in last, e
   expect(hereOf(assembleTree([]), READER.id, true)).toBe(undefined);
 });
 
-test("a question closed with no answer, or a post that is gone, no longer waits on the reader", () => {
+test("a question that is gone, or answered, no longer waits on the reader, and its branch in the map no longer waits", () => {
   const open = treeNode({ id: IDS.q2, kind: "ask", text: "A question nobody answered." });
-  const closed: ConversationNode = {
-    ...open,
-    resolution: { at: "2026-12-22T10:00:00Z", by: READER, kind: "declined", reason: "" },
-  };
+  const gone: ConversationNode = { ...open, state: "gone" };
   const rowOf = (node: ConversationNode) => {
     const row = assembleTree([node]).rows.get(rowIdOf("ask", IDS.q2));
     if (row === undefined) throw new Error("the tree holds no question");
     return row;
   };
   expect(waitsOnReader(rowOf(open), true, READER.id)).toBe(true);
-  expect(waitsOnReader(rowOf(closed), true, READER.id)).toBe(false);
-  expect(isRemoved("gone")).toBe(true);
+  expect(waitsOnReader(rowOf(gone), true, READER.id)).toBe(false);
+  expect(waitsOnReader(rowOf(answered(open)), true, READER.id)).toBe(false);
+  expect(treeMap(assembleTree([gone]), true, READER.id).map((entry) => entry.waiting)).toEqual([
+    false,
+  ]);
 });
 
 test("a node the read drops while a written row stands under it or after it stays in its place as gone", () => {
@@ -407,4 +409,144 @@ test("the map lists a question nested under a post, with no requirement under it
     [rowIdOf("comment", "c-top"), false, true],
     [rowIdOf("ask", "a-nested"), true, true],
   ]);
+});
+
+test("a node's kind gives its row's kind: an ask is a question, a comment or a kind the page does not know is a post", () => {
+  expect(
+    ["ask", "comment", "constraint", "requirement", "check", "a-kind-from-later"].map(rowKindOf)
+  ).toEqual(["question", "post", "constraint", "requirement", "check", "post"]);
+  const tree = assembleTree(sampleNodes());
+  expect([tree.rows.get(POST)?.kind, tree.rows.get(Q1)?.kind, tree.rows.get(ANSWER)?.kind]).toEqual(
+    ["post", "question", "answer"]
+  );
+});
+
+test("only a requirement or a check has an address: the tree finds no post, question or answer by one", () => {
+  const tree = assembleTree(sampleNodes());
+  expect([...tree.byAddress.values()]).toEqual([R1, C1, R2, R3, C2]);
+  expect([tree.rows.get(POST)?.address, tree.rows.get(Q1)?.address]).toEqual([
+    undefined,
+    undefined,
+  ]);
+  expect(tree.rows.get(R1)?.address).toBe(`dispatch://requirement/${IDS.r1}`);
+});
+
+test("the answer row of a live question is live, and the answer row of a question that is gone is gone with it", () => {
+  expect(assembleTree(sampleNodes()).rows.get(ANSWER)?.state).toBe("live");
+  const gone = assembleTree(withState(sampleNodes(), IDS.q1, { state: "gone" }));
+  expect(gone.rows.get(ANSWER)?.state).toBe("gone");
+});
+
+test("a node with no time, or one made at the instant of the answer, stands as its kind says: a proposal under the answer, a post with no time above it", () => {
+  const ask = answered(treeNode({ id: IDS.q1, kind: "ask", text: "Which order?" }), {
+    at: "2026-12-20T11:00:00Z",
+  });
+  const timeless = treeNode(
+    { id: IDS.r1, kind: "requirement", made_at: null, state: "proposed", text: "Keep the order." },
+    ask
+  );
+  const timelessPost = treeNode(
+    { id: IDS.reply1, kind: "comment", made_at: null, text: "A post with no time." },
+    ask
+  );
+  const sameInstant = treeNode(
+    { id: IDS.reply2, kind: "comment", made_at: "2026-12-20T11:00:00Z", text: "At once." },
+    ask
+  );
+  const tree = assembleTree([ask, timeless, timelessPost, sameInstant]);
+  expect(tree.rows.get(Q1)?.children).toEqual([rowIdOf("comment", IDS.reply1), ANSWER]);
+  expect(tree.rows.get(ANSWER)?.children).toEqual([R1, rowIdOf("comment", IDS.reply2)]);
+});
+
+test("a node the read lists twice stands once, with its children once", () => {
+  const nodes = sampleNodes();
+  const r1 = nodes.find((node) => node.id === IDS.r1);
+  const c1 = nodes.find((node) => node.id === IDS.c1);
+  if (r1 === undefined || c1 === undefined) throw new Error("the fixture holds no r1 or c1");
+  const twice = assembleTree([...nodes, r1, c1]);
+  expect(twice.order).toEqual(assembleTree(nodes).order);
+  expect(twice.rows.get(ANSWER)?.children).toEqual([rowIdOf("comment", IDS.reply1), R1, R2]);
+  expect(twice.rows.get(R1)?.children).toEqual([C1]);
+});
+
+test("a check that is itself gone is not among the checks that serve only a requirement", () => {
+  const tree = assembleTree(withState(sampleNodes(), IDS.c1, { state: "gone" }));
+  expect(checksServingOnly(tree, R1)).toEqual([]);
+});
+
+test("a dropped node that stood between two siblings stays in its own place, not at the end", () => {
+  const previous = sampleNodes();
+  const read = previous.filter((node) => node.id !== IDS.r1);
+  const tree = assembleTree(keepStanding(read, previous, new Set([R1])));
+  expect(tree.rows.get(ANSWER)?.children).toEqual([rowIdOf("comment", IDS.reply1), R1, R2]);
+  expect(tree.rows.get(R1)).toMatchObject({ children: [C1], state: "gone" });
+});
+
+test("a first line drops the marks of a heading, a list or emphasis, skips empty lines, and is cut at its limit", () => {
+  expect(firstLine("\n  \n## A heading line\nthe second line")).toBe("A heading line");
+  expect(firstLine("- **bold** and `code`")).toBe("bold and code");
+  expect(firstLine("1. Step one")).toBe("Step one");
+  expect(firstLine("> quoted words")).toBe("quoted words");
+  expect(firstLine("x".repeat(80))).toBe("x".repeat(80));
+  expect(firstLine("x".repeat(81))).toBe(`${"x".repeat(79)}…`);
+  expect(firstLine("x".repeat(61), 60)).toBe(`${"x".repeat(59)}…`);
+});
+
+test("the map's words are a root's first line to 80 characters and a sub entry's to 60; an answer with no words reads as the options it chose", () => {
+  const words = (tree: ReturnType<typeof assembleTree>) =>
+    new Map(treeMap(tree, true, READER.id).map((entry) => [entry.id, entry.words]));
+  const full = words(assembleTree(sampleNodes()));
+  expect(full.get(Q1)).toBe(
+    "Where should a requirement stand in the tree: under the answer that caused it,…"
+  );
+  expect(full.get(ANSWER)).toBe("Under the answer. A reader should see the words that asked…");
+  const nodes = sampleNodes().map((node) =>
+    node.id === IDS.q1 ? answered(node, { selected: ["Under the answer", "Both"], text: "" }) : node
+  );
+  expect(words(assembleTree(nodes)).get(ANSWER)).toBe("Under the answer, Both");
+});
+
+function branches(withNearer: boolean): ConversationNode[] {
+  const top = treeNode({
+    id: IDS.post,
+    kind: "comment",
+    made_at: "2026-12-20T10:00:00Z",
+    text: "A queue.",
+  });
+  const asked = treeNode(
+    { id: IDS.q1, kind: "ask", made_at: "2026-12-20T10:01:00Z", text: "Which end first?" },
+    top
+  );
+  const reply = treeNode(
+    { id: IDS.reply1, kind: "comment", made_at: "2026-12-20T10:02:00Z", text: "Either." },
+    top
+  );
+  const mine = treeNode(
+    {
+      author: [READER],
+      id: IDS.reply2,
+      kind: "comment",
+      made_at: "2026-12-20T10:03:00Z",
+      text: "The front.",
+    },
+    top
+  );
+  const nearer = treeNode(
+    { id: IDS.r1, kind: "ask", made_at: "2026-12-20T10:04:00Z", text: "And when it is full?" },
+    top
+  );
+  const elsewhere = treeNode({
+    id: IDS.q2,
+    kind: "ask",
+    made_at: "2026-12-20T10:05:00Z",
+    text: "A question in another branch.",
+  });
+  return withNearer
+    ? [top, asked, reply, mine, nearer, elsewhere]
+    : [top, asked, reply, mine, elsewhere];
+}
+
+test("you are here: in the reader's own branch the waiting row nearest her last row, and never a nearer one in another branch", () => {
+  expect(hereOf(assembleTree(branches(true)), READER.id, true)).toBe(rowIdOf("ask", IDS.r1));
+  expect(hereOf(assembleTree(branches(false)), READER.id, true)).toBe(rowIdOf("ask", IDS.q1));
 });
