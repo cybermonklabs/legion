@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/docs/compaction.go
++++ b/packages/envoy/internal/dispatch/docs/compaction.go
+@@ -201,9 +201,6 @@
+ 	"compaction stores it without the merge"
+ 
+ func (p *PgVersioned) mergeDeleted(state []byte, readBack *crdt.Doc) ([]byte, error) {
+-	if parksOrGuards(readBack) {
+-		return state, nil
+-	}
+ 	before, err := contentOf(readBack)
+ 	if errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocNewerContent) {
+ 		return state, nil

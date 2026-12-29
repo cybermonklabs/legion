@@ -1,0 +1,17 @@
+probe	probe.patch	pass	./internal/dispatch/docs	^TestProbeACutInsideAMergedRangeReadsAsBefore$
+head-unit	-	pass	./internal/dispatch/docs	^(TestAMergedStateReadsAsTheOldOne|TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise|TestACompactionKeepsUpdatesThatWait)$	-race
+head-words	-	pass	./internal/dispatch/docs	^TestFiftyRewritesByWordsKeepTheHistorySmall$	-timeout 20m
+head-paragraphs	-	pass	./internal/dispatch/docs	^TestFiftyRewritesByParagraphsKeepTheHistorySmall$	-timeout 20m
+head-pages	-	pass	./internal/dispatch/docs	^TestPagesKeepTheirTextAfterFiftyRewrites$	-timeout 20m
+1-no-merge	1-no-merge.patch	fail	./internal/dispatch/docs	^TestAMergedStateReadsAsTheOldOne$
+1-no-merge-words	1-no-merge.patch	fail	./internal/dispatch/docs	^TestFiftyRewritesByWordsKeepTheHistorySmall$	-timeout 20m
+1-no-merge-paragraphs	1-no-merge.patch	fail	./internal/dispatch/docs	^TestFiftyRewritesByParagraphsKeepTheHistorySmall$	-timeout 20m
+no-runs-words	no-runs.patch	fail	./internal/dispatch/docs	^TestFiftyRewritesByWordsKeepTheHistorySmall$	-timeout 20m
+no-runs-paragraphs	no-runs.patch	fail	./internal/dispatch/docs	^TestFiftyRewritesByParagraphsKeepTheHistorySmall$	-timeout 20m
+2-values-after-the-merge	2-values-after-the-merge.patch	fail	./internal/dispatch/docs	^TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise$
+3-clocks-not-compared	3-clocks-not-compared.patch	fail	./internal/dispatch/docs	^TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise$
+4-tree-not-compared	4-tree-not-compared.patch	fail	./internal/dispatch/docs	^TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise$
+5-records-not-compared	5-records-not-compared.patch	fail	./internal/dispatch/docs	^TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise$
+6-merge-what-waits	6-merge-what-waits.patch	fail	./internal/dispatch/docs	^TestACompactionKeepsUpdatesThatWait$
+7-warn	7-warn-of-an-unreadable-tree.patch	fail	./internal/dispatch/docs	^TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise$
+head-older	-	pass	./internal/dispatch/docs	Compact|Fold|Guard|CatchUp|Generation	-race -timeout 40m -skip ^(TestFifty|TestPagesKeep)

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/docs/compaction.go
++++ b/packages/envoy/internal/dispatch/docs/compaction.go
+@@ -214,7 +214,6 @@
+ 	if p.duringHistoryMerge != nil {
+ 		readBack = p.duringHistoryMerge(readBack)
+ 	}
+-	crdt.RunGC(readBack)
+ 	merged := crdt.EncodeStateAsUpdateV1(readBack, nil)
+ 	readBack.Destroy()
+ 	doc := newCappedDocumentCopy(p.maxPendingItems)

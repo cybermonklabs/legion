@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/docs/compaction.go
++++ b/packages/envoy/internal/dispatch/docs/compaction.go
+@@ -205,9 +205,6 @@
+ 		return state, nil
+ 	}
+ 	before, err := contentOf(readBack)
+-	if errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocNewerContent) {
+-		return state, nil
+-	}
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the state: %w", err)
+ 	}

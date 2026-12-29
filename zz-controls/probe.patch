@@ -1,0 +1,67 @@
+diff --git a/packages/envoy/internal/dispatch/docs/history_cut_probe_test.go b/packages/envoy/internal/dispatch/docs/history_cut_probe_test.go
+new file mode 100644
+index 0000000..0fa98a4
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/docs/history_cut_probe_test.go
+@@ -0,0 +1,61 @@
++package docs
++
++import (
++	"context"
++	"testing"
++
++	"github.com/reearth/ygo/crdt"
++)
++
++func TestProbeACutInsideAMergedRangeReadsAsBefore(t *testing.T) {
++	state, readBack, misread, err := fold(memoryUpdates(context.Background(), rewrittenRows(t)), maxUpdateItems)
++	if err != nil || misread != nil {
++		t.Fatalf("fold the rewritten document: %v, misread %v", err, misread)
++	}
++	clocks := readBack.StateVector()
++	merged, err := NewPgVersioned(nil).mergeDeleted(state, readBack)
++	if err != nil {
++		t.Fatalf("merge the deleted items: %v", err)
++	}
++	open := func(update []byte) *crdt.Doc {
++		t.Helper()
++		doc := newDocumentCopy()
++		if err := decodeStoredState(doc, update); err != nil {
++			t.Fatalf("decode a cut state: %v", err)
++		}
++		return doc
++	}
++	same := func(what string, old, merged []byte) {
++		t.Helper()
++		before, after := open(old), open(merged)
++		if rawReading(t, before) != rawReading(t, after) || !crdt.EqualSnapshots(crdt.CaptureSnapshot(before), crdt.CaptureSnapshot(after)) {
++			t.Errorf("%s reads otherwise after the merge", what)
++		}
++	}
++	cuts := 0
++	for client, clock := range clocks {
++		for from := uint64(0); from+2 <= clock; from += 3 {
++			ranges := map[crdt.ClientID][]crdt.ClockRange{client: {{Clock: from, Len: 2}}}
++			oldKept, oldCut, err := cutRanges(state, ranges)
++			if err != nil {
++				t.Fatalf("cut the old state at client %d clock %d: %v", client, from, err)
++			}
++			newKept, newCut, err := cutRanges(merged, ranges)
++			if err != nil {
++				t.Fatalf("cut the merged state at client %d clock %d: %v", client, from, err)
++			}
++			same("what a cut keeps", oldKept, newKept)
++			oldWhole, err := crdt.MergeUpdatesV1(oldKept, oldCut)
++			if err != nil {
++				t.Fatal(err)
++			}
++			newWhole, err := crdt.MergeUpdatesV1(newKept, newCut)
++			if err != nil {
++				t.Fatal(err)
++			}
++			same("a cut state put together again", oldWhole, newWhole)
++			cuts++
++		}
++	}
++	t.Logf("%d cuts of a state of %d bytes, merged to %d", cuts, len(state), len(merged))
++}

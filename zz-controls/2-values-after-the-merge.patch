@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/dispatch/docs/compaction.go
++++ b/packages/envoy/internal/dispatch/docs/compaction.go
+@@ -204,6 +204,10 @@
+ 	if parksOrGuards(readBack) {
+ 		return state, nil
+ 	}
++	if p.duringHistoryMerge != nil {
++		readBack = p.duringHistoryMerge(readBack)
++	}
++	crdt.RunGC(readBack)
+ 	before, err := contentOf(readBack)
+ 	if errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocNewerContent) {
+ 		return state, nil
+@@ -211,10 +215,6 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the state: %w", err)
+ 	}
+-	if p.duringHistoryMerge != nil {
+-		readBack = p.duringHistoryMerge(readBack)
+-	}
+-	crdt.RunGC(readBack)
+ 	merged := crdt.EncodeStateAsUpdateV1(readBack, nil)
+ 	readBack.Destroy()
+ 	doc := newCappedDocumentCopy(p.maxPendingItems)
