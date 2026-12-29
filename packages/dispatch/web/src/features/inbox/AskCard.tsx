@@ -136,6 +136,7 @@ export const AskCard = memo(function AskCard({
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
+    changesRefusal,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
@@ -288,7 +289,6 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
-      changesRefusal={changesRefusal}
       holdsFoot={holdsFoot || documentPanel !== undefined}
       documentLink={documentLink}
       form={form}

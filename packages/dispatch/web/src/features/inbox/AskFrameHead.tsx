@@ -42,10 +42,10 @@ import { isDecisionAsk } from "./ask-decision";
 import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
 import { DismissControl } from "./DismissControl";
+import { MarkCheckbox } from "./MarkCheckbox";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
-import { MarkCheckbox } from "./MarkCheckbox";
 import { isSnoozed } from "./snooze";
 import type { AskSnoozeState } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
@@ -140,7 +140,7 @@ export function KindLabel({
   const tooltips = useTooltips();
   return (
     <span
-      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap text-sm font-semibold pointer-coarse:h-9 ${pageInkText}`}
+      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap text-xs font-normal pointer-coarse:h-9 ${pageMutedText}`}
       data-ask-kind={kind}
       title={compact && tooltips ? KIND_WORDS[kind] : undefined}
       {...page?.pageChrome}

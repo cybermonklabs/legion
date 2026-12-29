@@ -1,5 +1,6 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
@@ -10,6 +11,8 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
+  linkHoverText,
+  linkText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
@@ -27,6 +30,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
@@ -53,6 +57,7 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
 } as const);
 
 interface RequestDocument {
+  readonly artifact?: Artifact;
   readonly document: AskApprovalDocument;
   readonly state: "pending" | "failed" | "approved" | "awaiting";
 }
@@ -74,6 +79,7 @@ export function useRequestDocuments(
     if (read?.data === undefined) return { document, state: "pending" };
     const approval = read.data.approval;
     return {
+      artifact: read.data,
       document,
       state:
         approval?.state === "approved" && approval.version === document.version
@@ -141,9 +147,18 @@ export function RequestDocumentList({
       aria-label={APPROVAL_REQUEST_WORDS.documents}
       className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
     >
-      {documents.map(({ state, document }) => (
+      {documents.map(({ artifact, state, document }) => (
         <li data-request-document={document.artifact_id} key={document.artifact_id}>
-          <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
+          {documents.length < 2 || artifact === undefined ? (
+            <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>
+          ) : (
+            <Link
+              className={`font-medium underline ${linkText} ${linkHoverText}`}
+              to={buildReferencePath(documentRoute(artifact, document.version))}
+            >
+              {document.name}
+            </Link>
+          )}{" "}
           <span className={textMutedOnCanvas}>v{document.version}</span>
           {documents.length < 2 || state === "pending" || state === "failed" ? null : (
             <span className={state === "approved" ? successText : textMutedOnCanvas}>

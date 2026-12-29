@@ -52,7 +52,7 @@ import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
-import { AskAvatar } from "../ask-body/ask-agent";
+import { AskAvatar, BYLINE_NAME } from "../ask-body/ask-agent";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
@@ -166,10 +166,12 @@ const ThreadTurnView = memo(function ThreadTurnView({
               role="img"
             />
           ) : null}
-          <span className="min-w-0" data-reply-byline="">
-            <AgentName actor={turn.author} inline />
-            <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
-            <EditedMark at={turn.edited} deleted={turn.deleted} />
+          <span className="flex min-w-0 items-center whitespace-nowrap" data-reply-byline="">
+            <AgentName actor={turn.author} className={BYLINE_NAME} inline />
+            <span className="shrink-0 whitespace-pre">
+              <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
+              <EditedMark at={turn.edited} deleted={turn.deleted} />
+            </span>
           </span>
         </p>
         <div className={`col-start-2 mt-1 ${pageInkText}`}>{words}</div>

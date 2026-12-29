@@ -97,6 +97,7 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  changesRefusal?: string | null;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -148,6 +149,7 @@ export interface AskAnswerForm {
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
   readonly clearChoice: () => void;
+  readonly changesRefusal: string | null;
   readonly changing: boolean;
   readonly choiceShown: boolean;
   readonly clarification: OutstandingAnswerWrite<ClarificationPress>;
@@ -229,6 +231,7 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
+  changesRefusal = null,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -728,11 +731,14 @@ export function useAskAnswerForm({
       draftQuestionBack !== "" &&
       text.trim() === draftQuestionBack.trim()
   );
-  const answerRefusal = holdsFailedQuestionBack
-    ? ASK_FORM_WORDS.refused.question_back
-    : holdsDraftQuestionBack
-      ? ASK_FORM_WORDS.refused.question_back_no_retry
-      : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
+  const answerRefusal =
+    reasonRequired && changesRefusal !== null
+      ? changesRefusal
+      : holdsFailedQuestionBack
+        ? ASK_FORM_WORDS.refused.question_back
+        : holdsDraftQuestionBack
+          ? ASK_FORM_WORDS.refused.question_back_no_retry
+          : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -939,6 +945,7 @@ export function useAskAnswerForm({
     requiresReason,
     refusing,
     selectRealOption,
+    changesRefusal,
     clearChoice,
     selected,
     sendAnswer,

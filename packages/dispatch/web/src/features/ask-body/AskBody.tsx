@@ -87,7 +87,7 @@ import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCom
 import { AskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
-import { AskAgent, AskAvatar } from "./ask-agent";
+import { AskAgent, AskAvatar, BYLINE_NAME } from "./ask-agent";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
@@ -137,6 +137,7 @@ function AnswerBox({
   return children(text);
 }
 
+const HELD_FOOT_FIELD = "max-h-24 touch-floor:max-h-[calc(2lh+1rem+2px)]";
 const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
 
 function BylineWriteStatus({ status }: { status: AskBodyStatusLine }): ReactNode {
@@ -221,7 +222,7 @@ function AskByline({
     agentNames === "live" ? (
       <AgentName
         actor={author}
-        className={`flex min-w-0 items-center [&_a]:block [&_a]:min-w-0 [&_a]:truncate [&_a]:py-0! [&>[role=img]]:order-last [&>[role=img]]:mr-0 [&>[role=img]]:ml-1 [&>[role=img]]:shrink-0 ${tooltips ? "[&_a]:no-underline" : ""}`}
+        className={`${BYLINE_NAME} ${tooltips ? "[&_a]:no-underline" : ""}`}
         inline
       />
     ) : (
@@ -247,29 +248,39 @@ function AskByline({
             {named}
           </span>
         )}
-        <span className="shrink-0" data-byline-asked="" {...marks?.pageChrome}>
-          {author.id === "" ? null : (
-            <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:mr-1">
-              ·
-            </span>
-          )}
-          {ASK_LINE_WORDS.asked}
-        </span>
-        <span className="shrink-0" data-byline-time="" {...marks?.authorText}>
-          <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
-        </span>
-        {status === undefined && rewrite === undefined ? null : (
-          <span className="relative grid w-max shrink-0" data-byline-badge-room="">
-            <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
-            <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>
-              {status !== undefined ? (
-                <BylineWriteStatus status={status} />
-              ) : rewrite === undefined ? null : (
-                <RewriteBadge {...rewrite} />
+        <span
+          className="grid shrink-0 items-center gap-x-2 *:col-start-1 *:row-start-1 md:flex @max-[24rem]/ask-body:gap-x-1"
+          data-byline-when=""
+        >
+          <span className="flex items-center gap-x-2 max-md:[[data-byline-when]:has([data-byline-badge]:not(:empty))_&]:invisible @max-[24rem]/ask-body:gap-x-1">
+            <span data-byline-asked="" {...marks?.pageChrome}>
+              {author.id === "" ? null : (
+                <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:mr-1">
+                  ·
+                </span>
               )}
+              {ASK_LINE_WORDS.asked}
+            </span>
+            <span data-byline-time="" {...marks?.authorText}>
+              <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
             </span>
           </span>
-        )}
+          {status === undefined && rewrite === undefined ? null : (
+            <span className="relative grid w-max" data-byline-badge-room="">
+              <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
+              <span
+                className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden max-md:ml-0`}
+                data-byline-badge=""
+              >
+                {status !== undefined ? (
+                  <BylineWriteStatus status={status} />
+                ) : rewrite === undefined ? null : (
+                  <RewriteBadge {...rewrite} />
+                )}
+              </span>
+            </span>
+          )}
+        </span>
       </span>
     </div>
   );
@@ -289,7 +300,6 @@ export interface AskBodyProps {
   /** An approval reading supplies its own question, conversation, document and controls. */
   documents?: ReactNode;
   approvalFoot?: (note: () => string) => ReactNode;
-  changesRefusal?: string | null;
   holdsFoot?: boolean;
   /** A card head already supplies kind and state. */
   framed?: boolean;
@@ -336,7 +346,6 @@ export function AskBody({
   documentPanel,
   documents,
   approvalFoot,
-  changesRefusal = null,
   holdsFoot = false,
 
   documentLink,
@@ -394,6 +403,7 @@ export function AskBody({
     requiresReason,
     refusing,
     selectRealOption,
+    changesRefusal,
     selected,
     sendAnswer,
     sendClarification,
@@ -663,8 +673,8 @@ export function AskBody({
                 held={refusing}
                 look="card"
                 onRefusedPress={refusedPress.answer}
-                refusal={changesRefusal ?? answerRefusal}
-                refusalShownBy={changesRefusal === null ? reasonId.answer : undefined}
+                refusal={answerRefusal}
+                refusalShownBy={reasonId.answer}
                 type="submit"
                 wordsMark={marks?.pageChrome}
               >
@@ -755,9 +765,10 @@ export function AskBody({
             <MentionField
               {...props}
               askAnswer={true}
-              className={`font-normal ${growingField}`}
+              className={`font-normal ${framed && holdsFoot ? HELD_FOOT_FIELD : growingField}`}
               fieldRef={answerFieldRef}
               held={refusing}
+              inline={framed && holdsFoot}
               issueKey={displayedAsk.issue_key ?? undefined}
               label={
                 menu.asksBack && approvalFoot === undefined
@@ -777,6 +788,7 @@ export function AskBody({
                   : boxPlaceholder
               }
               project={askDocumentProject(displayedAsk, askOwner)}
+              rows={framed && holdsFoot ? 1 : props.rows}
               sharedDraft={sharedDraft}
               writing={dispatchWritingBox("ask-answer", "ask-answer")}
             />
@@ -968,7 +980,7 @@ export function AskBody({
             bare={framed}
             checked={selected.includes(option.label)}
             form={formId}
-            held={refusing}
+            held={refusing || (changesRefusal !== null && requiresReason(option.label))}
             hotkey={ASK_OPTION_KEYS[index]}
             key={option.label}
             multiple={displayedAsk.multiple}
