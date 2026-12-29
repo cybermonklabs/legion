@@ -34,7 +34,11 @@ import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { type Truthy, until } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { processStarted } from "../src/codex/codex-process-reads"
-import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
+import {
+  codexSessionRecordFile,
+  readCodexSessionRecord,
+  writeCodexSessionRecord,
+} from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -54,6 +58,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const toolHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")
 const sessionHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
+const promptHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-prompt-hook.ts")
 
 const TURN = "01a2b5d3-57b1-79e1-b2ff-a59d8d977e16"
 const CLOCK_AHEAD_MS = 60_000
@@ -416,6 +421,7 @@ export function codexConversations() {
           if (refusesRegistrations) {
             return Response.json({ error: "the listener takes no session" }, { status: 409 })
           }
+          const asking = read.body["session_id"] as string
           const delivery = read.body["delivery"] as DeliveryRequest
           const topics = read.body["topics"] as string[]
           const instance = read.body["client_instance_id"] as string
@@ -431,9 +437,10 @@ export function codexConversations() {
           }
           return Response.json({
             ...interest,
+            session_id: asking,
             topics: read.body["topics"],
             delivery: {
-              ...consumerDelivery(session()),
+              ...consumerDelivery(asking),
               ...(gap === undefined ? {} : { gap: true, gap_key: gap }),
             },
           })
@@ -533,7 +540,8 @@ exit "$(cat "$call/exit")"
       }
     }
 
-    const subscribed = (): boolean => hub.openSubscribers(deliverSubject(session())).length > 0
+    const subscribed = (of: string = session()): boolean =>
+      hub.openSubscribers(deliverSubject(of)).length > 0
     const takesNoMail = (): boolean =>
       stderr?.text().includes("durable delivery is disconnected") === true
     const waitsForRecords = (): boolean =>
@@ -888,14 +896,42 @@ exit "$(cat "$call/exit")"
       return preload
     }
 
-    const unload = async (unloaded: string): Promise<void> => {
-      const hook = Bun.spawn([process.execPath, sessionHookEntry, "session-end"], {
+    const runHook = async (
+      argv: readonly string[],
+      input: Readonly<Record<string, unknown>>,
+    ): Promise<void> => {
+      const hook = Bun.spawn([process.execPath, ...argv], {
         env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: state, ...NO_TRANSPILER_CACHE },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: unloaded })),
+        stdin: new TextEncoder().encode(JSON.stringify(input)),
         stdout: "ignore",
         stderr: "inherit",
       })
-      if ((await hook.exited) !== 0) throw new Error("the SessionEnd hook failed")
+      if ((await hook.exited) !== 0) throw new Error(`the hook ${argv.join(" ")} failed`)
+    }
+
+    const unload = (unloaded: string): Promise<void> =>
+      runHook([sessionHookEntry, "session-end"], { session_id: unloaded })
+
+    const prompt = async (
+      transcript: Rollout,
+      trigger: "queue" | "user",
+    ): Promise<string | undefined> => {
+      const words = "Go on in this thread."
+      const turn_attribution = { turn_id: TURN, turn_trigger: trigger }
+      transcript.append({
+        ...turnStarted,
+        payload: { ...turnStarted.payload, turn_attribution },
+      })
+      await runHook([promptHookEntry], {
+        session_id: transcript.thread,
+        turn_id: TURN,
+        cwd: root,
+        transcript_path: transcript.path,
+      })
+      transcript.append(...(trigger === "queue" ? inputRows(words) : typedRows(words)), turnEnded)
+      const served = await readCodexSessionRecord(codexSessionRecordFile(state, codexPid))
+      if (served?.session_id === transcript.thread) running = transcript
+      return served?.session_id
     }
 
     const completions = () =>
@@ -972,6 +1008,7 @@ exit "$(cat "$call/exit")"
       queuedRuns,
       waiting,
       postToolUse,
+      prompt,
       managedRole,
       completions,
       recorded,

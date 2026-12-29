@@ -45,7 +45,7 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
   await writeFile(join(checkout, ".env"), "CODEX_HOOK_TEST_ENV=loaded\n")
   await writeFile(join(checkout, "bunfig.toml"), 'preload = ["./preload.js"]\n')
   await writeFile(join(checkout, "preload.js"), 'process.env.CODEX_HOOK_TEST_PRELOAD = "loaded"\n')
-  for (const bundle of ["codex-hook", "session-hook", "codex-tool-hook"]) {
+  for (const bundle of ["codex-hook", "session-hook", "codex-prompt-hook", "codex-tool-hook"]) {
     await writeFile(join(plugin, "dist", `${bundle}.js`), `
       const { CODEX_HOOK_TEST_ENV, CODEX_HOOK_TEST_PRELOAD } = process.env
       console.log(JSON.stringify({
@@ -107,6 +107,7 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
       { timeout: 20, bundle: "session-hook", args: ["answers", "--host", "codex"], ...isolated },
     ],
     SessionEnd: [{ timeout: 3, bundle: "codex-hook", args: ["session-end"], ...isolated }],
+    UserPromptSubmit: [{ timeout: 10, bundle: "codex-prompt-hook", args: [], ...isolated }],
     PostToolUse: [{ timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated }],
     Stop: [
       { timeout: 20, bundle: "session-hook", args: ["stop-open-asks", "--host", "codex"], ...isolated },

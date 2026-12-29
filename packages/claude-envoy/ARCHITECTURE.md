@@ -47,7 +47,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
   A rollout of the thread, or of an older thread of the session, that is there only in Codex's compressed form counts as unreadable, since a row that no record names would otherwise show again.
   Codex names a new session's rollout before the file exists, so a missing file at that path alone does not make the records unavailable.
-  When a fork's records open, one look at its rollouts is enough, since Codex queues the SessionStart hook only once the fork's own rollout holds [its history or the reference to it](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/session/session.rs#L2162-L2179), and only that hook opens them.
+  When a fork's records open, one look at its rollouts is enough, since Codex queues the SessionStart hook only once the fork's own rollout holds [its history or the reference to it](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/session/session.rs#L2162-L2179), and no hook of the fork runs before that one.
   Codex writes on in a rollout that is archived or deleted while its session runs, so the transcript follower leaves its file only for a newer one.
   The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
   Opening a session's records again uses the store of the first opening, since only that store still holds a rollout that was deleted meanwhile.

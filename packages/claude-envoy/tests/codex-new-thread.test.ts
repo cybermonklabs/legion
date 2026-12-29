@@ -35,3 +35,27 @@ test.each([
     expect(run.queuedRuns()).toBe(1)
   },
 )
+
+test("a person's prompt in a thread that Codex still holds gives that session its mail again, and a queued turn there does not", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const fork = run.rollout({ thread: NEXT, made: 2, base: first.here(), forkedFrom: FIRST })
+  await run.record(fork)
+  const servesOnly = (one: string, other: string) => () =>
+    run.subscribed(one) && !run.subscribed(other)
+  await run.until("the fork alone to be registered", servesOnly(NEXT, FIRST))
+
+  expect(await run.prompt(first, "queue")).toBe(NEXT)
+  expect(await run.prompt(first, "user")).toBe(FIRST)
+  await run.until("the first session alone to be registered", servesOnly(FIRST, NEXT))
+  run.send(run.mail("evt-back", "for the session that the person went back to"))
+  const queued = await run.nextRun()
+  expect(queued.thread).toBe(FIRST)
+  expect(queued.message).toContain("for the session that the person went back to")
+  expect(run.queuedRuns()).toBe(1)
+  queued.end()
+
+  expect(await run.prompt(fork, "user")).toBe(NEXT)
+  await run.until("the fork to be registered again", () => run.subscribed(NEXT))
+})

@@ -19,7 +19,7 @@ import {
   type CodexQueuedDelivery,
   NO_DELIVERIES,
 } from "./codex-inbox"
-import { threadRollouts } from "./codex-rollouts"
+import { lastInRollout, threadRollouts } from "./codex-rollouts"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
@@ -1192,47 +1192,9 @@ async function afterLine(handle: FileHandle, size: number, line: Uint8Array): Pr
   return 0
 }
 
-const TURN_CWD_CHUNK_BYTES = 256 * 1024
-const TURN_CWD_LINE_MAX_BYTES = 1024 * 1024
-
 export async function latestTurnCwd(transcriptPath: string | null): Promise<string | undefined> {
   if (transcriptPath === null) return undefined
-  let handle: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    handle = await open(transcriptPath, "r")
-    let end = (await handle.stat()).size
-    let carry = Buffer.alloc(0)
-    let dropping = false
-    while (end > 0) {
-      const length = Math.min(end, TURN_CWD_CHUNK_BYTES)
-      const chunk = Buffer.alloc(length)
-      await handle.read(chunk, 0, length, end - length)
-      end -= length
-      const joined = dropping ? chunk : Buffer.concat([chunk, carry])
-      const firstNewline = end === 0 ? -1 : joined.indexOf(10)
-      if (firstNewline < 0 && end > 0) {
-        if (!dropping && joined.length > TURN_CWD_LINE_MAX_BYTES) dropping = true
-        carry = dropping ? Buffer.alloc(0) : joined
-        continue
-      }
-      const stop = dropping ? Math.max(joined.lastIndexOf(10), 0) : joined.length
-      dropping = false
-      const whole = joined
-        .subarray(firstNewline + 1, Math.max(stop, firstNewline + 1))
-        .toString("utf8")
-        .split("\n")
-      carry = firstNewline < 0 ? Buffer.alloc(0) : joined.subarray(0, firstNewline)
-      for (let index = whole.length - 1; index >= 0; index--) {
-        const cwd = turnContextCwd(whole[index] ?? "")
-        if (cwd !== undefined) return cwd
-      }
-    }
-    return undefined
-  } catch {
-    return undefined
-  } finally {
-    await handle?.close().catch(() => undefined)
-  }
+  return await lastInRollout(transcriptPath, turnContextCwd).catch(() => undefined)
 }
 
 function turnContextCwd(line: string): string | undefined {

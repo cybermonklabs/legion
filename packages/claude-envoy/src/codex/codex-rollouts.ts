@@ -18,6 +18,8 @@ export interface CodexRolloutHead {
 
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
 const HEAD_CHUNK_BYTES = 64 * 1024
+const END_CHUNK_BYTES = 256 * 1024
+const END_LINE_MAX_BYTES = 1024 * 1024
 const ROLLOUT_DIRECTORIES = ["sessions", "archived_sessions"] as const
 const COMPRESSED = ".zst"
 
@@ -49,6 +51,55 @@ export async function readExactly(file: FileHandle, at: number, length: number):
     used += bytesRead
   }
   return bytes
+}
+
+export async function lastInRollout<T>(
+  path: string,
+  read: (line: string) => T | undefined,
+): Promise<T | undefined> {
+  const file = await open(path, "r")
+  try {
+    let end = (await file.stat()).size
+    let carry = Buffer.alloc(0)
+    let dropping = false
+    while (end > 0) {
+      const length = Math.min(end, END_CHUNK_BYTES)
+      const chunk = Buffer.alloc(length)
+      await file.read(chunk, 0, length, end - length)
+      end -= length
+      const joined = dropping ? chunk : Buffer.concat([chunk, carry])
+      const firstNewline = end === 0 ? -1 : joined.indexOf(10)
+      if (firstNewline < 0 && end > 0) {
+        if (!dropping && joined.length > END_LINE_MAX_BYTES) dropping = true
+        carry = dropping ? Buffer.alloc(0) : joined
+        continue
+      }
+      const stop = dropping ? Math.max(joined.lastIndexOf(10), 0) : joined.length
+      dropping = false
+      const whole = joined
+        .subarray(firstNewline + 1, Math.max(stop, firstNewline + 1))
+        .toString("utf8")
+        .split("\n")
+      carry = firstNewline < 0 ? Buffer.alloc(0) : joined.subarray(0, firstNewline)
+      for (let index = whole.length - 1; index >= 0; index--) {
+        const found = read(whole[index] ?? "")
+        if (found !== undefined) return found
+      }
+    }
+    return undefined
+  } finally {
+    await file.close().catch(() => undefined)
+  }
+}
+
+export async function isPersonsTurn(path: string, turnId: string): Promise<boolean> {
+  const trigger = await lastInRollout<unknown>(path, (line) => {
+    if (!line.includes('"task_started"') || !line.includes(turnId)) return undefined
+    const payload = jsonObject(jsonObject(JSON.parse(line))?.["payload"])
+    if (payload?.["type"] !== "task_started" || payload["turn_id"] !== turnId) return undefined
+    return jsonObject(payload["turn_attribution"])?.["turn_trigger"] ?? null
+  })
+  return trigger === "user"
 }
 
 async function rolloutsNamed(
