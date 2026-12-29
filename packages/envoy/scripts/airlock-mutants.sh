@@ -93,8 +93,9 @@ ENVOY_TEST_BINARIES manifest.
                             checks still run; a requests-* or nats-session-path-* mutant needs no
                             database here, and the run needs no go, lake, timeout, diff or flock.
                             CI runs this as //packages/envoy/scripts:airlock_mutants_apply_test
-  --part=<i>/<n>            with --apply-only, check only every n-th mutant from the i-th
-                            (1 <= i <= n), and print `part <i> of <n>: <k> of the <all> mutants`
+  --part=<i>/<n>            with --apply-only, check only every n-th mutant from the i-th, in
+                            byte order of the names (1 <= i <= n), and print `part <i> of <n>: <k>
+                            of the <all> mutants`
   <name>                    a patch's file name, with or without the .patch suffix (for example
                             go-carries-value or proxy-connect-carried); with no name, every
                             mutant of the four directories and every nats-*.patch
@@ -114,6 +115,7 @@ EOF
 SKIP_DATABASE_MUTANTS=false
 APPLY_ONLY=false
 PART=""
+PART_GIVEN=false
 names=()
 for arg in "$@"; do
 	case "$arg" in
@@ -123,7 +125,10 @@ for arg in "$@"; do
 		;;
 	--skip-database-mutants) SKIP_DATABASE_MUTANTS=true ;;
 	--apply-only) APPLY_ONLY=true ;;
-	--part=*) PART="${arg#--part=}" ;;
+	--part=*)
+		PART="${arg#--part=}"
+		PART_GIVEN=true
+		;;
 	-*)
 		echo "airlock-mutants: unexpected option $arg" >&2
 		usage >&2
@@ -133,7 +138,7 @@ for arg in "$@"; do
 	esac
 done
 
-if [[ -n "$PART" ]]; then
+if [[ "$PART_GIVEN" == true ]]; then
 	if [[ "$APPLY_ONLY" != true ]] || [[ ! "$PART" =~ ^([1-9][0-9]{0,3})/([1-9][0-9]{0,3})$ ]] ||
 		((BASH_REMATCH[1] > BASH_REMATCH[2])); then
 		echo "airlock-mutants: --part=$PART needs --apply-only and the form <i>/<n> with 1 <= i <= n" >&2
@@ -297,13 +302,22 @@ else
 fi
 
 # --part=<i>/<n> keeps every n-th mutant from the i-th, so each of CI's n tests stays within the
-# small-test limit as mutants are added. A part left with no mutant exits 3, as any run in which no
-# mutant ran does.
-if [[ -n "$PART" ]]; then
+# small-test limit as mutants are added. It counts in byte order (LC_ALL=C sort), not the locale's
+# glob order, so parts run under different locales still divide one list. A part left with no
+# mutant exits 3, as any run in which no mutant ran does.
+if [[ "$PART_GIVEN" == true ]]; then
+	ordered=()
+	if [[ ${#mutants[@]} -gt 0 ]]; then
+		mapfile -t ordered < <(printf '%s\n' "${mutants[@]}" | LC_ALL=C sort)
+	fi
+	if [[ ${#ordered[@]} -ne ${#mutants[@]} ]]; then
+		echo "airlock-mutants: sorting the ${#mutants[@]} mutants for --part gave ${#ordered[@]}, so no part can be chosen" >&2
+		exit 2
+	fi
 	part=()
-	for index in "${!mutants[@]}"; do
+	for index in "${!ordered[@]}"; do
 		if ((index % PART_COUNT + 1 == PART_INDEX)); then
-			part+=("${mutants[index]}")
+			part+=("${ordered[index]}")
 		fi
 	done
 	echo "part $PART_INDEX of $PART_COUNT: ${#part[@]} of the ${#mutants[@]} mutants"
