@@ -54,7 +54,7 @@ var (
 	remainingZero     = regexp.MustCompile(`(?i)\bx-ratelimit-remaining:\s*0\b`)
 	retryAfterHeader  = regexp.MustCompile(`(?i)\bretry-after:\s*(?:\d+|(?:mon|tue|wed|thu|fri|sat|sun), \d{2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) \d{4} \d{2}:\d{2}:\d{2} gmt)`)
 	limitSentence     = regexp.MustCompile(`API rate limit (?:already )?exceeded`)
-	secondaryWordsRe  = regexp.MustCompile(`exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit|was submitted too quickly`)
+	secondaryWordsRe  = regexp.MustCompile(`exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit`)
 	permissionWordsRe = regexp.MustCompile(`Resource not accessible by (?:integration|personal access token)|Must have admin rights|Resource protected by organization SAML enforcement|Although you appear to have the correct authorization credentials|This installation has been suspended`)
 	tooManyRequests   = []byte("Too Many Requests")
 	// rateLimitedWord is GraphQL's error type, as its JSON ("type": "RATE_LIMITED") and gh's
