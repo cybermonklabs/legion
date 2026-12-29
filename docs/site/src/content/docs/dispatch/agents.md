@@ -534,10 +534,9 @@ If a different row holds focus, it keeps focus.
   Dispatch shows a PNG, JPEG, GIF or WebP picture of up to 3,750,000 bytes.
   For any other picture, it shows the type and the size.
   If Dispatch cannot read a picture, the turn says so. Choose **Try again** to read it again.
-  If the session does not answer the read, for example because Oh My Pi restarted, the view subscribes to the session once more.
-  It then reads the picture again from the replay, or from an earlier page that the view reads again.
-  A picture in a turn that neither of them lists again says it cannot be shown.
-  To see it, reload the page and choose **Load earlier turns**.
+  If the session does not answer the read, for example because it is busy or Oh My Pi restarted, the view subscribes to the session once more.
+  Such a picture says that it cannot be shown, and has no button.
+  The view reads it again on each replay that follows, so it shows as soon as the session answers.
   A turn shows up to 16 pictures.
   If a turn has more, or has a picture the session cannot send, the turn shows how many pictures it does not show.
   A subagent's page does not show its pictures yet.

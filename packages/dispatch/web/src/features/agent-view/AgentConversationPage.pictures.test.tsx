@@ -184,7 +184,25 @@ test("a picture whose read gets no answer subscribes once more and is read from 
   const row = await screen.findByTestId("agent-message-user");
   expect(await within(row).findByRole("img", { name: SHOWN })).toBeTruthy();
   expect(within(row).queryByText(REFUSED)).toBeNull();
-  expect(read.mock.calls.map((call) => call[1])).toEqual(["pic-old", "pic-new"]);
+  expect(read.mock.calls.map((call) => call[1])).toEqual(["pic-old", "pic-old", "pic-new"]);
+  expect(subscriptions()).toHaveLength(2);
+});
+
+test("a picture the new replay lists under its old cursor is read again once the session answers", async () => {
+  const answered = new Set<string>();
+  const read = pictureReads(answered);
+  renderPage();
+  replay([message("u10", 2, ["pic-1"])]);
+
+  const row = await screen.findByTestId("agent-message-user");
+  expect(await within(row).findByText(REFUSED)).toBeTruthy();
+  await waitFor(() => expect(subscriptions()).toHaveLength(2));
+  answered.add("pic-1");
+  replay([message("u10", 2, ["pic-1"])]);
+
+  expect(await within(row).findByRole("img", { name: SHOWN })).toBeTruthy();
+  expect(within(row).queryByText(REFUSED)).toBeNull();
+  expect(read.mock.calls.map((call) => call[1])).toEqual(["pic-1", "pic-1"]);
   expect(subscriptions()).toHaveLength(2);
 });
 
@@ -199,12 +217,19 @@ test("pictures still not answered after that one new subscription say they canno
   const row = await screen.findByTestId("agent-message-user");
   await waitFor(() => expect(within(row).getAllByText(REFUSED)).toHaveLength(2));
   await waitFor(() =>
-    expect(read.mock.calls.map((call) => call[1]).sort()).toEqual(["a-1", "a-2", "b-1", "b-2"])
+    expect(read.mock.calls.map((call) => call[1]).sort()).toEqual([
+      "a-1",
+      "a-1",
+      "a-2",
+      "b-1",
+      "b-1",
+      "b-2",
+    ])
   );
   await afterFrameAndTasks();
   await afterFrameAndTasks();
   expect(subscriptions()).toHaveLength(2);
-  expect(read).toHaveBeenCalledTimes(4);
+  expect(read).toHaveBeenCalledTimes(6);
   expect(within(row).queryByRole("button", { name: "Try again" })).toBeNull();
   expect(within(row).queryByRole("img")).toBeNull();
 });
@@ -222,7 +247,7 @@ test("a picture whose row the new replay does not list again keeps saying it can
   if (!(row instanceof HTMLElement)) throw new Error("the first row left the page");
   expect(await within(row).findByText(REFUSED)).toBeTruthy();
   await afterFrameAndTasks();
-  expect(read.mock.calls.map((call) => call[1])).toEqual(["old-1"]);
+  expect(read.mock.calls.map((call) => call[1])).toEqual(["old-1", "old-1"]);
   expect(subscriptions()).toHaveLength(2);
 });
 
@@ -239,6 +264,13 @@ test("once the new subscription brings a picture back, a later picture with no a
   replay([message("u10", 2, ["pic-new"]), message("u20", 3, ["pic-3"])]);
 
   await waitFor(() => expect(screen.getAllByRole("img", { name: SHOWN })).toHaveLength(2));
-  expect(read.mock.calls.map((call) => call[1])).toEqual(["pic-old", "pic-new", "pic-2", "pic-3"]);
+  expect(read.mock.calls.map((call) => call[1])).toEqual([
+    "pic-old",
+    "pic-old",
+    "pic-new",
+    "pic-2",
+    "pic-2",
+    "pic-3",
+  ]);
   expect(subscriptions()).toHaveLength(3);
 });
