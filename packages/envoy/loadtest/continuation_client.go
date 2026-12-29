@@ -104,10 +104,13 @@ func (c *continuationClient) get(ctx context.Context, target, form string) (cont
 			Total *int `json:"total"`
 		}
 		if err := json.Unmarshal(body, &list); err != nil || list.Total == nil {
-			return page, fmt.Errorf("the 200 answer to a request of the form %s holds no list with a total", form)
+			return page, &wrongListError{fmt.Sprintf("the 200 answer to a request of the form %s holds no list with a total", form)}
 		}
 		page.Total, page.Keys = *list.Total, make([]string, len(list.Items))
 		for i, item := range list.Items {
+			if item.Key == "" {
+				return page, &wrongListError{fmt.Sprintf("the 200 answer to a request of the form %s holds no key for issue %d of its %d", form, i+1, len(list.Items))}
+			}
 			page.Keys[i] = item.Key
 		}
 	} else {

@@ -664,6 +664,17 @@ case_seed_reuse() (
   grep -qx dispatch "$trace" || fail 'no-record reset did not use the Dispatch checkout migrations'
 )
 
+case_seed_boot_deadline() (
+  rig seed-boot-deadline
+  launch_dispatch() { printf 'deadline %s\n' "$6" >>"$trace"; }
+  unset LOADTEST_DISPATCH_HEALTHZ_SECONDS
+  seed_step start-dispatch
+  export LOADTEST_DISPATCH_HEALTHZ_SECONDS=1800
+  seed_step start-dispatch
+  seed_step start-dispatch 7200
+  expect_trace $'deadline 120\ndeadline 1800\ndeadline 7200'
+)
+
 case_start_dispatch() (
   rig start-dispatch
   json_set "$STACK" '.dispatch_db = "dispatch_kept"'
@@ -808,7 +819,7 @@ BASH
   running() { [ "$1" = postgres ]; }
   stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
   start_dispatch() { :; }
-  loadgen() { :; }
+  loadgen() { [ "${2:-}" != -h ] || echo '  -issues n'; }
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
   dispatch_seed_tree() { printf '%s\n' "$ROOT/corpus-tree"; }
@@ -827,7 +838,8 @@ BASH
     esac
   }
   local mode complaint occupied saved status
-  for mode in wrong-corpus both boot-zero boot-large input-missing input-file input-no-toc input-no-sidecar \
+  export LOADTEST_ISSUE_LIST_ISSUES=600
+  for mode in wrong-corpus scale-polls scale-asks both boot-zero boot-large input-missing input-file input-no-toc input-no-sidecar \
     input-invalid-json input-empty-json input-trailing-slash output-missing-parent output-file-parent output-unwritable-parent \
     output-trailing-slash output-path output-json output-booted output-booted-json \
     output-path-link output-json-link output-booted-link output-booted-json-link output-seeded output-seeded-no-meta; do
@@ -841,6 +853,15 @@ BASH
         export LOADTEST_CORPUS_DUMP_OUT=$ROOT/corpus-dump
         args=(--force)
         complaint=--corpus
+        ;;
+      scale-polls)
+        args=(--force --corpus issue-list-scale --polls)
+        complaint=--polls
+        ;;
+      scale-asks)
+        printf '{}\n' >"$ROOT/asks.json"
+        args=(--force --corpus issue-list-scale --asks-census "$ROOT/asks.json")
+        complaint=--asks-census
         ;;
       both)
         export LOADTEST_CORPUS_DUMP_IN=$ROOT/old-corpus LOADTEST_CORPUS_DUMP_OUT=$ROOT/new-corpus
@@ -1020,10 +1041,10 @@ for name in pg-statements step-name; do
   [[ ${1:-all} == all ]] || exit "$failed"
 done
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | corpus-options | replay-manifest-reuse | nats-module) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | seed-boot-deadline | start-dispatch | seed-record | corpus-options | replay-manifest-reuse | nats-module) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record corpus-options replay-manifest-reuse nats-module; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse nats-module; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

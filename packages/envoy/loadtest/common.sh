@@ -1068,7 +1068,6 @@ issue_list_scale_issues() {
   printf '%s\n' "$LOADTEST_ISSUE_LIST_ISSUES"
 }
 
-
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"
   [ -r "${DISPATCH_TOKEN_FILE:-}" ] || die "DISPATCH_TOKEN_FILE does not name a readable file: set it to download the replay's parts, or pass --from-dir"

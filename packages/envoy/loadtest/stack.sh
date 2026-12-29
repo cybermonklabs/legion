@@ -34,8 +34,8 @@
 #                           and runs loadgen seed-tokens after seed-refs; --corpus issue-list-scale
 #                           writes the issue list's corpus at LOADTEST_ISSUE_LIST_ISSUES issues
 #                           (loadgen seed-issue-lists --issues), seed-tokens and seed-finish alone,
-#                           with no seed and no seed-refs (common.sh seed_writes); a seed of another
-#                           corpus is refused unless --force.
+#                           with no seed and no seed-refs (common.sh seed_writes), and refuses --polls
+#                           and --asks-census; a seed of another corpus is refused unless --force.
 #                           --asks-census FILE adds the ask and references read populations.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
@@ -1080,7 +1080,7 @@ seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=
 seed_step() {
   case $1 in
     start-dispatch)
-      LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log" "" "" "${2:-120}"
+      LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log" "" "" "${2:-}"
       ;;
     seed)
       note "seeding through Dispatch (historical PG16 timing: 14 to 27 min on 2 vCPU); log $LOGS/seed.log"
@@ -1191,6 +1191,9 @@ cmd_seed() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   corpus_options_check "$corpus"
+  if [ "$corpus" = issue-list-scale ] && { [ "$polls" = true ] || [ -n "$asks_census" ]; }; then
+    die "--corpus issue-list-scale writes the issue list's corpus alone: it takes neither --polls nor --asks-census"
+  fi
   if [ -n "$asks_census" ]; then
     [[ $asks_census = /* ]] || asks_census=$PWD/$asks_census
     loadgen seed-asks --census "$asks_census" --plan-only --require-references ||
