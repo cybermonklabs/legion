@@ -10,7 +10,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Merge through a pull request.
   `ci` is the required check for `main`.
 
-- On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
+- On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
+  The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
+  It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
+  A mapped package need not exist yet. Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
+  Remove a label from `KNOWN_FAILURES` with its repair.
+  The separate `Full CI` workflow runs the changed packages' larger tests without these omissions.
+  It does not block merging.
+  After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
@@ -18,7 +25,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
   The job checks out the merge in `source/`, so it refuses a pull request whose merge tracks a top-level `source`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
-  Bazel-diff selects the affected targets.
+  Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
@@ -26,7 +33,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
-  `.github/scripts/main-cache-parts.py` divides the selection by directory, and one `main-cache` job builds and tests each part.
+  `.github/scripts/main-cache-parts.py` divides the selection by directory and puts the Dispatch layout suite and its shards in a separate part.
+  One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
   The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.
   The build service runs the full suite.

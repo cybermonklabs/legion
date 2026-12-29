@@ -335,7 +335,7 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 			recorder := &perPRCIRecorder{decisions: map[string]cistore.Decision{"2": cistore.DecisionRepeat}}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder,
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-				WithCICopies(setting.copies, func() int64 { return 12345 }, nil), WithStatusApp(ciCopyStatusApp))
+				WithCICopies(setting.copies, func() int64 { return 12345 }, copyEpochAt(12345)), WithStatusApp(ciCopyStatusApp))
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(head)))
 			req.Header.Set("X-GitHub-Delivery", "d-"+hook)
 			req.Header.Set("X-GitHub-Event", "check_run")
@@ -383,7 +383,7 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		}
 		handler := GitHubHandler("s", "@legion", "77", publisher, recorder,
 			bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-			WithCICopies(true, func() int64 { return 12345 }, nil), WithStatusApp(ciCopyStatusApp))
+			WithCICopies(true, func() int64 { return 12345 }, copyEpochAt(12345)), WithStatusApp(ciCopyStatusApp))
 		req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(raw)))
 		req.Header.Set("X-GitHub-Delivery", "d-"+hook)
 		req.Header.Set("X-GitHub-Event", "check_run")

@@ -1,8 +1,11 @@
-import { type PictureType, pictureCaption, pictureSyntax } from "@legion/contracts";
+import {
+  PICTURE_SHOWN_MAX_BYTES,
+  type PictureType,
+  pictureCaption,
+  pictureSyntax,
+} from "@legion/contracts";
 
 export const PICTURE_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
-
-export const PICTURE_SHOWN_MAX_BYTES = 3_750_000;
 
 const pictureShownMaxText = `${PICTURE_SHOWN_MAX_BYTES.toLocaleString("en-US")} bytes (5 MB of base64)`;
 
@@ -14,7 +17,7 @@ export const PICTURES_SHOWN_MAX = 8;
 
 export const PICTURES_SHOWN_MAX_BYTES = 10 * 1024 * 1024;
 
-export { isPictureType, type PictureType } from "@legion/contracts";
+export { isPictureType, PICTURE_SHOWN_MAX_BYTES, type PictureType } from "@legion/contracts";
 
 export interface ToolImage {
   readonly data: string;
