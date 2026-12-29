@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { HostRecord } from "../../../packages/envoy-client/src/host/records";
 import { isTargetedPost } from "../../../packages/pi-shared/src/dispatch-user-turn";
 
-const HOST_RECORD_ENTRY = "envoy-host-record";
+export const HOST_RECORD_ENTRY = "envoy-host-record";
 
 export interface Entry {
   readonly type?: string;
@@ -79,7 +79,7 @@ export const cards = (all: readonly Entry[], needle: string) =>
       entry.customType === "envoy-message" &&
       text(entry.content).includes(needle)
   );
-const hostRecords = (all: readonly Entry[]): HostRecord[] =>
+export const hostRecords = (all: readonly Entry[]): HostRecord[] =>
   all.flatMap((entry) =>
     entry.type === "custom" && entry.customType === HOST_RECORD_ENTRY
       ? (entry.data?.records ?? [])

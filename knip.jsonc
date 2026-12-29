@@ -43,6 +43,7 @@
         "e2e/lib/dispatch-session-settings.ts",
         "e2e/lib/recording-proxy.ts",
         "e2e/lib/dispatch-live-events.ts",
+        "e2e/lib/dispatch-live-stop.ts",
         "e2e/lib/nats-stream.ts",
         "e2e/lib/dispatch-keyed-comment.ts",
         "e2e/lib/dispatch-thread-pages.ts",
