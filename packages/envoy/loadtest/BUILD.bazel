@@ -3130,3 +3130,13 @@ tool_harness_test(
         "postgresql",
     ],
 )
+
+# gazelle:exclude server_step_test.go
+# keep
+go_test(
+    name = "loadtest_server_step_test",
+    size = "small",
+    srcs = ["server_step_test.go"],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/pgmigrate"],
+)
