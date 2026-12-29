@@ -7,6 +7,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,6 +133,51 @@ func TestPGStatsCountsABackendThatWaitsToSend(t *testing.T) {
 		}
 		return s.Sending == 1 && s.Active == 1 && s.Waiting["Client"] == 1
 	})
+}
+
+// TestPGStatsLeavesEachConnectionOfTheWatcherOutOfTheActiveBackends: the watcher's lock read and its
+// count of the queue run in the same second as a sample, so a sample that leaves out its own backend
+// alone counts them as the servers' load.
+func TestPGStatsLeavesEachConnectionOfTheWatcherOutOfTheActiveBackends(t *testing.T) {
+	ctx := t.Context()
+	dsn := testdb.DatabaseOn(t, shapeTestAdmin(t), "", "pgactivity_test")
+	db, err := openPGStats(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.close()
+	watcher, err := openPGStats(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := connectAs(ctx, dsn, "example-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleeping, wake := context.WithCancel(ctx)
+	var sleepers sync.WaitGroup
+	for _, conn := range []*pgx.Conn{watcher.(*pgxStatsDB).conn, server} {
+		sleepers.Go(func() {
+			_, _ = conn.Exec(sleeping, "select pg_sleep(3600)")
+			_ = conn.Close(context.Background())
+		})
+	}
+	defer sleepers.Wait()
+	defer wake()
+	testwait.Eventually(t, "both backends to sleep", func() bool {
+		var n int
+		if err := db.(*pgxStatsDB).conn.QueryRow(ctx, "select count(*)::int from pg_stat_activity where wait_event = 'PgSleep' and datname = current_database()").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 2
+	})
+	s, err := db.activity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Active != 1 || s.Waiting["Timeout"] != 1 {
+		t.Errorf("the active backends are %+v, want the server's one alone", s)
+	}
 }
 
 // TestPGStatsReadsTheLogAndItsCheckpoints: the server's log grows by what a table's rows write. The
