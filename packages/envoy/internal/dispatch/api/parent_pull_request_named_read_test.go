@@ -98,3 +98,56 @@ func TestAParentScopedCIResultStandsAtTheResultsRoutesReadAtTheHeadAsAtItsUnname
 	}
 	wantParentNamedControl(t, r)
 }
+
+// TestAParentScopedFallbackStandsAtTheResultsRoutesReadAtAFormerHeadAsAtTheHead: the tester's
+// CI-absent pass of pa at the head of the installed parent's pull request the issue links, where
+// the parent's record proves the job absent, stands at the results route's read naming that commit
+// after a push moved the pull request to eachHeadH2, as while it was the head: the commit is a former
+// head of the pull request's open lifetime, the read admits it under pa's ci_repo and verifies the
+// result in the parent's record, which keeps its facts at the commit. Written now under the fork,
+// and stored before the roll under the parent. In both CI servings: Dispatch's own record, and the
+// listener's (parent_pull_request_former_fallback_test.go reads the listener's on main as well).
+//
+// Controls: ro, whose recorded pass names the fork, stands nowhere at the read; and once the
+// parent's record holds a counted failure of the job at the commit (run 912), pa's fallback stands
+// nowhere there.
+//
+// Mutants: M-FormerHeadUnadmitted, M-FormerHeadLegacyKeyUnread (stored before the roll) and
+// M-FormerHeadStandsNowhere.
+func TestAParentScopedFallbackStandsAtTheResultsRoutesReadAtAFormerHeadAsAtTheHead(t *testing.T) {
+	t.Parallel()
+	for _, mode := range parentAbsenceModes {
+		for _, row := range []string{"written now", "recorded as the parent's before the roll"} {
+			t.Run(mode.name+"/"+row, func(t *testing.T) {
+				t.Parallel()
+				r := newParentAbsenceRig(t, mode.listener)
+				var id string
+				if row == "written now" {
+					response := r.recordFallback(t)
+					if response.Code != http.StatusCreated {
+						t.Fatalf("the tester's pass where the parent's record proves the job absent: status=%d body=%s, want 201",
+							response.Code, response.Body.String())
+					}
+					id = decodeBody[recordedResult](t, response).Result.ID
+				} else {
+					id = storedParentAbsence(t, r.checkStatesRig, "pa", eachHeadH1, matrixParent)
+				}
+				storedResult(t, r.checkStatesRig, "ro", "tester", "pass", eachHeadH1, matrixFork)
+				parentFormerPush(t, r.checkStatesRig, matrixParent, "")
+				read := readResultsAt(t, r.route, r.issue, eachHeadH1)
+				if named := checkOf(t, read, "pa").PassStands; named.Answer != model.PassStandsYes || !slices.Contains(named.Results, id) {
+					t.Errorf("pa's fallback %s stands %+v at the read at the former head, want yes on it, as at the head", id, named)
+				}
+				if ro := checkOf(t, read, "ro").PassStands; ro.Answer != model.PassStandsNo {
+					t.Errorf("control: ro's recorded pass naming the fork stands %+v at the read at the former head, want no", ro)
+				}
+				r.failParent()
+				if failed := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), "pa").PassStands; failed.Answer == model.PassStandsYes ||
+					slices.Contains(failed.Results, id) {
+					t.Errorf("control: once the parent's record holds a counted failure, pa's fallback %s stands %+v at the read at the former head, want it to stand nowhere",
+						id, failed)
+				}
+			})
+		}
+	}
+}
