@@ -67,10 +67,10 @@ func TestNativeRepositoryCheckerFollowsOnlyItsOwnPlan(t *testing.T) {
 Implement the widget change.
 :::
 
-:::plan_task{#check role=%q model=%q needs="build"}
+:::plan_task{#check role=%q model=%q needs=%q}
 %s
 :::
-`, role, selectedModel, taskPrompt)
+`, role, selectedModel, "dispatch://"+custom+"/artifact/plan-md#b-build", taskPrompt)
 	selectKeyedSessionPlan(t, r, client, plan)
 	approveTypedPlan(r)
 	implementation := takeKeyedSessionTask(r, client, "build", claim.RoleImplementer)
@@ -134,10 +134,6 @@ func TestNativePlanRoleRefusesOnlyItsLaunchAndCorrectedWorkRuns(t *testing.T) {
 Record the input to the widget probe.
 :::
 `
-	const work = `:::plan_task{#probe role="widget-prober" agent="probe-worker" needs="gate" merges="false"}
-` + taskPrompt + `
-:::
-`
 	block := func(model string) string {
 		return fmt.Sprintf(":::plan_role{#%s type=\"testing\" model=%q}\n%s\n:::\n\n", role, model, rolePrompt)
 	}
@@ -149,6 +145,11 @@ Record the input to the widget probe.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, client := newKeyedSessionPlanRig(t, 1, []string{selected}, nil)
+			planRef := "dispatch://" + r.key + "/artifact/plan-md#b-"
+			work := fmt.Sprintf(`:::plan_task{#probe role="widget-prober" agent="probe-worker" needs=%q merges="false"}
+%s
+:::
+`, planRef+"gate", taskPrompt)
 			artifact := selectKeyedSessionPlan(t, r, client, tc.block+peer+"\n"+work)
 			before := readTypedPlan(t, client, r.key)
 			if probe := typedPlanSlot(t, before, "probe"); probe.Attempt != "" || probe.LaunchReady {
@@ -185,10 +186,10 @@ Record the input to the widget probe.
 			const peerResult = "The peer check completed."
 			checker.submit(t, client, report.Facts{Summary: peerResult, Verdict: "pass", Body: "{}"})
 			checker.worker.endTurn()
-			const retry = `:::plan_task{#corrected role="widget-prober" agent="corrected-probe-worker" needs="peer" merges="false"}
-` + taskPrompt + `
+			retry := fmt.Sprintf(`:::plan_task{#corrected role="widget-prober" agent="corrected-probe-worker" needs=%q merges="false"}
+%s
 :::
-`
+`, planRef+"peer", taskPrompt)
 			updateTypedPlan(r, artifact, 2, block(selected)+peer+"\n"+work+"\n"+retry, http.StatusOK)
 			probe := takeKeyedSessionTask(r, client, "corrected", role)
 			spawn := lastLaunch(t, r.rt, probe.worker.token)
@@ -396,7 +397,7 @@ func takeKeyedSessionTask(r *tasksRig, client *dispatch.HTTPClient, id string, r
 				}
 				var identity reportTaskIdentity
 				if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" || identity.Launch == 0 ||
-					identity.BindingID != prompt.DeliveryID {
+					identity.BindingID == "" || identity.BindingID != prompt.DeliveryID {
 					t.Fatalf("invalid task report identity for prompt %q: %+v (%v)", text, identity, err)
 				}
 				view := readTypedPlan(t, client, r.key)
@@ -405,18 +406,29 @@ func takeKeyedSessionTask(r *tasksRig, client *dispatch.HTTPClient, id string, r
 					t.Fatalf("the %s worker received another task's prompt: %q", id, text)
 				}
 				attempt := attestationAttempt(t, view, identity.Run)
+				saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, identity.Run)
+				process := lastLaunch(t, r.rt, worker.token)
+				if err != nil || !found || prompt.TaskLaunch == nil || *prompt.TaskLaunch != saved.TaskLaunch ||
+					saved.Launch != identity.Launch || saved.BindingID != identity.BindingID ||
+					saved.Claim != worker.token || saved.Session != worker.session || saved.ProcessLocator == nil ||
+					saved.ProcessLocator.Claim != worker.token || saved.ProcessGeneration == 0 ||
+					saved.ProcessGeneration != process.Generation || process.BootToken != worker.bootToken {
+					t.Fatalf("the %s prompt lacks its exact saved process: launch %+v, prompt launch %+v, process generation %d (%v)",
+						id, saved, prompt.TaskLaunch, process.Generation, err)
+				}
+				_, agent, ok := worker.token.Cut()
 				index := slices.IndexFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
-					return launch.Number == identity.Launch && !launch.Retired && launch.BindingID == prompt.DeliveryID && launch.Session == worker.session
+					return launch.Number == identity.Launch && !launch.Retired && launch.Session == worker.session
 				})
-				if index < 0 || attempt.Launches[index].Placement == nil {
+				if !ok || index < 0 {
 					t.Fatalf("the %s prompt is not bound to its exact session in Dispatch: %+v", id, attempt.Launches)
 				}
-				saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, identity.Run)
-				if err != nil || !found || saved.Launch != identity.Launch || saved.BindingID != identity.BindingID ||
-					saved.Claim != worker.token || saved.Session != worker.session || saved.ProcessLocator == nil || saved.ProcessGeneration == 0 {
-					t.Fatalf("the %s prompt lacks its exact saved process: %+v (%v)", id, saved, err)
+				public := attempt.Launches[index]
+				if public.Agent != string(agent) || public.Placement == nil ||
+					public.Placement.Workspace != "issue" || public.Placement.PlaceKey != r.key {
+					t.Fatalf("the %s launch did not record agent %s in the workspace of %s: %+v", id, agent, r.key, public)
 				}
-				got = attestationTask{worker: worker, start: identity, saved: saved, placement: *attempt.Launches[index].Placement, message: prompt.Message}
+				got = attestationTask{worker: worker, start: identity, saved: saved, placement: *public.Placement, message: prompt.Message}
 				received = prompt
 				return true
 			default:
