@@ -18,8 +18,6 @@ import {
 } from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
-export { ROLE_AUTHORITY_HEADER } from "./envoy-native-role-question";
-
 /**
  * The calls of a role holder on `envoy.roles.v1.<verb>.session.<session>.<context>`
  * (`roleCallSubject`), and Dispatch's read of the holders (`roleHoldersSubject`): one request and
