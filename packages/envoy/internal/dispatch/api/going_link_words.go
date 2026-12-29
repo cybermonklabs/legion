@@ -25,6 +25,10 @@ const (
 	goingBlockFrame = "block"
 )
 
+func (s *server) goingReplyReader(ctx context.Context, caller model.Actor) (model.Actor, error) {
+	return s.graphReader(ctx, goingVisibilityActor(caller))
+}
+
 func goingKeepLinkWords(ctx context.Context, q queryer, run string, reader model.Actor, frames []goingrun.Frame) error {
 	viewer, err := refs.ViewerArg(reader)
 	if err != nil {

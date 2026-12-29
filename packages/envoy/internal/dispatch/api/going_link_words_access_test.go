@@ -42,7 +42,9 @@ func TestAReplysLinkSaysNothingOfAnItemItsReaderMayNotSee(t *testing.T) {
 
 	stored := func(t *testing.T, login, words, ref string) string {
 		t.Helper()
-		reader, err := rig.served.graphReader(t.Context(), model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true})
+		run := uuid.NewString()
+		caller := goingBarCaller(model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, run)
+		reader, err := rig.served.goingReplyReader(t.Context(), caller.actor)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,7 +53,7 @@ func TestAReplysLinkSaysNothingOfAnItemItsReaderMayNotSee(t *testing.T) {
 			t.Fatal(err)
 		}
 		frames := []goingrun.Frame{{Name: goingReplyFrame, Data: data}}
-		if err := goingKeepLinkWords(t.Context(), rig.database.Pool, uuid.NewString(), reader, frames); err != nil {
+		if err := goingKeepLinkWords(t.Context(), rig.database.Pool, run, reader, frames); err != nil {
 			t.Fatal(err)
 		}
 		var reply struct{ Text string }
