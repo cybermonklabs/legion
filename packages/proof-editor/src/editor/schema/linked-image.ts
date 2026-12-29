@@ -167,10 +167,10 @@ function pictureLink(picture: Element, nativePath: NativeLinkPath | undefined): 
   const anchor = (drawnPicture(picture) ?? picture).parentElement?.closest("a[href]") ?? null;
   if (anchor !== null) {
     const link = linksOnePicture(anchor) ? anchorLink(anchor, nativePath) : "";
-    return link === "" ? {} : { link, linkTitle: anchor.getAttribute("title") || null };
+    return writableAddress(link) ? { link, linkTitle: anchor.getAttribute("title") || null } : {};
   }
-  const link = picture.getAttribute("data-link");
-  return link && drawnAnchor(link, null) === undefined
+  const link = picture.getAttribute("data-link") ?? "";
+  return writableAddress(link) && drawnAnchor(link, null) === undefined
     ? { link, linkTitle: picture.getAttribute("data-link-title") || null }
     : {};
 }

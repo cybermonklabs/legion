@@ -223,10 +223,12 @@ test("an HTML paste of a rendered README's linked image keeps the anchor's link 
   }
 });
 
-test("an HTML paste of a picture whose link has no address keeps no link title", async () => {
+test("an HTML paste of a picture whose link has no address that can be stored keeps neither link nor title", async () => {
   for (const html of [
     '<a href="" title="lt"><img src="i.png" alt="x"></a>',
     '<img src="i.png" alt="x" data-link="" data-link-title="lt">',
+    '<a href="https://u.com/a\u0001b" title="lt"><img src="i.png" alt="x"></a>',
+    '<img src="i.png" alt="x" data-link="javascript:a\u0001b" data-link-title="lt">',
   ]) {
     await withMarksEditor("", ({ handle, view }) => {
       withHTMLElementGlobal(() => pasteHtml(view, html));
