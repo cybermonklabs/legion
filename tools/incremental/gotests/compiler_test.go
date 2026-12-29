@@ -133,10 +133,19 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 		}
 		before = after
 	}
-	copied(t, linker, at("bin/ld.ours"), "")
-	settings["CGO_LDFLAGS"] = "-fuse-ld=ours"
-	if c, err := compilerOf(t.Context(), at("module"), "", b, settings, flags{}); err == nil && !slices.ContainsFunc(c.Rests, func(q question) bool { return strings.HasSuffix(q.of, "bin/ld.ours") }) {
-		t.Error("a linker that CGO_LDFLAGS chooses is not among the programs")
+	names := func(c *compiler, program string) bool {
+		return slices.ContainsFunc(c.Rests, func(q question) bool { return strings.HasSuffix(q.of, "/"+program) })
+	}
+	if out, err := exec.Command(real, "-print-prog-name=lto1").Output(); err != nil || filepath.IsAbs(string(out)) && !names(before, "lto1") {
+		t.Errorf("what compiles as the linker runs is not among the programs: %v", err)
+	}
+	copied(t, linker, at("bin/ld.bfd"), "")
+	settings["CGO_LDFLAGS"] = "-fuse-ld=bfd"
+	if names(before, "bin/ld.bfd") {
+		t.Error("a linker that nobody chose is among the programs")
+	}
+	if c, err := compilerOf(t.Context(), at("module"), "", b, settings, flags{}); err != nil || !names(c, "bin/ld.bfd") {
+		t.Errorf("a linker that CGO_LDFLAGS chooses is not among the programs: %v", err)
 	}
 }
 

@@ -261,7 +261,7 @@ func (l *looking) compiler(setting, flags, language string) (*driver, error) {
 	_, list, _ := strings.Cut(places, "\nprograms: =")
 	list, _, _ = strings.Cut(list, "\n")
 	own := filepath.SplitList(list)
-	starts, linkers := 0, []string{"real-ld", "collect-ld", "ld"}
+	starts, linkers := 0, []string{"real-ld", "collect-ld", "ld", "lto1"}
 	for line := range strings.Lines(said) {
 		// A line that begins with a space is a command that the compiler would run.
 		words := strings.Fields(line)
@@ -306,7 +306,7 @@ func (l *looking) compiler(setting, flags, language string) (*driver, error) {
 			return nil, err
 		}
 		parts = append(parts, sum)
-		// collect2 runs one of these.
+		// collect2 runs one of the linkers, and with -flto the linker has lto1 compile.
 		for _, linker := range linkers {
 			if sum, err = l.started(linker, own); err != nil {
 				return nil, err
