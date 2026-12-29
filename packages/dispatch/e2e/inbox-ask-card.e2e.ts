@@ -6,6 +6,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  getAsk,
   getInbox,
   patchIssue,
   requestApproval,
@@ -515,34 +516,7 @@ async function seedType(type: CardType): Promise<Seeded> {
     return { card: "article[data-inbox-thread-card]", row: replyRowId(root.id) };
   }
   if (type === "decision") {
-    const issue = await createIssue({
-      project: "HOLD",
-      spec: [
-        "# Lease handover",
-        "",
-        LONG_SPEC,
-        "",
-        `:::ask{#${BLOCK} urgency="med" multiple="false" state="open"}`,
-        "Which window does the mirror hold the lease for?",
-        "",
-        "- One minute",
-        "- One hour",
-        ":::",
-        "",
-        LONG_SPEC,
-        "",
-      ].join("\n"),
-      title: "Lease handover",
-    });
-    let ask = "";
-    await expect
-      .poll(async () => {
-        ask = (await getInbox()).find((row) => row.block_id === BLOCK)?.id ?? "";
-        return ask;
-      })
-      .not.toBe("");
-    await seedReplies(issue.key, ask);
-    return { card: "article[data-ask-card]", row: ask };
+    return seedDecision([LONG_SPEC]);
   }
   if (type === "approval") {
     const issue = await createIssue({
@@ -560,6 +534,40 @@ async function seedType(type: CardType): Promise<Seeded> {
   const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
   await seedReplies(issue.key, ask.id);
   return { card: "article[data-ask-card]", row: ask.id };
+}
+
+const LEASE_QUESTION = "Which window does the mirror hold the lease for?";
+const WINDOW_HEADING = "Lease window";
+
+async function seedDecision(section: readonly string[]): Promise<Seeded> {
+  const issue = await createIssue({
+    project: "HOLD",
+    spec: [
+      "# Lease handover",
+      "",
+      ...section,
+      "",
+      `:::ask{#${BLOCK} urgency="med" multiple="false" state="open"}`,
+      LEASE_QUESTION,
+      "",
+      "- One minute",
+      "- One hour",
+      ":::",
+      "",
+      LONG_SPEC,
+      "",
+    ].join("\n"),
+    title: "Lease handover",
+  });
+  let ask = "";
+  await expect
+    .poll(async () => {
+      ask = (await getInbox()).find((row) => row.block_id === BLOCK)?.id ?? "";
+      return ask;
+    })
+    .not.toBe("");
+  await seedReplies(issue.key, ask);
+  return { card: "article[data-ask-card]", row: ask };
 }
 
 function scroller(page: Page): Locator {
@@ -902,4 +910,82 @@ for (const type of CARD_TYPES) {
       await expect(foot.getByText("Reply sent")).toHaveCount(0);
     });
   }
+}
+
+async function copiesOf(card: Locator, text: string): Promise<{ all: number; inView: number }> {
+  return card.evaluate((frame, words) => {
+    const column = frame.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
+    const walk = document.createTreeWalker(frame, NodeFilter.SHOW_TEXT);
+    let all = 0;
+    let inView = 0;
+    for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
+      const holder = node.parentElement;
+      if (holder === null || !(node.textContent ?? "").includes(words)) continue;
+      if (!holder.checkVisibility()) continue;
+      all += 1;
+      const box = holder.getBoundingClientRect();
+      if (column !== undefined && box.bottom > column.top && box.top < column.bottom) inView += 1;
+    }
+    return { all, inView };
+  }, text);
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): a question and a decision seeded, both opened from the list, then the decision answered.
+  test(`a decision opened from the list at ${width} px stands once, in its place under its heading, with its box where a question's is, and the foot's Answer sends the option picked in it`, async ({
+    page,
+  }) => {
+    const plain = await seedQuestion();
+    await createProject({ key: "HOLD", name: "Hold" });
+    const seeded = await seedDecision([
+      LONG_SPEC,
+      "",
+      `## ${WINDOW_HEADING}`,
+      "",
+      "The mirror holds the lease while the ledger moves.",
+    ]);
+    const question = await openType(page, width, { card: "article[data-ask-card]", row: plain.id });
+    const plainBox = await boxOf(
+      heldFoot(question).getByRole("textbox").first(),
+      "a question's box"
+    );
+
+    const card = await openType(page, width, seeded);
+    const block = card.locator(`[data-dispatch-ask-block="${BLOCK}"]`);
+    const hour = block.getByRole("radio", { exact: true, name: "One hour" });
+    await expect(
+      card.getByRole("heading", { name: WINDOW_HEADING }),
+      "the section's heading"
+    ).toBeInViewport({ ratio: 1 });
+    await expect(block.getByText(LEASE_QUESTION, { exact: true }), "the question").toBeInViewport({
+      ratio: 1,
+    });
+    await expect(hour, "the last option").toBeInViewport({ ratio: 1 });
+    expect(await copiesOf(card, LEASE_QUESTION), "the question's copies in the pane").toEqual({
+      all: 1,
+      inView: 1,
+    });
+    await expect(block.locator("[data-ask-answer]"), "a box in the block").toHaveCount(0);
+    const box = heldFoot(card).getByRole("textbox").first();
+    expect(
+      (await boxOf(box, "the decision's box")).top,
+      "the box stands where a question's does"
+    ).toBeCloseTo(plainBox.top, 0);
+
+    await scrollTo(page, 0);
+    await expect(
+      card.getByRole("heading", { exact: true, name: "Lease handover" })
+    ).toBeInViewport();
+    expect(
+      await copiesOf(card, LEASE_QUESTION),
+      "the question's copies with the document's top in view"
+    ).toEqual({ all: 1, inView: 0 });
+
+    await hour.click();
+    await expect(hour).toBeChecked();
+    await heldFoot(card).getByRole("button", { exact: true, name: "Answer" }).click();
+    await expect
+      .poll(async () => (await getAsk(seeded.row)).ask.answer?.selected ?? null)
+      .toEqual(["One hour"]);
+  });
 }
