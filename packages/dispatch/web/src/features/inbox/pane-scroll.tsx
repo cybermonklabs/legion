@@ -32,27 +32,19 @@ const CARD_SCROLLER_CORNERS =
   "rounded-t-[calc(var(--radius-lg)-1px)] [&:has(+[data-held-foot-slot]:empty)]:rounded-b-[calc(var(--radius-lg)-1px)]";
 const CARD_FOOT_CORNERS = "[&>*]:rounded-b-[calc(var(--radius-lg)-1px)]";
 
-export function PaneScroller({
-  children,
-  inCard,
-  pane,
-}: {
-  children: ReactNode;
-  inCard: boolean;
-  pane: PaneScroll;
-}): ReactNode {
+function PaneScroller({ children, pane }: { children: ReactNode; pane: PaneScroll }): ReactNode {
   const { content, scroller, sectionBar } = pane;
   return (
     <section
       aria-label="Question body"
-      className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${inCard ? `focus-visible:ring-inset ${CARD_SCROLLER_CORNERS}` : ""} ${focusVisibleRing}`}
+      className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-inset ${CARD_SCROLLER_CORNERS} ${focusVisibleRing}`}
       data-inbox-pane-scroller=""
       data-testid="inbox-pane-scroller"
       ref={scroller}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
       tabIndex={0}
     >
-      <div className={inCard && sectionBar === undefined ? undefined : "relative"}>
+      <div className={sectionBar === undefined ? undefined : "relative"}>
         {sectionBar === undefined ? null : (
           <div
             className={`pointer-events-none absolute left-0 border-l-2 ${quoteAccentBorder}`}
@@ -60,11 +52,7 @@ export function PaneScroller({
             style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
           />
         )}
-        <div
-          className={inCard ? undefined : sectionBar === undefined ? "xl:pl-3" : "pl-3"}
-          data-inbox-pane-content=""
-          ref={content}
-        >
+        <div data-inbox-pane-content="" ref={content}>
           {children}
         </div>
       </div>
@@ -82,7 +70,7 @@ export function PaneCardColumn({
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   return (
     <>
-      <PaneScroller inCard pane={pane}>
+      <PaneScroller pane={pane}>
         {slot === null ? null : (
           <PaneScrollContext value={null}>
             <PaneItemHeadHost>

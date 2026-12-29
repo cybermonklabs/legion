@@ -154,7 +154,7 @@ function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 
 function CardBody(flow: PaneFlowProps): ReactNode {
   return (
-    <PaneFrame card head={null}>
+    <PaneFrame head={null}>
       <QuestionCard {...flow} />
     </PaneFrame>
   );
@@ -410,7 +410,7 @@ function ApprovalBody({
   const awaitsDecision = documents.some(({ state }) => state !== "approved");
 
   return (
-    <PaneFrame card content={content} head={null} scroller={scroller}>
+    <PaneFrame content={content} head={null} scroller={scroller}>
       <AskCard
         approvalAwaits={awaitsDecision}
         approvalFoot={
