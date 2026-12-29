@@ -511,7 +511,6 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
-			return
 		case <-flushed:
 			timer.Stop()
 			return
