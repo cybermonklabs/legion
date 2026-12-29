@@ -4483,7 +4483,10 @@ function InboxBody({
           <BarAction
             checked={blockedOnYou}
             filled={blockedOnYou}
-            icon={{ count: inboxSwitch.parts[1].count, text: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label }}
+            icon={{
+              count: inboxSwitch.parts[1].count ?? "unknown",
+              words: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
+            }}
             iconOnly
             label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
             onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}

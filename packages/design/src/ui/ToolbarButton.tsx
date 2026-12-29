@@ -3,19 +3,26 @@ import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
-export type ToolbarGlyphValue = IconName | { readonly text: string; readonly count?: number };
+export type ToolbarGlyphCount = number | "unknown";
+
+export type ToolbarGlyphValue =
+  | IconName
+  | { readonly text: string }
+  | { readonly words: string; readonly count: ToolbarGlyphCount };
 
 export function ToolbarGlyph({ glyph }: { readonly glyph: ToolbarGlyphValue | undefined }) {
   if (glyph === undefined) return null;
   if (typeof glyph === "string") return <Icon name={glyph} />;
-  const { count, text } = glyph;
-  return count === undefined ? (
-    <span aria-hidden="true" className="text-sm">
-      {text}
-    </span>
-  ) : (
+  if (!("words" in glyph)) {
+    return (
+      <span aria-hidden="true" className="text-sm">
+        {glyph.text}
+      </span>
+    );
+  }
+  return (
     <span aria-hidden="true" className="text-xs tabular-nums">
-      {text} {count}
+      {glyph.count === "unknown" ? glyph.words : `${glyph.words} ${glyph.count}`}
     </span>
   );
 }
