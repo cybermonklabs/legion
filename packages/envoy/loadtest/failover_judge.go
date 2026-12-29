@@ -156,6 +156,8 @@ func (j *journalJudge) outcome(rule *failoverRule, w journalWrite) writeOutcome 
 		return writeOutcome{kind: outcomeMissing}
 	case f.again > 0:
 		return writeOutcome{kind: outcomeDoubled}
+	case rule.Group == "" && f.alike > 0:
+		return writeOutcome{outcomeNotJudged, whyAlikeEvent}
 	case rule.Weak && !j.log.settled(w) && slices.ContainsFunc(j.writes[w.name()], func(o journalWrite) bool {
 		return o.maybe() && o.Person == w.Person && !o.repeats(w)
 	}):
@@ -327,7 +329,7 @@ func (m *matchResult) count(name string, j *journalJudge) *matchRoute {
 				route.RowUnknown++
 			case f.again > 0:
 				route.WithRow++
-				if f.again > 1 && !slices.ContainsFunc(j.writes[name], func(o journalWrite) bool { return o.acknowledged() && o.repeats(w) }) {
+				if f.again+f.alike > 1 && !slices.ContainsFunc(j.writes[name], func(o journalWrite) bool { return o.acknowledged() && o.repeats(w) }) {
 					route.Unexplained++
 				}
 			default:
@@ -398,7 +400,7 @@ func (r *failoverRule) lacks(w journalWrite) string {
 	if r.Personal && w.Person == "" {
 		return "the request names no person"
 	}
-	if r.Marked && w.Marker == "" {
+	if len(r.Marked) > 0 && w.Marker == "" {
 		return "the request carries no marker"
 	}
 	return ""
