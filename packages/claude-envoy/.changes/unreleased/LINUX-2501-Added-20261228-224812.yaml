@@ -12,8 +12,13 @@ body: |-
   Haiku 4.5 and earlier models, unless the session opts in. Where a list shows, a Claude Code
   session's comes from its task tools or TodoWrite, and a task that a Claude Code subagent creates
   or closes does not show until the main agent reads the list again with TaskList; a Codex session's
-  comes from `update_plan`. A subagent that started before the host started and has no recorded end
-  shows as incomplete. Except as the limits below say, an interrupted, stopped or denied subagent,
+  comes from `update_plan`. A Claude Code subagent that started before the host started and has no
+  recorded end shows as incomplete. A Codex subagent is measured against the start of the Codex
+  process that holds it, not the host start, so a host that starts again while a session runs, as
+  when a standby takes over, shows the subagents of that process as they stand and reads their own
+  rollouts; one whose records are older than the Codex process, as after a resume, shows as
+  incomplete. Where that process start cannot be read, the host start stands as before.
+  Except as the limits below say, an interrupted, stopped or denied subagent,
   and one still running when the host stops, shows as incomplete, a Codex subagent whose turn errors
   shows as failed, and a subagent that SendMessage resumes after its end, or that followup_task or
   send_input gives more work, runs again. A Codex subagent's state follows a notice only where
