@@ -18,7 +18,7 @@ const (
 	RemovalBodyMaxBytes     = 59
 	CopyHeaderBlockMaxBytes = 535
 	FanoutGapHeaderMaxBytes = 419
-	FanoutGapMaxBytes       = 99
+	FanoutGapMaxBytes       = 95
 )
 
 // The headers of a stored copy. Generated from COPY_HEADER_FIELDS.
@@ -72,7 +72,7 @@ func readCopyHeader(r *recordReader) *CopyHeader {
 	r.keys([]string{"mailbox_id", "before", "log_id", "message_id", "kind", "change"}, "log_seq", "list_seq", "log_time")
 	v := new(CopyHeader)
 	v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
-	v.MailboxBefore = r.uintText("before", JSONSequenceMax)
+	v.MailboxBefore = r.uintText("before", 0, JSONSequenceMax)
 	if !r.holds("kind", "gap") {
 		r.required("log_seq")
 	}
@@ -80,7 +80,7 @@ func readCopyHeader(r *recordReader) *CopyHeader {
 		if r.holds("kind", "gap") {
 			r.fail("%s is not held here", "log_seq")
 		}
-		v.LogSeq = r.uintText("log_seq", JSONSequenceMax)
+		v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
 	}
 	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
 	if !r.holds("kind", "gap") {
@@ -90,7 +90,7 @@ func readCopyHeader(r *recordReader) *CopyHeader {
 		if r.holds("kind", "gap") {
 			r.fail("%s is not held here", "list_seq")
 		}
-		v.ListSeq = r.uintText("list_seq", JSONSequenceMax)
+		v.ListSeq = r.uintText("list_seq", 1, JSONSequenceMax)
 	}
 	v.MessageID = r.digest("message_id")
 	v.Kind = r.word("kind", copyKindWords)
@@ -101,9 +101,9 @@ func readCopyHeader(r *recordReader) *CopyHeader {
 		if r.holds("kind", "gap") {
 			r.fail("%s is not held here", "log_time")
 		}
-		v.LogTime = r.timeText("log_time")
+		v.LogTime = r.timeText("log_time", 1)
 	}
-	v.Change = r.uintText("change", math.MaxUint64)
+	v.Change = r.uintText("change", 0, math.MaxUint64)
 	return v
 }
 
@@ -212,6 +212,17 @@ func writeCopyBody(v *CopyBody) []byte {
 	return o.bytes()
 }
 
+func decodeCopyBody(raw []byte) (CopyBody, error) {
+	r := readRecord("CopyBody", raw, CopyBodyMaxBytes)
+	r.refuseRepeatedMember(raw)
+	v := readCopyBody(r)
+	return *v, r.failed()
+}
+
+func (v CopyBody) encode() ([]byte, error) {
+	return checked(writeCopyBody(&v), decodeCopyBody)
+}
+
 // RemovalBody is the body of a project_removed word: the project that the session lost.
 type RemovalBody struct {
 	// When the message was first published, in milliseconds since 1970.
@@ -266,10 +277,7 @@ func readFanoutGap(r *recordReader) *FanoutGap {
 		if r.holds("reason", "subagent_mail_before_list") {
 			r.fail("%s is not held here", "last_lost_log_seq")
 		}
-		v.LastLostLogSeq = r.uintText("last_lost_log_seq", math.MaxUint64)
-		if v.LastLostLogSeq == 0 {
-			r.fail("%s is 0", "last_lost_log_seq")
-		}
+		v.LastLostLogSeq = r.uintText("last_lost_log_seq", 1, JSONSequenceMax)
 	}
 	v.Since = r.integer("since", JSONSequenceMax)
 	return v

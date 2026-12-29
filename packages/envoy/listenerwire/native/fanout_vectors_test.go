@@ -3,6 +3,7 @@
 package native_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"strconv"
@@ -199,6 +200,287 @@ func TestFanoutCopyHeaderEncodeRefusesTheSharedValues(t *testing.T) {
 	}
 }
 
+type fanoutNumber struct {
+	Form   string   `json:"form"`
+	Header string   `json:"header"`
+	Path   []string `json:"path"`
+	Go     []string `json:"go"`
+	Kind   string   `json:"kind"`
+	Zero   bool     `json:"zero"`
+	Most   string   `json:"most"`
+	Past   string   `json:"past"`
+}
+
+type numberWalk struct {
+	docs  []any
+	read  func(doc any) (any, error)
+	write func(value any) (any, error)
+}
+
+func parseDoc(text []byte) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.UseNumber()
+	var doc any
+	err := decoder.Decode(&doc)
+	return doc, err
+}
+
+func jsonDoc(t *testing.T, text string) any {
+	t.Helper()
+	doc, err := parseDoc([]byte(text))
+	if err != nil {
+		t.Fatalf("base vector %s: %v", text, err)
+	}
+	return doc
+}
+
+func jsonText(doc any) ([]byte, error) {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(doc)
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), err
+}
+
+func jsonNumberWalk[T any](t *testing.T, bases []string, decode func([]byte) (T, error), encode func(T) ([]byte, error)) numberWalk {
+	walk := numberWalk{
+		read: func(doc any) (any, error) {
+			raw, err := jsonText(doc)
+			if err != nil {
+				return nil, err
+			}
+			return decode(raw)
+		},
+		write: func(value any) (any, error) {
+			raw, err := encode(value.(T))
+			if err != nil {
+				return nil, err
+			}
+			return parseDoc(raw)
+		},
+	}
+	for _, base := range bases {
+		walk.docs = append(walk.docs, jsonDoc(t, base))
+	}
+	return walk
+}
+
+func docAt(doc any, path []string) (any, bool) {
+	for _, step := range path {
+		switch node := doc.(type) {
+		case map[string]any:
+			item, ok := node[step]
+			if !ok {
+				return nil, false
+			}
+			doc = item
+		case []any:
+			i, err := strconv.Atoi(step)
+			if err != nil || i >= len(node) {
+				return nil, false
+			}
+			doc = node[i]
+		default:
+			return nil, false
+		}
+	}
+	return doc, true
+}
+
+func docPut(doc any, path []string, item any) any {
+	if len(path) == 0 {
+		return item
+	}
+	switch node := doc.(type) {
+	case map[string]any:
+		copied := make(map[string]any, len(node))
+		for key, value := range node {
+			copied[key] = value
+		}
+		copied[path[0]] = docPut(node[path[0]], path[1:], item)
+		return copied
+	case []any:
+		copied := append([]any(nil), node...)
+		i, _ := strconv.Atoi(path[0])
+		copied[i] = docPut(node[i], path[1:], item)
+		return copied
+	}
+	return doc
+}
+
+func goNumber(value any, path []string) (root, target reflect.Value) {
+	root = reflect.New(reflect.TypeOf(value)).Elem()
+	root.Set(reflect.ValueOf(value))
+	target = root
+	for _, step := range path {
+		for target.Kind() == reflect.Pointer {
+			target = target.Elem()
+		}
+		if target.Kind() == reflect.Struct {
+			target = target.FieldByName(step)
+			continue
+		}
+		i, _ := strconv.Atoi(step)
+		target = target.Index(i)
+	}
+	return root, target
+}
+
+func setGoNumber(target reflect.Value, text string) bool {
+	if target.Kind() == reflect.Int64 {
+		n, err := strconv.ParseInt(text, 10, 64)
+		target.SetInt(n)
+		return err == nil
+	}
+	n, err := strconv.ParseUint(text, 10, 64)
+	target.SetUint(n)
+	return err == nil
+}
+
+func goHolds(target reflect.Value, text string) bool {
+	if target.Kind() == reflect.Int64 {
+		n, err := strconv.ParseInt(text, 10, 64)
+		return err == nil && target.Int() == n
+	}
+	n, err := strconv.ParseUint(text, 10, 64)
+	return err == nil && target.Uint() == n
+}
+
+func TestFanoutNumberFields(t *testing.T) {
+	vectors := readFanoutVectors(t)
+	var numbers struct {
+		Numbers []fanoutNumber `json:"numbers"`
+	}
+	readVectors(t, "fanout-numbers", &numbers)
+	var messages, removals []string
+	for _, body := range vectors.Bodies.Valid {
+		if body.Kind == native.CopyKindProjectRemoved {
+			removals = append(removals, body.Text)
+		} else {
+			messages = append(messages, body.Text)
+		}
+	}
+	header := numberWalk{
+		read: func(doc any) (any, error) {
+			lines := make(map[string][]string)
+			for name, value := range doc.(map[string]any) {
+				lines[name] = []string{value.(string)}
+			}
+			return native.ParseCopyHeader(lines)
+		},
+		write: func(value any) (any, error) {
+			lines, err := value.(native.CopyHeader).Encode()
+			doc := make(map[string]any, len(lines))
+			for name, values := range lines {
+				doc[name] = strings.Join(values, ",")
+			}
+			return doc, err
+		},
+	}
+	for _, lines := range vectors.Headers.Valid {
+		doc := make(map[string]any)
+		for _, line := range lines {
+			doc[line[0]] = line[1]
+		}
+		header.docs = append(header.docs, doc)
+	}
+	walks := map[string]numberWalk{
+		"CopyHeader": header,
+		"CopyBody": jsonNumberWalk(t, messages,
+			func(raw []byte) (native.CopyBody, error) { return native.DecodeCopyBody(native.CopyKindMessage, raw) },
+			func(body native.CopyBody) ([]byte, error) { return body.Encode(native.CopyKindMessage) }),
+		"RemovalBody":  jsonNumberWalk(t, removals, native.DecodeRemovalBody, native.RemovalBody.Encode),
+		"FanoutGap":    jsonNumberWalk(t, vectors.Forms["FanoutGap"].Valid, native.DecodeFanoutGap, native.FanoutGap.Encode),
+		"FanoutRow":    jsonNumberWalk(t, vectors.Forms["FanoutRow"].Valid, native.DecodeFanoutRow, native.FanoutRow.Encode),
+		"FanoutPlace":  jsonNumberWalk(t, vectors.Forms["FanoutPlace"].Valid, native.DecodeFanoutPlace, native.FanoutPlace.Encode),
+		"FanoutOwner":  jsonNumberWalk(t, vectors.Forms["FanoutOwner"].Valid, native.DecodeFanoutOwner, native.FanoutOwner.Encode),
+		"FanoutBehind": jsonNumberWalk(t, vectors.Forms["FanoutBehind"].Valid, native.DecodeFanoutBehind, native.FanoutBehind.Encode),
+		"FanoutSign":   jsonNumberWalk(t, vectors.Forms["FanoutSign"].Valid, native.DecodeFanoutSign, native.FanoutSign.Encode),
+		"FanoutLoss":   jsonNumberWalk(t, vectors.Forms["FanoutLoss"].Valid, native.DecodeFanoutLoss, native.FanoutLoss.Encode),
+	}
+	if len(numbers.Numbers) == 0 {
+		t.Fatal("missing number fields")
+	}
+	for _, c := range numbers.Numbers {
+		path := c.Path
+		if c.Header != "" {
+			path = []string{c.Header}
+		}
+		t.Run(c.Form+"."+strings.Join(c.Path, "."), func(t *testing.T) {
+			walk, ok := walks[c.Form]
+			if !ok {
+				t.Fatalf("no codec reads %s", c.Form)
+			}
+			stored := func(text string) any {
+				if c.Kind == "ms" {
+					return json.Number(text)
+				}
+				return text
+			}
+			reads := func(doc any, text string) bool {
+				value, err := walk.read(docPut(doc, path, stored(text)))
+				if err != nil {
+					return false
+				}
+				_, target := goNumber(value, c.Go)
+				return goHolds(target, text)
+			}
+			writes := func(doc any, text string) (written, held bool) {
+				value, err := walk.read(doc)
+				if err != nil {
+					t.Fatalf("base %v: %v", doc, err)
+				}
+				root, target := goNumber(value, c.Go)
+				if !setGoNumber(target, text) {
+					return false, false
+				}
+				out, err := walk.write(root.Interface())
+				if err != nil {
+					return false, true
+				}
+				_, present := docAt(out, path)
+				return present, true
+			}
+			var docs []any
+			for _, doc := range walk.docs {
+				if _, ok := docAt(doc, path); ok {
+					docs = append(docs, doc)
+				}
+			}
+			var base any
+			for _, doc := range docs {
+				if reads(doc, "1") {
+					base = doc
+					break
+				}
+			}
+			if base == nil {
+				t.Fatal("no valid vector holds the field with 1")
+			}
+			for _, tc := range []struct {
+				text  string
+				valid bool
+			}{{"1", true}, {c.Most, true}, {c.Past, false}} {
+				if got := reads(base, tc.text); got != tc.valid {
+					t.Errorf("read %s: accepted %v, want %v", tc.text, got, tc.valid)
+				}
+				if written, held := writes(base, tc.text); held && written != tc.valid {
+					t.Errorf("write %s: accepted %v, want %v", tc.text, written, tc.valid)
+				}
+			}
+			readZero, wroteZero := false, false
+			for _, doc := range docs {
+				readZero = readZero || reads(doc, "0")
+				written, _ := writes(doc, "0")
+				wroteZero = wroteZero || written
+			}
+			if readZero != c.Zero || wroteZero != c.Zero {
+				t.Errorf("0: read %v and written %v, want %v", readZero, wroteZero, c.Zero)
+			}
+		})
+	}
+}
+
 func TestFanoutStoreIdentityVectors(t *testing.T) {
 	vectors := readFanoutVectors(t)
 	for _, id := range vectors.StoreIdentities.Valid {
@@ -277,32 +559,32 @@ func TestFanoutMaximumValues(t *testing.T) {
 	store := strings.Repeat("s", native.StoreIdentityMaxBytes)
 	id := strings.Repeat("f", 32)
 	digest := strings.Repeat("f", 64)
-	entry := &native.FanoutListEntry{LogSeq: u, WriteID: id, FirstSeq: u, WriteBefore: id, StoredAt: ns, LogID: store, RecordsID: store}
+	entry := &native.FanoutListEntry{LogSeq: seq, WriteID: id, FirstSeq: seq, WriteBefore: id, StoredAt: ns, LogID: store, RecordsID: store}
 	steps := make([]uint64, native.FanoutStepsMax)
 	for i := range steps {
-		steps[i] = u
+		steps[i] = seq
 	}
 	var counts [native.FanoutNewSessionNames]native.FanoutNameCount
 	for i := range counts {
-		counts[i] = native.FanoutNameCount{Count: u, LastSeq: u}
+		counts[i] = native.FanoutNameCount{Count: seq, LastSeq: seq}
 	}
 	body := native.CopyBody{FirstAt: native.JSONSequenceMax, PublicationDigest: digest, Publisher: native.CopyPublisherLegionDaemon, MentionDedupeKeys: map[string]string{"s": strings.Repeat("m", native.CopyMentionKeysMaxBytes-8)}, OriginSubject: strings.Repeat("\"", native.SubjectMaxBytes), OriginProject: "A123456789", Body: strings.Repeat("b", native.CopyTextMaxBytes-2)}
-	logSign := native.FanoutSign{Store: store, Bucket: store, Seq: u, PublicationDigest: digest, StoredAt: ns}
-	entrySign := native.FanoutSign{Store: store, Bucket: store, Seq: u, WriteID: id, StoredAt: ns}
+	logSign := native.FanoutSign{Store: store, Bucket: store, Seq: seq, PublicationDigest: digest, StoredAt: ns}
+	entrySign := native.FanoutSign{Store: store, Bucket: store, Seq: seq, WriteID: id, StoredAt: ns}
 	shorter := len(`"publication_digest":"`+digest+`"`) - len(`"write_id":"`+id+`"`)
 	for _, v := range []struct {
 		name   string
 		max    int
 		encode func() ([]byte, error)
 	}{
-		{"row", native.FanoutRowMaxBytes, native.FanoutRow{Copy: u, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: u, LogTime: ns, Change: u, FromChange: u, List: entry, PreviousList: entry, RemovalSeq: u, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: u, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: u, WriteID: id}}.Encode},
-		{"place", native.FanoutPlaceMaxBytes, native.FanoutPlace{LogID: store, LogSeq: u, LogAt: ns, MailboxID: store, MailboxSeq: u, NamedSeq: u, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopMailboxesFull, Since: ns}}.Encode},
+		{"row", native.FanoutRowMaxBytes, native.FanoutRow{Copy: seq, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: u, FromChange: seq, List: entry, PreviousList: entry, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}.Encode},
+		{"place", native.FanoutPlaceMaxBytes, native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopMailboxesFull, Since: ns}}.Encode},
 		{"owner", native.FanoutOwnerMaxBytes, native.FanoutOwner{Process: strings.Repeat("\"", native.FanoutProcessMaxBytes)}.Encode},
-		{"behind", native.FanoutBehindMaxBytes, native.FanoutBehind{LogID: store, LogSeq: u, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: u, ListLogID: store, ListWriteID: id, ListCountFrom: u, Change: u, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: u}}.Encode},
+		{"behind", native.FanoutBehindMaxBytes, native.FanoutBehind{LogID: store, LogSeq: seq, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: u, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}.Encode},
 		{"copy or log sign", native.FanoutSignMaxBytes, logSign.Encode},
 		{"row-entry sign", native.FanoutSignMaxBytes - shorter, entrySign.Encode},
-		{"loss", native.FanoutLossMaxBytes, native.FanoutLoss{Value: id, Before: id, Through: u, At: u, StreamID: strings.Repeat("s", native.StreamIDMaxBytes)}.Encode},
-		{"gap", native.FanoutGapMaxBytes, native.FanoutGap{Reason: native.FanoutGapChainNotReadable, LastLostLogSeq: u, Since: native.JSONSequenceMax}.Encode},
+		{"loss", native.FanoutLossMaxBytes, native.FanoutLoss{Value: id, Before: id, Through: seq, At: seq, StreamID: strings.Repeat("s", native.StreamIDMaxBytes)}.Encode},
+		{"gap", native.FanoutGapMaxBytes, native.FanoutGap{Reason: native.FanoutGapChainNotReadable, LastLostLogSeq: seq, Since: native.JSONSequenceMax}.Encode},
 		{"copy body", native.CopyBodyMaxBytes, func() ([]byte, error) { return body.Encode(native.CopyKindMessage) }},
 		{"removal body", native.RemovalBodyMaxBytes, native.RemovalBody{FirstAt: native.JSONSequenceMax, OriginProject: "A123456789"}.Encode},
 	} {
@@ -338,15 +620,6 @@ func TestFanoutMaximumValues(t *testing.T) {
 		}
 		if got, err := native.ParseCopyHeader(encoded); err != nil || got != h.value {
 			t.Errorf("header %+v read back as %+v (%v)", h.value, got, err)
-		}
-	}
-	for _, past := range []native.CopyHeader{
-		{MailboxID: store, MailboxBefore: seq + 1, LogSeq: seq, LogID: store, ListSeq: seq, MessageID: digest, Kind: native.CopyKindMessage, LogTime: ns, Change: u},
-		{MailboxID: store, MailboxBefore: seq, LogSeq: seq + 1, LogID: store, ListSeq: seq, MessageID: digest, Kind: native.CopyKindMessage, LogTime: ns, Change: u},
-		{MailboxID: store, MailboxBefore: seq, LogSeq: seq, LogID: store, ListSeq: seq + 1, MessageID: digest, Kind: native.CopyKindMessage, LogTime: ns, Change: u},
-	} {
-		if lines, err := past.Encode(); err == nil {
-			t.Errorf("a number past 2^53 - 1 encoded as %v", lines)
 		}
 	}
 	sid := strings.Repeat("s", native.NativeSessionIDMaxBytes)
@@ -387,10 +660,6 @@ func TestFanoutEncodeRefusesWhatTheFormDoesNotHold(t *testing.T) {
 		"a sign with neither":               native.FanoutSign{Store: store, Bucket: store, Seq: 1}.Encode,
 		"a removal as a message body": func() ([]byte, error) {
 			return native.CopyBody{FirstAt: 1, OriginProject: "ACME"}.Encode(native.CopyKindProjectRemoved)
-		},
-		"a gap header with a source": func() ([]byte, error) {
-			lines, err := native.CopyHeader{MailboxID: store, LogSeq: 1, LogID: store, MessageID: digest, Kind: native.CopyKindGap}.Encode()
-			return []byte(strings.Join(lines[native.CopyHeaderLogSeq], ",")), err
 		},
 	} {
 		if raw, err := encode(); err == nil {

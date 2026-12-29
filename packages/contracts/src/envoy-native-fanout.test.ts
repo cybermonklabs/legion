@@ -13,21 +13,21 @@ const entry = {
   records_id: store,
 };
 
-test("a row holds full uint64 and int64 numbers as bigints", () => {
+test("a row holds its numbers up to their bounds as bigints", () => {
   const row = {
-    copy: 18446744073709551615n,
+    copy: 9007199254740991n,
     stored_at: 9223372036854775807n,
     mailbox_id: store,
     message_id: digest,
     log_id: store,
-    log_seq: 18446744073709551615n,
+    log_seq: 9007199254740991n,
     log_time: 9223372036854775807n,
-    change: 1n,
-    steps: [18446744073709551615n, 0n],
+    change: 18446744073709551615n,
+    steps: [9007199254740991n, 0n],
   };
   expect(fanout.decodeFanoutRow(fanout.encodeFanoutRow(row))).toEqual(row);
   expect(() => fanout.encodeFanoutRow({ ...row, stored_at: 9223372036854775808n })).toThrow();
-  expect(() => fanout.encodeFanoutRow({ ...row, copy: 18446744073709551616n })).toThrow();
+  expect(() => fanout.encodeFanoutRow({ ...row, copy: 9007199254740992n })).toThrow();
 });
 
 test("a row before its first copy holds the move note, lists, removal and owed ready", () => {

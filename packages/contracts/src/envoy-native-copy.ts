@@ -46,14 +46,15 @@ export const COPY_HEADER_FIELDS = [
     name: "before",
     go: "MailboxBefore",
     header: "Envoy-Mailbox-Before",
-    kind: "seq",
+    kind: "uint",
+    zero: "calls v58 line 387",
     doc: "The mailbox number of the session's entry before this one.",
   },
   {
     name: "log_seq",
     go: "LogSeq",
     header: "Envoy-Log-Seq",
-    kind: "seq",
+    kind: "uint",
     absentWith: ["kind", "gap"],
     doc: "The log number of the copy's message.",
   },
@@ -68,7 +69,7 @@ export const COPY_HEADER_FIELDS = [
     name: "list_seq",
     go: "ListSeq",
     header: "Envoy-List-Seq",
-    kind: "seq",
+    kind: "uint",
     absentWith: ["kind", "gap"],
     doc: "The first-writing number of the list that judged the copy at its log position.",
   },
@@ -101,6 +102,8 @@ export const COPY_HEADER_FIELDS = [
     go: "Change",
     header: "Envoy-Change",
     kind: "uint",
+    zero: "calls v58 lines 99, 401",
+    uint64: "calls v58 lines 99, 401",
     doc: "The change by which the session came to this path when fan-out wrote the entry.",
   },
 ] as const satisfies readonly HeaderField[];
@@ -143,19 +146,25 @@ export function copyHeaderLines(header: CopyHeader): NativeHeaders {
   return lines;
 }
 
-function headerBlockMaxBytes(gap: boolean): number {
-  return COPY_HEADER_FIELDS.filter((field) => !gap || !("absentWith" in field)).reduce(
-    (bytes, field) =>
-      bytes +
-      field.header.length +
-      ": \r\n".length +
-      (gap && field.name === "kind" ? "gap".length : plainTextMaxBytes(field)),
-    "NATS/1.0\r\n\r\n".length
-  );
+const GAP_HOLDING = (COPY_HEADER_FIELDS as readonly HeaderField[]).find(
+  (field) => field.absentWith !== undefined
+)?.absentWith;
+
+function headerBlockMaxBytes(holding?: readonly [field: string, word: string]): number {
+  return (COPY_HEADER_FIELDS as readonly HeaderField[]).reduce((bytes, field) => {
+    const absent = field.absentWith;
+    if (holding !== undefined && absent?.[0] === holding[0] && absent[1] === holding[1])
+      return bytes;
+    const value =
+      holding !== undefined && field.name === holding[0]
+        ? holding[1].length
+        : plainTextMaxBytes(field);
+    return bytes + field.header.length + ": \r\n".length + value;
+  }, "NATS/1.0\r\n\r\n".length);
 }
 
-export const COPY_HEADER_BLOCK_MAX_BYTES = headerBlockMaxBytes(false);
-export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(true);
+export const COPY_HEADER_BLOCK_MAX_BYTES = headerBlockMaxBytes();
+export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(GAP_HOLDING);
 
 const FIRST_AT = {
   name: "first_at",
@@ -232,7 +241,6 @@ export const COPY_WIRE_FORMS = {
       go: "LastLostLogSeq",
       kind: "uint",
       optional: true,
-      positive: true,
       absentWith: ["reason", "subagent_mail_before_list"],
       doc: "The last log number lost, where fan-out knows it; never beside subagent_mail_before_list.",
     },

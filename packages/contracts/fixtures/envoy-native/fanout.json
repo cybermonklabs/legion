@@ -513,12 +513,12 @@
       "valid": [
         "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"log_at\":\"1798500000000000002\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"11\",\"named_seq\":\"9\",\"named_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"named_at\":\"1798500000000000000\",\"empty_at\":\"1798500000000000001\",\"stopped\":{\"cause\":\"mailboxes_full\",\"since\":\"1798500000000000003\"}}",
         "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"0\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"11\",\"named_seq\":\"9\",\"named_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"named_at\":\"1798500000000000000\",\"empty_at\":\"1798500000000000001\"}",
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"log_at\":\"0\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"11\",\"named_seq\":\"9\",\"named_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"named_at\":\"1798500000000000000\",\"empty_at\":\"1798500000000000001\"}",
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"log_at\":\"1798500000000000002\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"11\",\"named_seq\":\"0\",\"named_at\":\"0\",\"empty_at\":\"1798500000000000001\",\"stopped\":{\"cause\":\"mailboxes_full\",\"since\":\"1798500000000000003\"}}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"log_at\":\"1798500000000000002\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"11\",\"named_seq\":\"0\",\"empty_at\":\"1798500000000000001\",\"stopped\":{\"cause\":\"mailboxes_full\",\"since\":\"1798500000000000003\"}}",
         "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"12\",\"log_at\":\"1798500000000000004\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"13\",\"named_seq\":\"12\",\"named_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"named_at\":\"1798500000000000004\",\"empty_at\":\"0\"}"
       ],
       "refused": [
         "{}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"log_at\":\"0\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"11\",\"named_seq\":\"9\",\"named_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"named_at\":\"1798500000000000000\",\"empty_at\":\"1798500000000000001\"}",
         "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"01\",\"log_at\":\"1798500000000000002\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"11\",\"named_seq\":\"9\",\"named_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"named_at\":\"1798500000000000000\",\"empty_at\":\"1798500000000000001\",\"stopped\":{\"cause\":\"mailboxes_full\",\"since\":\"1798500000000000003\"}}",
         "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"11\",\"named_seq\":\"9\",\"named_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"named_at\":\"1798500000000000000\",\"empty_at\":\"1798500000000000001\",\"stopped\":{\"cause\":\"mailboxes_full\",\"since\":\"1798500000000000003\"}}",
         "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"0\",\"log_at\":\"1798500000000000002\",\"mailbox_id\":\"0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210\",\"mailbox_seq\":\"11\",\"named_seq\":\"9\",\"named_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"named_at\":\"1798500000000000000\",\"empty_at\":\"1798500000000000001\",\"stopped\":{\"cause\":\"mailboxes_full\",\"since\":\"1798500000000000003\"}}",
@@ -577,7 +577,7 @@
       "valid": [
         "{\"value\":\"0123456789abcdef0123456789abcdef\",\"before\":\"\",\"through\":\"0\",\"at\":\"1798240800000\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}",
         "{\"value\":\"0123456789abcdef0123456789abcdef\",\"before\":\"fedcba9876543210fedcba9876543210\",\"through\":\"0\",\"at\":\"1798240800000\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}",
-        "{\"value\":\"0123456789abcdef0123456789abcdef\",\"before\":\"fedcba9876543210fedcba9876543210\",\"through\":\"18446744073709551615\",\"at\":\"18446744073709551615\",\"stream_id\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}"
+        "{\"value\":\"0123456789abcdef0123456789abcdef\",\"before\":\"fedcba9876543210fedcba9876543210\",\"through\":\"9007199254740991\",\"at\":\"9007199254740991\",\"stream_id\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}"
       ],
       "refused": [
         "{}",
@@ -595,13 +595,14 @@
     "FanoutGap": {
       "valid": [
         "{\"reason\":\"stood_still\",\"since\":1798500000000}",
-        "{\"reason\":\"list_chain_broken\",\"last_lost_log_seq\":\"18446744073709551615\",\"since\":1798500000000}",
+        "{\"reason\":\"list_chain_broken\",\"last_lost_log_seq\":\"9007199254740991\",\"since\":1798500000000}",
         "{\"reason\":\"subagent_mail_before_list\",\"since\":1798500000000}"
       ],
       "refused": [
         "{}",
         "{\"reason\":\"future\",\"since\":1}",
         "{\"reason\":\"stood_still\",\"last_lost_log_seq\":\"0\",\"since\":1}",
+        "{\"reason\":\"list_chain_broken\",\"last_lost_log_seq\":\"18446744073709551615\",\"since\":1}",
         "{\"reason\":\"list_lost\",\"since\":1}",
         "{\"reason\":\"subagent_mail_before_list\",\"last_lost_log_seq\":\"5\",\"since\":1}",
         "{\"reason\":\"stood_still\",\"since\":1,\"since\":2}"

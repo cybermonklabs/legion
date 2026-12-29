@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import vectors from "../fixtures/envoy-native/fanout.json";
+import numbers from "../fixtures/envoy-native/fanout-numbers.json";
 import * as copy from "./envoy-native-copy";
 import * as fanout from "./envoy-native-fanout";
+import { numberRange } from "./envoy-native-forms";
 import { isStoreIdentity } from "./envoy-native-frames";
 
 const codecs = {
@@ -51,19 +53,133 @@ test("copy headers read and write the shared values", () => {
     ).toThrow();
 });
 
-const NUMBER_KINDS: readonly string[] = ["seq", "uint", "time"];
-
 test("the copy header's encoder refuses the shared invalid values", () => {
   for (const vector of vectors.header_values.refused) {
     const value: Record<string, bigint | string> = {};
     for (const field of copy.COPY_HEADER_FIELDS) {
       const text = (vector as Record<string, string | undefined>)[field.name];
       if (text !== undefined)
-        value[field.name] = NUMBER_KINDS.includes(field.kind) ? BigInt(text) : text;
+        value[field.name] = numberRange(field) === undefined ? text : BigInt(text);
     }
     expect(() => copy.copyHeaderLines(value as never), JSON.stringify(vector)).toThrow();
   }
 });
+
+type Doc = Readonly<Record<string, unknown>>;
+
+interface Walk {
+  readonly docs: readonly Doc[];
+  readonly read: (doc: Doc) => unknown;
+  readonly write: (value: unknown) => unknown;
+}
+
+function at(value: unknown, path: readonly string[]): unknown {
+  return path.reduce<unknown>(
+    (item, key) => (item !== null && typeof item === "object" ? (item as Doc)[key] : undefined),
+    value
+  );
+}
+
+function put(value: unknown, path: readonly string[], item: unknown): unknown {
+  const [key, ...rest] = path;
+  if (key === undefined) return item;
+  const copied = (Array.isArray(value) ? [...value] : { ...(value as Doc) }) as Record<
+    string,
+    unknown
+  >;
+  copied[key] = put(copied[key], rest, item);
+  return copied;
+}
+
+function jsonWalk(
+  bases: readonly string[],
+  decode: (text: string) => unknown,
+  encode: (value: unknown) => unknown
+): Walk {
+  return {
+    docs: bases.map((text) => JSON.parse(text) as Doc),
+    read: (doc) => decode(JSON.stringify(doc)),
+    write: encode,
+  };
+}
+
+const HEADER_FIELD = new Map(copy.COPY_HEADER_FIELDS.map((field) => [field.header, field.name]));
+const HEADER_NAME = new Map(copy.COPY_HEADER_FIELDS.map((field) => [field.name, field.header]));
+
+const walks: Readonly<Record<string, Walk>> = {
+  ...Object.fromEntries(
+    (Object.keys(codecs) as (keyof typeof codecs)[]).map((name) => {
+      const [decode, encode] = codecs[name];
+      return [name, jsonWalk(vectors.forms[name].valid, decode, (v) => encode(v as never))];
+    })
+  ),
+  CopyBody: jsonWalk(
+    vectors.bodies.valid.filter(({ kind }) => kind !== "project_removed").map(({ text }) => text),
+    (text) => copy.decodeCopyBody("message", text),
+    (v) => copy.encodeCopyBody("message", v as never)
+  ),
+  RemovalBody: jsonWalk(
+    vectors.bodies.valid.filter(({ kind }) => kind === "project_removed").map(({ text }) => text),
+    copy.decodeRemovalBody,
+    (v) => copy.encodeRemovalBody(v as never)
+  ),
+  CopyHeader: {
+    docs: vectors.headers.valid.map((lines) =>
+      Object.fromEntries(lines.map(([name, value]) => [HEADER_FIELD.get(name as never), value]))
+    ),
+    read: (doc) =>
+      copy.parseCopyHeader(
+        Object.entries(doc).map(([name, value]) => [
+          HEADER_NAME.get(name as never) ?? name,
+          String(value),
+        ])
+      ),
+    write: (v) => copy.copyHeaderLines(v as never),
+  },
+};
+
+for (const c of numbers.numbers) {
+  const stored = (text: string) => (c.kind === "ms" ? Number(text) : text);
+  const held = (text: string) => (c.kind === "ms" ? Number(text) : BigInt(text));
+  test(`${c.form} ${c.path.join(".")} holds ${c.zero ? 0 : 1} to ${c.most} and nothing past`, () => {
+    const walk = walks[c.form];
+    if (walk === undefined) throw new Error(`no codec reads ${c.form}`);
+    const docs = walk.docs.filter((doc) => at(doc, c.path) !== undefined);
+    const reads = (doc: Doc, text: string) => {
+      try {
+        return at(walk.read(put(doc, c.path, stored(text)) as Doc), c.path) === held(text);
+      } catch {
+        return false;
+      }
+    };
+    const writes = (doc: Doc, text: string) => {
+      try {
+        walk.write(put(walk.read(doc), c.path, held(text)));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const doc = docs.find((d) => reads(d, "1"));
+    if (doc === undefined) throw new Error("no valid vector holds the field with 1");
+    for (const [text, valid] of [
+      ["1", true],
+      [c.most, true],
+      [c.past, false],
+    ] as const) {
+      expect(reads(doc, text), `read ${text}`).toBe(valid);
+      expect(writes(doc, text), `write ${text}`).toBe(valid);
+    }
+    expect(
+      docs.some((d) => reads(d, "0")),
+      "read 0"
+    ).toBe(c.zero);
+    expect(
+      docs.some((d) => writes(d, "0")),
+      "write 0"
+    ).toBe(c.zero);
+  });
+}
 
 test("mailbox and log identities hold up to 97 bytes of the store characters", () => {
   for (const id of vectors.store_identities.valid) expect(isStoreIdentity(id)).toBe(true);

@@ -56,14 +56,6 @@ for (const kind of ["message", "too_large", "project_removed"] as const) {
   });
 }
 
-test("a gap entry's header carries its message id and change, and no source", () => {
-  const { log_seq, list_seq, log_time, ...rest } = header;
-  const gap = { ...rest, kind: "gap" } as const;
-  expect(copy.parseCopyHeader(copy.copyHeaderLines(gap))).toEqual(gap);
-  for (const source of [{ log_seq }, { list_seq }, { log_time }])
-    expect(() => copy.copyHeaderLines({ ...gap, ...source } as never)).toThrow();
-});
-
 describe("copy body", () => {
   test("round trips without parsing or rewriting the envelope text", () => {
     for (const kind of ["message", "too_large"] as const)
@@ -75,6 +67,7 @@ describe("copy body", () => {
     expect(() => copy.encodeCopyBody("message", removal as never)).toThrow();
     expect(() => copy.decodeRemovalBody(copy.encodeCopyBody("message", body))).toThrow();
     expect(() => copy.encodeRemovalBody({ ...removal, origin_project: "" })).toThrow();
+    expect(() => copy.encodeRemovalBody(body)).toThrow();
     for (const kind of ["project_removed", "gap", "future"])
       expect(() => copy.encodeCopyBody(kind as copy.CopyKind, body), kind).toThrow();
   });

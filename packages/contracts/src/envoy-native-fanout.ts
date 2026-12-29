@@ -158,6 +158,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "copy",
       go: "Copy",
       kind: "uint",
+      zero: "design.md line 143",
       doc: "The number of the session's newest copy or gap entry in its mailbox, 0 before the first.",
     },
     {
@@ -216,6 +217,8 @@ export const FANOUT_WIRE_FORMS = {
       name: "change",
       go: "Change",
       kind: "uint",
+      zero: "calls v58 lines 99, 401",
+      uint64: "calls v58 lines 99, 401",
       when: "copy",
       doc: "The change by which the session came to its path, as the newest copy or gap names it (Envoy-Change).",
     },
@@ -224,7 +227,6 @@ export const FANOUT_WIRE_FORMS = {
       go: "FromChange",
       kind: "uint",
       optional: true,
-      positive: true,
       doc: "The move-start note: the came_by of the move whose from fan-out took, written before that move's first copy.",
     },
     {
@@ -246,7 +248,6 @@ export const FANOUT_WIRE_FORMS = {
       go: "RemovalSeq",
       kind: "uint",
       optional: true,
-      positive: true,
       doc: "The own log number of the newest entry whose project_removed word is stored.",
     },
     {
@@ -254,6 +255,7 @@ export const FANOUT_WIRE_FORMS = {
       go: "Steps",
       kind: "uints",
       max: FANOUT_STEPS_MAX,
+      zero: "calls v58 line 387",
       when: "copy",
       doc: "Older copy numbers, newest first, ending with the number that the oldest of them names before it: a hint.",
     },
@@ -294,6 +296,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "log_seq",
       go: "LogSeq",
       kind: "uint",
+      zero: "design.md line 182",
       doc: "The log number up to which every recipient has its row or behind mark.",
     },
     {
@@ -313,12 +316,14 @@ export const FANOUT_WIRE_FORMS = {
       name: "mailbox_seq",
       go: "MailboxSeq",
       kind: "uint",
+      zero: "design.md line 176",
       doc: "The mailbox number through which the rows' copy numbers are right.",
     },
     {
       name: "named_seq",
       go: "NamedSeq",
       kind: "uint",
+      zero: "design.md line 186",
       doc: "The highest log number that a copy at or below mailbox_seq names.",
     },
     {
@@ -332,12 +337,14 @@ export const FANOUT_WIRE_FORMS = {
       name: "named_at",
       go: "NamedAt",
       kind: "time",
+      when: "named_seq",
       doc: "That message's server stored time, in nanoseconds since 1970.",
     },
     {
       name: "empty_at",
       go: "EmptyAt",
       kind: "time",
+      zero: "design.md line 182",
       doc: "0 unless this write found nothing left to read; then when it wrote, in nanoseconds since 1970. A place that moved on after an empty one holds 0.",
     },
     {
@@ -362,9 +369,16 @@ export const FANOUT_WIRE_FORMS = {
       name: "count",
       go: "Count",
       kind: "uint",
+      zero: "design.md line 130",
       doc: "How many messages to the name waited at the session's first list.",
     },
-    { name: "last_seq", go: "LastSeq", kind: "uint", doc: "The name's last log number then." },
+    {
+      name: "last_seq",
+      go: "LastSeq",
+      kind: "uint",
+      zero: "design.md line 130",
+      doc: "The name's last log number then.",
+    },
   ],
   FanoutNewSession: [
     {
@@ -383,7 +397,13 @@ export const FANOUT_WIRE_FORMS = {
   ],
   FanoutBehind: [
     { name: "log_id", go: "LogID", kind: "store", doc: "The log identity of log_seq." },
-    { name: "log_seq", go: "LogSeq", kind: "uint", doc: "The session's own place in the log." },
+    {
+      name: "log_seq",
+      go: "LogSeq",
+      kind: "uint",
+      zero: "design.md lines 153, 174, 180",
+      doc: "The session's own place in the log.",
+    },
     {
       name: "list",
       go: "List",
@@ -419,6 +439,8 @@ export const FANOUT_WIRE_FORMS = {
       name: "change",
       go: "Change",
       kind: "uint",
+      zero: "calls v58 lines 99, 401",
+      uint64: "calls v58 lines 99, 401",
       doc: "The change by which the session came to its path.",
     },
     {
@@ -484,6 +506,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "through",
       go: "Through",
       kind: "uint",
+      zero: "design.md line 145",
       zeroUnless: "before",
       doc: "The store's last number up to which nothing was lost under before, 0 at the first draw.",
     },
@@ -491,7 +514,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "at",
       go: "At",
       kind: "uint",
-      doc: "The server stored time of the store's entry at through, or, where that entry no longer stands, of the nearest lower entry that does, in milliseconds since 1970; with through 0, or no such entry standing, the time of the draw or rebuild less 72 hours.",
+      doc: "The server stored time of the store's entry at through, or, where that entry no longer stands, of the nearest lower entry that does, in milliseconds since 1970. Where no entry stands at or below through, or through is 0, the earlier of 144 hours before the value is drawn and 72 hours before the oldest writing among fan-out's places, the server's time of each place's key; after a bucket rebuild no place stands, so the first time alone counts.",
     },
     {
       name: "stream_id",

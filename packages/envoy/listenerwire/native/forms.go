@@ -11,33 +11,33 @@ import (
 	"strings"
 )
 
-func (r *recordReader) uintText(key string, max uint64) uint64 {
+func (r *recordReader) uintText(key string, least, most uint64) uint64 {
 	var text string
 	if !r.decode(key, &text, "decimal text") {
 		return 0
 	}
 	n, ok := ParseSequence(text)
-	if !ok || n > max {
-		r.fail("%s is not decimal text of a whole number up to %d", key, max)
+	if !ok || n < least || n > most {
+		r.fail("%s is not decimal text from %d to %d", key, least, most)
 		return 0
 	}
 	return n
 }
 
-func (r *recordReader) timeText(key string) int64 {
+func (r *recordReader) timeText(key string, least int64) int64 {
 	var text string
 	if !r.decode(key, &text, "an int64 decimal time") {
 		return 0
 	}
 	n, ok := ParseSequence(text)
-	if !ok || n > math.MaxInt64 {
-		r.fail("%s is not an int64 decimal time", key)
+	if !ok || n < uint64(least) || n > math.MaxInt64 {
+		r.fail("%s is not an int64 decimal time from %d", key, least)
 		return 0
 	}
 	return int64(n)
 }
 
-func (r *recordReader) uintTexts(key string, max int) []uint64 {
+func (r *recordReader) uintTexts(key string, max int, least, most uint64) []uint64 {
 	items := r.array(key)
 	if len(items) > max {
 		r.fail("%s lists more than %d numbers", key, max)
@@ -46,7 +46,7 @@ func (r *recordReader) uintTexts(key string, max int) []uint64 {
 	values := make([]uint64, len(items))
 	for i, raw := range items {
 		item := &recordReader{what: r.what, err: r.err, fields: map[string]json.RawMessage{key: raw}}
-		values[i] = item.uintText(key, math.MaxUint64)
+		values[i] = item.uintText(key, least, most)
 	}
 	return values
 }
@@ -185,17 +185,14 @@ func DecodeCopyBody(kind string, raw []byte) (CopyBody, error) {
 	if err := copyBodyKind(kind); err != nil {
 		return CopyBody{}, err
 	}
-	r := readRecord("CopyBody", raw, CopyBodyMaxBytes)
-	r.refuseRepeatedMember(raw)
-	v := readCopyBody(r)
-	return *v, r.failed()
+	return decodeCopyBody(raw)
 }
 
-// Encode writes the body of a copy of the kind given, without parsing or rewriting its envelope
-// text, and refuses what DecodeCopyBody refuses.
+// Encode writes the body of a copy of kind message or too_large, without parsing or rewriting
+// its envelope text, and refuses what DecodeCopyBody refuses.
 func (v CopyBody) Encode(kind string) ([]byte, error) {
 	if err := copyBodyKind(kind); err != nil {
 		return nil, err
 	}
-	return checked(writeCopyBody(&v), func(raw []byte) (CopyBody, error) { return DecodeCopyBody(kind, raw) })
+	return v.encode()
 }

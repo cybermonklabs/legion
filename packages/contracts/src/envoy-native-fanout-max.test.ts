@@ -21,15 +21,15 @@ const id = "f".repeat(32);
 const store = "s".repeat(STORE_IDENTITY_MAX_BYTES);
 const digest = "f".repeat(64);
 const entry = {
-  log_seq: u,
+  log_seq: seq,
   write_id: id,
-  first_seq: u,
+  first_seq: seq,
   write_before: id,
   stored_at: ns,
   log_id: store,
   records_id: store,
 };
-const sign = { store, bucket: store, seq: u, stored_at: ns };
+const sign = { store, bucket: store, seq, stored_at: ns };
 const keyPrefix = `$KV.${FANOUT_BUCKET}.`;
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
@@ -39,21 +39,21 @@ for (const [name, text, max] of [
     "row",
     () =>
       f.encodeFanoutRow({
-        copy: u,
+        copy: seq,
         stored_at: ns,
         mailbox_id: store,
         message_id: digest,
         log_id: store,
-        log_seq: u,
+        log_seq: seq,
         log_time: ns,
         change: u,
-        from_change: u,
+        from_change: seq,
         list: entry,
         previous_list: entry,
-        removal_seq: u,
-        steps: Array(f.FANOUT_STEPS_MAX).fill(u),
-        subagent_before_list: { log_seq: u, stored_at: ns },
-        ready_owed: { log_seq: u, write_id: id },
+        removal_seq: seq,
+        steps: Array(f.FANOUT_STEPS_MAX).fill(seq),
+        subagent_before_list: { log_seq: seq, stored_at: ns },
+        ready_owed: { log_seq: seq, write_id: id },
       }),
     f.FANOUT_ROW_MAX_BYTES,
   ],
@@ -62,11 +62,11 @@ for (const [name, text, max] of [
     () =>
       f.encodeFanoutPlace({
         log_id: store,
-        log_seq: u,
+        log_seq: seq,
         log_at: ns,
         mailbox_id: store,
-        mailbox_seq: u,
-        named_seq: u,
+        mailbox_seq: seq,
+        named_seq: seq,
         named_log_id: store,
         named_at: ns,
         empty_at: ns,
@@ -84,17 +84,17 @@ for (const [name, text, max] of [
     () =>
       f.encodeFanoutBehind({
         log_id: store,
-        log_seq: u,
+        log_seq: seq,
         list: `{"a":"${"l".repeat(ENVOY_SESSION_LIST_MAX_BYTES - 8)}"}`,
-        list_log_seq: u,
+        list_log_seq: seq,
         list_log_id: store,
         list_write_id: id,
-        list_count_from: u,
+        list_count_from: seq,
         change: u,
         reason: "rights_not_readable",
         new_session: {
-          counts: Array(f.FANOUT_NEW_SESSION_NAMES).fill({ count: u, last_seq: u }),
-          log_first: u,
+          counts: Array(f.FANOUT_NEW_SESSION_NAMES).fill({ count: seq, last_seq: seq }),
+          log_first: seq,
         },
       }),
     f.FANOUT_BEHIND_MAX_BYTES,
@@ -116,8 +116,8 @@ for (const [name, text, max] of [
       f.encodeFanoutLoss({
         value: id,
         before: id,
-        through: u,
-        at: u,
+        through: seq,
+        at: seq,
         stream_id: "s".repeat(STREAM_ID_MAX_BYTES),
       }),
     f.FANOUT_LOSS_MAX_BYTES,
@@ -127,7 +127,7 @@ for (const [name, text, max] of [
     () =>
       c.encodeFanoutGap({
         reason: "chain_not_readable",
-        last_lost_log_seq: u,
+        last_lost_log_seq: seq,
         since: Number.MAX_SAFE_INTEGER,
       }),
     c.FANOUT_GAP_MAX_BYTES,
@@ -200,8 +200,6 @@ test("the largest copy and gap header blocks reach their bounds", () => {
   expect(headerBlockBytes(c.copyHeaderLines({ ...gap, kind: "gap" }))).toBe(
     c.FANOUT_GAP_HEADER_MAX_BYTES
   );
-  for (const field of ["before", "log_seq", "list_seq"] as const)
-    expect(() => c.copyHeaderLines({ ...largest, [field]: seq + 1n }), field).toThrow();
 });
 
 test("every fanout key subject reaches its maximum", () => {

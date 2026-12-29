@@ -27,7 +27,6 @@ import { SUBJECT_MAX_BYTES } from "./subject";
 
 export type FieldKind =
   | "uint"
-  | "seq"
   | "time"
   | "ms"
   | "store"
@@ -52,13 +51,14 @@ export interface FormField<Name extends string = string> {
   readonly kind: FieldKind | Name;
   readonly doc: string;
   readonly optional?: true;
-  readonly positive?: true;
   readonly when?: string;
   readonly unless?: string;
   readonly kept?: true;
   readonly optionalWith?: string;
   readonly zeroUnless?: string;
   readonly absentWith?: readonly [field: string, word: string];
+  readonly zero?: string;
+  readonly uint64?: string;
   readonly words?: readonly string[];
   readonly wordPrefix?: string;
   readonly max?: number;
@@ -69,7 +69,7 @@ export type Forms<Name extends string = string> = Readonly<
   Record<Name, readonly FormField<Name>[]>
 >;
 
-type Scalar<K> = K extends "uint" | "seq" | "time"
+type Scalar<K> = K extends "uint" | "time"
   ? bigint
   : K extends "ms"
     ? number
@@ -112,15 +112,140 @@ export type FormValue<T extends Table<T>, N extends keyof T> = {
   >;
 };
 
-const UINT_TEXT_MAX_BYTES = SEQUENCE_MAX.toString().length;
-const TIME_TEXT_MAX_BYTES = INT64_MAX.toString().length;
 const SEQ_MAX = BigInt(JSON_SEQUENCE_MAX);
-const SEQ_TEXT_MAX_BYTES = String(JSON_SEQUENCE_MAX).length;
+
+/** @internal The least and the most that a number field holds. */
+export interface NumberRange {
+  readonly least: bigint;
+  readonly most: bigint;
+}
+
+/** @internal The range of a number field, which TypeScript's engine and the Go generator both
+ *  read: 1 to 2^53 − 1 for `uint` and the items of `uints`, 1 to the int64 bound for `time`, and 0
+ *  to 2^53 − 1 for `ms`. A field's `zero` cites the line that lets it hold 0, and its `uint64` the
+ *  line that lets a `uint` hold any uint64. Undefined for a field of no number kind. */
+export function numberRange(field: FormField): NumberRange | undefined {
+  const least = field.zero === undefined ? 1n : 0n;
+  switch (field.kind) {
+    case "uint":
+    case "uints":
+      return { least, most: field.uint64 === undefined ? SEQ_MAX : SEQUENCE_MAX };
+    case "time":
+      return { least, most: INT64_MAX };
+    case "ms":
+      return { least: 0n, most: SEQ_MAX };
+    default:
+      return undefined;
+  }
+}
+
+/** @internal Where a field of a form stands, which TypeScript's engine reads by the presence of
+ *  the fields it names and the Go generator by their zero values. `gate` is the field of `when`,
+ *  `unless` and `optionalWith` the fields they name, and `absentWith` the word field and its
+ *  word. */
+export interface Standing {
+  readonly field: FormField;
+  readonly always: boolean;
+  readonly gate?: FormField;
+  readonly unless?: FormField;
+  readonly optionalWith?: FormField;
+  readonly zeroUnless?: FormField;
+  readonly absentWith?: readonly [word: FormField, holding: string];
+}
 
 function formOf(forms: Forms, name: string): readonly FormField[] {
   const fields = forms[name];
   if (fields === undefined) throw new Error(`${name} is no form of its table`);
   return fields;
+}
+
+function standsAlways(field: FormField): boolean {
+  return (
+    !field.optional &&
+    field.when === undefined &&
+    field.unless === undefined &&
+    field.absentWith === undefined
+  );
+}
+
+function takesZero(forms: Forms, field: FormField): boolean {
+  if (field.kind in forms) return field.exactly !== undefined;
+  switch (field.kind) {
+    case "uint":
+    case "time":
+      return field.zero !== undefined;
+    case "ms":
+    case "uints":
+    case "mentions":
+    case "prior_id":
+    case "project":
+    case "envelope":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** @internal How each field of form `name` stands. It throws for a table that the two readings
+ *  would split: a field that may stand without having to must take no zero value, a field that
+ *  `unless` or `optionalWith` names must be one that may be absent and takes no zero value, a
+ *  field that `zeroUnless` names must always stand, `when` must name a `uint`, and `zero` and
+ *  `uint64` must stand on a number kind that has them. */
+export function standingsOf(forms: Forms, name: string): readonly Standing[] {
+  const fields = formOf(forms, name);
+  const refuse = (field: FormField, why: string): never => {
+    throw new Error(`${name}.${field.name} ${why}`);
+  };
+  const earlier = (field: FormField, other: string): FormField => {
+    const index = fields.findIndex((candidate) => candidate.name === other);
+    if (index < 0 || index >= fields.indexOf(field))
+      refuse(field, `names ${other}, which does not stand before it`);
+    return fields[index] as FormField;
+  };
+  const flag = (field: FormField, other: string): FormField => {
+    const named = earlier(field, other);
+    if (standsAlways(named) || takesZero(forms, named))
+      refuse(field, `names ${other}, whose presence its zero value does not show`);
+    return named;
+  };
+  return fields.map((field) => {
+    if (field.zero !== undefined && (numberRange(field) === undefined || field.kind === "ms"))
+      refuse(field, "allows 0 on a kind that has no lower bound to lift");
+    if (field.uint64 !== undefined && field.kind !== "uint" && field.kind !== "uints")
+      refuse(field, "takes any uint64 on a kind that is no uint");
+    const gate = field.when === undefined ? undefined : earlier(field, field.when);
+    if (gate !== undefined && gate.kind !== "uint")
+      refuse(field, `stands by ${gate.name}, no uint`);
+    const zeroUnless =
+      field.zeroUnless === undefined ? undefined : earlier(field, field.zeroUnless);
+    if (zeroUnless !== undefined && !standsAlways(zeroUnless))
+      refuse(field, `is 0 by ${zeroUnless.name}, which does not always stand`);
+    let absentWith: Standing["absentWith"];
+    if (field.absentWith !== undefined) {
+      const [words, holding] = field.absentWith;
+      const word = fields.find((candidate) => candidate.name === words);
+      if (word === undefined || word.kind !== "word" || !word.words?.includes(holding))
+        refuse(field, `is absent with ${words} ${holding}, which is no word of a word field`);
+      absentWith = [word as FormField, holding];
+    }
+    const optionalWith =
+      field.optionalWith === undefined ? undefined : flag(field, field.optionalWith);
+    const free = field.optional === true || field.kept === true || optionalWith !== undefined;
+    if (free && takesZero(forms, field))
+      refuse(
+        field,
+        "may stand without having to and takes its zero value, which Go reads as absent"
+      );
+    return {
+      field,
+      always: standsAlways(field),
+      gate,
+      unless: field.unless === undefined ? undefined : flag(field, field.unless),
+      optionalWith,
+      zeroUnless,
+      absentWith,
+    };
+  });
 }
 
 function wordsOf(field: FormField): readonly string[] {
@@ -133,9 +258,15 @@ function maxOf(field: FormField): number {
   return field.max;
 }
 
-function uintText(text: string, max: bigint): boolean {
+function rangeOf(field: FormField): NumberRange {
+  const range = numberRange(field);
+  if (range === undefined) throw new Error(`${field.name} is no number`);
+  return range;
+}
+
+function inRange(text: string, range: NumberRange): boolean {
   const n = parseSequence(text);
-  return n !== undefined && n <= max;
+  return n !== undefined && n >= range.least && n <= range.most;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -158,23 +289,6 @@ function namesAMemberTwice(value: unknown, sources: Sources): boolean {
   );
 }
 
-function standing(
-  field: FormField,
-  out: Readonly<Record<string, unknown>>,
-  reader: RecordReader
-): { readonly allowed: boolean; readonly required: boolean } {
-  const gate = field.when === undefined ? 1n : out[field.when];
-  const open = typeof gate === "bigint" && gate > 0n;
-  const blocked =
-    (field.unless !== undefined && field.unless in out) ||
-    (field.absentWith !== undefined && reader.value(field.absentWith[0]) === field.absentWith[1]);
-  const loose = field.optionalWith !== undefined && field.optionalWith in out;
-  return {
-    allowed: (open || field.kept === true) && !blocked,
-    required: open && !blocked && !loose && field.optional !== true,
-  };
-}
-
 function readValue(
   forms: Forms,
   field: FormField,
@@ -184,13 +298,16 @@ function readValue(
   const { name } = field;
   switch (field.kind) {
     case "uint":
-      return BigInt(reader.matching(name, (t) => uintText(t, SEQUENCE_MAX), "uint64 decimal text"));
-    case "seq":
+    case "time": {
+      const range = rangeOf(field);
       return BigInt(
-        reader.matching(name, (t) => uintText(t, SEQ_MAX), "decimal text up to 2^53 − 1")
+        reader.matching(
+          name,
+          (t) => inRange(t, range),
+          `decimal text from ${range.least} to ${range.most}`
+        )
       );
-    case "time":
-      return BigInt(reader.matching(name, (t) => uintText(t, INT64_MAX), "an int64 decimal time"));
+    }
     case "ms":
       return reader.integer(name);
     case "store":
@@ -218,12 +335,15 @@ function readValue(
       if (reader.value(name) !== true) reader.fail(`${name} must be true when present`);
       return true;
     case "uints": {
+      const range = rangeOf(field);
       const items = reader.array(name);
       if (
         items.length > maxOf(field) ||
-        items.some((item) => typeof item !== "string" || !uintText(item, SEQUENCE_MAX))
+        items.some((item) => typeof item !== "string" || !inRange(item, range))
       )
-        reader.fail(`${name} is not at most ${maxOf(field)} uint64 decimal texts`);
+        reader.fail(
+          `${name} is not at most ${maxOf(field)} decimal texts from ${range.least} to ${range.most}`
+        );
       return items.map((item) => BigInt(item as string));
     }
     case "mentions": {
@@ -270,30 +390,26 @@ function readForm(
   reader: RecordReader,
   sources: Sources
 ): Record<string, unknown> {
-  const fields = formOf(forms, name);
-  const always = fields.filter(
-    (field) =>
-      !field.optional &&
-      field.when === undefined &&
-      field.unless === undefined &&
-      field.absentWith === undefined
-  );
+  const standings = standingsOf(forms, name);
   reader.keys(
-    always.map((field) => field.name),
-    fields.filter((field) => !always.includes(field)).map((field) => field.name)
+    standings.filter((s) => s.always).map((s) => s.field.name),
+    standings.filter((s) => !s.always).map((s) => s.field.name)
   );
   const out: Record<string, unknown> = {};
-  for (const field of fields) {
-    const { allowed, required } = standing(field, out, reader);
-    if (required) reader.required([field.name]);
+  for (const s of standings) {
+    const { field } = s;
+    const gate = s.gate === undefined ? 1n : out[s.gate.name];
+    const open = typeof gate === "bigint" && gate > 0n;
+    const blocked =
+      (s.unless !== undefined && s.unless.name in out) ||
+      (s.absentWith !== undefined && reader.value(s.absentWith[0].name) === s.absentWith[1]);
+    const loose = s.optionalWith !== undefined && s.optionalWith.name in out;
+    if (open && !blocked && !loose && field.optional !== true) reader.required([field.name]);
     if (!reader.has(field.name)) continue;
-    if (!allowed) reader.fail(`${field.name} is not held here`);
+    if (!(open || field.kept === true) || blocked) reader.fail(`${field.name} is not held here`);
     const value = readValue(forms, field, reader, sources);
-    const positive =
-      field.positive || (field.optionalWith !== undefined && field.optionalWith in out);
-    if (positive && value === 0n) reader.fail(`${field.name} is 0`);
-    if (field.zeroUnless !== undefined && out[field.zeroUnless] === "" && value !== 0n)
-      reader.fail(`${field.name} is not 0 while ${field.zeroUnless} is empty`);
+    if (s.zeroUnless !== undefined && out[s.zeroUnless.name] === "" && value !== 0n)
+      reader.fail(`${field.name} is not 0 while ${s.zeroUnless.name} is empty`);
     out[field.name] = value;
   }
   return out;
@@ -302,7 +418,6 @@ function readForm(
 function writeValue(forms: Forms, field: FormField, value: unknown): string {
   switch (field.kind) {
     case "uint":
-    case "seq":
     case "time":
       if (typeof value !== "bigint") throw new TypeError(`${field.name} is not a bigint`);
       return JSON.stringify(value.toString());
@@ -345,8 +460,12 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
 
 function writeForm(forms: Forms, name: string, value: unknown): string {
   if (!isObject(value)) throw new TypeError(`${name} is not an object`);
+  const fields = formOf(forms, name);
+  for (const [member, item] of Object.entries(value))
+    if (item !== undefined && !fields.some((field) => field.name === member))
+      throw new TypeError(`${name} holds no field ${member}`);
   const members: string[] = [];
-  for (const field of formOf(forms, name)) {
+  for (const field of fields) {
     const item = value[field.name];
     if (item !== undefined)
       members.push(`${JSON.stringify(field.name)}:${writeValue(forms, field, item)}`);
@@ -359,11 +478,8 @@ const quoted = (bytes: number) => bytes + 2;
 export function plainTextMaxBytes(field: FormField): number {
   switch (field.kind) {
     case "uint":
-      return UINT_TEXT_MAX_BYTES;
-    case "seq":
-      return SEQ_TEXT_MAX_BYTES;
     case "time":
-      return TIME_TEXT_MAX_BYTES;
+      return rangeOf(field).most.toString().length;
     case "store":
       return STORE_IDENTITY_MAX_BYTES;
     case "stream":
@@ -386,7 +502,6 @@ export function plainTextMaxBytes(field: FormField): number {
 function valueMaxBytes(forms: Forms, field: FormField): number {
   switch (field.kind) {
     case "uint":
-    case "seq":
     case "time":
     case "store":
     case "stream":
@@ -407,8 +522,10 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
       return maxOf(field);
     case "true":
       return "true".length;
-    case "uints":
-      return 2 + maxOf(field) * quoted(UINT_TEXT_MAX_BYTES) + Math.max(0, maxOf(field) - 1);
+    case "uints": {
+      const item = quoted(rangeOf(field).most.toString().length);
+      return 2 + maxOf(field) * item + Math.max(0, maxOf(field) - 1);
+    }
     case "subject":
       return quoted(2 * SUBJECT_MAX_BYTES);
     default: {

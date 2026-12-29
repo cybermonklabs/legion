@@ -1,21 +1,30 @@
-import type { FormField, Forms } from "../src/envoy-native-forms";
+import {
+  type FormField,
+  type Forms,
+  numberRange,
+  type Standing,
+  standingsOf,
+} from "../src/envoy-native-forms";
+import { JSON_SEQUENCE_MAX } from "../src/envoy-native-frames";
 import { blockComment, goWordList } from "./gen-go-words";
 
 export function renderGoForms(
   forms: Forms,
   docs: Readonly<Record<string, string>>,
-  roots: readonly string[]
+  roots: readonly string[],
+  hiddenRoots: readonly string[] = []
 ): string {
   for (const [name, fields] of Object.entries(forms))
     for (const field of fields)
-      if (field.kind === "list" && !roots.includes(name))
+      if (field.kind === "list" && !roots.includes(name) && !hiddenRoots.includes(name))
         fail(`${name}.${field.name} is a list outside a root form, whose Encode checks it`);
   const types = Object.keys(forms).map((name) =>
     [
       goStruct(forms, name, docs[name] ?? fail(`${name} has no doc`)),
       readFunction(forms, name),
       writeFunction(forms, name),
-      roots.includes(name) ? rootFunctions(forms, name) : "",
+      roots.includes(name) ? rootFunctions(forms, name, true) : "",
+      hiddenRoots.includes(name) ? rootFunctions(forms, name, false) : "",
     ].join("\n")
   );
   return [goWords(forms), ...types].join("\n\n");
@@ -70,7 +79,6 @@ function goType(forms: Forms, field: FormField): string {
     return field.exactly === undefined ? `*${field.kind}` : `[${field.exactly}]${field.kind}`;
   switch (field.kind) {
     case "uint":
-    case "seq":
     case "ms":
       return "uint64";
     case "time":
@@ -110,17 +118,6 @@ function isZero(forms: Forms, field: FormField): string {
   return `${value} == (${type}{})`;
 }
 
-function named(fields: readonly FormField[], name: string): FormField {
-  return fields.find((other) => other.name === name) ?? fail(`no field ${name}`);
-}
-
-function earlier(fields: readonly FormField[], field: FormField, name: string): FormField {
-  const other = named(fields, name);
-  if (fields.indexOf(other) >= fields.indexOf(field))
-    fail(`${field.name} names ${name}, which does not stand before it`);
-  return other;
-}
-
 function all(parts: readonly string[]): string {
   return parts.length === 0 ? "true" : parts.join(" && ");
 }
@@ -131,59 +128,57 @@ function not(condition: string): string {
     : `!(${condition})`;
 }
 
-interface Standing {
-  readonly allowed: string;
-  readonly required: string;
-  readonly loose?: string;
-}
-
-function standing(forms: Forms, name: string, field: FormField, side: "read" | "write"): Standing {
-  const fields = fieldsOf(forms, name);
-  const open = field.when === undefined ? [] : [`v.${earlier(fields, field, field.when).go} > 0`];
+function conditions(
+  forms: Forms,
+  standing: Standing,
+  side: "read" | "write"
+): { readonly allowed: string; readonly required: string } {
+  const { field, gate, unless, optionalWith, absentWith } = standing;
+  const open = gate === undefined ? [] : [`v.${gate.go} > 0`];
   const unblocked: string[] = [];
-  if (field.unless !== undefined)
-    unblocked.push(isZero(forms, earlier(fields, field, field.unless)));
-  if (field.absentWith !== undefined) {
-    const [words, word] = field.absentWith;
+  if (unless !== undefined) unblocked.push(isZero(forms, unless));
+  if (absentWith !== undefined) {
+    const [word, holding] = absentWith;
     unblocked.push(
       side === "read"
-        ? `!r.holds(${JSON.stringify(words)}, ${JSON.stringify(word)})`
-        : `v.${named(fields, words).go} != ${JSON.stringify(word)}`
+        ? `!r.holds(${JSON.stringify(word.name)}, ${JSON.stringify(holding)})`
+        : `v.${word.go} != ${JSON.stringify(holding)}`
     );
   }
-  const flag =
-    field.optionalWith === undefined ? undefined : earlier(fields, field, field.optionalWith);
   return {
     allowed: all([...(field.kept ? [] : open), ...unblocked]),
     required: field.optional
       ? "false"
-      : all([...open, ...unblocked, ...(flag === undefined ? [] : [isZero(forms, flag)])]),
-    loose: flag === undefined ? undefined : nonZero(forms, flag),
+      : all([
+          ...open,
+          ...unblocked,
+          ...(optionalWith === undefined ? [] : [isZero(forms, optionalWith)]),
+        ]),
   };
-}
-
-function isAlways(field: FormField): boolean {
-  return (
-    !field.optional &&
-    field.when === undefined &&
-    field.unless === undefined &&
-    field.absentWith === undefined
-  );
 }
 
 function bound(field: FormField): number {
   return field.max ?? fail(`${field.name} names no bound`);
 }
 
+function goRange(field: FormField): string {
+  const range = numberRange(field) ?? fail(`${field.name} is no number`);
+  const most =
+    range.most === BigInt(JSON_SEQUENCE_MAX)
+      ? "JSONSequenceMax"
+      : range.most === 2n ** 64n - 1n
+        ? "math.MaxUint64"
+        : fail(`${field.name} has no Go name for its bound ${range.most}`);
+  return `${range.least}, ${most}`;
+}
+
 function readExpression(field: FormField): string {
   const k = JSON.stringify(field.name);
   switch (field.kind) {
     case "uint":
-      return `r.uintText(${k}, math.MaxUint64)`;
-    case "seq":
-      return `r.uintText(${k}, JSONSequenceMax)`;
+      return `r.uintText(${k}, ${goRange(field)})`;
     case "time":
-      return `r.timeText(${k})`;
+      return `r.timeText(${k}, ${numberRange(field)?.least ?? fail(`${field.name} is no number`)})`;
     case "ms":
       return `r.integer(${k}, JSONSequenceMax)`;
     case "store":
@@ -205,7 +200,7 @@ function readExpression(field: FormField): string {
     case "true":
       return `r.boolean(${k})`;
     case "uints":
-      return `r.uintTexts(${k}, ${bound(field)})`;
+      return `r.uintTexts(${k}, ${bound(field)}, ${goRange(field)})`;
     case "mentions":
       return `r.mentions(${k}, ${bound(field)})`;
     case "subject":
@@ -221,20 +216,16 @@ function readExpression(field: FormField): string {
   }
 }
 
-function readStatement(forms: Forms, name: string, field: FormField): string {
-  const fields = fieldsOf(forms, name);
+function readStatement(forms: Forms, standing: Standing): string {
+  const { field } = standing;
   const k = JSON.stringify(field.name);
   const value = `v.${field.go}`;
-  const rules = standing(forms, name, field, "read");
   const checks: string[] = [];
   if (field.kind === "true")
     checks.push(`if !${value} { r.fail("%s must be true when present", ${k}) }`);
-  if (field.positive) checks.push(`if ${value} == 0 { r.fail("%s is 0", ${k}) }`);
-  if (rules.loose !== undefined)
-    checks.push(`if ${rules.loose} && ${value} == 0 { r.fail("%s is 0", ${k}) }`);
-  if (field.zeroUnless !== undefined)
+  if (standing.zeroUnless !== undefined)
     checks.push(
-      `if v.${earlier(fields, field, field.zeroUnless).go} == "" && ${value} != 0 { r.fail("%s is not 0 while %s is empty", ${k}, ${JSON.stringify(field.zeroUnless)}) }`
+      `if v.${standing.zeroUnless.go} == "" && ${value} != 0 { r.fail("%s is not 0 while %s is empty", ${k}, ${JSON.stringify(standing.zeroUnless.name)}) }`
     );
   let assign: string;
   if (isForm(forms, field) && field.exactly !== undefined) {
@@ -245,25 +236,22 @@ function readStatement(forms: Forms, name: string, field: FormField): string {
     assign = `${value} = ${readExpression(field)}`;
   }
   const read = [assign, ...checks].join("\n");
-  if (isAlways(field)) return read;
+  if (standing.always) return read;
+  const { allowed, required } = conditions(forms, standing, "read");
   const refuse =
-    rules.allowed === "true"
-      ? ""
-      : `if ${not(rules.allowed)} { r.fail("%s is not held here", ${k}) }\n`;
-  const require = rules.required === "false" ? "" : `if ${rules.required} { r.required(${k}) }\n`;
+    allowed === "true" ? "" : `if ${not(allowed)} { r.fail("%s is not held here", ${k}) }\n`;
+  const require = required === "false" ? "" : `if ${required} { r.required(${k}) }\n`;
   return `${require}if r.has(${k}) {\n${refuse}${read}\n}`;
 }
 
 export function readFunction(forms: Forms, name: string): string {
-  const fields = fieldsOf(forms, name);
-  const always = fields.filter(isAlways);
-  const others = fields.filter((field) => !always.includes(field));
+  const standings = standingsOf(forms, name);
+  const always = standings.filter((s) => s.always).map((s) => JSON.stringify(s.field.name));
+  const others = standings.filter((s) => !s.always).map((s) => `, ${JSON.stringify(s.field.name)}`);
   return `func read${name}(r *recordReader) *${name} {
-r.keys([]string{${always.map((field) => JSON.stringify(field.name)).join(", ")}}${others
-    .map((field) => `, ${JSON.stringify(field.name)}`)
-    .join("")})
+r.keys([]string{${always.join(", ")}}${others.join("")})
 v := new(${name})
-${fields.map((field) => readStatement(forms, name, field)).join("\n")}
+${standings.map((s) => readStatement(forms, s)).join("\n")}
 return v
 }
 `;
@@ -272,7 +260,6 @@ return v
 export function goPlainText(field: FormField, value: string): string {
   switch (field.kind) {
     case "uint":
-    case "seq":
       return `strconv.FormatUint(${value}, 10)`;
     case "time":
       return `strconv.FormatInt(${value}, 10)`;
@@ -291,8 +278,11 @@ export function goPlainText(field: FormField, value: string): string {
 }
 
 export function writeCondition(forms: Forms, name: string, field: FormField): string {
-  if (isAlways(field)) return "true";
-  const { required } = standing(forms, name, field, "write");
+  const standing =
+    standingsOf(forms, name).find((s) => s.field === field) ??
+    fail(`${field.name} is no field of ${name}`);
+  if (standing.always) return "true";
+  const { required } = conditions(forms, standing, "write");
   if (required === "false") return nonZero(forms, field);
   return `${required.includes("&&") ? `(${required})` : required} || ${nonZero(forms, field)}`;
 }
@@ -355,18 +345,18 @@ function listGuards(forms: Forms, name: string): string {
     .join("");
 }
 
-function rootFunctions(forms: Forms, name: string): string {
-  return `// Decode${name} reads a stored ${name} and refuses what its form does not hold.
-func Decode${name}(raw []byte) (${name}, error) {
+function rootFunctions(forms: Forms, name: string, exported: boolean): string {
+  const decode = `${exported ? "D" : "d"}ecode${name}`;
+  const encode = exported ? "Encode" : "encode";
+  return `${exported ? `// ${decode} reads a stored ${name} and refuses what its form does not hold.\n` : ""}func ${decode}(raw []byte) (${name}, error) {
 r := readRecord(${JSON.stringify(name)}, raw, ${name}MaxBytes)
 r.refuseRepeatedMember(raw)
 v := read${name}(r)
 return *v, r.failed()
 }
 
-// Encode writes v in the one text that Decode${name} reads back to it, and refuses what it refuses.
-func (v ${name}) Encode() ([]byte, error) {
-${listGuards(forms, name)}return checked(write${name}(&v), Decode${name})
+${exported ? `// Encode writes v in the one text that ${decode} reads back to it, and refuses what it refuses.\n` : ""}func (v ${name}) ${encode}() ([]byte, error) {
+${listGuards(forms, name)}return checked(write${name}(&v), ${decode})
 }
 `;
 }
