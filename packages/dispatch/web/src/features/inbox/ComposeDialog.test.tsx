@@ -748,6 +748,7 @@ test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", as
     if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
 
     await waitFor(() => expect(cancel).toHaveAttribute("aria-disabled", "true"));
+    expect(cancel).toHaveAttribute("aria-busy", "true");
     expect(cancel).not.toBeDisabled();
     const expectKeptOpen = () => {
       expect(pane).toBeVisible();
