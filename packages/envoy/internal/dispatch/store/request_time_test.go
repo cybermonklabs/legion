@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,7 +25,7 @@ import (
 func captureRequestLines(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
 }
 
@@ -43,7 +42,7 @@ func requestTimingsOf(t *testing.T, logged *logtest.Buffer) [4]int64 {
 	return accesslogtest.Timings(t, lines[0])
 }
 
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 	database := openEmptyTestStore(t)
 	logged := captureRequestLines(t)
@@ -109,7 +108,35 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
+func TestASnapshotsAccessTimeCountsTheSettingOfItsRights(t *testing.T) {
+	_, request := openRequestProbe(t)
+	logged := captureRequestLines(t)
+	serveLogged(func(_ http.ResponseWriter, r *http.Request) {
+		ctx := WithViewerSource(r.Context(), func(context.Context) (*PreparedViewer, error) { return Prepare(Viewer{}) })
+		ctx = WithTransactionViewerSource(ctx, func(ctx context.Context, _ pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			prepared, err := Prepare(Viewer{Sees: []string{"PUB"}})
+			return ctx, prepared, err
+		})
+		tx, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Errorf("open a snapshot: %v", err)
+			return
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Errorf("end the snapshot: %v", err)
+		}
+	})
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 1 {
+		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), logged.String())
+	}
+	if spent := accesslogtest.Field(lines[0], "access_check_ns"); spent == "" || spent == "0" {
+		t.Errorf("a snapshot whose grant read records no time logs no access time for the setting of its rights: %s", lines[0])
+	}
+}
+
+//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestARequestChargesATimedSpanOnceWithinItsMeasuredDuration(t *testing.T) {
 	logged := captureRequestLines(t)
 	var earliest, latest time.Duration
@@ -156,7 +183,7 @@ func (acquires requestAcquires) TraceAcquireStart(ctx context.Context, _ *pgxpoo
 
 func (requestAcquires) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
 
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 	const held = 30 * time.Millisecond
 	opened := openEmptyTestStore(t)
@@ -209,7 +236,7 @@ func (r refusedTimedBatch) RewriteQuery(context.Context, *pgx.Conn, string, []an
 	return "", nil, r.err
 }
 
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
 	for _, row := range []struct {
 		name  string

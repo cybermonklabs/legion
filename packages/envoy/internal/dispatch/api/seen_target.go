@@ -220,7 +220,6 @@ func hidesIssue(ctx context.Context, key string) bool {
 	return slices.Contains(held.issues, key)
 }
 
-// (withinSeenTarget).
 func hidesPathTarget(r *http.Request) bool {
 	return hidesID(r.Context(), r.PathValue("id")) || hidesIssue(r.Context(), r.PathValue("key"))
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
@@ -18,6 +18,6 @@ func TestMain(m *testing.M) {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 	os.Exit(cmdtest.Run(func() int {
-		return dispatchstoretest.RunProcesses(0, 0, func(int) int { return testnats.Main(m) }, false)
+		return dispatchstoretest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false)
 	}))
 }

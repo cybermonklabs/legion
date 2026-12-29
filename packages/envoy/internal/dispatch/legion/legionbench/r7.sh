@@ -35,7 +35,7 @@ psql "$admin_url" -Atc 'create database r7'
 cd "$source_dir/packages/envoy"
 go build -ldflags "-X main.buildCommit=$commit" -o "$work/bin/server" ./cmd/dispatch
 go build -o "$work/bin/legionbench" ./internal/dispatch/legion/legionbench/cmd
-go test -c -tags farm -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
+go test -c -tags farm,testhooks -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
 case " ${R7_ARMS:-stated recorded sleep} " in
   *" sleep "*)
     git -C "$source_dir" worktree add --detach "$work/sleep-src" "$commit" >/dev/null

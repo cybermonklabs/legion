@@ -2,7 +2,6 @@
 ["TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing"]	900
 ["TestAGroupsDeleteReadsEachProjectAfterItsLock"]	900
 ["TestAProjectWriteTakesTheOwnerLockBeforeTheRow"]	900
-["TestARestrictedMemberIsNeverAdmittedByAGroup"]	900
 ["TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900
 ["TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt"]	900
 ["TestATokensTieAndListedReachAnnounceThemselves"]	900
@@ -16,7 +15,6 @@
 ["TestEveryClauseAnswersTrueOrFalseNeverNull"]	900
 ["TestEveryProjectClauseReadsPresentProjects"]	900
 ["TestEverySQLFragmentStartsWithTheMarker"]	900
-["TestListedAgreesWithTheReadRule"]	900
 ["TestListedComparesTheEmailInLowerCase"]	900
 ["TestListedIsFalseForAGroupNamedLikeTheEmail"]	900
 ["TestListedIsFalseForAMemberOfAListedGroup"]	900

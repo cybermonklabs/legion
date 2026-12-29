@@ -158,6 +158,16 @@ tool_harness_test(
 )
 
 bun_test(
+    name = "preview_copy_test",
+    size = "small",
+    srcs = ["e2e/preview/preview-copy.test.ts"],
+    bun_args = ["e2e/preview/preview-copy.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = "test:harness",
+)
+
+bun_test(
     name = "check_slow_rows_test",
     size = "small",
     srcs = ["e2e/tools/check-slow-rows.test.ts"],
@@ -166,6 +176,15 @@ bun_test(
         "e2e/tools/check-slow-rows.ts",
         "web/src/__tests__/strip-comments.ts",
     ],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "pg_url_test",
+    size = "small",
+    srcs = ["e2e/pg-url.test.ts"],
+    bun_args = ["e2e/pg-url.test.ts"],
+    data = _LANE_DATA + ["//packages/envoy/scripts:fixtures/pg-url.json"],
     script = "test:harness",
 )
 
