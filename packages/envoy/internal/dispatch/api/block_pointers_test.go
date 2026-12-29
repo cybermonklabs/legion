@@ -361,21 +361,6 @@ func settleIssueDocumentsOn(t *testing.T, documents *docs.Service, issueKey stri
 	}
 }
 
-func insertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := documentService.Join(ctx, tx)
-	defer ledger.Discard()
-	if _, err := documentService.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, nil); err != nil {
-		return err
-	}
-	return ledger.Commit(ctx)
-}
-
 // not allow, refused against the block index (refuseBlockPointers), and one naming a part of an
 func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
