@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A Codex worker keeps a take whose answer was lost, also when more than 1,000 later attempts reached
-  its session before the frame came again. An answer sent with `\r\n` line ends is reported as posted,
-  where `dispatch message --in-reply-to` said that Dispatch had kept another answer.
-time: 2026-12-27T21:00:00Z
-custom:
-  Issue: INFRA-9373

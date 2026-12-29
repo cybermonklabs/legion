@@ -1,3 +1,0 @@
-kind: Fixed
-body: |-
-  An architect notice whose idempotency key belongs to another sender's message clears its key so the next reminder sends under a new one.

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A Codex worker that Legion runs shows a person's Retry of a message that it already took: the
-  message comes as a card, once, with the number of the new request. Before, the worker took the Retry
-  for its first request, and nothing was shown. A message whose acceptance Dispatch stored, but whose
-  answer a kill lost, comes as a card too, where three tries ended in a notice with its summary.
-time: 2026-12-28T01:30:00Z
-custom:
-  Issue: INFRA-9373

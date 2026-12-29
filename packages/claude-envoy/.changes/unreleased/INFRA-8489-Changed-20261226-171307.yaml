@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Bazel's artifact tests use the declared shared install store instead of extracting the full frozen workspace install. The Codex packed-terminal and pruned-install fixtures reuse bundles built from the same source, as the packed-plugin fixture does. Ordinary non-Bazel runs still build from source, with packaging, device-login, pruning and control checks unchanged.
-time: 2026-12-26T17:13:07Z
-custom:
-  Issue: INFRA-8489

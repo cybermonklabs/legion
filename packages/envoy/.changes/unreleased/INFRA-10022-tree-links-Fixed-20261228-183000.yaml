@@ -1,5 +1,0 @@
-kind: Fixed
-body: The issue tree read (`GET /api/v2/issues/{key}/tree`) finds what is placed under each node through an index of the graph's links, instead of reading the links of every other node too.
-time: 2026-12-28T18:30:00Z
-custom:
-  Issue: INFRA-10022

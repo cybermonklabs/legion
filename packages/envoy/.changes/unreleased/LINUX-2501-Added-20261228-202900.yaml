@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  An agent's live view shows its to-do list and its subagents in an Activity pane beside the
-  conversation, or in two buttons above the message box when the pane is hidden or has no room.
-  It shows once the session reports a to-do or a subagent.
-time: 2026-12-28T20:29:00Z
-custom:
-  Issue: LINUX-2501
