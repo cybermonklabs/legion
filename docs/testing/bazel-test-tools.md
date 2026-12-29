@@ -92,7 +92,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
   The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
-  On a pull request, the optional `Larger package tests` job includes this medium test when the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile` changes.
+  The required pull-request job runs this small test for changes to the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile`.
+  It also runs when a changed file belongs to the `bazel/go` package.
   An edit below a file's imports does not invalidate its result.
   A target names one source for Go modules.
 
@@ -213,6 +214,12 @@ A Go target tagged `no-test-services` takes none.
 Neither `.bazelrc` nor a configuration's flags pass them to a test.
 Bazel's action keys, not a test's duration or comparison of results, decide reuse.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
+
+## Gazelle import order
+
+The patch in `bazel/patches/gazelle-order-importpaths.patch` sorts Gazelle's resolved import map by repository name.
+Gazelle already writes the generated files in that order, but `bazel-diff` also compares the repository attributes.
+Without the patch, a change in insertion order alone would select unrelated Go targets.
 
 ## Compiled types for the workflow source walk
 

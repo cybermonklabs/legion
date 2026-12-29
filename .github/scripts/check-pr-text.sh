@@ -13,7 +13,7 @@
 # fails without a receipt.
 #
 # Run with GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GH_TOKEN and PRIVATE_NAME_TERMS.
-# The edit cases are in check-private-names-terms.test.sh.
+# The edit cases are in check-private-names-terms-pr-text.test.sh.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
