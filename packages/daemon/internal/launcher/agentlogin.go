@@ -110,7 +110,6 @@ func NewAgentLogin(m *manager, command shimwire.LauncherStart) *AgentLogin {
 		keyDir:     roleKeyDirOf(m.cfg, m.role),
 		tokenFile:  podTokenFileOf(m.cfg),
 		providers:  command.Agent.ProviderEnvDir,
-		env:        command.Env,
 		commands:   roleCommandsFor(m),
 		logf:       m.logf,
 		after:      time.After,
@@ -139,6 +138,7 @@ func (l *AgentLogin) Open(ctx context.Context, env []string) ([]string, error) {
 		return env, nil
 	}
 	l.run, l.end = context.WithCancel(ctx)
+	l.env = env
 	env, err := l.providerEnv(env)
 	if err != nil {
 		return nil, err
