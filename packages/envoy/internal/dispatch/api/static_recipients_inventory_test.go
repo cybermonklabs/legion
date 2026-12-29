@@ -526,6 +526,19 @@ func TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit(t *testing
 	}
 }
 
+func requestedUnsubscribe(t *testing.T) (w *atCommitWorld, key string, request int64) {
+	t.Helper()
+	listenerURL, listener := newFakeListener(t, nil, nil)
+	w = newAtCommitWorld(t, testServerOptions{envoyURL: listenerURL})
+	key, _ = w.issue(t)
+	listener.mu.Lock()
+	listener.interests[atCommitNamed] = []string{"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"}
+	listener.mu.Unlock()
+	since := w.since(t)
+	w.must(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/"+atCommitNamed, nil, "alice")
+	return w, key, w.written(t, "subscription.remove_requested", since)
+}
+
 func atCommitDrivers() map[string]func(t *testing.T) atCommitCase {
 	drivers := map[string]func(t *testing.T) atCommitCase{
 		"route session": func(t *testing.T) atCommitCase {
@@ -570,22 +583,22 @@ func atCommitDrivers() map[string]func(t *testing.T) atCommitCase {
 			})
 		},
 		"named session subscription.removed": func(t *testing.T) atCommitCase {
-			listenerURL, listener := newFakeListener(t, nil, nil)
-			w := newAtCommitWorld(t, testServerOptions{envoyURL: listenerURL})
-			key, _ := w.issue(t)
-			listener.mu.Lock()
-			listener.interests[atCommitNamed] = []string{"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"}
-			listener.mu.Unlock()
-			since := w.since(t)
-			w.must(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/"+atCommitNamed, nil, "alice")
-			return w.single(t, "subscription.removed", since, map[atCommitAddressee]string{sessionAddressee(atCommitNamed): "author"})
-		},
-		"requested session subscription.remove_requested": func(t *testing.T) atCommitCase {
 			w := newAtCommitWorld(t, testServerOptions{})
 			key, _ := w.issue(t)
-			event := w.brokerAppend(t, issueOwner(key).event("subscription.remove_requested",
-				model.Actor{Kind: "session", ID: atCommitNamed}, map[string]any{"session_id": atCommitNamed}))
+			event := w.brokerAppend(t, issueOwner(key).event("subscription.removed",
+				model.Actor{Kind: "user", ID: "alice"}, map[string]any{"session_id": atCommitNamed}))
 			return w.of(event, map[atCommitAddressee]string{sessionAddressee(atCommitNamed): "author"})
+		},
+		"requested session subscription.remove_requested": func(t *testing.T) atCommitCase {
+			w, _, request := requestedUnsubscribe(t)
+			return w.of(request, map[atCommitAddressee]string{sessionAddressee(atCommitNamed): "author"})
+		},
+		"a program reports that it ended its subscription": func(t *testing.T) atCommitCase {
+			w, key, request := requestedUnsubscribe(t)
+			w.route(t, key, "session:"+atCommitRouted)
+			since := w.since(t)
+			w.must(t, http.MethodPut, fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests/dispatch-%d/report", atCommitNamed, request), nil, atCommitNamed)
+			return w.single(t, "subscription.removed", since, map[atCommitAddressee]string{})
 		},
 		"named session ask.follower_added": func(t *testing.T) atCommitCase {
 			w := newAtCommitWorld(t, testServerOptions{})
