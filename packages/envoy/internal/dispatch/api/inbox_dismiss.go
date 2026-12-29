@@ -247,8 +247,12 @@ func (s *server) dismissInboxThreadsIn(
 	events := []model.Event{}
 	changed, dismissed := 0, 0
 	if len(read.threads) > 0 {
+		threads := read.threads
+		if !plan.restore && len(threads) > 1000 {
+			threads = threads[:1000]
+		}
 		moved, err := writeInboxThreadMarks(
-			ctx, tx, login, read.threads, plan.markThreads, plan.writeMark(), plan.seenReplies(read)...)
+			ctx, tx, login, threads, plan.markThreads, plan.writeMark(), plan.seenReplies(read)...)
 		if err != nil {
 			return 0, 0, nil, fmt.Errorf("dismiss the inbox's threads: %w", err)
 		}
