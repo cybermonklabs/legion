@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Changes of what a build rests on beside the text of the project's modules, each held against a build from nothing.
 
-    surroundings.py --work DIR --toolchain DIR --program NAME=COMMAND [--control NAME=COMMAND] [--lake lake] [CASE...]
+    surroundings.py --work DIR --toolchain DIR --program NAME=COMMAND [--control NAME=COMMAND] [--lake lake] [--copy-toolchain] [CASE...]
 
 These are files that a compile looks for, the environment, the libraries and packages of the lakefile, files of the build
 directory that somebody else changed, a build that is killed, and sources that change while they compile. `run_edits.py` has the
-edits of sources, and `toolchain.py` what happens to files of the toolchain.
+edits of sources, and `toolchain.py` what happens to files of the toolchain. With `--copy-toolchain` one case more lets the
+toolchain and the sources change in turn, in a copy of the toolchain, about 4 GB.
 
 After each change every program builds once more. A program is right when
 
@@ -30,6 +31,7 @@ import sys
 import threading
 import time
 
+import toolchain
 from run_edits import LAKE, Lane, Program, built, by_module, named
 
 TOML = 'name = "garden"\ndefaultTargets = ["Garden"]\n'
@@ -513,6 +515,37 @@ CASES = {
 }
 
 
+def toolchain_case(root):
+    """The case that changes a file of this copy of the toolchain, and leaves it as it was. It runs alone."""
+    library = root / "lib/lean/libleanshared.so"
+    whole = library.read_bytes()
+
+    def put(data):
+        # a new file, as whoever installs a toolchain makes it: the old one may be in use
+        def step(one):
+            new = library.with_name(library.name + ".new")
+            new.write_bytes(data)
+            shutil.copymode(library, new)
+            new.replace(library)
+
+        return step
+
+    other, first = put(whole.replace(toolchain.SAYS, toolchain.SAYS_ELSE)), put(whole)
+    a = lambda number: write("Garden/A.lean", f"def Garden.a : Nat := {number}\n")
+    return Case(
+        "another Lean comes and goes, and the sources change with it and without it",
+        files(**{"Garden/Warning.lean": toolchain.PLOT["Garden/B.lean"] + "\n#eval Garden.a\n"}),
+        [
+            ("another Lean, and another definition", also(other, a(2))),
+            ("the first definition", also(other, a(1))),
+            ("the first Lean, and another definition", also(first, a(2))),
+            ("another Lean", also(other, a(2))),
+            ("the first Lean, and the first definition", also(first, a(1))),
+        ],
+        lake=False,
+    )
+
+
 class World:
     """The programs of one lane, and the build from nothing."""
 
@@ -609,6 +642,7 @@ def main():
     parser.add_argument("--lake", nargs="+", choices=[*LAKE, "none"], default=["lake"])
     for name in ("program", "control"):
         parser.add_argument(f"--{name}", type=named, action="append", default=[], metavar="NAME=COMMAND")
+    parser.add_argument("--copy-toolchain", action="store_true")
     parser.add_argument("--wrap", default="")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--lanes", type=int, default=1)
@@ -641,6 +675,12 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(options.lanes) as pool:
         for done in [pool.submit(run, name) for name in options.cases or CASES]:
             done.result()
+    if options.copy_toolchain:
+        options.toolchain = str(shutil.copytree(options.toolchain, work / "toolchain", symlinks=True))
+        CASES["toolchain"] = toolchain_case(work / "toolchain")
+        lanes = queue.SimpleQueue()
+        lanes.put(World(options, options.lanes))
+        run("toolchain")
     good = bool(rows)
     for program in options.programs:
         mine = [row for row in rows if row[1] == program]
