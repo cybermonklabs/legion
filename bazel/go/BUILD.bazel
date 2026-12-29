@@ -282,6 +282,7 @@ tool_harness_test(
         "bazel/tools/nats-server-modules/v2.10.29",
         "bazel/tools/nats-server-modules/v2.15.4",
         "bazel/tools/served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27",
+        "packages/atefake",
         "packages/envoy/infra/frontdoor-tailscale/servetest",
         "scripts/nats-census",
         "scripts/red-at-base",
