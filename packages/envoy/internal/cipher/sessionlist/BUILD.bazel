@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/sessionlist",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/sessionpath",
         "@com_github_jackc_pgx_v5//:pgx",

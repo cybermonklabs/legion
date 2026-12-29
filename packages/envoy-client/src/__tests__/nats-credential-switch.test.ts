@@ -261,6 +261,48 @@ describe("followNatsCredential within a bound", () => {
     }
   });
 
+  async function switchInItsFlush(seconds: number) {
+    const broker = stubBroker(600);
+    const host = { session: "ses_from" };
+    const credential = brokerNatsCredential(podEnvironment(broker.url), () => host.session);
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    credential.admitted();
+    const flushes: (() => void)[] = [];
+    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+    const connection = {
+      ...fake.connection,
+      flush: () => new Promise<void>((resolve) => flushes.push(resolve)),
+    };
+    host.session = "ses_to";
+    broker.state.seconds = seconds;
+    const first = ending(followNatsCredential(connection, credential));
+    await turnsUntil("the switch at its flush", () => flushes.length === 1);
+    return { broker, host, credential, fake, connection, flushes, first };
+  }
+
+  test("a switch away and one back before the other session's token lands reconnect once, after the last one's own flush", async () => {
+    const { broker, host, credential, fake, connection, flushes } = await switchInItsFlush(600);
+    jest.advanceTimersByTime(3_000);
+    host.session = "ses_third";
+    ending(followNatsCredential(connection, credential));
+    host.session = "ses_to";
+    const last = ending(followNatsCredential(connection, credential));
+    await turnsUntil("the last switch at its flush", () => flushes.length === 2);
+    const pass = async (ms: number) => {
+      jest.advanceTimersByTime(ms);
+      for (let turns = 0; turns < 20; turns++) await turn();
+    };
+    await pass(4_999);
+    expect(fake.reconnects.length).toBe(0);
+    await pass(1);
+    expect(fake.reconnects.length).toBe(1);
+    fake.push("reconnect");
+    await turnsUntil("the last switch's end", () => last.outcome() !== undefined);
+    expect(last.outcome()).toBe("followed");
+    expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_from", "ses_to"]);
+  });
+
   for (const [does, later] of [
     ["reconnects after it where a renewal", []],
     ["leaves the reconnect to a second switch that", ["ses_third"]],
@@ -268,28 +310,14 @@ describe("followNatsCredential within a bound", () => {
   ] as const) {
     for (const [problem, token] of PROBLEMS)
       test(`a switch in its flush ${does} lands ${token}`, async () => {
-        const broker = stubBroker(600);
-        let session = "ses_from";
-        const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-        await credential.ready();
-        credential.authenticator("nonce-1");
-        credential.admitted();
-        const flushes: (() => void)[] = [];
-        const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-        const connection = {
-          ...fake.connection,
-          flush: () => new Promise<void>((resolve) => flushes.push(resolve)),
-        };
-        session = "ses_to";
-        broker.state.seconds = 4;
-        const first = ending(followNatsCredential(connection, credential));
-        await turnsUntil("the switch at its flush", () => flushes.length === 1);
+        const { broker, host, credential, fake, connection, flushes, first } =
+          await switchInItsFlush(4);
         jest.advanceTimersByTime(2_000);
         broker.state.seconds = 600;
         broker.state.pathProblem = problem;
         if (later.length === 0) await credential.renew();
         for (const [place, name] of later.entries()) {
-          session = name;
+          host.session = name;
           ending(followNatsCredential(connection, credential));
           await turnsUntil("the later switch at its flush", () => flushes.length === place + 2);
         }
