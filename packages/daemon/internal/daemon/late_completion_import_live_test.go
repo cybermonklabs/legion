@@ -160,6 +160,12 @@ func (r *lateCompletionLive) retainedImportStands(token claim.Token, session str
 		stage.ID, r.key, len(steps), session)
 }
 
+func (r *lateCompletionLive) releaseBeforePrompt(token claim.Token) string {
+	path := filepath.Join(r.cfg.StateDir, "release-before-"+string(token)+".md")
+	writeProofFile(r.t, path, "The role prompt the release before gave this pane.\n")
+	return path
+}
+
 func (r *lateCompletionLive) paneTheReleaseBeforeLeft(token claim.Token, session, file string) (runtime.Locator, string) {
 	t := r.t
 	t.Helper()
@@ -167,8 +173,7 @@ func (r *lateCompletionLive) paneTheReleaseBeforeLeft(token claim.Token, session
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt := filepath.Join(r.cfg.StateDir, "release-before-"+string(token)+".md")
-	writeProofFile(t, prompt, "The role prompt the release before gave this pane.\n")
+	prompt := r.releaseBeforePrompt(token)
 	boot := "release-before-" + randomSuffix(t)
 	backend := runtime.BackendOmp
 	if pane := r.panes[token]; pane != nil {
@@ -206,10 +211,18 @@ func (r *lateCompletionLive) claudeSessionLeft(token claim.Token) (string, strin
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatalf("make the claim's Claude Code configuration directory %s: %v", configDir, err)
 	}
+	raw, err := claudelaunch.MCPConfig(r.rt.claude.Bun, r.rt.claude.PluginDir, configDir)
+	if err != nil {
+		t.Fatalf("write the MCP configuration of %s: %v", token, err)
+	}
+	mcpConfig := filepath.Join(configDir, "mcp.json")
+	writeProofFile(t, mcpConfig, string(raw))
+	prompt := r.releaseBeforePrompt(token)
 	session := claudelaunch.NewSessionID()
 	stand := newCompletionStandin(t, lateRetainedProvider, runtime.BackendClaude)
-	cmd := exec.CommandContext(testwait.Context(t), r.rt.claude.Binary, "-p", "--input-format", "stream-json",
-		"--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions", "--session-id", session)
+	argv := claudelaunch.Argv(claudelaunch.Paths{Legion: r.rt.legion, Claude: r.rt.claude.Binary, PluginDir: r.rt.claude.PluginDir},
+		claudelaunch.Args{Role: claim.RoleImplementer, MCPConfig: mcpConfig, Session: session, PromptFile: prompt})
+	cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
 	cmd.Dir = r.workspace
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "TMPDIR=" + os.Getenv("TMPDIR"), "LANG=C.UTF-8"},
 		claudelaunch.Environment(configDir)...)
@@ -225,7 +238,12 @@ func (r *lateCompletionLive) claudeSessionLeft(token claim.Token) (string, strin
 		t.Fatalf("Claude Code wrote the transcripts %q under %s (%v), want the one of session %s its turn in %s left",
 			found, configDir, err, session, r.workspace)
 	}
-	r.note("the release before left %s in Claude Code session %s, the transcript Claude Code itself wrote at %s", token, session, found[0])
+	body, err := os.ReadFile(found[0])
+	if err != nil {
+		t.Fatalf("read the transcript of session %s: %v", session, err)
+	}
+	r.note("the release before left %s in Claude Code session %s under its own MCP configuration, the transcript Claude Code itself wrote at %s; it names the legion tool %t and lists deferred tools %t",
+		token, session, found[0], strings.Contains(string(body), claudeTools[2][0]), strings.Contains(string(body), claudeDeferredTools))
 	return session, found[0]
 }
 
