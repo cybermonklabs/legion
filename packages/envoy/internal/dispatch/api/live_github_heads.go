@@ -218,14 +218,14 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 		return
 	}
 	var verdict githubCIVerdict
-	var haveVerdict bool
 	if batch.ci {
 		record, err := cievents.Read(ctx, notices.server.deps.Store.Pool, key.repo, key.head)
 		if err != nil {
 			notices.server.log().Warn("dispatch: read CI verdict for GitHub head change", "error", err)
-		} else {
-			verdict, haveVerdict = githubCardCIVerdict(record), true
+			notices.reset()
+			return
 		}
+		verdict = githubCardCIVerdict(record)
 	}
 	notices.mu.Lock()
 	defer notices.mu.Unlock()
@@ -233,14 +233,12 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 		return
 	}
 	whole := false
-	if haveVerdict {
+	if batch.ci {
 		previous, remembered := notices.verdicts[key]
-		if remembered && previous.verdict == verdict.verdict && (previous.whole || !verdict.whole) {
-			previous.whole = verdict.whole
-			notices.verdicts[key] = previous
+		if remembered && previous.githubCIVerdict == verdict {
 			heads = slices.DeleteFunc(heads, func(head visibleGitHubHead) bool { return head.frame.State == "" })
 		} else {
-			whole = verdict.whole && (!remembered || !previous.whole)
+			whole = verdict.whole
 		}
 	}
 	if len(heads) == 0 {
@@ -268,7 +266,7 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 			delete(notices.feeds, feed)
 		}
 	}
-	if sent && haveVerdict {
+	if sent && batch.ci {
 		notices.rememberVerdict(key, verdict)
 	}
 }
