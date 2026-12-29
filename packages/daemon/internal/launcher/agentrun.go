@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -449,6 +450,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		Socket:         socket,
 		Journal:        filepath.Join(state, agentJournalDir),
 		Saved:          filepath.Join(state, agentSavedDir),
+		Log:            m.agentLog(),
 	}
 	for _, each := range []string{settings.Journal, settings.Saved} {
 		if err := os.MkdirAll(each, 0o700); err != nil {
@@ -477,6 +479,17 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		ToolServers: servers,
 	}
 	return settings, claude, nil
+}
+
+// agentLog is the logger of the runner of a run. It writes the role's log, which is the launcher's
+// own error output, and leaves out what the runner says at the debug level, because a line of the
+// agent's work belongs to nobody but the agent.
+func (m *manager) agentLog() *slog.Logger {
+	out := m.stderr
+	if out == nil {
+		out = io.Discard
+	}
+	return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelInfo}))
 }
 
 // agentFilesOfTheImage reads that each file of a run is in this pod's image before the run begins:
