@@ -157,6 +157,8 @@ The three share one module, which pins their dependency versions, and one image;
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
   An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
+  The lookup path writes a recipient row only for a destination whose send NATS confirmed.
+  Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
@@ -556,6 +558,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
   Each claim carries a holder epoch that a change of holder raises, as the raise after a restore does, and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
+
+- A role claim closes publication admission at the bus update boundary before returning from its bounded write.
+  If the close precedes admission, no later callback can publish; if admission precedes the close, an unanswered write may still take effect.
+  A known nonwrite stays a failed attempt even while a guard reread is unfinished and cannot adopt another attempt's grant.
+  Recovery outside genuine compare-and-swap conflicts requires this attempt's own grant; conflicts keep their separate retry and revision rules.
+  Primary permanent refusals keep their status and no retry advice; recovery and cleanup errors remain diagnostic and do not choose the status or machine-readable code.
+  An uncertain role-topic removal fences a current topic-present interest row even when a successful role reread finds no holder or another session.
+  The fence rewrites the row unchanged at a newer revision and adds no absent topic.
+  If compensation instead observes absence, one counter-silent ownership recheck within the remaining cleanup budget permits restoration only for a clean same-session holder.
+  This is bounded compensation, not an atomic rollback across the role and interest buckets.
 
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
