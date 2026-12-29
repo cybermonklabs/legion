@@ -383,6 +383,50 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 	})
 }
 
+func TestAnUnmergedCloseWithoutUpdatedAtWaitsForGitHub(t *testing.T) {
+	t.Parallel()
+	const number = 6497
+	const openedAt, closedAt = "2026-11-23T21:10:00Z", "2026-11-23T21:20:00Z"
+	intake := newStateIntake(t)
+	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
+	deliver := func(action string, body map[string]any) {
+		t.Helper()
+		fillPullIDs(body["pull_request"].(map[string]any), deliveryRepo, number)
+		delivery := fmt.Sprintf("pull-%d-%s", number, action)
+		envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
+			Event: "pull_request", Delivery: delivery, EventID: delivery, TraceID: delivery, Body: body,
+		})
+		if _, err := intake.inner.route(intake.ctx, nil, &envelope); err != nil {
+			t.Fatalf("route the %s webhook of #%d: %v", action, number, err)
+		}
+	}
+
+	deliver("opened", pullRequestStateEvent(issue, "opened", "open", number, openedAt))
+	before := readHead(t, intake.ctx, intake.pool, deliveryRepo, number)
+	if before.State != "open" || before.CheckedAt == nil || before.IssueKey == nil || *before.IssueKey != issue {
+		t.Fatalf("after opening #%d is %q, checked at %v, attributed to %v, want open and checked for %s",
+			number, before.State, before.CheckedAt, before.IssueKey, issue)
+	}
+
+	close := pullRequestStateEvent(issue, "closed", "closed", number, closedAt)
+	delete(close["pull_request"].(map[string]any), "updated_at")
+	deliver("closed", close)
+	unsettled := readHead(t, intake.ctx, intake.pool, deliveryRepo, number)
+	if unsettled.State != "open" || unsettled.CheckedAt != nil {
+		t.Fatalf("after the close without updated_at #%d is %q, checked at %v, want open and unchecked",
+			number, unsettled.State, unsettled.CheckedAt)
+	}
+
+	if reads := intake.reconcileAnswering(issue, "closed", closedAt); reads != 1 {
+		t.Fatalf("reconciliation read #%d %d times, want once", number, reads)
+	}
+	settled := readHead(t, intake.ctx, intake.pool, deliveryRepo, number)
+	if settled.State != "closed" || settled.HeadSHA != before.HeadSHA {
+		t.Fatalf("after GitHub confirms the close #%d is %q at %s, want closed at %s",
+			number, settled.State, settled.HeadSHA, before.HeadSHA)
+	}
+}
+
 const formerHeadsFixtures = "testdata/former-heads"
 
 const githubEnvelopes = "../../../../contracts/fixtures/github-envelopes"

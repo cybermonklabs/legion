@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -146,6 +147,72 @@ func TestAReopenedPullRequestIsOpenAgain(t *testing.T) {
 	}
 	step("labeled", "open", "2026-11-23T22:06:00Z", "open", 1)
 	step("closed", "closed", "2026-11-23T22:10:00Z", "closed", 0)
+}
+
+func TestACloseOrReopenCarriesItsHead(t *testing.T) {
+	t.Parallel()
+	const number = 6496
+	const initialHead = "1111111111111111111111111111111111111111"
+	const olderHead = "2222222222222222222222222222222222222222"
+	const currentHead = "3333333333333333333333333333333333333333"
+	const openedAt, initialCloseAt = "2026-11-23T21:00:00Z", "2026-11-23T21:05:00Z"
+	const olderReopenAt, olderSyncAt = "2026-11-23T21:08:00Z", "2026-11-23T21:10:00Z"
+	const latestAt = "2026-11-23T21:15:00Z"
+	type action struct{ name, state, head, at string }
+	for _, tc := range []struct {
+		name       string
+		startClose bool
+		current    action
+		late       []action
+	}{
+		{"close before synchronize", false, action{"closed", "closed", currentHead, latestAt},
+			[]action{{"synchronize", "open", olderHead, olderSyncAt}}},
+		{"reopen before synchronize", true, action{"reopened", "open", currentHead, latestAt},
+			[]action{{"synchronize", "open", olderHead, olderSyncAt}}},
+		{"close before reopen", true, action{"closed", "closed", currentHead, latestAt},
+			[]action{{"reopened", "open", olderHead, olderReopenAt}}},
+		{"close before reopen and synchronize", true, action{"closed", "closed", currentHead, latestAt},
+			[]action{{"reopened", "open", olderHead, olderReopenAt}, {"synchronize", "open", currentHead, olderSyncAt}}},
+		{"reopen while still recorded open", false, action{"reopened", "open", currentHead, latestAt}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intake := newStateIntake(t)
+			issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
+			deliver := func(action, state, head, at string) {
+				t.Helper()
+				body := pullRequestStateEvent(issue, action, state, number, at)
+				body["pull_request"].(map[string]any)["head"].(map[string]any)["sha"] = head
+				if action == "synchronize" {
+					body["before"], body["after"] = initialHead, head
+				}
+				delivery := fmt.Sprintf("lifecycle-%d-%s-%s", number, action, at)
+				envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
+					Event: "pull_request", Delivery: delivery, EventID: delivery, TraceID: delivery, Body: body,
+				})
+				if _, err := intake.inner.route(intake.ctx, nil, &envelope); err != nil {
+					t.Fatalf("route the %s event of #%d: %v", action, number, err)
+				}
+			}
+			requireHead := func(step string) {
+				t.Helper()
+				got := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
+				if got.HeadSHA != tc.current.head || got.State != tc.current.state {
+					t.Fatalf("%s: #%d is %s at %s, want %s at %s", step, number, got.State, got.HeadSHA, tc.current.state, tc.current.head)
+				}
+			}
+
+			deliver("opened", "open", initialHead, openedAt)
+			if tc.startClose {
+				deliver("closed", "closed", initialHead, initialCloseAt)
+			}
+			deliver(tc.current.name, tc.current.state, tc.current.head, tc.current.at)
+			requireHead("after the lifecycle event")
+			for _, event := range tc.late {
+				deliver(event.name, event.state, event.head, event.at)
+				requireHead("after the older " + event.name)
+			}
+		})
+	}
 }
 
 func TestAStateConflictAnEventCannotOrderIsSettledByAReadOfGitHub(t *testing.T) {
