@@ -27,10 +27,11 @@ type MergeBotTeller struct{ s *server }
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
 func NewMergeBotTeller(deps Deps) *MergeBotTeller {
-	return &MergeBotTeller{s: &server{deps: deps}}
+	return &MergeBotTeller{s: &server{deps: deps.systemWork()}}
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	ctx = asServer(ctx)
 	s := t.s
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -72,7 +73,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	created, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
+	created, stored, err := s.queueIssueComment(ctx, tx, ledger, left.IssueKey, model.Actor{Kind: "system", ID: "merge-bot"}, body)
 	if err != nil {
 		return false, err
 	}
@@ -113,7 +114,7 @@ func (s *server) speakableCause(ctx context.Context, tx pgx.Tx, left mergebot.St
 	if !names {
 		return left, false, nil
 	}
-	project, _, err := issueProject(ctx, tx, left.IssueKey)
+	project, _, _, err := issueProject(ctx, tx, left.IssueKey)
 	if err != nil {
 		return left, false, err
 	}
