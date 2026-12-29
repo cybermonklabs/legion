@@ -218,7 +218,7 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		return callerExpect(author, false)
 	},
 	callerFollower:            callerPathSessionRule,
-	callerSubscriptionRemover: callerPathSessionRule,
+	callerSubscriptionRemover: callerSubscriptionRemoverRule,
 	callerProjectRepositoryReader: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.listedServiceAccount(), false)
 	},
@@ -290,6 +290,19 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		return callerExpect(call.provesReportSession() && !call.holds(model.ScopePerson) && call.holds(model.ScopeLegionStatus) &&
 			call.proves() == legionDaemonSessionPrefix+project && call.project() == project, true)
 	},
+	callerNamedSession: func(_ *callerWorld, mount callerMount, call callerCall) callerAdmission {
+		if call.human {
+			return callerRefusesLate
+		}
+		session := call.proves()
+		if session == "" {
+			session = call.path["session_id"]
+			if writer, ok := call.writer(); ok && mount.method != http.MethodGet {
+				session = writer
+			}
+		}
+		return callerExpect(session == call.path["session_id"], true)
+	},
 	callerAdmin:        callerAdminRule,
 	callerAdminApprove: callerAdminRule,
 	callerSettings:     func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
@@ -348,23 +361,27 @@ func callerDaemonRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmi
 	return callerRefusesLate
 }
 
-func callerPathSessionRule(_ *callerWorld, mount callerMount, call callerCall) callerAdmission {
+func callerPathSessionRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 	if call.human || call.holds(model.ScopePerson) {
 		return callerAdmits
-	}
-	if key, issue := call.path["key"]; issue && mount.rule().Kind == callerSubscriptionRemover {
-		project, _, _ := strings.Cut(key, "-")
-		if !viewerReads(call.viewer, project) {
-			return callerRefusesLate
-		}
 	}
 	writer, ok := call.proves(), true
 	if writer == "" {
 		writer, ok = call.writer()
 	}
-	path := call.path["session_id"]
-	if mount.rule().Kind == callerFollower {
-		path = strings.TrimSpace(path)
+	return callerExpect(!ok || writer == strings.TrimSpace(call.path["session_id"]), true)
+}
+
+func callerSubscriptionRemoverRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	if call.human || call.holds(model.ScopePerson) {
+		return callerAdmits
 	}
-	return callerExpect(!ok || writer == path, true)
+	if key, issue := call.path["key"]; issue {
+		project, _, _ := strings.Cut(key, "-")
+		if !viewerReads(call.viewer, project) {
+			return callerRefusesLate
+		}
+	}
+	writer, ok := call.writer()
+	return callerExpect(ok && call.proves() != "" && writer == call.path["session_id"], true)
 }
