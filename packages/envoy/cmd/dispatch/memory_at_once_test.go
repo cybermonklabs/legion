@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,7 +59,8 @@ func (g *memoryWindowGroup) start(windows ...*memoryWindow) {
 	for _, w := range windows {
 		var env []string
 		if w.kind == liveHeapWindow {
-			env = liveHeapServerEnv
+			// INFRA-9347 plant (scratch only): no measuring GOGC, so the idle heap is read at GOGC=100, not 5.
+			env = append(slices.Clone(liveHeapServerEnv), memoryTestMeasureGCEnv+"=0")
 		}
 		w.server = w.harness.launch(g.t, env...)
 		w.done = make(chan struct{})
