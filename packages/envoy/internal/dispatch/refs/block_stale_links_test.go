@@ -2,7 +2,9 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *testing.T) {
@@ -113,6 +116,157 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 	for _, block := range []string{r1, p1} {
 		requireCurrentOut(t, database.Pool, block, graphstore.TupleChangedByRun,
 			[]string{graphstore.KindInteraction + "/" + run}, "after the stale pass over version 3")
+	}
+}
+
+func citingDocument(from, to int, extra ...string) blockDoc {
+	var markdown strings.Builder
+	var blocks []model.ArtifactBlock
+	add := func(id, target string) {
+		start := markdown.Len()
+		fmt.Fprintf(&markdown, "See dispatch://%s now.\n", target)
+		blocks = append(blocks, model.ArtifactBlock{ID: id, Type: "paragraph", From: start, To: markdown.Len()})
+		markdown.WriteString("\n")
+	}
+	for position, target := range extra {
+		add(fmt.Sprintf("x%d", position), target)
+	}
+	for number := from; number < to; number++ {
+		add(fmt.Sprintf("p%d", number), fmt.Sprintf("CORE-%d", number))
+	}
+	return blockDoc{markdown: markdown.String(), blocks: blocks}
+}
+
+func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
+	t.Parallel()
+	const links = 5000
+	ctx := context.Background()
+	database := parentDatabase(t)
+	document := newParentDocument(t, database, "DROPKEY", "spec")
+	writer := model.Actor{Kind: "user", ID: "alice"}
+	origins := text.NewOrigins("https://dispatch.example")
+	index := func(number int, doc blockDoc, commit bool) *explaintest.RecordedTx {
+		t.Helper()
+		var record versionRecord
+		if commit {
+			record = document.writeVersion(t, number, doc.markdown, writer)
+		}
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the index of version %d: %v", number, err)
+		}
+		defer tx.Rollback(ctx)
+		recorded := &explaintest.RecordedTx{Tx: tx}
+		located := text.ExtractAt(doc.markdown, origins)
+		_, won, write, err := IndexBlocks(ctx, recorded, versions.HeadForm, document.artifact, number, record.at, doc.markdown, doc.blocks,
+			located, nil, text.Origins{}, TypedFacts{})
+		if err != nil || !won {
+			t.Fatalf("index version %d (won %t): %v", number, won, err)
+		}
+		if _, err := replaceRefs(ctx, recorded, "artifact", document.artifact, text.Refs(located), nil, false); err != nil {
+			t.Fatalf("write the references of version %d: %v", number, err)
+		}
+		if !commit {
+			return recorded
+		}
+		if err := graphstore.Caused(ctx, tx, write, record.event); err != nil {
+			t.Fatalf("append what version %d stated: %v", number, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the index of version %d: %v", number, err)
+		}
+		return recorded
+	}
+	stored := func() (blockLinks, references int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from block_refs where artifact_id = $1::uuid),
+			       (select count(*) from refs where from_kind = 'artifact' and from_id = $1::text)
+		`, document.artifact).Scan(&blockLinks, &references); err != nil {
+			t.Fatalf("count the stored links: %v", err)
+		}
+		return blockLinks, references
+	}
+
+	pastTheBound := "CORE-1/artifact/" + randText(text.MaxTargetBytes-len("CORE-1/#x")) + "#b-x"
+	index(1, citingDocument(1, links+1, pastTheBound), true)
+	if blockLinks, references := stored(); blockLinks != links+1 || references != links+1 {
+		t.Fatalf("version 1 stored %d block links and %d references, want %d of each", blockLinks, references, links+1)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id)
+		select 'comment', gen_random_uuid()::text, 'issue', 'CORE-' || n from generate_series(1, $1::int) n
+	`, 4*links); err != nil {
+		t.Fatalf("store the references of other sources: %v", err)
+	}
+	for _, table := range []string{"block_refs", "refs"} {
+		if _, err := database.Pool.Exec(ctx, "vacuum analyze "+table); err != nil {
+			t.Fatalf("analyze %s: %v", table, err)
+		}
+	}
+
+	later := citingDocument(links/2+1, links+1)
+	sent := index(2, later, false)
+	for _, test := range []struct {
+		marker, index string
+		columns       []string
+	}{
+		{"delete from block_refs", "block_refs_pkey", []string{"artifact_id", "block_id", "to_kind", "to_id", "kind"}},
+		{"delete from refs\n", "refs_pkey", []string{"from_kind", "from_id", "to_kind", "to_id"}},
+	} {
+		statement := sent.Holding(t, test.marker)
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, "force_generic_plan", "json")
+		keyed := slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+			return scan.Index == test.index && !slices.ContainsFunc(test.columns, func(column string) bool {
+				return !explaintest.CondNamesFirstKey(scan.Cond, column)
+			})
+		})
+		if !keyed {
+			t.Errorf("%q searches %s by fewer columns than %v:\n%s\n%s", test.marker, test.index, test.columns, explaintest.Outline(t, plan), plan)
+		}
+	}
+
+	index(2, later, true)
+	if blockLinks, references := stored(); blockLinks != links/2 || references != links/2 {
+		t.Errorf("version 2 left %d block links and %d references, want %d of each", blockLinks, references, links/2)
+	}
+	for _, statement := range index(3, later, true).Sent {
+		if strings.Contains(statement.SQL, "delete from block_refs") || strings.Contains(statement.SQL, "delete from refs\n") {
+			t.Errorf("a version that drops no link sends:\n%s", statement.SQL)
+		}
+	}
+}
+
+func TestAPartialPassKeepsLinksOutsideItsScope(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := parentDatabase(t)
+	document := newParentDocument(t, database, "SCOPE", "notes")
+	writer := model.Actor{Kind: "user", ID: "alice"}
+	spec := "dispatch://" + document.issue + "/artifact/notes#b-r1"
+	requirement := ":::requirement{#r1}\nA requirement.\n:::\n\n"
+	first := renderTypedVersion(t, requirement+":::decision{#d1 shaped=\""+spec+"\"}\nWe chose REST, as dispatch://CORE-1 asks.\n:::\n\nSee dispatch://CORE-2.\n")
+	firstRecord := document.writeVersion(t, 1, first.markdown, writer)
+	indexWhole(t, database, document, 1, first, firstRecord)
+	if typed, mentions := typedRowsOf(t, database.Pool, document.artifact), mentionRows(t, database.Pool, document.artifact); len(typed) != 2 || mentions != 2 {
+		t.Fatalf("version 1 wrote the typed rows %v and %d mentions, want the decision's author and shaped, and 2", typed, mentions)
+	}
+
+	second := renderTypedVersion(t, requirement+":::decision{#d1}\nWe chose REST.\n:::\n\nNothing to see.\n")
+	secondRecord := document.writeVersion(t, 2, second.markdown, writer)
+	commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
+		facts, err := versionFacts(ctx, tx, document.artifact, 2, second, writerSources(tx, document.artifact, writer))
+		if err != nil {
+			return graphstore.Uncaused{}, err
+		}
+		return indexTypedAlone(ctx, tx, document.artifact, 2, secondRecord.at, facts)
+	}, secondRecord.event)
+	want := []string{"d1 decided_by -> person alice on block:" + document.address("d1")}
+	if got := typedRowsOf(t, database.Pool, document.artifact); !slices.Equal(got, want) {
+		t.Errorf("the typed pass of version 2 left the typed rows %v, want %v", got, want)
+	}
+	if mentions := mentionRows(t, database.Pool, document.artifact); mentions != 2 {
+		t.Errorf("the typed pass of version 2 left %d mentions, want the 2 of the index it is no part of", mentions)
 	}
 }
 

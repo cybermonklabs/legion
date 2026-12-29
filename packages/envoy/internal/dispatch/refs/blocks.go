@@ -112,10 +112,10 @@ type indexedLink struct {
 	named     bool
 }
 
-// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links read with
-// the predicate the reconciling delete visits them by, each with the block types it points at, so
-// a plan can tell a link whose attribute now names other types, and the version its blocks stand
-// at, all in the read phase of the write that plans the indexing (PlanBlocks).
+// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, every link of its
+// block_refs, since a plan deletes only the links it reads here, each with the block types it
+// points at, so a plan can tell a link whose attribute now names other types, and the version its
+// blocks stand at, all in the read phase of the write that plans the indexing (PlanBlocks).
 func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
@@ -381,6 +381,9 @@ type BlockIndexing struct {
 	// between an ask and a decision holds the same pair, which hangs on another node now. Each
 	// carries the node it hangs on after the move, which queueBlockRefs writes into its row.
 	rehomed []indexedLink
+	// dropped is each stored link the version holds no more, as block_refs keys it, one whose
+	// address does not fit the store's key among them: it has a row and no tuple.
+	dropped []blockPair
 	// copied is each surviving null-stamped link that took its newest tuple's positive
 	// publication position, which queueCopied writes into its row.
 	copied []indexedLink
@@ -1737,8 +1740,8 @@ func (p blockPair) key() blockPairKey {
 	return blockPairKey{blockID: p.blockID, kind: p.kind, target: p.target}
 }
 
-// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs,
-// queueBlockRefs): those of the tuple kinds kinds held by the blocks blocks, which are sorted.
+// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs): those
+// of the tuple kinds kinds held by the blocks blocks, which are sorted.
 type pairScope struct {
 	kinds, blocks []string
 }
