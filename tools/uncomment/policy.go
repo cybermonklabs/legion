@@ -53,7 +53,7 @@ func protectedSources(cwd string) (map[string]bool, error) {
 }
 
 var verbatimCopies = map[string]string{
-	"packages/atefake/internal/fork/": "TestCopiesMatchTheFork in packages/atefake compares these copies with the pinned fork's source byte for byte",
+	"packages/atefake/internal/fork/": "TestCopiesMatchTheFork in packages/atefake compares each declaration and file header of these copies with the pinned fork's source, so a comment removed here fails that test",
 }
 
 func verbatimCopy(path string) bool {
