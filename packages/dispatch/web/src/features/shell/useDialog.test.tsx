@@ -6,6 +6,7 @@ import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { heldPress } from "../../components/held-press";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -566,7 +567,7 @@ test("a focus a dialog inside gives back to a dialog's element before its first 
     <KeymapProvider>
       <ApproveOrRequestChanges onApprove={() => {}}>
         <ChildDialog label="Inner" opener="Pick a status">
-          <AutofocusedStatusList />
+          <StatusListOfTheSameCommit />
         </ChildDialog>
       </ApproveOrRequestChanges>
     </KeymapProvider>
@@ -605,6 +606,40 @@ test("a focus a dialog inside gives back to a dialog's element before its first 
       outer.getAttribute("tabindex"),
       "the dialog's element stayed focusable after its first frame"
     ).toBeNull();
+  } finally {
+    frames.restore();
+    view.unmount();
+  }
+});
+
+test("a dialog opened with the design package's panel, before the first frame of the dialog around it, gives the focus back to its opener, which keeps it", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <ApproveOrRequestChanges onApprove={() => {}}>
+        <ChildDialog label="Inner" opener="Pick a status">
+          <AutofocusedStatusList />
+        </ChildDialog>
+      </ApproveOrRequestChanges>
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    act(() => view.getByRole("button", { name: "Approve" }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
+    const opener = view.getByRole("button", { name: "Pick a status" });
+    await user.click(opener);
+    expect(document.activeElement, "the list's box took no focus as it mounted").toBe(
+      view.getByRole("textbox", { name: "Status words" })
+    );
+    await user.keyboard("{Escape}{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the second Escape left the inner dialog open"
+    ).toBeNull();
+    expect(document.activeElement, "the inner dialog gave its opener no focus").toBe(opener);
+    frames.run();
+    expect(document.activeElement, "the outer dialog's frame took the focus from it").toBe(opener);
   } finally {
     frames.restore();
     view.unmount();
@@ -1284,7 +1319,34 @@ function AutofocusedStatusList() {
   );
 }
 
-function SheetWithAnAutofocusedList() {
+function StatusListOfTheSameCommit() {
+  const [open, setOpen] = useState(true);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} ref={trigger} type="button">
+        Status
+      </button>
+      {open ? (
+        <AnchoredPanel
+          anchorRef={trigger}
+          className=""
+          label="Status"
+          onDismiss={() => setOpen(false)}
+          role="dialog"
+        >
+          <input
+            aria-label="Status words"
+            // biome-ignore lint/a11y/noAutofocus: the box this row is about, which takes the focus as it mounts
+            autoFocus
+          />
+        </AnchoredPanel>
+      ) : null}
+    </>
+  );
+}
+
+function SheetWithAnAutofocusedList({ list = <AutofocusedStatusList /> }: { list?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const sheet = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
   return (
@@ -1295,44 +1357,55 @@ function SheetWithAnAutofocusedList() {
       {open ? (
         <div aria-label="Sheet" ref={sheet.containerRef} role="dialog">
           <input aria-label="Sheet words" />
-          <AutofocusedStatusList />
+          {list}
         </div>
       ) : null}
     </>
   );
 }
 
-test("a dialog opened with its own panel in one commit leaves the focus on the panel's box that took it as it mounted", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    <KeymapProvider>
-      <SheetWithAnAutofocusedList />
-    </KeymapProvider>
-  );
-  const frames = holdFrames();
-  try {
-    await user.click(view.getByRole("button", { name: "Edit" }));
-    const sheet = view.getByRole("dialog", { name: "Sheet" });
-    const box = view.getByRole("textbox", { name: "Status words" });
-    expect(sheet.contains(box), "the list's box is inside the sheet's element").toBe(false);
-    expect(
-      document.activeElement,
-      "the sheet took the focus from its list's box as it opened"
-    ).toBe(box);
-    expect(
-      sheet.getAttribute("tabindex"),
-      "the sheet made itself focusable as it opened"
-    ).toBeNull();
-    expect(frames.pending(), "the sheet asked for no frame").toBeGreaterThan(0);
-    frames.run();
-    expect(document.activeElement, "the sheet's frame took the focus from its list's box").toBe(
-      box
+for (const { drawn, list, sameCommit } of [
+  { drawn: "by hand", list: <StatusListOfTheSameCommit />, sameCommit: true },
+  { drawn: "by the design package", list: <AutofocusedStatusList />, sameCommit: false },
+]) {
+  test(`a dialog opened with its own panel, drawn ${drawn}, in one commit leaves the focus on the panel's box that took it as it mounted`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <KeymapProvider>
+        <SheetWithAnAutofocusedList list={list} />
+      </KeymapProvider>
     );
-  } finally {
-    view.unmount();
-    frames.restore();
-  }
-});
+    const frames = holdFrames();
+    try {
+      await user.click(view.getByRole("button", { name: "Edit" }));
+      const sheet = view.getByRole("dialog", { name: "Sheet" });
+      const box = view.getByRole("textbox", { name: "Status words" });
+      expect(sheet.contains(box), "the list's box is inside the sheet's element").toBe(false);
+      expect(
+        document.activeElement,
+        "the sheet took the focus from its list's box as it opened"
+      ).toBe(box);
+      if (sameCommit) {
+        expect(
+          sheet.getAttribute("tabindex"),
+          "the sheet made itself focusable as it opened"
+        ).toBeNull();
+      }
+      expect(frames.pending(), "the sheet asked for no frame").toBeGreaterThan(0);
+      frames.run();
+      expect(document.activeElement, "the sheet's frame took the focus from its list's box").toBe(
+        box
+      );
+      expect(
+        sheet.getAttribute("tabindex"),
+        "the sheet stayed focusable after its first frame"
+      ).toBeNull();
+    } finally {
+      view.unmount();
+      frames.restore();
+    }
+  });
+}
 
 for (const { afterInitialFrames, oneComponent } of [
   { afterInitialFrames: false, oneComponent: false },

@@ -19,7 +19,6 @@ import { inputMethodKey } from "../hooks/inputMethodKey";
 import { useFloatEdges } from "../hooks/useColumnEdges";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
-import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import {
   armAtRowMarks,
@@ -882,7 +881,7 @@ function DrawnBar({
           {overflowAction === undefined && !overflowActions?.length && !hasPhoneNotice ? null : (
             <PanelTrigger
               align="right"
-              appearance={{ kind: "bar", look: { icon: DOTS_GLYPH } }}
+              appearance={{ kind: "bar", look: { icon: "dots" } }}
               focusOnOpen={more === "actions"}
               label={MORE_SELECTION_ACTIONS}
               onOpenChange={(open) => setMore(open ? "actions" : "closed")}

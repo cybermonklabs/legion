@@ -1,4 +1,4 @@
-import { Listbox } from "@legion/design/ui";
+import { Listbox, scrollToShow, shownSpan } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -20,13 +20,7 @@ import {
   surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
-import {
-  AnchoredPanel,
-  type PanelDismissal,
-  returnPanelFocus,
-  scrollToShow,
-  shownSpan,
-} from "./AnchoredPanel";
+import { AnchoredPanel, type PanelDismissal, returnPanelFocus } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";

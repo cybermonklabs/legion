@@ -250,7 +250,7 @@ test.describe("inbox selection", () => {
         attribute
       );
 
-    const checkboxes = await named("input[type=checkbox]");
+    const checkboxes = await named('[role="checkbox"]');
     expect(checkboxes).toContain("Select CORE-2: Ship it?");
     expect(checkboxes.filter((name) => name.startsWith("Select CORE-1")).sort()).toEqual([
       "Select CORE-1, ask 1 of 2: Which of the two long-running migration strategi…",
