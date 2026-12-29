@@ -333,7 +333,8 @@ func URLHasPassword(dsn string) bool {
 // the only "/" before a later raw "@", which libpq would then read as the end of the user name, and
 // one libpq refuses for the password's own text or for an empty query parameter, which would connect
 // once the password is out. An error prints nothing of the URL. scripts/lib/pg-url.sh, the repository's
-// scripts/search-measure/pg.py and packages/dispatch/e2e/pg-url.ts hold the same rules, and
+// scripts/search-measure/pg.py and packages/dispatch/e2e/pg-url.ts hold the same rules but one: the
+// shell takes a raw "?" in the user name, as psql does, and the other three refuse it.
 // scripts/fixtures/pg-url.json is the corpus all four are tested on.
 func WithoutPassword(dsn string) (bare, password string, given bool, err error) {
 	userinfo, hasUserinfo, location, isURL := cutURL(dsn)
