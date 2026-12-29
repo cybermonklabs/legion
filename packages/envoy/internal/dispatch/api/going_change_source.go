@@ -50,7 +50,6 @@ func (w *changeWork) answer(ctx context.Context, path string, query url.Values) 
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
-	caller.actor = goingVisibilityActor(caller.actor)
 	asked := path
 	if len(query) != 0 {
 		asked += "?" + query.Encode()

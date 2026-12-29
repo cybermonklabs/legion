@@ -2022,6 +2022,9 @@ func pressesOnAPage(page pageCaller) bool {
 
 func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
+		if caller.err == nil && caller.actor.Kind == "user" && caller.actor.ID != "" {
+			accesslog.Note(r.Context(), accesslog.KindUser, caller.actor.ID)
+		}
 		return caller.actor, caller.human, caller.err
 	}
 	timed := authTimeOf(r.Context())

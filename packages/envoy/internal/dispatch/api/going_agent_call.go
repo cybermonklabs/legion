@@ -293,6 +293,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 }
 
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
+	caller.actor = goingVisibilityActor(caller.actor)
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {

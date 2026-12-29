@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -29,7 +31,12 @@ type goingReadsRig struct {
 
 func newGoingReadsRig(t *testing.T, settle ...func(*AgentListener)) goingReadsRig {
 	t.Helper()
-	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	return newGoingReadsRigOn(t, testServerOptions{}, settle...)
+}
+
+func newGoingReadsRigOn(t *testing.T, options testServerOptions, settle ...func(*AgentListener)) goingReadsRig {
+	t.Helper()
+	mux, db, _, served := newRegisteredTestServer(t, options)
 	listener, err := served.listenAgentAtItsDirectory("")
 	if err != nil {
 		t.Fatal(err)
@@ -321,5 +328,77 @@ func TestAGitHubReadOpensOnlyARepositoryDispatchMapsToAProject(t *testing.T) {
 		if _, refusal := goingRepositoryPath(path); refusal != nil {
 			t.Errorf("a GitHub read of %q was refused (%v), want one of the reads the bar answers from", path, refusal)
 		}
+	}
+}
+
+// TestAnInProcessReadOfTheAgentIsJudgedAsTheRunsPerson: the reads the server makes for a run go
+// through the route table as the person whose grant the run holds (R12), so a run of a person who
+// may not read a record is refused it and a run of a person who may is answered, and the request
+// line of each names that person. The control is the person's own request at the same route: the
+// agent's read must answer what the person's own read answers, whichever way it goes, and the test
+// fails where a fixture hides nothing.
+func TestAnInProcessReadOfTheAgentIsJudgedAsTheRunsPerson(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newGoingReadsRigOn(t, testServerOptions{logger: logger})
+	made := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "VAULT", "name": "VAULT"}, "bob")
+	if made.Code != http.StatusCreated {
+		t.Fatalf("create the project bob owns: %d %s", made.Code, made.Body)
+	}
+	made = dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "VAULT", "title": "Vault audit"}, "bob")
+	if made.Code != http.StatusCreated {
+		t.Fatalf("create the issue of the project bob owns: %d %s", made.Code, made.Body)
+	}
+	issue := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, made).Key
+	seedExec(t, rig.db, "the vault is private", `update projects set visibility = 'private' where key = 'VAULT'`)
+
+	ownRead := func(t *testing.T, login string) int {
+		t.Helper()
+		return dispatchRequest(t, rig.mux, http.MethodGet, "/api/v2/issues/"+issue, nil, login).Code
+	}
+	hidden, shown := ownRead(t, "alice"), ownRead(t, "bob")
+	if hidden == http.StatusOK {
+		t.Fatalf("alice's own read of %s answered 200, so this fixture hides nothing and the test could not fail", issue)
+	}
+	if shown != http.StatusOK {
+		t.Fatalf("bob's own read of %s answered %d, want 200", issue, shown)
+	}
+
+	inProcess, err := url.Parse(rig.served.deps.Origins.Canonical())
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentRead := func(t *testing.T, login string) int {
+		t.Helper()
+		run, token := rig.working(t, login, "what does "+issue+" say?")
+		answer, err := rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: 1,
+			Kind: agentwire.KindRoute, Tool: agentwire.ReadProgress, Arguments: json.RawMessage(`{"issue":"` + issue + `"}`)})
+		if err != nil {
+			t.Fatalf("the agent's read of %s for %s: %v", issue, login, err)
+		}
+		lines := accessLines(t, logged)
+		for at := len(lines) - 1; at >= 0; at-- {
+			line := lines[at]
+			if accesslogtest.Field(line, "host") != inProcess.Host || accesslogtest.Field(line, "route") != "/api/v2/issues/{key}" {
+				continue
+			}
+			if kind, caller := accesslogtest.Field(line, "caller_kind"), accesslogtest.Field(line, "caller"); kind != accesslog.KindUser || caller != login {
+				t.Errorf("the request line of the agent's read in a run of %s names caller_kind=%s caller=%s, want %s and %s: %s",
+					login, kind, caller, accesslog.KindUser, login, line)
+			}
+			return answer.Status
+		}
+		t.Fatalf("the agent's read of %s in a run of %s wrote no request line of its own", issue, login)
+		return 0
+	}
+	if got := agentRead(t, "alice"); got != hidden {
+		t.Errorf("the agent's read of %s in a run of alice answered %d, and alice's own read answers %d", issue, got, hidden)
+	}
+	if got := agentRead(t, "bob"); got != shown {
+		t.Errorf("the agent's read of %s in a run of bob answered %d, and bob's own read answers %d", issue, got, shown)
 	}
 }
