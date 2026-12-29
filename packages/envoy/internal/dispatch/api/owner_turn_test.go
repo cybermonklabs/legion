@@ -9,10 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -97,7 +100,8 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 		scene func(t *testing.T, process *turnProcess) turnScene
 	}{
 		{"an issue's comments, asks, messages and reviews", func(t *testing.T, process *turnProcess) turnScene {
-			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
+			handler := process.handler
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n")
 			return turnScene{
 				holds: turnComment(busy.Key, "the comment that holds the issue"),
 				wait: slices.Concat(
@@ -129,6 +133,235 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				),
 			}
 		}},
+		{"an issue's positional plans", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					request := newDispatchRequest(t, http.MethodPut, "/api/v1/issues/"+busy+"/plans/"+uuid.NewString(),
+						defaultPlanBody(daemonSessionOf("TEST"), 1), "")
+					request.Header.Set("Authorization", "Bearer agent-token")
+					return turnRequest{name: fmt.Sprintf("positional plan %d", i), request: request}
+				}),
+			}
+		}},
+		{"an issue's task plans", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			id := uuid.NewString()
+			body := map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{{"id": "work", "role": "implementer"}}}
+			wantStatus(t, "select the task plan", rig.call(t, http.MethodPut, "/plans/"+id, rig.daemon, body), http.StatusOK)
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the task plan's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("task plan %d", i), request: rig.requestFor(t, http.MethodPut, "/plans/"+id, rig.daemon, body)}
+				}),
+			}
+		}},
+		{"an issue's task takes", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			body := takeTaskBody(uuid.NewString(), uuid.NewString(), rig.revision(t, "work"))
+			wantStatus(t, "take the task", rig.call(t, http.MethodPost, "/tasks/work/take", rig.daemon, body), http.StatusOK)
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the task's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("task take %d", i), request: rig.requestFor(t, http.MethodPost, "/tasks/work/take", rig.daemon, body)}
+				}),
+			}
+		}},
+		{"an issue's run reports", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			team := uuid.NewString()
+			attempt := rig.take(t, "work", team)
+			worker := rig.worker(t, "session-turn-worker")
+			binding := rig.confirm(t, attempt, team, worker)
+			submission := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{Summary: "Finished work", Commit: taskWorkflowHead, Body: "{}"}}
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the report's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("run report %d", i), request: rig.reportRequest(t, attempt, worker, submission, uuid.NewString())}
+				}),
+			}
+		}},
+		{"an issue's ask waits", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			architect := rig.worker(t, "session-turn-architect")
+			wantStatus(t, "publish the architect", rig.call(t, http.MethodPut, "/role-holder-session-set", rig.daemon,
+				map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+			ask := decodeBody[model.Ask](t, wantStatus(t, "open the architect's ask", rig.call(t, http.MethodPost, "/asks", architect,
+				map[string]any{"question": "Which branch ships?"}), http.StatusCreated))
+			snapshot := readPeopleSnapshot(t, rig.routeTour, rig.issue, tourPerson("alice"))
+			var revision int
+			for _, row := range snapshot.People.Asks {
+				if row.ID == ask.ID {
+					revision = row.Revision
+				}
+			}
+			id := uuid.NewString()
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the ask wait's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("ask wait %d", i), request: rig.requestFor(t, http.MethodPut, "/workflow/waits/"+id, architect,
+						map[string]any{"ask_id": ask.ID, "ask_revision": revision})}
+				}),
+			}
+		}},
+		{"an issue's task waits", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			team := uuid.NewString()
+			attempt := rig.take(t, "work", team)
+			worker := rig.worker(t, "session-turn-worker")
+			binding := rig.confirm(t, attempt, team, worker)
+			workflow := decodeBody[report.IssueWorkflowSnapshot](t, wantStatus(t, "read the task key",
+				rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+			var task string
+			for _, held := range workflow.Attempts {
+				if held.ID == attempt {
+					task = held.TaskKey
+				}
+			}
+			wait := report.TaskWaitDeclaration{TaskWaitProof: report.TaskWaitProof{
+				Task: task, Attempt: attempt, Launch: 1, Session: worker.Token, TeamRun: team, BindingID: binding,
+			}, WaitingOn: "The next check run", WakeAt: time.Now().Add(time.Hour)}
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the task wait's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("task wait %d", i), request: rig.requestFor(t, http.MethodPut, "/workflow/waits/"+uuid.NewString(), rig.daemon,
+						map[string]any{"task_wait": wait})}
+				}),
+			}
+		}},
+		{"an issue's result supersessions", func(t *testing.T, process *turnProcess) turnScene {
+			options, github := afterMergeGitHubOptions(t, nil)
+			options.store, options.tracer = process.store, process.observer
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			process.handler, process.store = handler, database
+			rig := &afterMergeRig{handler: handler, database: database, served: served, github: github}
+			issue := rig.issue(t, "Repeated measurements", branchNewestChecks)
+			github.carry("main", branchNewestC)
+			earlier := recordBranchResultAsPerson(t, handler, issue, "bob",
+				resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"}))
+			later := recordBranchResultAsPerson(t, handler, issue, "bob",
+				resultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"}))
+			return turnScene{
+				holds: turnComment(issue, "the comment that holds the measurement's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("supersession %d", i), method: http.MethodPut,
+						target: "/api/v2/results/" + later.ID + "/supersession",
+						body:   supersessionBody(earlier.ID, "The second measurement repeats the check after the gateway was repaired.")}
+				}),
+			}
+		}},
+		{"the gate's task carry", func(t *testing.T, process *turnProcess) turnScene {
+			r, gate, head := turnJoinedGate(t, process)
+			evidence := turnGateEvidence(t, gate, r.issue.Key, head, r.base)
+			return turnScene{
+				holds: turnOwnerHold(process, r.issue.Key),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("withdraw unrecorded carry %d", i), run: func(ctx context.Context) error {
+						return gate.recordTaskCarry(ctx, r.issue.Key, mergewindowtest.Repo, settlementPull, r.base, head, evidence, false)
+					}}
+				}),
+			}
+		}},
+		{"the gate's joined approval", func(t *testing.T, process *turnProcess) turnScene {
+			r, gate, head := turnJoinedGate(t, process)
+			evidence := turnGateEvidence(t, gate, r.issue.Key, head, r.base)
+			if err := gate.recordTaskCarry(t.Context(), r.issue.Key, mergewindowtest.Repo, settlementPull, r.base, head, evidence, true); err != nil {
+				t.Fatal(err)
+			}
+			evidence = turnGateEvidence(t, gate, r.issue.Key, head, r.base)
+			return turnScene{
+				holds: turnOwnerHold(process, r.issue.Key),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("confirm joined approval %d", i), run: func(ctx context.Context) error {
+						return gate.confirmJoinedApproval(ctx, r.issue.Key, mergewindowtest.Repo, settlementPull, "main", r.base, head, evidence, false)
+					}}
+				}),
+			}
+		}},
+		{"the gate's returned task head", func(t *testing.T, process *turnProcess) turnScene {
+			r, gate, head := turnJoinedGate(t, process)
+			snapshot, err := gate.s.readIssueWorkflow(t.Context(), r.issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			producer := snapshot.TaskWorkflow.MergeProducer(mergewindowtest.Repo, settlementPull)
+			return turnScene{
+				holds: turnOwnerHold(process, r.issue.Key),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("keep task head %d", i), run: func(ctx context.Context) error {
+						_, err := gate.returnTaskHead(ctx, r.issue.Key, mergewindowtest.Repo, settlementPull, head, r.base, producer)
+						return err
+					}}
+				}),
+			}
+		}},
+		{"the gate's landed task carry", func(t *testing.T, process *turnProcess) turnScene {
+			r, gate, head := turnJoinedGate(t, process)
+			evidence := turnGateEvidence(t, gate, r.issue.Key, head, r.base)
+			if err := gate.recordTaskCarry(t.Context(), r.issue.Key, mergewindowtest.Repo, settlementPull, r.base, head, evidence, true); err != nil {
+				t.Fatal(err)
+			}
+			r.writeFact(t, settlementPull, "joined", head, "merged", head)
+			snapshot, err := gate.s.readIssueWorkflow(t.Context(), r.issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot.TaskWorkflow
+			pull := before.Pull(mergewindowtest.Repo, settlementPull)
+			source := before.MergeProducer(mergewindowtest.Repo, settlementPull)
+			if !before.JoinedDeliveryOwed(pull, source.Report) {
+				t.Fatal("the protected merge owes no joined delivery")
+			}
+			if err := gate.recordLandedTaskCarry(t.Context(), before, pull, source, evidence.joinedProof.Tree, nil); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err = gate.s.readIssueWorkflow(t.Context(), r.issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := snapshot.TaskWorkflow
+			if current.JoinedDeliveryOwed(current.Pull(mergewindowtest.Repo, settlementPull), source.Report) {
+				t.Fatal("the joined delivery was not recorded")
+			}
+			pull = current.Pull(mergewindowtest.Repo, settlementPull)
+			source = current.MergeProducer(mergewindowtest.Repo, settlementPull)
+			return turnScene{
+				holds: turnOwnerHold(process, r.issue.Key),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("landed task carry %d", i), run: func(ctx context.Context) error {
+						return gate.recordLandedTaskCarry(ctx, current, pull, source, evidence.joinedProof.Tree, nil)
+					}}
+				}),
+			}
+		}},
+		{"the gate's merged joined inputs", func(t *testing.T, process *turnProcess) turnScene {
+			r, gate, head := turnJoinedGate(t, process)
+			r.writeFact(t, settlementPull, "joined", head, "merged", head)
+			snapshot, err := gate.s.readIssueWorkflow(t.Context(), r.issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prior := snapshot.TaskWorkflow
+			pull := prior.Pull(mergewindowtest.Repo, settlementPull)
+			source := prior.MergeProducer(mergewindowtest.Repo, settlementPull)
+			if len(prior.UnheldJoinedInputs(source, pull)) == 0 {
+				t.Fatal("the protected merge owes no input proof")
+			}
+			wait := turnRequests(turnWriters-1, func(i int) turnRequest {
+				request := turnOwnerHold(process, r.issue.Key)
+				request.name = fmt.Sprintf("unchanged issue %d", i)
+				return request
+			})
+			wait = append(wait, turnRequest{name: "settle merged joined inputs", run: func(ctx context.Context) error {
+				return gate.settleMergedJoinedInputs(ctx, prior, pull)
+			}})
+			return turnScene{holds: turnOwnerHold(process, r.issue.Key), wait: wait}
+		}},
 		{"a project's settings", func(t *testing.T, process *turnProcess) turnScene {
 			repository := func(repo string) turnRequest {
 				return turnRequest{
@@ -150,7 +383,8 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			}
 		}},
 		{"a project's document", func(t *testing.T, process *turnProcess) turnScene {
-			document := createProjectDocument(t, process.handler, "TEST", "handbook.md", "alpha\n").ID
+			handler := process.handler
+			document := createProjectDocument(t, handler, "TEST", "handbook.md", "alpha\n").ID
 			return turnScene{
 				holds: turnDocumentComment(document, "the comment that holds the document"),
 				wait: turnRequests(turnWriters, func(i int) turnRequest {
@@ -268,7 +502,14 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
 				t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
 			}
-			if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
+			used := process.store.Pool.Stat().AcquiredConns()
+			if count.InMemory == len(waiting) {
+				used = testwait.Until(t, "the pool to have back each connection that the waiting writers released", func() (int32, bool) {
+					used := process.store.Pool.Stat().AcquiredConns()
+					return used, used == 1
+				})
+			}
+			if used != 1 {
 				t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
 			}
 			process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
@@ -276,6 +517,64 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			requireTurnsSucceed(t, append(waiting, holder)...)
 		})
 	}
+}
+
+func turnWorkflowRig(t *testing.T, process *turnProcess) taskWorkflowRig {
+	t.Helper()
+	tour := newRouteTourOn(t, process.observer, process.store)
+	process.handler, process.store = tour.handler, tour.database
+	issue := tour.issue(t)
+	return taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}
+}
+
+func turnOwnerHold(process *turnProcess, issue string) turnRequest {
+	return turnRequest{name: "the unchanged issue's holder", run: func(ctx context.Context) error {
+		tx, err := process.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+		})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		return tx.Commit(ctx)
+	}}
+}
+
+func turnJoinedGate(t *testing.T, process *turnProcess) (joinedInputRig, *GateReader, string) {
+	t.Helper()
+	r := newJoinedInputRigOn(t, turnWorkflowRig(t, process))
+	const inputPull = settlementPull + 1
+	input := r.commit(t, r.base, "The joined input", map[string]string{"input.txt": "input\n"})
+	head := r.commit(t, input, "The joined delivery", map[string]string{"joined.txt": "joined\n"})
+	r.open(t, inputPull, "input", input)
+	r.open(t, settlementPull, "joined", head)
+	r.h.Exec(`update pull_request_heads
+		set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+		where repo = $1 and number = any($2)`, mergewindowtest.Repo, []int{inputPull, settlementPull}, r.base)
+	r.setPlan(t, map[string]any{"id": "input", "role": "implementer"},
+		map[string]any{"id": "input-review", "role": "reviewer", "attests": []string{"input"}},
+		map[string]any{"id": "joined", "role": "joiner", "needs": []string{"input"}, "merges": true},
+		map[string]any{"id": "joined-review", "role": "reviewer", "attests": []string{"joined"}})
+	r.run(t, "input", "session-turn-input", input, inputPull, "{}")
+	r.run(t, "input-review", "session-turn-input-review", input, inputPull, "{}")
+	r.run(t, "joined", "session-turn-joined", head, settlementPull, "")
+	r.run(t, "joined-review", "session-turn-joined-review", head, settlementPull, "{}")
+	r.deps.Store = process.store
+	return r, NewGateReader(r.deps, nil), head
+}
+
+func turnGateEvidence(t *testing.T, gate *GateReader, issue, head, base string) taskGateResult {
+	t.Helper()
+	snapshot, err := gate.s.readIssueWorkflow(t.Context(), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := gate.taskMergeEvidence(t.Context(), snapshot.TaskWorkflow, head, mergewindowtest.Repo, base, settlementPull)
+	if err != nil || !evidence.accepted || len(evidence.missing) != 0 || evidence.joinedProof == nil {
+		t.Fatalf("the joined carry evidence is %+v, %v", evidence, err)
+	}
+	evidence.verificationBasis.Branch = "joined"
+	return evidence
 }
 
 // The writers wait past the longest wait and the longest queue that a request may be refused for
