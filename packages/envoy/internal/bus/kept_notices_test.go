@@ -211,8 +211,8 @@ func TestDispatchsKeptNoticesDurableIsMadeFromItsRowAtTheStreamsFirstMessage(t *
 	if err := client.PublishKeptLaneGivenUp(ctx, notice); err != nil {
 		t.Fatalf("store a notice: %v", err)
 	}
-	if _, err := client.TakeKeptNotices(ctx, 10); !errors.Is(err, ErrCIPullRefused) {
-		t.Fatalf("a take with no durable = %v, want ErrCIPullRefused", err)
+	if _, err := client.TakeKeptNotices(ctx, 10); !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("a take with no durable = %v, want %v", err, nats.ErrNoResponders)
 	}
 	if err := client.EnsureKeptNoticesDurable(ctx); err != nil {
 		t.Fatalf("make the durable from its row: %v", err)

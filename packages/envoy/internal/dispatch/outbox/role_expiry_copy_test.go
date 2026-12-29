@@ -205,7 +205,7 @@ func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 type uncreatableDurable struct{ KeptLaneReader }
 
 func (uncreatableDurable) TakeKeptNotices(context.Context, int) ([]bus.CIMessage, error) {
-	return nil, bus.ErrCIPullRefused
+	return nil, natsgo.ErrNoResponders
 }
 
 func (uncreatableDurable) EnsureKeptNoticesDurable(context.Context) error {

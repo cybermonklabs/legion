@@ -814,7 +814,7 @@ func TestDispatchMakesItsKeptNoticesDurableAtFirstHoldAndNamesItUncreatableAtCon
 			ctx := rigContext(t)
 
 			_, err = dispatch.TakeKeptNotices(ctx, 1)
-			require.ErrorIs(t, err, bus.ErrCIPullRefused, "Dispatch's pull of a durable the stream lacks")
+			require.ErrorIs(t, err, natsgo.ErrNoResponders, "Dispatch's pull of a durable the stream lacks")
 			err = dispatch.EnsureKeptNoticesDurable(ctx)
 			state, infoErr := dispatch.CIConsumerInfoOn(ctx, topology.KeptNoticesStream, topology.KeptNoticesDurable)
 			require.NoError(t, infoErr)

@@ -47,7 +47,7 @@ func (o *Outbox) takeKeptNotices(ctx context.Context, hold fence) (full, failed 
 		// durable's AckWait.
 		giveBackKeptNotices(taken)
 	}
-	if errors.Is(err, bus.ErrCIPullRefused) {
+	if errors.Is(err, natsgo.ErrNoResponders) {
 		err = deps.KeptLanes.EnsureKeptNoticesDurable(ctx)
 		if err == nil {
 			return false, false
