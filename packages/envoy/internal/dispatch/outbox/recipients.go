@@ -86,8 +86,9 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 // batch reached (pendingEvent.destinations, its published_destinations) or this batch did
 // (outcome.reached, which settleEvent set). A row
 // records a copy that reached its addressee, so a session's full read lists the event from the
-// row's write: a send that failed, was held back or waits on a mention writes no row of its
-// addressee until a later batch reaches it, and a destination NATS refused for good never does.
+// row's write: a send that failed, was held back or waits on a mention adds no row here until a
+// later batch reaches its addressee, and a destination NATS refused for good never does. A role's
+// failed try adds the role's row apart, with the time of that try (roleTries).
 //
 // A session past native.NativeSessionIDMaxBytes, Envoy's bound on a session id, gets no row, so
 // every session row stays inside event_recipients_session's entry limit and none fails the batch's

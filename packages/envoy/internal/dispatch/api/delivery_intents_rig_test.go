@@ -418,8 +418,9 @@ func relayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func
 		with aged as (
 			update delivery_intents
 			set created_at = case when starts_with(last_error, $2) then created_at
-			                      else created_at - interval '25 hours' end,
-			    first_tried_at = first_tried_at - interval '25 hours',
+			                      else created_at - interval '73 hours' end,
+			    first_tried_at = first_tried_at - case when starts_with(last_error, $2) then interval '1 hour'
+			                                           else interval '73 hours' end,
 			    next_attempt_at = now()
 			where post_id = any($1::uuid[]) and state = 'pending'
 			returning event_id)

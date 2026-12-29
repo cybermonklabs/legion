@@ -293,6 +293,16 @@ A fresh database and a deployed one end with the same access, except where a mig
 A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
 
+**A role's event recipient keeps its first try through the first kept copy's expiry.**
+The commit's recipient writer sets `first_try_unknown` to false.
+The outbox decides it when it inserts a row: false where its batch read the event with no counted attempt and no reached, refused or owed destination, else true.
+Nothing changes it later, and a row from an older build keeps the default true.
+Only a failed send or an unanswered holder read records `first_tried_at`; waits for a silent holder, a mention or a controller, and a send fenced before it left, record no try.
+The outbox writes that time once and keeps `maybe_stored` in `last_try_reason` once any try may have arrived.
+`DeleteUnlistedRecipients` keeps every role's row until a day after its event was published, rather than a day after it was created, so an outage cannot erase that record before the first expiry notice copies it to `outbox_role_copy_expiries`.
+Each later end reads the first keep's time and any row's doubt, even after the recipients row is gone.
+Both tables' added columns have constant defaults, so an image rollback needs no schema rollback: the earlier build ignores them, retries events without this limit and uses its own post retry deadline.
+
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
 Before dropping or retyping a table or column that `session_clause_visible` or `session_content_visible` reads, remove that dependency from the function and restore the function after a type change in the same migration.
