@@ -53,25 +53,13 @@ func recentCIPasses(ctx context.Context, pool *store.Pool, liveWindow time.Durat
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, recentCIPassesStatement, liveWindow.Seconds(), ciPassWindow.Seconds())
-	if err != nil {
-		return nil, fmt.Errorf("read the CI reconcile passes: %w", err)
-	}
-	defer rows.Close()
-	passes := []passRecord{}
-	for rows.Next() {
+	newest := true
+	return readCIPasses(ctx, pool, func(rows pgx.Rows) (passRecord, error) {
 		pass, live, err := scanCIPass(rows)
-		if err != nil {
-			return nil, err
-		}
-		newest := len(passes) == 0
 		pass.State = ciPassStateOf(pass, live && held && newest)
-		passes = append(passes, pass)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the CI reconcile passes: %w", err)
-	}
-	return passes, nil
+		newest = false
+		return pass, err
+	}, recentCIPassesStatement, liveWindow.Seconds(), ciPassWindow.Seconds())
 }
 
 const ciPassesWithinStatement = `
@@ -90,23 +78,36 @@ func ciPassesWithin(ctx context.Context, pool *store.Pool, liveWindow time.Durat
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, ciPassesWithinStatement, liveWindow.Seconds(), from, to, ciPassWindow.Seconds())
-	if err != nil {
-		return nil, fmt.Errorf("read the CI reconcile passes: %w", err)
-	}
-	defer rows.Close()
-	passes := []passRecord{}
-	for rows.Next() {
+	return readCIPasses(ctx, pool, func(rows pgx.Rows) (passRecord, error) {
 		var newest bool
 		pass, live, err := scanCIPass(rows, &newest)
-		if err != nil {
-			return nil, err
-		}
 		pass.State = ciPassStateOf(pass, live && held && newest)
-		passes = append(passes, pass)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the CI reconcile passes: %w", err)
+		return pass, err
+	}, ciPassesWithinStatement, liveWindow.Seconds(), from, to, ciPassWindow.Seconds())
+}
+
+func readCIPasses(ctx context.Context, pool *store.Pool, scan func(pgx.Rows) (passRecord, error), statement string, arguments ...any) ([]passRecord, error) {
+	passes := []passRecord{}
+	err := store.AsOwnerIn(ctx, pool, store.OwnerReadsCIReconcilePasses, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, statement, arguments...)
+		if err != nil {
+			return fmt.Errorf("read the CI reconcile passes: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			pass, err := scan(rows)
+			if err != nil {
+				return err
+			}
+			passes = append(passes, pass)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the CI reconcile passes: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return passes, nil
 }
