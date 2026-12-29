@@ -668,18 +668,20 @@ func (f DispatchResultChanged) RecordsOwnCheck() bool {
 }
 
 // DispatchConsumerPosition is how far the Dispatch consumer has read. AckFloorStream stays true
-// after the read. Idle is true only of the moment of the read, so Hold is the count of admission's
-// holds from before it: an idle read says nothing of a hold that began later.
+// after the read. Idle is true only of the moment of the read, and a CoveredThrough past the ack
+// floor only of the hold it was read for, so HoldVersion is that hold's version from before the
+// read: neither says anything of a hold that began later.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
+	CoveredThrough int64
+	HoldVersion    uint64
 	Idle           bool
-	Hold           uint64
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 
 func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return p.AckFloorStream >= target || p.Idle
+	return max(p.AckFloorStream, p.CoveredThrough) >= target || p.Idle
 }
 
 type IssueStatus struct {
