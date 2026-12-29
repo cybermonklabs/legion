@@ -222,7 +222,11 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 	}
 	if row.attempt.commentID == nil {
-		comment, err := p.github.CreateIssueComment(p.whileFenced(ctx), token, owner, repo, row.number, row.commentBody())
+		comment, err := p.postComment(ctx, token, owner, repo, row)
+		if errors.Is(err, errProjectTurnedPrivate) {
+			p.rejudged++
+			return nil
+		}
 		if err != nil {
 			return p.githubWriteRefusal(ctx, row, "post the close comment", err, false)
 		}
@@ -237,7 +241,7 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	if err := p.markCloseSent(ctx, &row); err != nil {
 		return err
 	}
-	if err := p.github.ClosePullRequest(p.whileFenced(ctx), token, owner, repo, row.number); err != nil {
+	if err := p.github.ClosePullRequest(p.whileFenced(ctx, nil), token, owner, repo, row.number); err != nil {
 		return p.githubWriteRefusal(ctx, row, "close the pull request", err, true)
 	}
 	return p.finish(ctx, row, commentURL)
