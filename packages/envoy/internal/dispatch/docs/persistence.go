@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -77,7 +78,7 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
 	var update []byte
-	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stamp, err := p.loadStored(ctx, room, nil, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		update, err = stateThrough(p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
 			return err
@@ -99,7 +100,9 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 	return persistence.LoadResult{Update: update, Version: persistence.Version(stamp.Version)}, nil
 }
 
-func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {
+// loadStored folds the stored edits up to the version that end reads in the same snapshot, or up to the head
+// where end is nil. The stamp is that of the head in both cases.
+func (p *PgVersioned) loadStored(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), use func(through persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
 	}
@@ -112,12 +115,17 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 		return DocumentStamp{}, fmt.Errorf("begin document load: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	stored, err := readStoredLog(ctx, tx, room)
+	bound := int64(math.MaxInt64)
+	if end != nil {
+		if bound, err = end(ctx, tx); err != nil {
+			return DocumentStamp{}, err
+		}
+	}
+	stored, err := readStoredLog(ctx, tx, room, bound)
 	if err != nil {
 		return DocumentStamp{}, err
 	}
-	head := persistence.Version(stored.stamp.Version)
-	if head == 0 {
+	if stored.through == 0 {
 		if err := tx.Commit(ctx); err != nil {
 			return DocumentStamp{}, fmt.Errorf("commit document load: %w", err)
 		}
@@ -125,17 +133,18 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	}
 	var cuts *guardedCuts
 	if stored.marked {
-		if cuts, err = readGuardedCuts(ctx, tx, room, int64(head)); err != nil {
+		if cuts, err = readGuardedCuts(ctx, tx, room, stored.through); err != nil {
 			return DocumentStamp{}, err
 		}
 	}
-	if err := p.foldRead(ctx, tx, room, head, stored.rows, stored.bytes, "document load", cuts, func(updates updateSource) error {
-		return use(head, updates, cuts)
+	through := persistence.Version(stored.through)
+	if err := p.foldRead(ctx, tx, room, through, stored.rows, stored.bytes, "document load", cuts, func(updates updateSource) error {
+		return use(through, updates, cuts)
 	}); err != nil {
 		return DocumentStamp{}, err
 	}
 	if stored.rows > 1 {
-		p.noted(room, int64(head))
+		p.noted(room, stored.through)
 	}
 	return stored.stamp, nil
 }

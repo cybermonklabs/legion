@@ -679,7 +679,12 @@ func (s *server) withDocumentWriter(w http.ResponseWriter, r *http.Request) (*ht
 	if !ok {
 		return r, false
 	}
-	return r.WithContext(docs.WithPointerCaller(r.Context(), caller)), true
+	reader, err := s.graphReader(r.Context(), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return r, false
+	}
+	return r.WithContext(docs.WithPointerCaller(r.Context(), reader)), true
 }
 
 func (s *server) storeArtifact(

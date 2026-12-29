@@ -654,3 +654,163 @@ func TestARequirementOfASpecRebuildRefsMarkedAnswersFromItsIndex(t *testing.T) {
 		t.Fatalf("?to= r9 after rebuild-refs answers %+v, want the block r9 at version 1 with its words", read)
 	}
 }
+
+func (r owedSpecRig) insertIn(artifactID, after, markdown string) *httptest.ResponseRecorder {
+	r.t.Helper()
+	return dispatchRequest(r.t, r.handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "insert", "after": after, "markdown": markdown}},
+	}, "alice")
+}
+
+func requireNoDocumentHolds(t *testing.T, name string, response *httptest.ResponseRecorder, code, address string) {
+	t.Helper()
+	expectRefusal(t, name, response, http.StatusBadRequest, code, `"serves"`, address+", which no document holds")
+	if retry := response.Header().Get("Retry-After"); retry != "" {
+		t.Fatalf("%s: Retry-After %q, want none: a retry of a wrong pointer is refused again", name, retry)
+	}
+}
+
+func TestAPointerAtANewBlockOfAnOwedDocumentAsksForARetry(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "Notes.\n").Artifact.ID
+	serving := checkServing("c1", rig.address("r1"))
+	upload := func() *httptest.ResponseRecorder { return uploadChecks(t, rig.handler, rig.issue, serving) }
+	edit := func() *httptest.ResponseRecorder { return rig.insertIn(notes, "end", serving) }
+	create := func() *httptest.ResponseRecorder {
+		return createIssueRequest(t, rig.handler, map[string]any{
+			"project": "OWED", "title": "A child that serves the owed spec", "parent": rig.issue, "force": true,
+			"spec": planTaskServing("t1", rig.address("r1")),
+		})
+	}
+	countIssues := func() (issues int) {
+		t.Helper()
+		if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from issues`).Scan(&issues); err != nil {
+			t.Fatalf("count the issues: %v", err)
+		}
+		return issues
+	}
+	words, issues := documentMarkdown(t, rig.handler, notes), countIssues()
+
+	rig.requireOwed("an upload whose check serves the owed version's requirement r1", upload())
+	if state := readChecks(t, rig.database, rig.issue); state.ID != "" {
+		t.Fatalf("the refused upload left checks.md %+v, want no document", state)
+	}
+	rig.requireOwed("an edit that inserts a check serving r1", edit())
+	if after := documentMarkdown(t, rig.handler, notes); after != words {
+		t.Fatalf("notes.md after the refused edit reads %q, want %q unchanged", after, words)
+	}
+	rig.requireOwed("a child issue whose spec serves r1", create())
+	if after := countIssues(); after != issues {
+		t.Fatalf("the refused create left %d issues, want %d", after, issues)
+	}
+
+	rig.reconcile()
+	wantStatus(t, "the same upload once indexed", upload(), http.StatusCreated)
+	wantStatus(t, "the same edit once indexed", edit(), http.StatusOK)
+	wantStatus(t, "the same create once indexed", create(), http.StatusCreated)
+}
+
+func TestAPointerAtABlockThatNoIndexedDocumentHoldsIsRefusedAsBefore(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", ":::requirement{#r7}\nThe notes hold one requirement.\n:::\n").Artifact.ID
+	if indexed := blockIndexVersion(t, rig.database, notes); indexed == nil {
+		t.Fatal("notes.md is owed its block index, want it indexed by its own write")
+	}
+	document := "dispatch://" + rig.issue + "/artifact/"
+	for name, address := range map[string]string{
+		"a block that the indexed notes.md does not hold": refs.BlockRef(document+"notes-md", "nowhere"),
+		"a block of a document that does not exist":       refs.BlockRef(document+"absent-md", "r1"),
+	} {
+		requireNoDocumentHolds(t, "an upload serving "+name, uploadChecks(t, rig.handler, rig.issue, checkServing("c1", address)), "INVALID_MARKDOWN", address)
+	}
+	if state := readChecks(t, rig.database, rig.issue); state.ID != "" {
+		t.Fatalf("the refused uploads left checks.md %+v, want no document", state)
+	}
+
+	rig.reconcile()
+	address := rig.address("nowhere")
+	requireNoDocumentHolds(t, "an upload serving a block that the spec does not hold once indexed",
+		uploadChecks(t, rig.handler, rig.issue, checkServing("c1", address)), "INVALID_MARKDOWN", address)
+}
+
+func TestAPointerIntoAnOwedDocumentTheCallerMayNotSeeIsRefusedAsBefore(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	upload := func(login string) *httptest.ResponseRecorder {
+		return rig.post("/artifacts", map[string]any{"name": "checks.md", "content": checkServing("c1", rig.address("r1"))}, login)
+	}
+	withHiddenDocument(t, rig.database, rig.refKey, func() {
+		requireNoDocumentHolds(t, "bob's upload serving r1 of the spec alice keeps to herself", upload("bob"), "INVALID_MARKDOWN", rig.address("r1"))
+		rig.requireOwed("alice's upload serving r1 of her own spec", upload("alice"))
+	})
+}
+
+func TestAnEditBesideAStandingPointerIntoAnOwedDocumentLands(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	wantStatus(t, "an upload serving r9, whose row version 1 left", uploadChecks(t, rig.handler, rig.issue, checkServing("c1", rig.address("r9"))), http.StatusCreated)
+	checks := readChecks(t, rig.database, rig.issue).ID
+	rig.reconcile()
+	rig.owed = uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "spec.md", rig.secondVersion("k2")).Version.Number
+	if indexed := blockIndexVersion(t, rig.database, rig.specID); indexed != nil {
+		t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", rig.owed, *indexed)
+	}
+
+	wantStatus(t, "a paragraph inserted beside the standing pointer at r9", rig.insertIn(checks, "end", "A note beside the check."), http.StatusOK)
+	rig.requireOwed("a new pointer at r9, whose row is gone", rig.insertIn(checks, "end", checkServing("c2", rig.address("r9"))))
+}
+
+func TestAWrongPointerInsideTheOwedDocumentItselfIsRefusedAsBefore(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	address := rig.address("nowhere")
+	requireNoDocumentHolds(t, "an edit of the owed spec that inserts a check serving a block that the spec does not hold",
+		rig.insertIn(rig.specID, "end", checkServing("k3", address)), "INVALID_OP", address)
+}
+
+func TestAnInsertThatDoesNotFitIsRefusedAsBeforeWhileItsPointersDocumentIsOwed(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", ":::requirement{#r7}\nThe notes hold one requirement.\n:::\n").Artifact.ID
+	insert := func() *httptest.ResponseRecorder {
+		return rig.insertIn(notes, "The notes hold one requirement.", checkServing("c1", rig.address("r1")))
+	}
+	expectRefusal(t, "a check inserted in a requirement while its target's document is owed", insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `"r7"`)
+
+	rig.reconcile()
+	expectRefusal(t, "the same insert once indexed", insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `after: "block:r7"`)
+}
+
+func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
+	t.Parallel()
+	_, v1 := readOpenAPI(t, apiV1)
+	for _, path := range []string{
+		"/api/v1/artifacts/{id}/edits",
+		"/api/v1/artifacts/{id}/rebuild",
+		"/api/v1/comments/{id}/accept",
+		"/api/v1/issues",
+		"/api/v1/issues/{key}/artifacts",
+		"/api/v1/issues/{key}/artifacts/{slug}/edits",
+		"/api/v1/projects/{key}/artifacts",
+		"/api/v1/projects/{key}/artifacts/{slug}/edits",
+	} {
+		if !strings.Contains(v1.Paths[path]["post"].Description, "409 BLOCK_INDEX_OWED") {
+			t.Errorf("POST %s answers 409 BLOCK_INDEX_OWED, which its description does not say", path)
+		}
+	}
+	_, v2 := readOpenAPI(t, apiV2)
+	for _, route := range []struct{ method, path string }{
+		{"post", "/api/v2/artifacts/{id}/edits"},
+		{"post", "/api/v2/artifacts/{id}/rebuilds"},
+		{"put", "/api/v2/comments/{id}/state"},
+		{"post", "/api/v2/issues"},
+		{"post", "/api/v2/issues/{key}/artifacts"},
+		{"post", "/api/v2/projects/{key}/artifacts"},
+	} {
+		if _, listed := v2.Paths[route.path][route.method].RefusalCodes["BLOCK_INDEX_OWED"]; !listed {
+			t.Errorf("%s %s answers 409 BLOCK_INDEX_OWED, which its x-refusal-codes does not list", route.method, route.path)
+		}
+	}
+}

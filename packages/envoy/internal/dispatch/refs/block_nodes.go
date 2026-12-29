@@ -398,6 +398,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			continue
 		}
 		b.moved = append(b.moved, link.target)
+		b.dropped = append(b.dropped, link.blockPair)
 		fromKind, address := link.from(b.refKey)
 		if !graphstore.AddressFits(address) || !graphstore.AddressFits(link.target.ID) {
 			continue
@@ -596,12 +597,32 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
 	}
 }
 
+func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
+	blockIDs = make([]string, len(pairs))
+	kinds = make([]string, len(pairs))
+	toKinds = make([]string, len(pairs))
+	toIDs = make([]string, len(pairs))
+	for i, pair := range pairs {
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
+	}
+	return blockIDs, kinds, toKinds, toIDs
+}
+
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+	if len(b.dropped) > 0 {
+		blockIDs, kinds, toKinds, toIDs := pairColumns(b.dropped)
+		batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
+			delete from block_refs r
+			using unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
+			where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
+			  and r.to_kind = p.to_kind and r.to_id = p.to_id
+		`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
+	}
 	pairs := b.pairs
-	blockIDs := make([]string, len(pairs))
-	kinds := make([]string, len(pairs))
-	toKinds := make([]string, len(pairs))
-	toIDs := make([]string, len(pairs))
+	if len(pairs) == 0 {
+		return
+	}
+	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
 	toTypes := make([]*string, len(pairs))
 	nodeKinds := make([]*string, len(pairs))
 	nodeAddresses := make([]*string, len(pairs))
@@ -614,7 +635,6 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		}
 	}
 	for i, pair := range pairs {
-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
 		if len(pair.toTypes) > 0 {
 			joined := strings.Join(pair.toTypes, " ")
 			toTypes[i] = &joined
@@ -622,20 +642,6 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		if pair.nodeKind != "" {
 			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
 		}
-	}
-	var scopeKinds, scopeBlocks []string
-	if b.scope != nil {
-		scopeKinds, scopeBlocks = b.scope.kinds, b.scope.blocks
-	}
-	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
-		delete from block_refs r
-		where r.artifact_id = $1 and not exists (
-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-		  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
-	if len(pairs) == 0 {
-		return
 	}
 	batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
 		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)

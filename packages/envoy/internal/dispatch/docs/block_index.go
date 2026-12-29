@@ -472,11 +472,24 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 	return windowed, tx.Commit(ctx)
 }
 
-var latestDocumentText = `
-		select ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0) from artifact_versions v
+// windowSource names what windowDocument reads of a document before the owner's lock: the newest
+// version, whose text no write changes, and the stand of the block index, whose rows the match of
+// that text takes its ids from.
+const windowSource = `v.number || ' ' || coalesce((
+			select concat_ws(' ', b.version, b.store_owed_at) from document_block_versions b
+			where b.artifact_id = v.artifact_id
+		), '')`
+
+var newestDocumentVersion = ` from artifact_versions v
 		where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
 		order by v.number desc limit 1
 	`
+
+var latestWindowSource = `
+		select ` + windowSource + newestDocumentVersion
+
+var latestDocumentText = `
+		select ` + windowSource + `, ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0)` + newestDocumentVersion
 
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
 	switch retired, err := documentRetired(ctx, s.store.Pool, artifactID); {
@@ -502,6 +515,28 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	case err != nil:
 		return false, err
 	}
+	var source, stored string
+	var declared int
+	err = s.store.Pool.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source, &stored, &declared)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read the latest version of %s for its windows: %w", artifactID, err)
+	}
+	switch {
+	case unreadable || !hasState:
+		markdown, blocks = stored, nil
+	case markdown != stored:
+		if err := pmdoc.AdmitDeclared(declared); err != nil {
+			return false, newerContent(err)
+		}
+		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, s.store.Pool, artifactID, stored, markdown, blocks,
+			"dispatch: block index cannot read back a document version; its windows cover no block")
+		if err != nil {
+			return false, err
+		}
+	}
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -522,27 +557,15 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, tx.Commit(ctx)
 		}
 	}
-	var stored string
-	var declared int
-	err = tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&stored, &declared)
+	var locked string
+	err = tx.QueryRow(ctx, latestWindowSource, artifactID).Scan(&locked)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
-	}
-	switch {
-	case unreadable || !hasState:
-		markdown, blocks = stored, nil
-	case markdown != stored:
-		if err := pmdoc.AdmitDeclared(declared); err != nil {
-			return false, newerContent(err)
-		}
-		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
-			"dispatch: block index cannot read back a document version; its windows cover no block")
-		if err != nil {
-			return false, err
-		}
+	case locked != source:
+		return false, nil
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, artifactID, markdown, blocks); err != nil {
 		return false, err
@@ -785,11 +808,12 @@ func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	settled, err := refs.SettleOwed(ctx, tx, source)
-	if err != nil || !settled {
+	// A reindex of the document writes the row of document_block_versions before the owed row too.
+	if err := oweDocumentIndex(ctx, tx, source.ID, s.markingRule); err != nil {
 		return false, err
 	}
-	if err := oweDocumentIndex(ctx, tx, source.ID, s.markingRule); err != nil {
+	settled, err := refs.SettleOwed(ctx, tx, source)
+	if err != nil || !settled {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -827,14 +851,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
-	var unreadable error
-	switch {
-	case ctx.Err() != nil:
-		return false, false, ctx.Err()
-	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
-		unreadable = err
-	case err != nil:
+	pass, found, err := s.preparePass(ctx, s.store.Pool, document.id, refs.TextAges{})
+	if err != nil || !found {
 		return false, false, err
 	}
 
@@ -855,45 +873,32 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, nil
 	}
 	var version int
-	var stored string
-	var stamp *int
-	var declared int
-	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.text, v.renderer_version, v.declared, v.created_at,
-		       `+owedBlockIndexCondition+`,
+		select v.number, `+owedBlockIndexCondition+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
-			select latest.number, `+versions.TextOf("latest")+` as text, latest.renderer_version,
-			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.created_at
-			from artifact_versions latest
+			select latest.number from artifact_versions latest
 			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
 			order by latest.number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &versionAt, &owed, &markedAt)
+	`, document.id, s.markingRule).Scan(&version, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
 	if err != nil {
 		return false, false, fmt.Errorf("re-read the block index owed by %s: %w", document.id, err)
 	}
-	if version != document.version || !owed {
+	if version != pass.version || !owed {
 		return false, false, nil
 	}
 	switch {
-	case unreadable != nil || !hasState:
-		if unreadable != nil {
-			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
-				"artifact", document.id, "error", LoggedError(unreadable))
-		}
-		markdown, blocks = stored, nil
-	case markedAt != nil && markdown != stored:
+	case markedAt != nil && (pass.text == textRespelled || pass.text == textAhead):
 		return false, true, nil
-	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):
+	case pass.text == textAhead:
 		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
 			"artifact", document.id, "version", version)
 		return false, false, nil
@@ -904,7 +909,10 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
-	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
+	published, err := s.indexPreparedPass(queued, tx, pass)
+	if errors.Is(err, refs.ErrTextAgesMoved) {
+		return false, false, nil
+	}
 	if err != nil {
 		return false, false, err
 	}
@@ -923,12 +931,24 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 }
 
 func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
-	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
+	eventID, err := versionEventID(ctx, tx, owner.IssueKey, artifactID, version)
 	if err != nil {
 		return model.Event{}, err
 	}
+	return s.indexPreparedPass(ctx, tx, preparedPass{
+		artifactID: artifactID, version: version, versionAt: versionAt, issueKey: owner.IssueKey, eventID: eventID,
+		markdown: markdown, blocks: blocks, tree: versionTree(s.logger, artifactID, markdown, blocks, tree),
+	})
+}
+
+func (s *Service) indexPreparedPass(ctx context.Context, tx pgx.Tx, pass preparedPass) (model.Event, error) {
+	artifactID := pass.artifactID
 	publicationSeq := graphstore.LatestEvent
-	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
+	_, stated, err := s.indexRenderedVersion(ctx, tx, renderedVersion{
+		artifactID: artifactID, number: pass.version, at: pass.versionAt,
+		markdown: pass.markdown, blocks: pass.blocks, tree: pass.tree,
+		publicationSeq: &publicationSeq, ages: pass.ages,
+	})
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -941,9 +961,9 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	if err != nil {
 		return model.Event{}, err
 	}
-	payload := model.ReferencesPublishedEventPayload{ArtifactID: artifactID, Version: version}
-	if eventID != graphstore.NoEvent {
-		payload.VersionEventID = &eventID
+	payload := model.ReferencesPublishedEventPayload{ArtifactID: artifactID, Version: pass.version}
+	if pass.eventID != graphstore.NoEvent {
+		payload.VersionEventID = &pass.eventID
 	}
 	var published model.Event
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
@@ -956,7 +976,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 			}
 			refs.QueueStamp(b, "artifact", artifactID)
 		}
-		graphstore.QueueCaused(b, stated, eventID)
+		graphstore.QueueCaused(b, stated, pass.eventID)
 		return nil
 	}); err != nil {
 		return model.Event{}, err
@@ -964,7 +984,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	return published, nil
 }
 
-func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
+func versionEventID(ctx context.Context, q refs.BatchQueryer, issueKey *string, artifactID string, version int) (int64, error) {
 	eventID := graphstore.NoEvent
 	batch := &pgx.Batch{}
 	restore := store.QueueStatementTimeout(batch, versionEventStatementTimeout)
@@ -977,14 +997,14 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		          and exists (select 1 from artifacts a where a.id = $2::uuid and a.is_primary))
 		order by id desc
 		limit 1
-	`, owner.IssueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).QueryRow(func(row pgx.Row) error {
+	`, issueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&eventID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		return nil
 	})
 	restore()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return graphstore.NoEvent, fmt.Errorf("read the event that recorded version %d of %s: %w", version, artifactID, err)
 	}
 	return eventID, nil

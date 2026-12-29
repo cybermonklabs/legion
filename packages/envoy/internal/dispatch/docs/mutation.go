@@ -414,9 +414,11 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			var invalidPrecondition *ErrInvalidPrecondition
 			var failedPrecondition *ErrPreconditionFailed
 			var answeredAsk *ErrAnsweredAskKept
+			var indexOwed *BlockIndexOwedError
 			if !isEditRefusal(checkErr) && !errors.Is(checkErr, pmdoc.ErrBlockPointer) && !errors.Is(checkErr, ErrDocSchema) &&
 				!errors.As(checkErr, &invalidAsk) && !errors.As(checkErr, &invalidPrecondition) &&
-				!errors.As(checkErr, &failedPrecondition) && !errors.As(checkErr, &answeredAsk) {
+				!errors.As(checkErr, &failedPrecondition) && !errors.As(checkErr, &answeredAsk) &&
+				!errors.As(checkErr, &indexOwed) {
 				return checkErr
 			}
 			*candidate.cause = checkErr
@@ -528,6 +530,17 @@ func WithPointerCaller(ctx context.Context, caller model.Actor) context.Context 
 	return context.WithValue(ctx, pointerCallerKey{}, caller)
 }
 
+// BlockIndexOwedError refuses a new pointer at a block that the index does not hold, of a document
+// whose newest version is not indexed. That version can hold the block, so the same write can land later.
+type BlockIndexOwedError struct {
+	Document, Block string
+	Version         int
+}
+
+func (e *BlockIndexOwedError) Error() string {
+	return fmt.Sprintf("the server cannot find %s: version %d of %s is not in the block index", e.Block, e.Version, e.Document)
+}
+
 func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
 	if err := pmdoc.CheckBlockPointers(tree, prior, func(pointers []pmdoc.BlockPointer) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
@@ -535,7 +548,11 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 			return pmdoc.BlockWriting{}, nil, err
 		}
 		caller, _ := ctx.Value(pointerCallerKey{}).(model.Actor)
-		return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), pointers, caller)
+		writing, found, err := refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), pointers, caller)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		return writing, found, refuseOwedTargets(ctx, tx, writing.Document, pointers, found, caller)
 	}); err != nil {
 		return err
 	}
@@ -546,6 +563,32 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		}
 		return address.IssueKey, nil
 	})
+}
+
+func refuseOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []pmdoc.BlockPointer, found map[string]pmdoc.BlockTarget, caller model.Actor) error {
+	if caller.Viewer == nil {
+		// A write that the server makes for itself carries no caller, and nobody sends it again.
+		return nil
+	}
+	// found holds each block of the written document itself, so a block missing there is wrong, not late.
+	asked := map[string]bool{written: true}
+	for _, pointer := range pointers {
+		nodeID := text.TargetID(pointer.Target)
+		document, _, _ := strings.Cut(nodeID, "#")
+		if _, held := found[nodeID]; held || asked[document] {
+			continue
+		}
+		asked[document] = true
+		block, owed, err := refs.OwedBlockNode(ctx, tx, caller, nodeID)
+		if err != nil {
+			return err
+		}
+		// A document that the caller may not see answers as one that does not exist.
+		if owed && block.Seen {
+			return &BlockIndexOwedError{Document: block.Node.Document, Block: block.Node.Ref, Version: block.Version}
+		}
+	}
+	return nil
 }
 
 func addressOfDocument(ctx context.Context, tx pgx.Tx, artifactID string) (refs.DocumentAddress, error) {

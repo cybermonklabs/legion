@@ -98,7 +98,10 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
+	return s.indexRenderedVersion(ctx, tx, renderedVersion{
+		artifactID: artifactID, number: version, at: versionAt,
+		markdown: markdown, blocks: offsetBlocks(rendered.offsets), tree: rendered.tree, settled: settled,
+	})
 }
 
 func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
@@ -169,35 +172,58 @@ func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, e
 	}, nil
 }
 
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+// renderedVersion is a version with the blocks of its rendering. tree is versionTree's answer for
+// it: nil where the markdown does not read back, and nothing below parses it again.
+type renderedVersion struct {
+	artifactID     string
+	number         int
+	at             time.Time
+	markdown       string
+	blocks         []model.ArtifactBlock
+	tree           *pmdoc.Node
+	settled        *askBlockSources
+	publicationSeq *int64
+	ages           *refs.TextAges
+}
+
+func (s *Service) versionBlocks(ctx context.Context, tx pgx.Tx, version renderedVersion) (refs.VersionBlocks, error) {
+	artifactID, blocks, tree := version.artifactID, version.blocks, version.tree
+	record, err := indexedVersionOf(ctx, tx, artifactID, version.number)
+	if err != nil {
+		return refs.VersionBlocks{}, err
+	}
+	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(version.markdown)
+	pointers := blockPointers(blocks, tree)
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, version.settled))
+	if err != nil {
+		return refs.VersionBlocks{}, err
+	}
+	return refs.VersionBlocks{
+		ArtifactID: artifactID, Record: record, Number: version.number, At: version.at,
+		Markdown: version.markdown, Blocks: blocks, Located: located, Pointers: pointers,
+		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
+		PublicationSeq: version.publicationSeq, Ages: version.ages,
+	}, nil
+}
+
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, version renderedVersion) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	end, err := boundWholeVersionIndex(ctx, tx)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	record, err := indexedVersionOf(ctx, tx, artifactID, version)
+	planned, err := s.versionBlocks(ctx, tx, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
-	tree = versionTree(s.logger, artifactID, markdown, blocks, tree)
-	pointers := blockPointers(blocks, tree)
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled))
-	if err != nil {
-		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
-	}
-	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
-		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
-		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
-		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
-		PublicationSeq: publicationSeq,
-	})
+	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, planned)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, version.artifactID, version.number, version.at, planned.Located, moved,
+		refs.MentionExcerpts(version.markdown, version.blocks, planned.Located, s.origins), won)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}

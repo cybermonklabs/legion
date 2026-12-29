@@ -112,10 +112,10 @@ type indexedLink struct {
 	named     bool
 }
 
-// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links read with
-// the predicate the reconciling delete visits them by, each with the block types it points at, so
-// a plan can tell a link whose attribute now names other types, and the version its blocks stand
-// at, all in the read phase of the write that plans the indexing (PlanBlocks).
+// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, every link of its
+// block_refs, since a plan deletes only the links it reads here, each with the block types it
+// points at, so a plan can tell a link whose attribute now names other types, and the version its
+// blocks stand at, all in the read phase of the write that plans the indexing (PlanBlocks).
 func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
@@ -168,14 +168,7 @@ func indexedBefore(ctx context.Context, q store.Queryer, artifactID string, vers
 	if *stand.latestIndexed < version {
 		return *stand.latestIndexed, nil
 	}
-	var before int
-	if err := q.QueryRow(ctx, `
-		select coalesce(max(version), 0) from document_indexed_versions
-		where artifact_id = $1 and version < $2
-	`, artifactID, version).Scan(&before); err != nil {
-		return 0, fmt.Errorf("read the latest version of %s indexed before %d: %w", artifactID, version, err)
-	}
-	return before, nil
+	return LatestIndexedBelow(ctx, q, artifactID, version)
 }
 
 // textSince is, for each block whose text this pass records (bodies, its text in this version),
@@ -316,6 +309,9 @@ type VersionBlocks struct {
 	// PublicationSeq is set only by a late index: its own publication event, rather than the
 	// indexed version's cause, supplies the position of a previously unlisted mention.
 	PublicationSeq *int64
+	// Ages answers since when each changed text stands, for a caller that read them before its
+	// lock. With none, the plan reads the versions itself (textSince).
+	Ages *TextAges
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -381,6 +377,9 @@ type BlockIndexing struct {
 	// between an ask and a decision holds the same pair, which hangs on another node now. Each
 	// carries the node it hangs on after the move, which queueBlockRefs writes into its row.
 	rehomed []indexedLink
+	// dropped is each stored link the version holds no more, as block_refs keys it, one whose
+	// address does not fit the store's key among them: it has a row and no tuple.
+	dropped []blockPair
 	// copied is each surviving null-stamped link that took its newest tuple's positive
 	// publication position, which queueCopied writes into its row.
 	copied []indexedLink
@@ -549,7 +548,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version.Blocks)
 	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, fits, now)
-	if err := indexing.planTextSince(ctx, q, index); err != nil {
+	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
 		return BlockIndexing{}, err
 	}
 	indexing.candidates = aloneCandidates(version.Blocks, indexing.candidates)
@@ -712,8 +711,9 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.Grap
 // planTextSince is the step of a pass that dates the texts planBlockTexts recorded: a changed
 // block's row and its text are recorded at the version its text stands since (textSince), and a
 // deleted block's text at this version, so the text a reader reads at an indexed version is the
-// latest row at or before it, as ever, and the row a block's changed_version names.
-func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, index BlockIndex) error {
+// latest row at or before it, as ever, and the row a block's changed_version names. It fails with
+// ErrTextAgesMoved where ages are of other versions than index asks for.
+func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, index BlockIndex, ages *TextAges) error {
 	b.textVersions = make([]int32, len(b.textIDs))
 	for position := range b.textVersions {
 		b.textVersions[position] = int32(b.version)
@@ -725,8 +725,16 @@ func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, inde
 	if err != nil {
 		return err
 	}
-	if b.since, b.sinceAt, err = textSince(ctx, q, b.form, b.artifactID, b.version, b.versionAt, before, b.texts[:len(b.ids)]); err != nil {
-		return err
+	texts := b.texts[:len(b.ids)]
+	switch {
+	case ages == nil:
+		if b.since, b.sinceAt, err = textSince(ctx, q, b.form, b.artifactID, b.version, b.versionAt, before, texts); err != nil {
+			return err
+		}
+	case ages.Before != before || ages.Version != b.version:
+		return ErrTextAgesMoved
+	default:
+		b.since, b.sinceAt = ages.textSince(b.version, b.versionAt, texts)
 	}
 	copy(b.textVersions, b.since)
 	return nil
@@ -1347,27 +1355,32 @@ type blockState struct {
 }
 
 // writeWindows writes windows as the windows of owner ownerKey, of kind kind, in the caller's
-// transaction: each takes the id "<owner key>#<its id suffix>" through
-// embeddings_enqueue_window, which rewrites a row only where the hash of its text moved, and the
-// owner's rows of that kind the new set does not name are deleted. Rewriting an owner's windows
-// when none of them changed therefore leaves every row's vector, attempts and wait as they
-// stand, and an owner left with no block loses every window it had.
+// transaction: each takes the id "<owner key>#<its id suffix>", a row is rewritten, and its
+// attempts and its wait begin again, only where the hash of its text moved, and the owner's rows
+// of that kind the new set does not name are deleted. Rewriting an owner's windows when none of
+// them changed therefore leaves every row's vector, attempts and wait as they stand, and an owner
+// left with no block loses every window it had.
 //
 // The whole write is one statement, so a document of fifty windows costs one round trip, and the
 // marker that listed the owner is settled in that same round trip, an item's and a document's
 // alike (clearItemWindowsOwed, WriteDocumentWindows). It is the last statement of the
 // transaction that sends it, and everything it writes was decided before it, so the transaction
 // takes its transaction id here and holds it only to the commit (WriteDocumentWindows,
-// WriteItemWindows). The windows go through jsonb_to_recordset in the top-level select; the
-// state query, the stamp of what it returns and the delete are common table expressions, and
-// Postgres runs a data-modifying one exactly once and to completion whether or not the select
-// reads it. The delete cannot race the enqueue: it names only ids the new set does not hold, and
-// the enqueue writes only ids it does.
+// WriteItemWindows).
 //
-// The delete names the kind twice, as the parameter and in the literal list of every window
-// kind, because a generic plan knows nothing of what the parameter holds: the literal list is
-// what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
-// rows through that index.
+// The stored rows that go or change are locked first, in the order of kind and id. The embedding
+// worker waits for the same rows in that order (embedqueue), so neither can hold a row the other
+// waits for while it waits for one the other holds. The delete and the insert read their rows
+// from the part that locks them, since Postgres runs the parts of a statement in no order of
+// their own and never runs a select that nothing reads.
+//
+// The stored windows meet the wanted ones in a full join, which Postgres can run as a hash or a
+// merge join alone, so no estimate makes the write grow with the square of the windows.
+//
+// The read of the stored windows names the kind twice, as the parameter and in the literal list
+// of every window kind, because a generic plan knows nothing of what the parameter holds: the
+// literal list is what lets the planner prove embeddings_window_owner's partial predicate and
+// read the owner's rows through that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
@@ -1401,15 +1414,22 @@ func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itembloc
 // arguments.
 func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
 	type row struct {
-		Suffix string   `json:"suffix"`
 		Text   string   `json:"text"`
 		Covers []string `json:"covers"`
 	}
-	rows := make([]row, len(windows))
-	ids := make([]string, len(windows))
-	for i, window := range windows {
-		rows[i] = row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
-		ids[i] = ownerKey + "#" + window.IDSuffix
+	rows := make([]row, 0, len(windows))
+	ids := make([]string, 0, len(windows))
+	places := make(map[string]int, len(windows))
+	for _, window := range windows {
+		id, written := ownerKey+"#"+window.IDSuffix, row{Text: window.Text, Covers: window.Covers}
+		// A block can carry the very id that names a piece of a longer one (itemblocks.Windows), and
+		// one insert cannot write a row twice.
+		if place, named := places[id]; named {
+			rows[place] = written
+			continue
+		}
+		places[id] = len(ids)
+		rows, ids = append(rows, written), append(ids, id)
 	}
 	payload, err := json.Marshal(rows)
 	if err != nil {
@@ -1425,13 +1445,47 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			on conflict (kind, owner_key) do update
 			  set block_state = excluded.block_state, written_at = excluded.written_at
 		),
+		compared as (
+			select coalesce(e.id, w.id) as id, e.id is not null as stored, w.text, w.covers, w.content_hash
+			from (
+				select id, content_hash from embeddings
+				where kind = $1 and kind in ` + WindowKinds + `
+				  and split_part(id, '#', 1) = $2
+			) e
+			full join (
+				select id, text, covers, encode(sha256(convert_to(text, 'UTF8')), 'hex') as content_hash
+				from rows from (unnest($4::text[]), jsonb_to_recordset($3::jsonb) as (text text, covers text[]))
+				  as wanted (id, text, covers)
+			) w on w.id = e.id
+			where e.content_hash is distinct from w.content_hash
+		),
+		locked as (
+			select e.kind, e.id, c.text, c.covers, c.content_hash
+			from compared c
+			join embeddings e on e.kind = $1 and e.id = c.id
+			where c.stored
+			order by e.kind, e.id for update of e
+		),
 		dropped as (
-			delete from embeddings
-			where kind = $1 and kind in ` + WindowKinds + `
-			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
+			delete from embeddings e using locked l
+			where l.content_hash is null and e.kind = l.kind and e.id = l.id
+		),
+		written as (
+			insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key)
+			select $1, w.id, w.text, w.content_hash, w.covers, (select embeddings_owner_project_key($1, $2))
+			from (
+				select id, text, content_hash, covers from locked where content_hash is not null
+				union all
+				select id, text, content_hash, covers from compared where not stored
+			) w
+			on conflict (kind, id) do update
+			  set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
+			      covers = excluded.covers, project_key = excluded.project_key,
+			      attempt_count = 0, confirmed_failures = 0, next_attempt_at = now(),
+			      dead = false, dead_model = null, pending_since = now()
+			returning 1
 		)
-		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
-		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
+		select pg_notify('dispatch_embeddings', '') where exists (select 1 from written)
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
 }
 
@@ -1737,8 +1791,8 @@ func (p blockPair) key() blockPairKey {
 	return blockPairKey{blockID: p.blockID, kind: p.kind, target: p.target}
 }
 
-// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs,
-// queueBlockRefs): those of the tuple kinds kinds held by the blocks blocks, which are sorted.
+// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs): those
+// of the tuple kinds kinds held by the blocks blocks, which are sorted.
 type pairScope struct {
 	kinds, blocks []string
 }

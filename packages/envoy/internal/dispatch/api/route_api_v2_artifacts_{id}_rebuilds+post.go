@@ -27,6 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: markdownWriteRefusals(
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentServiceDownRefusal, documentNewerContentRefusal, earlierPageRefusedRefusal, deletedSinceReadRefusal,
+			pointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive},
 			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},
 		),
