@@ -1269,7 +1269,8 @@ interface DirectPost {
 /**
  * A direct post's targeted frame as release 1's contract writes it: a comment.created event that
  * names no project, issue or document, a payload of the comment's keys alone marked by
- * `direct_session_id`, one mention of the session, and a comment's delivery line to it.
+ * `direct_session_id`, one mention of the session, the command that answers a post with an attempt,
+ * and a comment's delivery line to it.
  */
 function directPostFrame(post: DirectPost): Frame {
   return {
@@ -1321,6 +1322,9 @@ function directPostFrame(post: DirectPost): Frame {
             ]
           : [],
         reply_block: null,
+        ...(post.attempted
+          ? { reply_with: { command: `dispatch message --in-reply-to ${post.id} --body '…'` } }
+          : {}),
       },
     },
     delivery: { attempt: 1, mode: post.mode, comment_id: post.id, target: DIRECT_TARGET },
