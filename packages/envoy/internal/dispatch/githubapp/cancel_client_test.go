@@ -848,6 +848,26 @@ func TestTheCancelClientsInstallationIsSeenWithItsCalls(t *testing.T) {
 	}
 }
 
+// A refusal of a call made with a token the client minted is observed under that token's
+// installation and the App that minted it (githubrate.Counter.RegisterInstallation), so a reader
+// of the refusal series and lines can join each refusal to its App.
+func TestARefusalOfAMintedTokensCallNamesItsInstallationAndApp(t *testing.T) {
+	t.Parallel()
+	fake := startCancelGitHub(t)
+	fake.change(func(f *cancelGitHub) { f.limited[" GET /repos/acme/web/actions/runs/5"] = true })
+	counter := githubrate.NewCounter()
+	quota := counter.EnableQuotaObservation()
+	cancel := fake.cancelClient(t, WithRateCounter(counter))
+	_, status, _, _ := cancel.Read(githubrate.WithCaller(t.Context(), "merge_group_cancel"), "acme", "web", "/repos/acme/web/actions/runs/5", "")
+	if status != http.StatusForbidden {
+		t.Fatalf("read run 5 answered %d, want GitHub's 403", status)
+	}
+	refusals := quota.Snapshot().Refusals
+	if len(refusals) != 1 || refusals[0].Installation != strconv.Itoa(cancelTestInstallation) || refusals[0].App != strconv.Itoa(cancelTestAppID) || refusals[0].Class != "primary" {
+		t.Fatalf("the observer holds the refusals %+v; want one primary under installation %d and App %d", refusals, cancelTestInstallation, cancelTestAppID)
+	}
+}
+
 // A short page still follows its next link, using the original repository path and
 // filters rather than the link's URL. Cancellation alone requires consecutive pages;
 // malformed, repeated, skipped, foreign and oversized next links fail without another
