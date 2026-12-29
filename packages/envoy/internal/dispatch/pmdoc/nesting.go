@@ -97,8 +97,6 @@ type goldmarkLinkParser interface {
 
 var imageNestingKey = parser.NewContextKey()
 
-// lineSeeker answers Value as goldmark's block reader does. That one looks for the line a value
-// starts on by walking back from the block's last line, which costs a walk for each value read.
 type lineSeeker struct {
 	gmtext.Reader
 	lines *gmtext.Segments
