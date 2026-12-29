@@ -538,11 +538,6 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 
 const searchComparedDistance = "(x.embedding <=> $9::vector) + 0"
 
-// searchAsOfWindows is the list of the depth nearest windows of kind that hold at the cut. It
-// compares search_vectors, whose vectors lie in their rows, and asks it for one window more than
-// the list keeps. Where that copy is not whole, or the window past the list is as near as the last
-// one in it, so that nothing says which of the two belongs, the list is the one that embeddings
-// gives. PostgreSQL runs one of the two comparisons to the end, and both read one snapshot.
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, depth string) string {
 	project, walk, filter := "null", "", ""
 	if scope == meaningOneProject {

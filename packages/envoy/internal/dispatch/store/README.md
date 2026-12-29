@@ -601,6 +601,8 @@ The triggers are `ENABLE ALWAYS`, so a write of a session in replica mode reache
 PostgreSQL gives a trigger's catalogue row a new `xmin` each time the trigger is switched off or on, so a load that went past the triggers makes the copy not ready, also where the load switched them on again.
 The next start of a server with the `worker` role then compares every row again.
 
+The update trigger's condition keeps the queue's own writes away from the copy, and it never reads a vector to do so: `pg_column_toast_chunk_id` is the same for a stored vector that the write kept, and null for a vector that the write itself brings.
+
 The fill and the writers meet at one advisory key for each owner, as those of `meaning_vectors` do.
 A writer holds it in shared mode, and a batch tries it alone and gives way.
 Removing a copy requires `READ COMMITTED`, because a fixed snapshot misses a copy that the fill committed after it, and leaves it behind.

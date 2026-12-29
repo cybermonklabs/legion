@@ -28,11 +28,6 @@ func fillSearchVectors(t testing.TB, database *store.Store) {
 
 const searchVectorsTie = "past_it.distance = kept_last.distance"
 
-// TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings compares each answer of the copy with
-// the one that embeddings gives at the same time. Where more windows are equally near than a list
-// keeps, the copy's own choice among them is another one, since its rows lie in another order, so
-// the search has to leave the choice to embeddings: the control without that rule answers otherwise.
-// With 20 equals too many of 1,020, the page can be the same by chance, so that case has no control.
 func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)

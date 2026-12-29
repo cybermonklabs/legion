@@ -14,17 +14,12 @@ import (
 // key of a row of its batch, or another session holds embeddings.
 var ErrSearchVectorsFillHeld = errors.New("the fill of the search vectors gave way to a writer or to a lock on embeddings")
 
-// searchVectorsLockTimeout bounds the wait for the lock that creating a trigger needs. The writes
-// of embeddings queue behind that wait.
 const searchVectorsLockTimeout = 500 * time.Millisecond
 
 const searchVectorsFillBatch = 200
 
 const searchVectorsKinds = `('issue', 'ask_part', 'message_block')`
 
-// A write of the queue's own columns ends at the update trigger's condition, before any key is
-// taken. pg_column_toast_chunk_id says whether the vector is the stored one without reading it, and
-// is null for a vector that the statement itself brings.
 var searchVectorsTriggers = [...]struct{ name, when string }{
 	{"search_vectors_insert", `after insert on public.embeddings for each row
   when (new.kind in ` + searchVectorsKinds + ` and new.embedding is not null)`},
