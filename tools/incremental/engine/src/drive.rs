@@ -52,10 +52,11 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
 /// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
 /// they are where a unit made something anew that the load had read, and where the project can't be loaded again the run
-/// ends with an error ([`Engine::made_anew`]). And so they are once where a unit of the pass may have got "nothing" for a path
-/// that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run ends
-/// as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in a
-/// later one is told as in the earlier one.
+/// ends with an error ([`Engine::made_anew`]). And so they are once at most where an output that was put back changed the
+/// answer of a look that served on ([`Engine::confirm_looks`]), and once where a unit of the pass may have got "nothing" for a
+/// path that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run
+/// ends as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in
+/// a later one is told as in the earlier one.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let (mut before, mut went_up) = (BTreeMap::new(), false);
     let ends = loop {
@@ -71,9 +72,10 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                 *end = did;
             }
         }
+        let is_confirmed = engine.confirm_looks();
         // What the pass did is written before the load is confirmed, which can take long.
         engine.close()?;
-        if engine.confirm_load()? && engine.store().withdrawn()?.number == number {
+        if engine.confirm_load()? && is_confirmed && engine.store().withdrawn()?.number == number {
             match engine.made_anew() {
                 None => {
                     let wrote =
@@ -221,7 +223,7 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
 /// be one that another unit makes, and nobody knows which, so each unit that makes others is wanted then.
 fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[String]) -> Result<()> {
     let units = engine.units(maker)?;
-    let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())));
+    let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())))?;
     let of_project: BTreeMap<&str, bool> = units.iter().map(|unit| (unit.unit.as_str(), unit.makes)).collect();
     let seeks = maker.is_none() && wanted.iter().any(|one| !of_project.contains_key(one.as_str()));
     let mut are_wanted: BTreeSet<String> = wanted.iter().cloned().collect();
@@ -380,6 +382,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 None => units.push(unit),
             }
         }
+        let mut again = Vec::new();
         let verdicts = self.engine.hold(&units)?;
         for (unit, verdict) in units.into_iter().zip(verdicts) {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
@@ -397,10 +400,18 @@ impl<'a, 'b> Drive<'a, 'b> {
                 Verdict::Restore { observed_by, .. } => End::Restored(observed_by),
             };
             match self.engine.give(&unit.unit)? {
+                Ok(Verdict::Run(_)) if self.engine.is_decided_again(&unit.unit) => again.push(unit),
                 Ok(Verdict::Run(why)) => self.queue.push((unit, why)),
                 Ok(_) => self.end(&unit, kept)?,
                 Err(why) => self.end(&unit, End::Unplaced(why))?,
             }
+        }
+        let verdicts = if again.is_empty() { Vec::new() } else { self.engine.hold(&again)? };
+        for (unit, verdict) in again.into_iter().zip(verdicts) {
+            let Verdict::Run(why) = verdict else {
+                return Err(Error::new(format!("{} has no result to give out, and is to be kept", unit.unit)));
+            };
+            self.queue.push((unit, why));
         }
         Ok(true)
     }

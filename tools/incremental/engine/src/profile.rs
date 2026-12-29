@@ -43,11 +43,13 @@ pub enum Class {
     Reads,
     /// Asks which units there are (trial).
     Units,
+    /// Compares what kept looks gave with what is so now, after an output was put back (trial).
+    Confirm,
     /// All else on the thread of the engine (trial).
     Rest,
 }
 
-const COUNT: usize = 16;
+const COUNT: usize = 17;
 const CLASSES: [Class; COUNT] = [
     Class::Look,
     Class::Hash,
@@ -64,6 +66,7 @@ const CLASSES: [Class; COUNT] = [
     Class::Free,
     Class::Reads,
     Class::Units,
+    Class::Confirm,
     Class::Rest,
 ];
 static NS: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
@@ -136,6 +139,7 @@ impl Class {
             Self::Free => "free",
             Self::Reads => "reads",
             Self::Units => "units",
+            Self::Confirm => "confirm",
             Self::Rest => "rest",
         }
     }

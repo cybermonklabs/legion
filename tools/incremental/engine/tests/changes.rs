@@ -159,7 +159,8 @@ fn a_program_that_was_replaced_while_the_unit_ran() {
 #[test]
 fn where_a_program_is_counts_without_its_content() {
     use std::os::unix::fs::PermissionsExt;
-    let kinds = [(Question::OnPath as fn(String) -> Question, false), (Question::Program, true)];
+    type Kind = (fn(String) -> Question, bool);
+    let kinds: [Kind; 2] = [(Question::OnPath, false), (Question::Program, true)];
     for (kind, runs) in kinds {
         let scratch = Scratch::new();
         let can_run = |yes: bool| {

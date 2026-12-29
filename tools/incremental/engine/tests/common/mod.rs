@@ -99,6 +99,8 @@ pub struct Closures<'a> {
     pub ended: Cell<u64>,
     /// The places that it names.
     pub places: BTreeMap<String, String>,
+    /// What [`Plugin::look`] said, each time that it was not what it said before.
+    pub looks: Vec<(Option<u64>, Option<Vec<PathBuf>>)>,
     /// What it does at the start of each request for answers, as a plug-in that looks at the project once for each.
     pub begin: Option<Box<dyn FnMut() + 'a>>,
     /// What it read before the engine asked anything, and since when.
@@ -127,6 +129,7 @@ impl<'a> Closures<'a> {
             started: RefCell::default(),
             ended: Cell::new(0),
             places: BTreeMap::new(),
+            looks: Vec::new(),
             begin: None,
             loaded: None,
             clock: None,
@@ -176,6 +179,12 @@ impl Plugin for Closures<'_> {
 
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
         self.loaded.clone()
+    }
+
+    fn look(&mut self, number: Option<u64>, put: Option<Vec<PathBuf>>) {
+        if self.looks.last().is_none_or(|(before, _)| *before != number) {
+            self.looks.push((number, put));
+        }
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
