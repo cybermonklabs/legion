@@ -179,6 +179,7 @@ export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "final
   keepMounted?: boolean;
   pageKeymap?: boolean;
   placement?: DialogPlacement;
+  surface?: boolean;
   width?: DialogWidth;
 };
 
@@ -189,6 +190,7 @@ export function DialogPopup({
   keepMounted,
   pageKeymap = false,
   placement = "center",
+  surface = true,
   width = "md",
   children,
   onKeyDown,
@@ -211,7 +213,7 @@ export function DialogPopup({
           onKeyDown?.(event);
           if (!pageKeymap) stopPopupKey(event);
         }}
-        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} max-h-dvh overflow-y-auto border-border bg-surface text-text ${className ?? ""}`}
+        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} max-h-dvh overflow-y-auto ${surface ? "border-border bg-surface text-text" : ""} ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>
