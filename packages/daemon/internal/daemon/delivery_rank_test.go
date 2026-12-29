@@ -221,7 +221,7 @@ func rankReaderAtBoot(t *testing.T) *workflowRuntime {
 			GitHubRepo: "acme/widgets", Title: key, Status: "todo", Phase: phase.Admitted, Generation: 1, HandedOver: true}); err != nil {
 			return err
 		}
-		_, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+		_, err := a.Reconcile(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 		return err
 	}); err != nil {
 		t.Fatal(err)

@@ -757,7 +757,11 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecovery(t *testing.T) {
 	recovering := make(chan struct{}, 1)
 	release := make(chan struct{})
 	releaseRecovery := sync.OnceFunc(func() { close(release) })
+	var opened atomic.Bool
 	spec.DispatchGap = func() {
+		if !opened.Load() {
+			return
+		}
 		select {
 		case recovering <- struct{}{}:
 		default:
@@ -774,6 +778,7 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecovery(t *testing.T) {
 		return true
 	}
 	consumers := openIntake(t, js, pool, spec)
+	opened.Store(true)
 	defer consumers.Close()
 	defer releaseRecovery()
 	if err := consumers.StartDispatch(ctx); err != nil {

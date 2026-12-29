@@ -13,8 +13,8 @@ func lateRelease(t *testing.T) (*Admission, map[string]heldSummary) {
 	admission.holdDeferred(map[string]intake.DispatchIssue{
 		"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5},
 		"LEGION-2": {Key: "LEGION-2", Status: "todo", Seq: 5},
-	}, 10)
-	releasing := admission.releasable(intake.DispatchConsumerPosition{AckFloorStream: 10})
+	}, intake.BarrierAt(heldSource, 10))
+	releasing := admission.releasable(consumerAt(admission, 10, false))
 	if len(releasing) != 2 {
 		t.Fatalf("the release at the target takes %d holds, want both", len(releasing))
 	}
@@ -49,7 +49,7 @@ func TestAReleaseClearsOnlyTheHoldsItApplied(t *testing.T) {
 func TestAReholdSinceTheReleaseStaysHeld(t *testing.T) {
 	t.Parallel()
 	admission, releasing := lateRelease(t)
-	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5}}, 20)
+	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5}}, intake.BarrierAt(heldSource, 20))
 
 	admission.clearReleased(releasing)
 	held := stillHeld(admission)
@@ -64,16 +64,16 @@ func TestAReholdSinceTheReleaseStaysHeld(t *testing.T) {
 func TestAQuietPositionProofCannotReleaseAReplacementHoldAtTheSameTarget(t *testing.T) {
 	t.Parallel()
 	admission, _ := lateRelease(t)
-	version, target := admission.HoldTarget()
-	confirmed := intake.DispatchConsumerPosition{CoveredThrough: target, HoldVersion: version}
+	version, target := admission.HoldBarrier()
+	confirmed := intake.DispatchConsumerPosition{CoveredThrough: 10, HoldVersion: version, Source: heldSource}
 	if got := len(admission.releasable(confirmed)); got != 2 {
 		t.Fatalf("control: proof for hold version %d can release %d roots, want two", version, got)
 	}
 
 	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 6}}, target)
-	next, sameTarget := admission.HoldTarget()
+	next, sameTarget := admission.HoldBarrier()
 	if next == version || sameTarget != target {
-		t.Fatalf("replacement hold = (%d, %d), want a new version at target %d", next, sameTarget, target)
+		t.Fatalf("replacement hold = (%d, %s), want a new version at target %s", next, sameTarget, target)
 	}
 	if got := len(admission.releasable(confirmed)); got != 0 {
 		t.Fatalf("the old position can release %d roots after a replacement hold, want zero", got)

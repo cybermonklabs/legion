@@ -2407,6 +2407,14 @@ refusal for the leader probes on
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader` and
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-empty`.
 
+A hold counts only the Dispatch consumer that it was made with. Where NATS or an operator made that
+consumer again, or its rank projects changed, the daemon reads a new target through the one that
+runs and logs `admission: a hold waits for a new Dispatch target, since its own is not of the
+consumer that runs` once, at INFO. While it cannot read one, it logs the warning `admission: a hold
+has no Dispatch target of the consumer that runs, and none can be read yet` at each look, every two
+seconds, and keeps the hold: an event whose project the daemon no longer follows can be the reason
+until it is handled. Its `error` says why.
+
 ## A message the intake gave up
 
 The daemon takes Dispatch events, Envoy wake reports and stored notices of unread role messages
@@ -2936,8 +2944,9 @@ A person can end the repeated line with an edit or move that writes the issue's 
   stream time of the last message it applied, so the messages published while it was missing are
   delivered; the one at `start`, applied already, is dropped as a duplicate. The stream keeps 72
   hours of messages, so where `start` is older than that, the messages between may be gone. The
-  daemon reads every issue from Dispatch again at each start and each reconnect, which repairs what
-  a lost Dispatch event would have changed. Nothing to do. A
+  daemon reads every issue from Dispatch again at each start, at each reconnect and when it makes
+  its Dispatch consumer again, which repairs the issues' state. A wake report or a stored notice
+  among those messages stays lost. A
   consumer the daemon has no applied message recorded for starts at the next message instead, with
   no line. On fresh names (`consumer_names: fresh`) a missing consumer is made again under a
   new name at the start its `intake_consumers` row proves, never by time, with no line.

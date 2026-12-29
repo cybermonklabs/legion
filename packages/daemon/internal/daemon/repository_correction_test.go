@@ -117,7 +117,7 @@ func (r *correctionRig) listingAt(seq int64, status, resolved string) {
 	r.t.Helper()
 	reconcileAdmission(r.t, r.pool, r.admission, []dispatch.IssueSummary{
 		{Key: correctionKey, Title: "root", Status: status, Rank: "A", HandedOver: true, LastSeq: seq, ResolvedRepo: resolved},
-	}, 0, intake.DispatchConsumerPosition{Idle: true})
+	}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 }
 
 func (r *correctionRig) follow(seq int64, resolved string) {

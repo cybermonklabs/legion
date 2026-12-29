@@ -157,14 +157,14 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal("the saved failure did not move to the rank durable")
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(issueSent.Sequence) {
-		t.Fatalf("target = %d, %v; want %d, the last message on the Dispatch filters: the GitHub, wake and stored notice messages and the other project's private one after it (through %d) are on none of them",
+	if err != nil || target.sequence != int64(issueSent.Sequence) {
+		t.Fatalf("target = %s, %v; want %d, the last message on the Dispatch filters: the GitHub, wake and stored notice messages and the other project's private one after it (through %d) are on none of them",
 			target, err, issueSent.Sequence, foreignSent.Sequence)
 	}
 	if _, err := stream.Consumer(ctx, githubConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("the new daemon opened the retired GitHub intake lane: %v", err)
 	}
-	if position, err := consumers.ReconcilePosition(ctx, 0); err != nil || position.Idle {
+	if position, err := consumers.ReconcilePosition(ctx, NoBarrier()); err != nil || position.Idle {
 		t.Fatalf("Dispatch position = %+v, %v, want pending backlog", position, err)
 	}
 	waiting := 0
@@ -207,7 +207,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		}
 		want[kind]--
 	}
-	if pos, err := consumers.ReconcilePosition(ctx, 0); err != nil || !pos.Idle {
+	if pos, err := consumers.ReconcilePosition(ctx, NoBarrier()); err != nil || !pos.Idle {
 		t.Fatalf("idle Dispatch read = %+v, %v", pos, err)
 	}
 	stop()
@@ -712,15 +712,15 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 		}
 		return Result{}, nil
 	}))
-	target := func(want *jetstream.PubAck) int64 {
+	target := func(want *jetstream.PubAck) RecoveryBarrier {
 		t.Helper()
 		got, err := consumers.DispatchTarget(ctx)
-		if err != nil || got != int64(want.Sequence) {
-			t.Fatalf("the target = %d, %v; want %d", got, err, want.Sequence)
+		if err != nil || got.sequence != int64(want.Sequence) {
+			t.Fatalf("the target = %s, %v; want %d", got, err, want.Sequence)
 		}
 		return got
 	}
-	reached := func(target int64) (bool, DispatchConsumerPosition) {
+	reached := func(target RecoveryBarrier) (bool, DispatchConsumerPosition) {
 		t.Helper()
 		position, err := consumers.DispatchPosition(ctx, target)
 		if err != nil {
@@ -735,7 +735,7 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 	rank := publish(t, js, rankSubject, rankEvent)
 	testwait.Receive(t, "the rank event to fail", failed)
 	if done, position := reached(first); !done {
-		t.Errorf("the failing rank event %d holds the target %d before it: %+v", rank.Sequence, first, position)
+		t.Errorf("the failing rank event %d holds the target %s before it: %+v", rank.Sequence, first, position)
 	}
 	if lag := lagNamed(t, consumers.Lag(ctx), "legion-go-CAPTURE-project"); lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
 		t.Errorf("the lag with the rank event held = %+v, want its age", lag)
@@ -745,7 +745,7 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), later)
 	second := target(later)
 	if done, position := reached(second); done {
-		t.Errorf("the target %d is reached while the rank event %d before it is open: %+v", second, rank.Sequence, position)
+		t.Errorf("the target %s is reached while the rank event %d before it is open: %+v", second, rank.Sequence, position)
 	}
 	fixed.Store(true)
 	testwait.Eventually(t, "the target is reached once the rank event is handled", func() bool {
@@ -777,10 +777,10 @@ func TestAScopedDispatchPositionIsHeldByAnEventThatTheServerHasNotCounted(t *tes
 	}
 	rank := publish(t, served, "notifications.dispatch.project.CAPTURE.project.updated", []byte(`{}`))
 	standIn.uncounted = true
-	for name, read := range map[string]func(context.Context, int64) (DispatchConsumerPosition, error){
+	for name, read := range map[string]func(context.Context, RecoveryBarrier) (DispatchConsumerPosition, error){
 		"DispatchPosition": consumers.DispatchPosition, "ReconcilePosition": consumers.ReconcilePosition,
 	} {
-		position, err := read(ctx, int64(rank.Sequence))
+		position, err := read(ctx, barrierNow(t, consumers, rank.Sequence))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

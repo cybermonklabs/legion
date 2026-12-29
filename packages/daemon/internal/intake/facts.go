@@ -667,17 +667,25 @@ func (f DispatchResultChanged) RecordsOwnCheck() bool {
 	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
 }
 
+// DispatchConsumerPosition is how far the Dispatch consumers had handled their stream when they were
+// read. It releases held work only under the hold version and the source that it was read for.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	CoveredThrough int64
 	HoldVersion    uint64
 	Idle           bool
+	Source         DispatchSource
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 
-func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return max(p.AckFloorStream, p.CoveredThrough) >= target || p.Idle
+// Reached reports whether the consumers have handled every matching message up to barrier. A
+// sequence counts only against a position read through the same source.
+func (p DispatchConsumerPosition) Reached(barrier RecoveryBarrier) bool {
+	if barrier.state == barrierNone {
+		return true
+	}
+	return barrier.ReadThrough(p.Source) && (p.Idle || max(p.AckFloorStream, p.CoveredThrough) >= barrier.sequence)
 }
 
 type IssueStatus struct {

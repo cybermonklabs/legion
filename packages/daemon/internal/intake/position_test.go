@@ -50,8 +50,8 @@ func TestDispatchPositionCoversMessagesBeforeARecreatedConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DispatchTarget: %v", err)
 	}
-	if target < 2 {
-		t.Fatalf("target = %d, want at least 2 (the two messages already published)", target)
+	if target.sequence < 2 {
+		t.Fatalf("target = %s, want at least 2 (the two messages already published)", target)
 	}
 	consumerRead, cancelConsumer := read()
 	defer cancelConsumer()
@@ -80,7 +80,7 @@ func TestDispatchPositionCoversMessagesBeforeARecreatedConsumer(t *testing.T) {
 		t.Fatalf("DispatchPosition: %v", err)
 	}
 	if !position.Reached(target) {
-		t.Fatalf("position %+v does not reach %d, which predates the recreated consumer's deliveries", position, target)
+		t.Fatalf("position %+v does not reach %s, which predates the recreated consumer's deliveries", position, target)
 	}
 }
 
@@ -183,8 +183,8 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	}
 
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(first.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v, want the Dispatch message at %d", target, err, first.Sequence)
+	if err != nil || target.sequence != int64(first.Sequence) {
+		t.Fatalf("DispatchTarget = %s, %v, want the Dispatch message at %d", target, err, first.Sequence)
 	}
 	checkNoStreamInfo("target selection")
 	if count := countGets("target selection"); count != 0 {
@@ -193,12 +193,12 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if count := countRequests(probes); count != 1 {
 		t.Fatalf("target selection made %d leader probe requests, want one", count)
 	}
-	cut := int64(tail)
+	cut := BarrierAt(target.source, int64(tail))
 	checkQuiet := func() {
 		t.Helper()
 		position, err := consumers.DispatchPosition(ctx, cut)
-		if err != nil || !position.Reached(cut) || position.Reached(cut+1) {
-			t.Fatalf("DispatchPosition = %+v, %v, want coverage exactly through the quiet stream tail at %d", position, err, cut)
+		if err != nil || !position.Reached(cut) || position.Reached(after(cut, 1)) {
+			t.Fatalf("DispatchPosition = %+v, %v, want coverage exactly through the quiet stream tail at %s", position, err, cut)
 		}
 	}
 	checkQuiet()
@@ -206,20 +206,20 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if count := countRequests(probes); count == 0 {
 		t.Fatal("the first quiet coverage check sent no leader probe request")
 	}
-	nextCut := int64(publish(t, js, unrelatedSubject, nil).Sequence)
+	nextCut := BarrierAt(target.source, int64(publish(t, js, unrelatedSubject, nil).Sequence))
 	for range 2 {
 		checkQuiet()
+		if count := countRequests(probes); count == 0 {
+			t.Error("a check through the same cut after unrelated traffic asked the stream's leader nothing, want it proved anew")
+		}
 	}
 	checkNoStreamInfo("repeated quiet position checks")
-	if count := countRequests(probes); count != 0 {
-		t.Errorf("checks through the same cut made %d more leader probe requests after unrelated traffic, want zero", count)
-	}
 	if count := countGets("repeated quiet position checks"); count != 0 {
 		t.Errorf("repeated quiet position checks made %d ordinary stored-message GETs, want zero", count)
 	}
 	reconciled, err := consumers.ReconcilePosition(ctx, nextCut)
-	if err != nil || !reconciled.Reached(nextCut) || reconciled.Reached(nextCut+1) {
-		t.Fatalf("ReconcilePosition = %+v, %v, want fresh coverage through %d", reconciled, err, nextCut)
+	if err != nil || !reconciled.Reached(nextCut) || reconciled.Reached(after(nextCut, 1)) {
+		t.Fatalf("ReconcilePosition = %+v, %v, want fresh coverage through %s", reconciled, err, nextCut)
 	}
 	checkNoStreamInfo("quiet reconciliation at a newer cut")
 	if count := countRequests(probes); count == 0 {
@@ -231,8 +231,9 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 
 	pending := publish(t, js, dispatchSubject, envelope)
 	awaitWaiting(t, stream, name, 1)
-	position, err := consumers.DispatchPosition(ctx, int64(pending.Sequence))
-	if err != nil || position.Reached(int64(pending.Sequence)) {
+	waiting := BarrierAt(target.source, int64(pending.Sequence))
+	position, err := consumers.DispatchPosition(ctx, waiting)
+	if err != nil || position.Reached(waiting) {
 		t.Errorf("DispatchPosition = %+v, %v, want sequence %d held while pending", position, err, pending.Sequence)
 	}
 	checkNoStreamInfo("pending position")
@@ -246,8 +247,8 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if err != nil || delivered.Delivered.Stream != pending.Sequence || delivered.NumAckPending != 1 {
 		t.Fatalf("consumer info = %+v, %v, want sequence %d awaiting acknowledgement", delivered, err, pending.Sequence)
 	}
-	position, err = consumers.DispatchPosition(ctx, int64(pending.Sequence))
-	if err != nil || position.Reached(int64(pending.Sequence)) {
+	position, err = consumers.DispatchPosition(ctx, waiting)
+	if err != nil || position.Reached(waiting) {
 		t.Errorf("DispatchPosition = %+v, %v, want sequence %d held while unacknowledged", position, err, pending.Sequence)
 	}
 	checkNoStreamInfo("unacknowledged position")
@@ -263,7 +264,7 @@ func TestDispatchPositionStaysShortWhileAStoredMessageIsNotCounted(t *testing.T)
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		read func(*Consumers, context.Context, int64) (DispatchConsumerPosition, error)
+		read func(*Consumers, context.Context, RecoveryBarrier) (DispatchConsumerPosition, error)
 	}{
 		{"DispatchPosition", (*Consumers).DispatchPosition},
 		{"ReconcilePosition", (*Consumers).ReconcilePosition},
@@ -283,9 +284,9 @@ func TestDispatchPositionStaysShortWhileAStoredMessageIsNotCounted(t *testing.T)
 			masked.uncounted = true
 			name := dispatchConsumerName(spec.Project)
 			other := publish(t, served, "notifications.github.sjawhar.legion.pr.1", nil)
-			firstCut := int64(other.Sequence)
-			if first, err := tc.read(consumers, ctx, firstCut); err != nil || !first.Reached(firstCut) || first.Reached(firstCut+1) {
-				t.Fatalf("position on the first quiet cut = %+v, %v, want coverage exactly through %d", first, err, firstCut)
+			firstCut := barrierNow(t, consumers, other.Sequence)
+			if first, err := tc.read(consumers, ctx, firstCut); err != nil || !first.Reached(firstCut) || first.Reached(after(firstCut, 1)) {
+				t.Fatalf("position on the first quiet cut = %+v, %v, want coverage exactly through %s", first, err, firstCut)
 			}
 			subject, data := capturedProjectEnvelope(t)
 			event := publish(t, served, subject, data)
@@ -294,17 +295,13 @@ func TestDispatchPositionStaysShortWhileAStoredMessageIsNotCounted(t *testing.T)
 			if err != nil || info.NumPending != 0 || info.NumAckPending != 0 {
 				t.Fatalf("the stand-in reported %+v, %v, want its pending delivery masked", info, err)
 			}
-			target := int64(event.Sequence)
-			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the quiet read to record the stored matching event at the new cut", func() bool {
-				if position, err := tc.read(consumers, ctx, target); err != nil || position.Reached(target) {
-					t.Fatalf("position for the stored matching event = %+v, %v, want it short of %d", position, err, target)
-				}
-				if consumers.coverage.cut >= target && consumers.coverage.latest == event.Sequence {
-					return true
+			target := BarrierAt(firstCut.source, int64(event.Sequence))
+			for _, barrier := range []RecoveryBarrier{firstCut, target, after(target, 100)} {
+				if position, err := tc.read(consumers, ctx, barrier); err != nil || position.CoveredThrough >= target.sequence {
+					t.Fatalf("position asked for %s after the matching event was stored = %+v, %v, want it short of %s", barrier, position, err, target)
 				}
 				clock.Set(clock.Now().Add(dispatchCoverageRetry))
-				return false
-			})
+			}
 		})
 	}
 }
@@ -322,21 +319,21 @@ func TestDispatchPositionRetriesWhenAnUncountedMatchIsDeleted(t *testing.T) {
 	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", nil)
 	name := dispatchConsumerName(spec.Project)
 	awaitWaiting(t, stream, name, 1)
-	target := int64(sent.Sequence)
+	target := barrierNow(t, consumers, sent.Sequence)
 	if position, err := consumers.DispatchPosition(ctx, target); err != nil || position.Reached(target) {
-		t.Fatalf("position with an uncounted match = %+v, %v, want it short of %d", position, err, target)
+		t.Fatalf("position with an uncounted match = %+v, %v, want it short of %s", position, err, target)
 	}
 	if err := stream.DeleteMsg(ctx, sent.Sequence); err != nil {
 		t.Fatal(err)
 	}
 	quiet := consumerInfo(t, stream, name)
-	if quiet.NumPending != 0 || quiet.NumAckPending != 0 || int64(quiet.Delivered.Stream) >= target {
-		t.Fatalf("control: after deletion consumer = %+v, want a quiet delivery cursor short of %d", quiet, target)
+	if quiet.NumPending != 0 || quiet.NumAckPending != 0 || int64(quiet.Delivered.Stream) >= target.sequence {
+		t.Fatalf("control: after deletion consumer = %+v, want a quiet delivery cursor short of %s", quiet, target)
 	}
 	clock.Set(clock.Now().Add(dispatchCoverageRetry))
 	position, err := consumers.DispatchPosition(ctx, target)
-	if err != nil || !position.Reached(target) || position.Reached(target+1) {
-		t.Fatalf("position after retrying the same cut = %+v, %v, want coverage exactly through %d", position, err, target)
+	if err != nil || !position.Reached(target) || position.Reached(after(target, 1)) {
+		t.Fatalf("position after retrying the same cut = %+v, %v, want coverage exactly through %s", position, err, target)
 	}
 }
 
@@ -373,7 +370,7 @@ func TestDispatchPositionRejectsADurableRecreatedDuringCoverage(t *testing.T) {
 			if first.NumPending != 0 || first.Delivered.Stream != earlier.Sequence {
 				t.Fatalf("control: original DeliverNew consumer = %+v, want it past the earlier event", first)
 			}
-			target := int64(publish(t, js, anotherRepositorysSubject, nil).Sequence)
+			target := barrierNow(t, consumers, publish(t, js, anotherRepositorysSubject, nil).Sequence)
 			consumers.names = &afterConsumerInfo{consumerNaming: consumers.names, run: func() {
 				if err := tc.lose(ctx, js, stream, name); err != nil {
 					t.Fatal(err)
@@ -386,7 +383,7 @@ func TestDispatchPositionRejectsADurableRecreatedDuringCoverage(t *testing.T) {
 				awaitWaiting(t, stream, name, 1)
 			}}
 			if position, err := consumers.DispatchPosition(ctx, target); err != nil || position.Reached(target) {
-				t.Fatalf("position during durable replacement = %+v, %v, want it short of %d", position, err, target)
+				t.Fatalf("position during durable replacement = %+v, %v, want it short of %s", position, err, target)
 			}
 			if current := consumerInfo(t, stream, name); current.Created.Equal(first.Created) || current.NumPending != 1 {
 				t.Fatalf("control: replacement consumer = %+v, want new identity and the earlier event pending", current)
@@ -403,7 +400,7 @@ func TestDispatchPositionRejectsRankFiltersChangedDuringCoverage(t *testing.T) {
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	subject, payload := capturedProjectEnvelope(t)
 	rank := publish(t, js, subject, payload)
-	target := int64(publish(t, js, anotherRepositorysSubject, nil).Sequence)
+	target := barrierNow(t, consumers, publish(t, js, anotherRepositorysSubject, nil).Sequence)
 	name := dispatchConsumerName(spec.Project)
 	if old := consumerInfo(t, stream, name); old.NumPending != 0 {
 		t.Fatalf("control: the original filters counted a delivery: %+v", old)
@@ -415,7 +412,7 @@ func TestDispatchPositionRejectsRankFiltersChangedDuringCoverage(t *testing.T) {
 		awaitWaiting(t, stream, name, 1)
 	}}
 	position, err := consumers.ReconcilePosition(ctx, target)
-	if !errors.Is(err, errDispatchFiltersChanged) || position.Reached(int64(rank.Sequence)) {
+	if !errors.Is(err, errDispatchFiltersChanged) || position.Reached(BarrierAt(target.source, int64(rank.Sequence))) {
 		t.Fatalf("position while filters change = %+v, %v, want no coverage for the newly counted rank event %d", position, err, rank.Sequence)
 	}
 }
@@ -465,11 +462,11 @@ func TestDispatchPositionStaysShortWhenTheLeaderReadIsRefused(t *testing.T) {
 	if last, err := new(scopedReads).lastStoredOnFilters(ctx, admin, info, true); err != nil || last != 0 {
 		t.Fatalf("control: the admin's leader probe = %d, %v, want no matching event", last, err)
 	}
-	target := int64(event.Sequence)
-	checkShort := func(where string, read func(context.Context, int64) (DispatchConsumerPosition, error)) {
+	target := barrierNow(t, consumers, event.Sequence)
+	checkShort := func(where string, read func(context.Context, RecoveryBarrier) (DispatchConsumerPosition, error)) {
 		t.Helper()
 		if position, err := read(ctx, target); err != nil || position.Reached(target) {
-			t.Fatalf("%s position = %+v, %v, want it short of %d", where, position, err, target)
+			t.Fatalf("%s position = %+v, %v, want it short of %s", where, position, err, target)
 		}
 	}
 	checkRefusals := func(where string, want int) {

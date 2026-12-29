@@ -283,7 +283,7 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 				return err
 			}
 			ctx, settle := intake.OpenSettlers(ctx, admission)
-			if _, err := admission.Reconcile(ctx, tx, listed, 2, intake.DispatchConsumerPosition{AckFloorStream: 2, Idle: true}); err != nil {
+			if _, err := admission.Reconcile(ctx, tx, listed, intake.BarrierAt(heldSource, 2), consumerAt(admission, 2, true)); err != nil {
 				return err
 			}
 			return settle(ctx, tx)

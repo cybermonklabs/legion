@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
@@ -94,8 +95,8 @@ func TestABusyDispatchConsumerReachedItsTargetOnceItsOwnEventsOfThenAreHandled(t
 			if err != nil {
 				t.Fatalf("DispatchTarget: %v", err)
 			}
-			if target != tc.target {
-				t.Errorf("DispatchTarget = %d, want %d, the last event of the consumer's own", target, tc.target)
+			if target.sequence != tc.target {
+				t.Errorf("DispatchTarget = %s, want %d, the last event of the consumer's own", target, tc.target)
 			}
 			if tc.restart {
 				stop()
@@ -110,15 +111,16 @@ func TestABusyDispatchConsumerReachedItsTargetOnceItsOwnEventsOfThenAreHandled(t
 				open--
 				settled(later)
 			}
-			for name, read := range map[string]func(context.Context, int64) (DispatchConsumerPosition, error){
+			for name, read := range map[string]func(context.Context, RecoveryBarrier) (DispatchConsumerPosition, error){
 				"DispatchPosition": consumers.DispatchPosition, "ReconcilePosition": consumers.ReconcilePosition,
 			} {
-				position, err := read(ctx, target)
+				barrier := barrierNow(t, consumers, uint64(target.sequence))
+				position, err := read(ctx, barrier)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				if got := position.Reached(target); got != tc.want || position.Idle {
-					t.Errorf("%s = %+v: reached the target %d = %t, want %t from a busy consumer", name, position, target, got, tc.want)
+				if got := position.Reached(barrier); got != tc.want || position.Idle {
+					t.Errorf("%s = %+v: reached the target %s = %t, want %t from a busy consumer", name, position, target, got, tc.want)
 				}
 			}
 		})
@@ -136,7 +138,7 @@ func TestTheDispatchTargetFollowsTheFiltersOfTheRunningConsumer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DispatchTarget: %v", err)
 		}
-		return got
+		return got.sequence
 	}
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, projectEventSubject("ACME", projectRankEventTypes[0]), []byte(`{}`))
@@ -159,17 +161,17 @@ func TestADispatchTargetThatIsNotReadIsAnError(t *testing.T) {
 	consumers := openLagConsumers(t, masked, migratedPool(t), consumerSpec(&lockedBuffer{}))
 	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != int64(issue.Sequence) {
-		t.Fatalf("control: DispatchTarget = %d, %v, want the issue sequence %d", target, err, issue.Sequence)
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(issue.Sequence) {
+		t.Fatalf("control: DispatchTarget = %s, %v, want the issue sequence %d", target, err, issue.Sequence)
 	}
 	masked.info = nats.ErrNoResponders
-	if target, err := consumers.DispatchTarget(ctx); target != 0 || !errors.Is(err, nats.ErrNoResponders) {
-		t.Errorf("DispatchTarget = %d, %v with consumer info unavailable, want no target and %v", target, err, nats.ErrNoResponders)
+	if target, err := consumers.DispatchTarget(ctx); target != (RecoveryBarrier{}) || !errors.Is(err, nats.ErrNoResponders) {
+		t.Errorf("DispatchTarget = %s, %v with consumer info unavailable, want no target and %v", target, err, nats.ErrNoResponders)
 	}
 	stopped, stop := context.WithCancel(ctx)
 	stop()
-	if target, err := consumers.DispatchTarget(stopped); target != 0 || !errors.Is(err, context.Canceled) {
-		t.Errorf("DispatchTarget = %d, %v at the daemon's stop, want it canceled", target, err)
+	if target, err := consumers.DispatchTarget(stopped); target != (RecoveryBarrier{}) || !errors.Is(err, context.Canceled) {
+		t.Errorf("DispatchTarget = %s, %v at the daemon's stop, want it canceled", target, err)
 	}
 }
 
@@ -222,11 +224,11 @@ func TestAnUnreadableDispatchMessageStillHoldsItsTarget(t *testing.T) {
 			}
 		}
 		target, err := consumers.DispatchTarget(ctx)
-		if err != nil || target != int64(rankSent.Sequence) {
-			t.Fatalf("%s: DispatchTarget = %d, %v, want the last indexed Dispatch sequence %d", state.name, target, err, rankSent.Sequence)
+		if err != nil || target.sequence != int64(rankSent.Sequence) {
+			t.Fatalf("%s: DispatchTarget = %s, %v, want the last indexed Dispatch sequence %d", state.name, target, err, rankSent.Sequence)
 		}
 		if position, err := consumers.DispatchPosition(ctx, target); err != nil || position.Reached(target) {
-			t.Fatalf("%s: DispatchPosition = %+v, %v, want target %d still held", state.name, position, err, target)
+			t.Fatalf("%s: DispatchPosition = %+v, %v, want target %s still held", state.name, position, err, target)
 		}
 	}
 }
@@ -241,8 +243,8 @@ func TestADispatchTargetThatMissesAWaitingEventIsAnError(t *testing.T) {
 	empty := dispatchTargetFilter{consumerNaming: names, filter: projectEventSubject(spec.Project, projectRankEventTypes[0])}
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 	consumers.names = empty
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 0 {
-		t.Fatalf("control: DispatchTarget = %d, %v with an empty probe and no pending Dispatch work, want zero", target, err)
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != 0 {
+		t.Fatalf("control: DispatchTarget = %s, %v with an empty probe and no pending Dispatch work, want zero", target, err)
 	}
 	consumers.names = names
 
@@ -254,12 +256,12 @@ func TestADispatchTargetThatMissesAWaitingEventIsAnError(t *testing.T) {
 	if info.NumPending != 1 || info.NumAckPending != 0 {
 		t.Fatalf("control: Dispatch consumer = %+v, want one undelivered event", info)
 	}
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != int64(issue.Sequence) {
-		t.Fatalf("control: DispatchTarget = %d, %v, want the waiting issue sequence %d", target, err, issue.Sequence)
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(issue.Sequence) {
+		t.Fatalf("control: DispatchTarget = %s, %v, want the waiting issue sequence %d", target, err, issue.Sequence)
 	}
 	consumers.names = empty
 	if target, err := consumers.DispatchTarget(ctx); err == nil {
-		t.Errorf("DispatchTarget = %d with an empty probe and one message waiting, want an error", target)
+		t.Errorf("DispatchTarget = %s with an empty probe and one message waiting, want an error", target)
 	}
 }
 
@@ -279,7 +281,54 @@ func (n dispatchTargetFilter) info(ctx context.Context, name string) (*jetstream
 	return &other, nil
 }
 
-func TestAnOpenEventOnNoneOfTheFiltersCountsTowardsTheDispatchTarget(t *testing.T) {
+func TestAMessageTheDispatchConsumerOnlyPassedIsNoTarget(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	cluster := testnatsinprocess.StartCluster(t, 3)
+	js, err := jetstream.New(testnats.Connect(t, cluster.URL()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, _ := identifiedStreamOf(t, js, 3)
+	spec := specRedeliveringOnlyWhatIsNaked()
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	name := dispatchConsumerName(spec.Project)
+	event := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	durable, err := stream.Consumer(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := durable.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var passed uint64
+	testwait.Eventually(t, "the consumer to pass messages on none of its subjects", func() bool {
+		publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+		publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+		pull, err := durable.Fetch(1, jetstream.FetchMaxWait(100*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for message := range pull.Messages() {
+			t.Fatalf("the consumer delivered %s", message.Subject())
+		}
+		info := consumerInfo(t, stream, name)
+		passed = info.Delivered.Stream
+		return passed > event.Sequence && info.NumAckPending == 1
+	})
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(event.Sequence) {
+		t.Errorf("DispatchTarget = %s, %v with event %d open and the messages through %d passed, want the event", target, err, event.Sequence, passed)
+	}
+	if err := open.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(event.Sequence) {
+		t.Errorf("DispatchTarget = %s, %v once event %d is handled, want the event", target, err, event.Sequence)
+	}
+}
+
+func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
@@ -288,8 +337,8 @@ func TestAnOpenEventOnNoneOfTheFiltersCountsTowardsTheDispatchTarget(t *testing.
 	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
 		t.Fatal(err)
 	}
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	open := publish(t, js, projectEventSubject("ACME", projectRankEventTypes[0]), []byte(`{}`))
+	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	publish(t, js, projectEventSubject("ACME", projectRankEventTypes[0]), []byte(`{}`))
 	durable, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project))
 	if err != nil {
 		t.Fatal(err)
@@ -301,7 +350,8 @@ func TestAnOpenEventOnNoneOfTheFiltersCountsTowardsTheDispatchTarget(t *testing.
 	if err := handled.DoubleAck(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := durable.Next(); err != nil {
+	open, err := durable.Next()
+	if err != nil {
 		t.Fatalf("take ACME's event and leave it open: %v", err)
 	}
 	if err := consumers.SetRankProjects(ctx, nil); err != nil {
@@ -311,8 +361,14 @@ func TestAnOpenEventOnNoneOfTheFiltersCountsTowardsTheDispatchTarget(t *testing.
 	if info := consumerInfo(t, stream, dispatchConsumerName(spec.Project)); info.AckFloor.Stream != 1 || info.NumAckPending != 1 {
 		t.Fatalf("UNKNOWN: the consumer has the ack floor %d and %d open, want 1 and the one of ACME", info.AckFloor.Stream, info.NumAckPending)
 	}
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != int64(open.Sequence) {
-		t.Errorf("DispatchTarget = %d, %v with an event open after the last one on the consumer's subjects, want the open event, %d", target, err, open.Sequence)
+	if target, err := consumers.DispatchTarget(ctx); err == nil {
+		t.Errorf("DispatchTarget = %s with an event open after the last one on the consumer's subjects, want an error", target)
+	}
+	if err := open.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(last.Sequence) {
+		t.Errorf("DispatchTarget = %s, %v once that event is handled, want the last one on the consumer's subjects, %d", target, err, last.Sequence)
 	}
 }
 
@@ -344,7 +400,7 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 		t.Fatalf("control: the authorized leader probe = %d, %v, want issue %d", last, err, issue.Sequence)
 	}
 	type answer struct {
-		target int64
+		target RecoveryBarrier
 		err    error
 	}
 	read := func(ctx context.Context) <-chan answer {
@@ -369,8 +425,8 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 	}
 	clock.Set(deadline)
 	got := testwait.Receive(t, "DispatchTarget to give up at the read bound", out)
-	if got.target != 0 || !errors.Is(got.err, context.DeadlineExceeded) {
-		t.Fatalf("DispatchTarget = %d, %v at its read bound, want no target and %v", got.target, got.err, context.DeadlineExceeded)
+	if got.target != (RecoveryBarrier{}) || !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("DispatchTarget = %s, %v at its read bound, want no target and %v", got.target, got.err, context.DeadlineExceeded)
 	}
 
 	stopped, stop := context.WithCancel(ctx)
@@ -378,7 +434,7 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 	out = read(stopped)
 	stop()
 	got = testwait.Receive(t, "DispatchTarget to return on cancel", out)
-	if got.target != 0 || !errors.Is(got.err, context.Canceled) {
-		t.Fatalf("DispatchTarget = %d, %v on cancel, want no target and cancellation", got.target, got.err)
+	if got.target != (RecoveryBarrier{}) || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("DispatchTarget = %s, %v on cancel, want no target and cancellation", got.target, got.err)
 	}
 }

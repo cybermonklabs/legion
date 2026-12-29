@@ -41,12 +41,12 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 		t.Helper()
 		reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 			{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: seq},
-		}, 5, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+		}, intake.BarrierAt(heldSource, 5), intake.DispatchConsumerPosition{})
 		if !admission.Held() {
 			t.Fatalf("Held() = false after a listing at sequence %d behind the stream, want it held", seq)
 		}
 	}
-	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true}}
+	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true, Source: heldSource}}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 10 * time.Millisecond,

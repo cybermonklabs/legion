@@ -323,16 +323,16 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 				last := r.issueEvent(t, issueSubject, 2005)
 				r.requireApplied(t, "issue event 2005")
 				assertAcknowledgedThrough(t, r.stream, r.durable(t, dispatchConsumerName(captureProject)), last)
-				beyond := int64(r.wake(t, legionWakeSubject, "beyond the Dispatch consumer").Sequence)
+				beyond := after(barrierNow(t, consumers, r.wake(t, legionWakeSubject, "beyond the Dispatch consumer").Sequence), 1000)
 				r.requireApplied(t, "beyond the Dispatch consumer")
 				for _, request := range r.probeRequests(t) {
 					r.proxy.Refuse(request)
 				}
 				if target, err := consumers.DispatchTarget(ctx); err == nil {
-					t.Errorf("DispatchTarget with its probe unanswered = %d, want an error: the last message is unknown", target)
+					t.Errorf("DispatchTarget with its probe unanswered = %s, want an error: the last message is unknown", target)
 				}
 				if position, err := consumers.DispatchPosition(ctx, beyond); err != nil || position.Reached(beyond) {
-					t.Errorf("DispatchPosition with its probe unanswered = %+v, %v; want it short of %d", position, err, beyond)
+					t.Errorf("DispatchPosition with its probe unanswered = %+v, %v; want it short of %s", position, err, beyond)
 				}
 				for _, request := range r.probeRequests(t) {
 					if r.proxy.Refused(request) == 0 {
@@ -341,12 +341,12 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 					r.proxy.Allow(request)
 				}
 				target, err := consumers.DispatchTarget(ctx)
-				if err != nil || target != int64(last.Sequence) {
-					t.Fatalf("DispatchTarget once its probe is answered = %d, %v; want %d", target, err, last.Sequence)
+				if err != nil || target.sequence != int64(last.Sequence) {
+					t.Fatalf("DispatchTarget once its probe is answered = %s, %v; want %d", target, err, last.Sequence)
 				}
 				r.clock.ahead.Add(int64(dispatchCoverageRetry))
 				if position, err := consumers.DispatchPosition(ctx, beyond); err != nil || !position.Reached(beyond) {
-					t.Errorf("DispatchPosition once its probe is answered = %+v, %v; want it at %d", position, err, beyond)
+					t.Errorf("DispatchPosition once its probe is answered = %+v, %v; want it at %s", position, err, beyond)
 				}
 			})
 			row("a reconnect", func(t *testing.T) {
@@ -368,9 +368,10 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 			}
 			asking, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 			defer cancel()
-			if _, err := js.Stream(asking, notificationStream); !errors.Is(err, context.DeadlineExceeded) || r.proxy.Refused(streamInfoRequest) != 1 {
-				t.Errorf("control: a read of the stream's info = %v with %d counted, want it unanswered and counted", err, r.proxy.Refused(streamInfoRequest))
+			if _, err := js.Stream(asking, notificationStream); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("control: a read of the stream's info = %v, want it unanswered", err)
 			}
+			testwait.Eventually(t, "control: that read of the stream's info to be counted", func() bool { return r.proxy.Refused(streamInfoRequest) == 1 })
 		})
 	}
 }
