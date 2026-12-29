@@ -430,11 +430,18 @@ An answer to a listener in the cluster can hold the text of the item as its rece
 An answer to an edge listener, whose server stands at a public address, holds the verdict alone.
 NATS checks the connection and the subjects, and not the credential that a request names, so Dispatch trusts a listener in the cluster to name the one that the session registered with.
 
-`envoy_privacy_answer` has one key, `answer`, which says whether anything in Dispatch is private, so that a listener need not ask while nothing is.
-Dispatch and each listener in the cluster ask the server about it with a reply address under `_INBOX_envoy._privacy_answer.` (`bus.PrivacyAnswerReplyPrefix`), which ends in 128 random bits too.
+`envoy_privacy_answer` has two keys:
+
+- `answer` says whether anything in Dispatch is private, so that a listener need not ask while nothing is.
+  Dispatch and each listener in the cluster ask the server about it with a reply address under `_INBOX_envoy._privacy_answer.` (`bus.PrivacyAnswerReplyPrefix`), which ends in 128 random bits too.
+
+- `session_use_floor` (`bus.SessionUseFloorKey`) is reserved for the broker's newest row number and up to 10,000 exact outstanding own-use row-number/session-hash identities.
+  Only Dispatch publishes its exact key and subscribes to replies under `_INBOX_envoy._session_use_floor.` (`bus.SessionUseFloorReplyPrefix`).
+  This prerequisite supplies the constants and grants, not the floor codec, reader or writer.
+
 Whoever sees such an address can answer on it before the server's own answer arrives, even without a right to publish there: the server answers a direct get with what the asker stored, on whatever address the request names.
-So no user of a session or a host subscribes or publishes there.
-An edge listener reads the answer on its own inbox, which no other grant here reaches.
+So no user of a session or a host subscribes or publishes under `_INBOX_envoy._privacy_answer.`, and no listener, host, edge or session subscribes or publishes under `_INBOX_envoy._session_use_floor.`.
+An edge listener reads `answer` on its own inbox, which no other grant here reaches.
 A host's listener reads it on its ordinary inbox, which the user of every host sees, so a session on any host can mislead it.
 Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
 A hub with `privateProjects` admits no static user but the auth service's, so none of its listeners has one.
@@ -442,16 +449,16 @@ A hub with `privateProjects` admits no static user but the auth service's, so no
 The grants separate those operations:
 
 - `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions` publish `dispatch.session-access.v1` and subscribe `_INBOX_envoy._session_access.>` and `_INBOX_envoy._privacy_answer.>`.
-  They cannot publish a reply.
+  They cannot publish a reply to session-access requests, write either key of `envoy_privacy_answer`, or subscribe `_INBOX_envoy._session_use_floor.>`.
 
 - `EdgePermissions` publishes `dispatch.session-access.edge.<machine id>.v1` and subscribes `_INBOX_envoy._session_access_edge.<machine id>.>`, so it can ask neither as a listener in the cluster nor as another edge machine, and reads no answer meant for either.
 
-- `DispatchPermissions` publishes `dispatch.session-access.v1`, `_INBOX_envoy._session_access.>` and `_INBOX_envoy._session_access_edge.*.>`, and subscribes `dispatch.session-access.> dispatch-session-access`, `_INBOX_envoy._session_access.>` and `_INBOX_envoy._privacy_answer.>`.
+- `DispatchPermissions` publishes `dispatch.session-access.v1`, `_INBOX_envoy._session_access.>` and `_INBOX_envoy._session_access_edge.*.>`, and subscribes `dispatch.session-access.> dispatch-session-access`, `_INBOX_envoy._session_access.>`, `_INBOX_envoy._privacy_answer.>` and `_INBOX_envoy._session_use_floor.>`.
   The listener beside it asks under the same user.
-  Of all grants it alone publishes `$KV.envoy_privacy_answer.answer`.
+  Of all grants it alone publishes `$KV.envoy_privacy_answer.answer` and `$KV.envoy_privacy_answer.session_use_floor`.
 
 - `HostPermissions` holds neither the request nor its reply.
-  It reads the bucket, as every listener's grant does, publishes no key of it, and holds nothing under `_INBOX_envoy._privacy_answer.`.
+  It reads the bucket, as every listener's grant does, publishes no key of it, and holds nothing under `_INBOX_envoy._privacy_answer.` or `_INBOX_envoy._session_use_floor.`.
 
 - `SessionPermissions` holds nothing of the service or the bucket.
   Its `_INBOX.>` does not match `_INBOX_envoy._session_access.>`, whose first subject token differs.
@@ -467,11 +474,70 @@ While the hub's clients share one account, the server itself can change the stor
 - A session's user can do neither.
 
 The split into accounts closes the direct get, since the import by a wildcard keeps such a copy out of the bucket (`TestAListenersReplyAddressWritesNoPrivacyAnswer`).
-So no server may rely on the answer before that split.
+So no server may rely on `answer` or `session_use_floor` before that split.
+Floor reads must use the current safe reply and shared stream-decoding helpers, including the leader's check of a missing entry, and reject server-written entry headers.
 
 No grant subscribes `_INBOX_envoy.>` as a whole, which would hold every reply form.
 The [session-access grant tests](../../natsgrant/session_access_live_test.go) exercise each allowed and refused request and reply, and a broken-in edge user, which asks as itself alone and reads no answer but its own.
 [Stored privacy answer](../../deploy/README.md#stored-privacy-answer) says when to roll the grants out.
+
+### Waiting-items store
+
+`envoy_waiting_items` holds an item while a listener cannot judge its receiver because a session-access answer is missing.
+The [topology guide](topology.md#waiting-items) gives its limits and immutable-create contract.
+No listener in this build opens it.
+
+`natsgrant.WaitingItems()` grants these publishes:
+
+| Subject | Operation |
+| --- | --- |
+| `$KV.envoy_waiting_items.>` | Store one item on its opaque key |
+| `$JS.API.STREAM.INFO.KV_envoy_waiting_items` | Open the existing bucket, count items and list keys |
+| `$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items` | Read one item from the leader |
+| `$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items` | Delete one item by sequence |
+
+All requests use reply subjects under `_INBOX_envoy._waiting_items.` (`bus.WaitingItemsReplyPrefix`).
+For nats.go, pass `nats.CustomInboxPrefix("_INBOX_envoy._waiting_items")` on the connection.
+The ordinary `_INBOX.>` is not private: host and Dispatch users subscribe to it.
+No grant publishes on the dedicated waiting-items reply subjects.
+Only cluster listener grants subscribe to them.
+A permitted JetStream request makes the server answer there.
+
+| Hub user or grant | Access to waiting items |
+| --- | --- |
+| `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost` | Store, leader read, list and physical delete, plus the dedicated replies |
+| `Host`, including a listener sharing its host's user | None |
+| `Edge`, `Session`, `SessionPattern`, `Daemon` and project-scoped daemon users | None |
+| `Dispatch`, `ClickHouse`, intake receiver, probes, capture/audit readers and drill users, consumer-age/drill users, OSS Verify users and proof-frontier users | None |
+| `JSRead`, `Measure` | Stream metadata only; no item body or dedicated reply subscription |
+| `Topology` | Stream info, create and update; no item body, key publish or single-item delete |
+| Released/preparing operator | None |
+| Held operator, including `OperatorHeldIn` | Existing stream/consumer deletion and consumer listing authority; no item body or key publish |
+| Held session/daemon/API grants | No additional access |
+
+No grant here gives a direct get, consumer creation, pull, snapshot, restore or purge on this stream.
+An operator's held authority can destroy the stream, so it is not a diagnostic credential.
+Explicit custom administrator permissions remain the deployment's responsibility.
+The live [grant table and takeover controls](../../natsgrant/waiting_items_live_test.go) and [floor and edge-handoff grant controls](../../natsgrant/session_use_grants_live_test.go) exercise every grant and subject on a real server.
+A session with the listener's grant added can read the item.
+The same session without it cannot read the item or see the dedicated reply.
+
+An edge listener has no grant on `envoy_waiting_items`.
+Instead, it hands a stream reference to cluster listeners through `CLIENTS`-local core NATS messages:
+
+- `EdgePermissions` publishes `envoy.waiting.edge.<machine id>.v1` (`bus.EdgeWaitingSubject`) and subscribes `_INBOX_envoy._waiting_edge.<machine id>.>` (`bus.EdgeWaitingMachineReplyPrefix`), with the machine id spelled as in its inbox prefix.
+
+- `Listener`, `ListenerHost`, `WebhookListener` and `WebhookListenerHost` (including rendered static cluster listener users) subscribe `envoy.waiting.edge.*.v1 envoy-waiting-edge` (`bus.EdgeWaitingSubjects`, `bus.EdgeWaitingQueue`) and publish `_INBOX_envoy._waiting_edge.*.>` (`bus.EdgeWaitingReplyPrefix`).
+
+- `Host`, `Session` and `Dispatch` hold none of these handoff grants.
+
+- All edge, cluster listener, Dispatch and static users reside in `CLIENTS` at both `first-hold` and `containment`, so the handoff uses no account import or export and no stream export of its reply prefix.
+
+Before the account split, a host can make the server store host-chosen text on a free waiting-item subject by naming it as a direct-get reply.
+It cannot replace an occupied key.
+At containment the key's wildcard service import keeps that copy out of `STORE`.
+Use the store for private delivery only after that split.
+Do not infer a trusted writer from an arbitrary message or a create header in the unsplit account.
 
 ### Session grant
 
@@ -642,7 +708,7 @@ machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, the ma
 spelled as its durable spells it, so no edge machine
 subscribes another machine's receipts, and no stream it reads captures them.
 Every connection of an edge listener names its inboxes under that prefix.
-It takes Dispatch's session-access answers on an address of its own, `_INBOX_envoy._session_access_edge.<machine id>.>`, and asks for them on a subject of its own, `dispatch.session-access.edge.<machine id>.v1`, with the machine id spelled the same way.
+It takes Dispatch's session-access answers on an address of its own, `_INBOX_envoy._session_access_edge.<machine id>.>`, asks for them on a subject of its own, `dispatch.session-access.edge.<machine id>.v1`, and uses the same per-machine spelling for waiting-item handoff requests on `envoy.waiting.edge.<machine id>.v1` and replies on `_INBOX_envoy._waiting_edge.<machine id>.>`.
 It subscribes no role lane: a shared listener forwards a role message held at the edge to the holder's agent subject.
 Its lists name no `agentstream.` subject.
 
@@ -831,7 +897,7 @@ It also serves the [session-access service](#dispatch-session-access-service): i
 `_INBOX_envoy._session_access.>` and `_INBOX_envoy._session_access_edge.*.>`, and subscribes `dispatch.session-access.> dispatch-session-access`.
 The co-located listener's requests need the `dispatch.session-access.v1` publication and
 `_INBOX_envoy._session_access.>` subscription as well.
-Both take the server's answers about the stored privacy answer under `_INBOX_envoy._privacy_answer.>`.
+Both take the server's answers about the stored privacy answer under `_INBOX_envoy._privacy_answer.>`, and Dispatch alone writes `$KV.envoy_privacy_answer.session_use_floor` and subscribes `_INBOX_envoy._session_use_floor.>`.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
 `notifications.github.>`, the CI lane, `notifications.ci.>`, and both stream barriers from the base
 entries' deny; the protected families deny the barriers where the grant leaves Envoy.

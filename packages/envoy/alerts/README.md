@@ -1,6 +1,6 @@
 # Alert rules
 
-`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series and on the delivery probe's series.
+`delivery.rules.yaml` holds alerts on listener registrations and consumers, delivery probes, and waiting-item metadata.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 
@@ -51,6 +51,9 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_session_consumer_restart` | `sum(increase(envoy_session_consumer_restarts_total{reason=~"lost\|repair"}[10m])) > ${count}` | `0s` | `count`: 5 | The rule fires when the 10-minute increase that `increase()` estimates, with its extrapolation, is above 5; 5 is more than twice the busiest window of a 7-day reading of the production listeners' own log lines for these two events in Cloud Logging, from 2026-12-03T15:00Z to 2026-12-10T15:00Z, which held 25 in all (5 `lost`, 20 `repair`), never more than 2 in one 10-minute window, and none in 986 of the 1,008 windows; the reading is a proxy of the counter's rate, not a bound on it, since the `lost` line marks the relay finding the consumer missing, while the count comes when a later registration makes the consumer again, so losses found in separate windows can count in one window, and the `repair` line and its count sit together; a 7-day reading of the new counter revises the value; the rule leaves `redeliver` out, since a relay's restart recreates its consumer whenever a message it delivered still awaits an acknowledgement, as a paused relay's rewind out of its probe does, which is routine for a session that stalls |
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
 | `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
+| `envoy_waiting_items_near_full` | `max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes) > ${fraction}` | `0s` | `fraction`: 0.7 | Leave thirty percent capacity while operators restore access answers |
+| `envoy_waiting_items_old` | `max(envoy_waiting_items_oldest_age_seconds) > ${seconds}` | `0s` | `seconds`: 3600 | An item should leave once its access answer returns |
+| `envoy_waiting_items_unreadable` | `max(envoy_waiting_items_metadata_present) < ${copies} or absent(envoy_waiting_items_metadata_present)` | `5m` | `copies`: 1 | The leader alone reports item metadata; five minutes exceeds an ordinary election |
 
 The table gives each expression for reading; the rules file holds its exact text.
 
@@ -63,6 +66,19 @@ A group shows where its input stands with a `promql_expr_test` of the expression
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
 That last group also serves `other` at 0 beside the two healthy paths, and requires no stopped-probe alert.
+
+`waiting-items-collector.test.yaml` supplies the waiting-item rule cases from the actual metadata collector's output.
+It includes an old item, an item exactly at the age threshold, an empty store, bytes past and at the capacity threshold, and failed/readable metadata.
+The collector's samples arrive every 30 seconds and carry the scrape target labels.
+From `packages/envoy/infra`, regenerate these inputs and their served-series list with:
+
+```sh
+go test ./core -run '^TestWaitingItemsCollectorAlertInputsAreCurrent$' -update-waiting-items-metrics
+```
+
+The deployment scopes the rules to one hub, supplies notification destinations and enables them only after the stream and collector exist.
+See [waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring).
+The unreadable rule also fires when the collector is absent.
 
 ## promtool
 

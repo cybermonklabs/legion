@@ -123,7 +123,12 @@
       "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
-      "$KV.envoy_consumer_repairs.>"
+      "$KV.envoy_consumer_repairs.>",
+      "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
+      "$KV.envoy_waiting_items.>",
+      "$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
+      "_INBOX_envoy._waiting_edge.*.>"
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -139,7 +144,9 @@
       "notifications.role.> envoy-listener-__MACHINE_ID__",
       "notifications.role.> envoy-roles",
       "_INBOX_envoy._session_access.>",
-      "_INBOX_envoy._privacy_answer.>"
+      "_INBOX_envoy._privacy_answer.>",
+      "_INBOX_envoy._waiting_items.>",
+      "envoy.waiting.edge.*.v1 envoy-waiting-edge"
     ],
     "deny": [
       "notifications.ci.>"

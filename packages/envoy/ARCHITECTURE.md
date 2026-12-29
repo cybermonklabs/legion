@@ -477,6 +477,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- The topology declares `envoy_waiting_items` for items whose receivers a listener cannot judge while an access answer is missing.
+  No listener in this build uses it.
+  It keeps one immutable message per opaque item key, without expiry, on three file-backed replicas.
+  A full 4 GiB stream refuses new items rather than evicting existing ones.
+  Only dedicated cluster listener users can store, read, list and physically delete items, with replies outside the host-visible inbox prefix.
+  An edge listener has no waiting-store grant and hands stream references to cluster listeners over `CLIENTS`-local core subjects scoped to its machine id, with no account import or export.
+  The account containment split prevents an untrusted client's server reply from inserting text through the key import.
+  The metadata collector reads no body and exposes counts, bytes and oldest age for deployment-owned alerts.
+
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
   It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.
   Fast batches go only where the setting is on.
@@ -844,6 +853,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So no user of a session or a host sees an address of the stored answer that Dispatch or a listener in the cluster asks on.
   A listener under a host's user has only the ordinary inbox, which the user of every host sees, so a session on any host can mislead it.
   An answer that the stream's leader lists and cannot read is an error and never an absent one, since a listener takes an answer that was never stored for "nothing is private".
+  `envoy_privacy_answer` also carries `session_use_floor` (`bus.SessionUseFloorKey`), whose exact-key writes and `_INBOX_envoy._session_use_floor.>` replies belong to Dispatch alone, under the same account-containment requirement.
   A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
 
 ## Delegated credentials
