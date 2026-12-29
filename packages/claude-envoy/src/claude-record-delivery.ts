@@ -947,7 +947,7 @@ export function createClaudeRecordDelivery(
               stopped: Promise.withResolvers(),
               withdrawnInputs: Promise.withResolvers(),
               withdraw: async () => {
-                const isInDoubt = await mayRun(await firstInput())
+                const isInDoubt = await mayRun(await firstCopy())
                 if ((await placed()) || notKnown !== undefined) return false
                 if (isInDoubt) {
                   tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
@@ -986,19 +986,23 @@ export function createClaudeRecordDelivery(
       }
 
       const tellStopped = (delivery: DispatchDelivery, error: string): void => {
+        if (notKnown !== undefined) return
         notKnown = tell(delivery, { error })
         notKnown.catch(() => undefined)
       }
 
-      const bridgedWords =
-        candidate !== undefined && input.bridgeQueue === true ? wordsKey(identity) : undefined
-      const firstInput = async (): Promise<string | undefined> =>
-        bridgedWords === undefined
-          ? undefined
-          : (await runtime.read()).personAttributions.get(bridgedWords)?.uuid
+      const isBridged = input.bridgeQueue === true
+      const words = candidate === undefined ? undefined : wordsKey(identity)
+      const firstCopyIn = (view: RecordView): string | undefined => {
+        const first = words === undefined ? undefined : view.personAttributions.get(words)
+        return first?.queueOutcome === "refused" ? undefined : first?.uuid
+      }
+      const firstCopy = async (): Promise<string | undefined> =>
+        words === undefined ? undefined : firstCopyIn(await runtime.read())
+      let givenBefore: string | undefined
 
       const cardInput = async (): Promise<string | undefined> => {
-        if (bridgedWords === undefined) return undefined
+        if (!isBridged || words === undefined) return undefined
         const uuid = personInputUuid(identity, "card")
         await runtime.attribute(identity, uuid)
         return uuid
@@ -1083,6 +1087,7 @@ export function createClaudeRecordDelivery(
         check()
         const view = await runtime.read()
         check()
+        givenBefore = firstCopyIn(view)
         if (decideDelivery(view, identity, undefined, runtime.now()).kind === "handled") {
           return { kind: "handled" }
         }
@@ -1155,10 +1160,14 @@ export function createClaudeRecordDelivery(
         outcome: ConfirmedOutcome & { readonly reason: string },
       ): Promise<ConfirmedOutcome> => {
         if (entry === undefined || candidate === undefined) return outcome
+        if (!isBridged && givenBefore !== undefined) {
+          tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
+          return outcome
+        }
         if (entry.state === "withdrawn") return outcome
         await Promise.all(stops)
         if (entry.isNamedByStop) return outcome
-        const by = input.bridgeQueue === true ? "the Legion bridge" : "a Stop"
+        const by = isBridged ? "the Legion bridge" : "a Stop"
         return await refuse(
           candidate,
           `Claude Code did not run this message: ${by} withdrew it (${outcome.reason}). Send it again to run it.`,
@@ -1191,7 +1200,7 @@ export function createClaudeRecordDelivery(
               )
         const content = await runtime.card(identity, markableCard(whole.content))
         const eventId = whole.envelope?.event_id
-        const first = await firstInput()
+        const first = await firstCopy()
         const inputUuid = first === undefined ? await cardInput() : undefined
         const isHeld = await runtime.isHeld(identity)
         const notification: ChannelNotification = {
@@ -1199,7 +1208,7 @@ export function createClaudeRecordDelivery(
           identity,
           ...(eventId === undefined ? {} : { eventId }),
           ...(candidate === undefined ? {} : { messageId: candidate.id }),
-          ...(first === undefined ? {} : { repeats: first }),
+          ...(first === undefined || !isBridged ? {} : { repeats: first }),
           ...(inputUuid === undefined ? {} : { inputUuid }),
           ...(isTargetedPost(target) && whole.payloadShownAsText === undefined
             ? { dispatchMessageId: target.id }
@@ -1230,7 +1239,7 @@ export function createClaudeRecordDelivery(
             written === "withdrawn" ? await mayRun(first) : written.outcome !== "withdrawn"
           const effect = await runtime.find(identity)
           if (effect !== undefined) return { kind: "conversation", shown: true, effect }
-          if (isInDoubt && notKnown === undefined) tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
+          if (isInDoubt) tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
           if (isInDoubt || written === "withdrawn") return withdrawnByStop
           return await settleWithdrawal({ ...withdrawnByStop, reason: written.reason })
         }
@@ -1457,9 +1466,11 @@ export function createClaudeRecordDelivery(
                             : late.work()
                         })
                       })
-                      return started === "withdrawn"
-                        ? settledWork(Promise.resolve(withdrawnByStop))
-                        : started
+                      if (started !== "withdrawn") return started
+                      if (candidate !== undefined && (await mayRun(givenBefore))) {
+                        tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
+                      }
+                      return settledWork(Promise.resolve(withdrawnByStop))
                     },
                   },
                 }),

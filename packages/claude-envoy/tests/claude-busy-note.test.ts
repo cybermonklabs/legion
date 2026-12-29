@@ -7,7 +7,6 @@ import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import type { PromptSubmitResult } from "claude-code"
 import {
   MOD_MIN_CLAUDE_VERSION,
   MOD_NOTED_ROW_CLAUDE_VERSION,
@@ -38,6 +37,8 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
+
+type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
 const temp = temporaryDirectories("busy-note-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -161,7 +162,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     },
     submit({ text, wait }) {
       if (wait !== false) return Promise.resolve({ text })
-      const { promise, resolve } = Promise.withResolvers<PromptSubmitResult>()
+      const { promise, resolve } = Promise.withResolvers<SubmitResult>()
       prompts.push({
         text,
         drop: () => resolve({ drop: "the prompt was removed from the queue before it ran" }),

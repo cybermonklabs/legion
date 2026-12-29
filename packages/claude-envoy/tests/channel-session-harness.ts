@@ -584,9 +584,7 @@ export function optionsWithoutRecords(
   return { ...baseOptions(identity, stateDirectory), ...extra }
 }
 
-export function sessionOptions(
-  ...args: Parameters<typeof optionsWithRecords>
-): RecordedOptions {
+export function sessionOptions(...args: Parameters<typeof optionsWithRecords>): RecordedOptions {
   return optionsWithRecords(...args)
 }
 

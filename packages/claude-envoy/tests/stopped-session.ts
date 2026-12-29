@@ -306,6 +306,7 @@ async function bridge(first: Around): Promise<Claude> {
   }
   const firstInput = ({ repeats, inputUuid }: Line): string | undefined => repeats ?? inputUuid
   const held: { readonly line: Line; answer: (fields: object) => void }[] = []
+  const received = new Set<string>()
   const given = new Set<Line>()
   const confirmed = new Set<string | undefined>()
   const run = async (line: Line, answer: (fields: object) => void): Promise<void> => {
@@ -337,13 +338,15 @@ async function bridge(first: Around): Promise<Claude> {
       const withdrawnInputs: string[] = []
       const staying: typeof held = []
       for (const input of held.splice(0)) {
-        const { message } = input.line
+        const { message, repeats } = input.line
         if (message === undefined) {
           staying.push(input)
           continue
         }
         const own = firstInput(input.line)
-        const mayRun = [...given].some((other) => other === input.line || firstInput(other) === own)
+        const mayRun =
+          (repeats !== undefined && !received.has(repeats)) ||
+          [...given].some((other) => other === input.line || firstInput(other) === own)
         if (!mayRun) {
           withdrawn.push(message)
           if (own !== undefined) withdrawnInputs.push(own)
@@ -356,6 +359,7 @@ async function bridge(first: Around): Promise<Claude> {
       return
     }
     copies += 1
+    if (line.inputUuid !== undefined) received.add(line.inputUuid)
     if (line.repeats !== undefined && confirmed.has(line.repeats)) {
       answer({ ok: false, code: "repeat_pending", error: "Claude Code confirmed the message" })
       return

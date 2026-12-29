@@ -824,6 +824,61 @@ describe("a Stop names a message by where it is, and only once that is saved", (
   )
 })
 
+describe("a Stop of a message that an earlier process took, and whose row is missing", () => {
+  async function givenAndKilled(host: Host, machine: Machine, raw: string) {
+    machine.dispatch.stores(raw)
+    const process = await claudeProcess(host, machine)
+    process.harness("took it and lost its row")
+    process.relay(raw)
+    await until("Claude Code to hold the message", process.holds)
+    return await restart(host, machine, process)
+  }
+
+  async function onlyTaken(host: Host, machine: Machine, raw: string) {
+    await machine.begun(raw)
+    machine.dispatch.storesAccepted(raw)
+    return await claudeProcess(host, machine)
+  }
+
+  test.each(
+    HOSTS.flatMap((host) =>
+      (["asks Dispatch about it", "has handed it to Claude Code"] as const).flatMap((moment) => [
+        [host, "gave it to Claude Code", moment, "stop-not-known"] as const,
+        [host, "did not give it to Claude Code", moment, "withdrawn"] as const,
+      ]),
+    ),
+  )(
+    "on %s, where that process %s and this one %s, ends as %s, and a Retry shows once",
+    async (host, before, moment, outcome) => {
+      const raw = personMail()
+      const machine = await new Machine().create()
+      const earlier = before === "gave it to Claude Code" ? givenAndKilled : onlyTaken
+      const back = await earlier(host, machine, raw)
+      const isAsking = moment === "asks Dispatch about it"
+      const asking = Promise.withResolvers<void>()
+      if (isAsking) machine.dispatch.readsWaitFor = asking.promise
+      back.harness("has not written it")
+      const reply = back.relay(raw)
+      await until(`the moment when the process ${moment}`, () =>
+        isAsking ? back.dispatch.reads.length > 0 : back.holds(),
+      )
+      const named = await back.stop()
+      asking.resolve()
+      expect(await back.settled(reply)).toBe("done")
+      expect(named).toEqual(outcome === "withdrawn" ? [MESSAGE] : [])
+      machine.dispatch.takesStop(named)
+      const notices = outcome === "withdrawn" ? [] : [notice(CLAUDE_STOP_NOT_KNOWN)]
+      expect(back.dispatch.replies).toEqual(notices)
+
+      back.startTurn()
+      back.harness("writes its row")
+      await staysAway(machine, back, raw, outcome)
+      await retryReachesOnce(machine, back)
+      expect(back.dispatch.replies).toEqual(notices)
+    },
+  )
+})
+
 describe("a later copy of a message that still waits at the bridge is the same message", () => {
   const WAYS = FORMS.flatMap((form) =>
     (

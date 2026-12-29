@@ -8,6 +8,7 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { commandKey, wordsKey } from "@legion/envoy-client/host/identity"
 import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import { CLAUDE_STOP_NOT_KNOWN } from "@legion/pi-shared/stop-told"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
@@ -1644,6 +1645,36 @@ test("a Stop that takes a command back while the store is silent is all that its
   expect(await sent).toBe(true)
   expect({ ran, told }).toEqual({ ran: [], told: [] })
 })
+
+test.each([
+  ["terminal", "gave its first words to Claude Code", "stop-not-known"],
+  ["terminal", "gave Claude Code nothing", "withdrawn"],
+  ["bridge", "gave its first words to Claude Code", "stop-not-known"],
+  ["bridge", "gave Claude Code nothing", "withdrawn"],
+] as const)(
+  "a Stop at the %s that meets the start of a corrected command, of which an earlier process %s, ends as %s",
+  async (host, _, outcome) => {
+    const { f, store, ran, told, delivery, send } = await takenOnClock({
+      body: "ordinary words",
+      authoritativeBody: "/compact",
+      silentFrom: "started",
+      inPane: host === "bridge",
+    })
+    const { identity, runtime } = f
+    await runtime.append([runtime.record("acceptance-attempt", { identity, acceptedAt: 100 })])
+    if (outcome === "stop-not-known") await runtime.attribute(identity, "first-row", f.body)
+
+    const sent = send()
+    await store.refused
+    const named = delivery.savedWithdrawals(delivery.markWaitingPersonMessages().finish([]))
+    store.isSilent = false
+    expect(await sent).toBe(true)
+    expect(await named).toEqual(outcome === "withdrawn" ? [messageId] : [])
+    expect(ran).toEqual([])
+    expect(told).toEqual(outcome === "withdrawn" ? [] : [{ error: CLAUDE_STOP_NOT_KNOWN }])
+    expect(await firstAttempt(f)).toBe(outcome)
+  },
+)
 
 test("a person's words that wait for the store for less than a minute show as theirs", async () => {
   const body = "words to show"
