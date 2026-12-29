@@ -259,6 +259,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
+	boot.RequireOutsideTaskSession, err = strictOnOffSetting(env, "DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION")
+	problems.invalid("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", err)
 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
 	boot.DeployRecorderRows, err = api.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))

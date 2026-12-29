@@ -623,7 +623,7 @@ A token sees no private project unless it names it, whatever its project scope.
 A public project, a role or a topic of no project, a GitHub topic and the token's own projects are served; a decision about a project the token does not name needs a list the listener may act on.
 The shared bearer, an identity token and open loopback present no broker token, are service credentials, and are not held.
 
-The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key per private project in it beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
+The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key in it for each project that is private or turns private, beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
 The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
 Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
 Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.
@@ -640,11 +640,39 @@ A list route answers that `503` when a row it holds needs the list, rather than 
 Each decision of a request reads the list as it stands then, so a list that changes or expires while a request runs holds the rest of it.
 The provisioner, auth service, Dispatch and the listeners may roll out in any order, and enforcement starts at the first synced listing: `deploy/README.md` (Private projects rollout) gives the states and checks.
 
-Each Dispatch process writes the bucket at its start, at each event commit and every 5 seconds (`internal/dispatch/privateprojects`), and two processes that write at once converge (`envoybus.PrivateProjects.Sync`); each pass that changed the bucket, or found it lacking the marker, puts the marker last.
-A write reads the private projects before it reads the bucket's stream, and writes nothing only where neither moved since its last list.
-Otherwise it lists the bucket, reads the private projects again, and lists again where a write overtook that read; it puts each private key the list lacks and deletes each listed key that is not private, a delete fenced on the revision it listed.
-A write that deleted a key reads the private projects a third time, lists the bucket again after that read, and puts each key of that read the new list lacks, a key another write deleted since its first list among them.
-So a project private at a write's last read of the private projects holds its key once that write, and every write that deleted the key before that read, has ended; a write whose last read came before the project turned private may delete its key, and the next write whose last read comes after it - at the next event commit, or within 5 seconds - puts it back.
+Each Dispatch process compares the bucket with its database at its start, at each event commit and every 5 seconds (`internal/dispatch/privateprojects`).
+A key's value is the revision and the state of the switch it stands for, a row of `project_privacy_preparations`, and the switch, not the project's visibility, decides about the key:
+
+- A project whose newest switch is `preparing` or `committed` holds a key at that switch's revision.
+
+- A key leaves the bucket only when its project's newest switch is `cancelled`, which `access.SetVisibility` writes when a person makes the project public.
+
+- A revision stands for one switch: no row changes its state, and where the clock is not ahead of a project's newest row, the next revision is that row's plus a random step, so a restored database does not give a revision that it gave out before to another switch.
+  A key whose row is missing therefore names a switch that the database lost.
+
+- Where no switch explains the key or the project, the database went back to an older backup or was changed by an SQL statement alone, and private wins.
+  Dispatch makes the project private in its database again, or makes it again where the database does not have it, and logs `dispatch: restored a private project in the database` at WARN with the project's key.
+  A project that a statement alone made private gets a switch on record and no such line.
+  A project that Dispatch makes again has its key as its name and is owned by the first administrator in `DISPATCH_ADMINS` who is a full member and has signed in.
+  With no such administrator the key stays, and each process logs once, at WARN, that the project is missing and no administrator can own it.
+
+- A key whose value names no switch, such as `private`, stands for a switch to private at the microsecond at which NATS stored it.
+  So an operator can add a project to the bucket by hand: a pass takes the key up once, and what a person decides after that counts.
+
+A pass reads the bucket's keys before it reads the database, and writes or deletes each key only over what it read, so two processes that write at once converge and a slow one undoes no newer key and puts back no deleted one (`envoybus.PrivateProjects.Sync`).
+It repairs a project only as the database stands under the project's lock, so two processes make one repair, and one that works from an old reading does not reverse a person who has made the project public since.
+The exception is a pass that still works on a key that it read earlier and whose row is missing, such as one that an operator has written over since: it makes the project private once more, with the line, and the person's next choice counts.
+It first repairs each project that no other transaction holds, so one that is held keeps no other open.
+A pass takes the bucket as compared where neither the bucket nor the database's answer moved since a pass that listed the bucket less than 3 seconds before and had nothing to write (`bus.PrivateProjectsListedFor`).
+Any other pass lists the bucket in full, so what NATS loses is written again, also where the stream reads as if nothing had moved.
+It touches no key that cannot be a project's.
+A key that the server refuses to write, as a full bucket does, keeps no other key from being written or deleted.
+A write that the grant refuses, or that gets no answer, ends the pass's writes, and its repairs still run.
+The writes of a pass have 2 seconds together, so the repairs that follow them start in time.
+The marker goes last, and not before each private project has its key.
+
+A Dispatch that starts waits at most 5 seconds for its first comparison, with its repairs stored, before it serves a request.
+If NATS does not answer in that time, or refuses the bucket, or has none, Dispatch serves what its database says and logs `dispatch: serving without having compared the list of private projects with the database` at WARN.
 
 ## Local end-to-end
 

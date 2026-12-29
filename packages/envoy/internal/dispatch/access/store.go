@@ -227,7 +227,7 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // group: a full member who has signed in. Anyone else - a restricted member, or a login nobody has
 // signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
 // transfer (SetOwner), a group's write (PutGroup), and a project's create, whose default assignee
-// the insert trigger stores as its owner (projects_owner_from_default; api's createProjectFrom). It
+// the insert trigger stores as its owner (projects_owner_from_default; createProject). It
 // reads the person's row for share, held until q's transaction ends, so a change of their kind
 // (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
 // that makes them an owner and refuses them, or commits first and is read here. The access
@@ -314,7 +314,13 @@ func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner
 // (api's writeAccessError), and the caller named the person.
 var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotAllowed)
 
-// SetVisibility makes project key public or private. It appends project.access_changed in tx.
+// SetVisibility makes project key public or private, a person's switch, and records it as one: a
+// row newer than each other one of the project, committed or cancelled, so the pass over the
+// private-projects bucket (privateprojects.Writer) can tell the switch from a database that went
+// back. A revision has to stand for one switch. So no row changes its state, and where the clock is
+// not ahead of the newest row, the next revision is a random step above it: a database that was
+// restored can have given the very next number to another switch before. It appends
+// project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
@@ -324,6 +330,21 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
+	access, event, err := writeVisibility(ctx, tx, ev, key, visibility, by)
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	state := switchCancelled
+	if visibility == model.ProjectPrivate {
+		state = switchCommitted
+	}
+	if err := addSwitch(ctx, tx, key, state, by); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	return access, event, nil
+}
+
+func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
