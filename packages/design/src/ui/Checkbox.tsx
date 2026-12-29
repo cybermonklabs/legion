@@ -1,6 +1,7 @@
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
 import { useId } from "react";
 import { CHOICE } from "./control-size";
+import { usePaletteMark } from "./PaletteScope";
 import { passSendKey } from "./send-key";
 
 export type CheckboxProps = Omit<
@@ -14,10 +15,16 @@ export type CheckboxProps = Omit<
 export function Checkbox({ label, id, onKeyDown, weight = "normal", ...props }: CheckboxProps) {
   const ownId = useId();
   const controlId = id ?? ownId;
+  const palette = usePaletteMark();
   return (
-    <label className={weight === "medium" ? `${CHOICE} font-medium` : CHOICE} htmlFor={controlId}>
+    <label
+      {...palette}
+      className={weight === "medium" ? `${CHOICE} font-medium` : CHOICE}
+      htmlFor={controlId}
+    >
       <BaseCheckbox.Root
         {...props}
+        {...palette}
         className="inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary"
         data-design-focus=""
         id={controlId}
