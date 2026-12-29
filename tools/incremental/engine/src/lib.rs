@@ -17,6 +17,7 @@ pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod profile;
+pub mod reads;
 pub mod start;
 pub mod store;
 pub mod today;
@@ -48,7 +49,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// Says on what an operation failed.
-pub(crate) trait On<T> {
+pub trait On<T> {
     fn on(self, what: impl fmt::Display) -> Result<T>;
 }
 

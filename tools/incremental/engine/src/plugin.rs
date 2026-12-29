@@ -38,6 +38,11 @@ pub trait Plugin {
     }
     /// How many units it said to have ended so far, whether [`Plugin::event`] gave them already or not.
     fn ended(&self) -> u64;
+    /// Comes before each question, with the number of the looks of the engine that its answer goes with
+    /// ([`World::looks_number`]). While the number is the same, the engine takes no path to have changed, so what the plug-in
+    /// read of the project since the first question with it serves the others too. `None`: nothing serves again. An answer that
+    /// says what it rests on ([`Given`]) is kept for later runs, so what it comes from is read anew at each question.
+    fn look(&mut self, _number: Option<u64>) {}
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
     /// rested on before.
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>>;
