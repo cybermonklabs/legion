@@ -16,8 +16,12 @@ body: |-
   recorded end shows as incomplete. A Codex subagent is measured against the start of the Codex
   process that holds it, not the host start, so a host that starts again while a session runs, as
   when a standby takes over, shows the subagents of that process as they stand and reads their own
-  rollouts; one whose records are older than the Codex process, as after a resume, shows as
-  incomplete. Where that process start cannot be read, the host start stands as before.
+  rollouts; one whose records are older than the Codex process and that has no recorded end, as
+  after a resume, shows as incomplete. A host that starts after the last record that shows a Codex
+  subagent running shows it as incomplete, as before, when the host's first read of its own rollout
+  gives no turn start or end because the host cannot open it, does not find it or finds it empty,
+  and as its own rollout says once that rollout gives one. Where that process start cannot be read,
+  the host start stands as before.
   Except as the limits below say, an interrupted, stopped or denied subagent,
   and one still running when the host stops, shows as incomplete, a Codex subagent whose turn errors
   shows as failed, and a subagent that SendMessage resumes after its end, or that followup_task or
@@ -26,19 +30,22 @@ body: |-
   `multi_agent.subagent_notification` and whose whole text is the notice, so a rollout that
   records no content item kinds gives none. While a Codex subagent's row shows, the host also reads
   the subagent's own rollout in the session's Codex home: its turn start shows it as running, and
-  its turn end as completed, failed or incomplete. A record about a Codex subagent, from the main
-  agent's rollout or from its own, counts only when it is not older than the last one that counted,
-  and at equal times its own record wins; a record that keeps an end, such as a notice that the
+  its turn end as completed, failed or incomplete. A dated record about a Codex subagent, from the
+  main agent's rollout or from its own, counts only when it is not older than the last dated one
+  that counted, and at equal times its own record wins, while an undated record counts in the order
+  it is read; a record that keeps an end, such as a notice that the
   ended subagent shut down, still counts. So a Codex subagent runs until its own turn ends after a
   second task, and shows its end when it fails while the main agent is idle, when a person or
   Guardian stops it, and when it finishes a send_input task that the main agent does not wait for.
   A local command such as /context starts no turn. A Codex rollout that exists and cannot be
-  opened gives one warning for each reason until it opens, not one at each read. Four limits
+  opened gives a warning when it fails for a reason other than the one before, so the same reason
+  twice in a row gives one warning, and an open that succeeds clears the reason. Four limits
   remain: a Codex subagent whose own rollout the host does not find as `rollout-*.jsonl` under the
   `sessions` directory of the session's Codex home, such as a compressed one, or finds and cannot
   open, or finds empty or holding no record newer than the main agent's, shows only what the main
-  agent's rollout records, so it can show an end while it works on a second task and show as
-  running after an end that only its own rollout records; a Codex subagent whose row left the list
+  agent's rollout records, except for a host that started after that record as said above, so it
+  can show an end while it works on a second task and show as running after an end that only its
+  own rollout records; a Codex subagent whose row left the list
   and that then works on a task that the main agent's rollout does not record as one, such as a
   task given from Code Mode, does not show; a record in the main agent's rollout that reports an
   earlier state of a Codex subagent
