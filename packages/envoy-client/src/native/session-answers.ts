@@ -6,13 +6,15 @@ import type {
 } from "@legion/contracts/envoy-native";
 import { firstPage, retryList, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
-import { acknowledge, complete, takePage } from "./mailbox";
+import { acknowledge, complete, type ReadCall, takePage } from "./mailbox";
+import type { Entry } from "./row";
 import { ingest, movedStore, queueGaps, reapply, restore } from "./session-delivery";
 import { paced, answer as refusalAnswered } from "./session-refusals";
 import {
   type Attempt,
   lane,
   newestHandled,
+  type Queued,
   remove,
   type SessionAnswer,
   type Turn,
@@ -212,23 +214,9 @@ function pageAnswered(
   });
   if (old !== next.state.store) movedStore(turn);
   if (attempt.read.after.size === 0) update(turn, { handledAnswered: page.host_handled ?? null });
-  const brought = new Set(page.copies.map(({ message_id }) => message_id));
-  const through = page.through.get(turn.state.name)?.seq;
-  update(turn, {
-    row: {
-      ...turn.state.row,
-      entries: turn.state.row.entries.filter(
-        ({ item, place }) =>
-          place.kind !== "gone" ||
-          !("mail" in item) ||
-          brought.has(item.mail.message_id) ||
-          (item.store === page.mailbox_id &&
-            (item.mail.seq <= (attempt.read.after.get(turn.state.name) ?? 0n) ||
-              ((page.more || page.retry_after_ms !== undefined) &&
-                (through === undefined || item.mail.seq > through))))
-      ),
-    },
-  });
+  const { row, name } = turn.state;
+  const entries = row.entries.filter((entry) => !isForgotten(entry, page, attempt.read, name));
+  update(turn, { row: { ...row, entries } });
   fit(turn, "mail");
   if (!turn.state.lastHandledTold) {
     update(turn, { lastHandledTold: true });
@@ -253,6 +241,21 @@ function pageAnswered(
   update(turn, {
     counters: { ...turn.state.counters, page: turn.state.counters.page + next.copies.length },
   });
+}
+
+function isForgotten(
+  { item, place }: Entry<Queued>,
+  page: SessionMailPage,
+  read: ReadCall,
+  session: string
+): boolean {
+  if (place.kind !== "gone" || !("mail" in item)) return false;
+  if (page.copies.some(({ message_id }) => message_id === item.mail.message_id)) return false;
+  if (item.store !== page.mailbox_id) return true;
+  if (item.mail.seq <= (read.after.get(session) ?? 0n)) return false;
+  const through = page.through.get(session)?.seq;
+  const isPartial = page.more || page.retry_after_ms !== undefined;
+  return !isPartial || (through !== undefined && item.mail.seq <= through);
 }
 
 function receiptAnswered(

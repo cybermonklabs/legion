@@ -15,6 +15,8 @@ import {
 } from "./session-state";
 import { canGo, type Pace, sent } from "./session-waits";
 
+const END_AGAIN_MS = 250;
+
 function can(turn: Turn, pace: Pace): boolean {
   if (canGo(pace, turn.now)) return true;
   if (pace.blockedAt === undefined) later(turn, pace.wait?.until);
@@ -223,5 +225,5 @@ export function callEnds(turn: Turn): void {
     { verb: "list", request: { end: true, list_id: end.listId } },
     { kind: "end", listId: end.listId }
   );
-  waiting(turn, "end", call, 250);
+  waiting(turn, "end", call, END_AGAIN_MS);
 }

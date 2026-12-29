@@ -410,10 +410,10 @@ test("FO4: a changed list below its own base asks the host for the whole list wi
   });
   const before = rig.acts.length;
   rig.answer("list", { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } });
-  expect(rig.acts.slice(before).filter((act) => act.kind === "whole")).toHaveLength(1);
   expect(
     rig.acts.slice(before).flatMap((act) => (act.kind === "save" ? act.news.takenOff : []))
   ).toEqual([]);
+  expect(rig.acts.slice(before).filter((act) => act.kind === "whole")).toHaveLength(1);
   rig
     .event({
       kind: "whole",
