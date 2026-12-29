@@ -1,0 +1,6 @@
+set -u; export DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:-${DISPATCH_TEST_DATABASE_URL:-}}" LEGION_TEST_PG_DSN="${LEGION_TEST_PG_DSN:-}"; mkdir -p "${TMPDIR:=/tmp}"
+f() { grep -avE '^go: |"level":|^testdb|^storetest' | cut -c1-420 | head -${N:-40}; }
+echo '== vet'; (cd packages/daemon && go vet ./... 2>&1 | f; echo "daemon ${PIPESTATUS[0]}"); (cd packages/envoy && go vet -tags testhooks ./... 2>&1 | f; echo "envoy ${PIPESTATUS[0]}"); (cd packages/envoy/infra && go vet ./... 2>&1 | f; echo "infra ${PIPESTATUS[0]}")
+echo '== the reader rows, 5 times'; (cd packages/daemon && go test -vet=off -count=5 -timeout 280s -run 'Foreign|Pin|Deleted|Restart|StoppedReader|ClosedGeneration|LooksItsConsumer|AnotherConsumer|Cut' ./internal/intake 2>&1 | f)
+echo '== the same with the race detector'; (cd packages/daemon && go test -race -vet=off -count=2 -timeout 280s -run 'Foreign|Pin|Deleted|Restart|StoppedReader|ClosedGeneration|LooksItsConsumer|AnotherConsumer|Cut' ./internal/intake 2>&1 | f)
+echo '== packages'; (cd packages/envoy && for p in ./cipheraddr ./internal/cipherclient ./internal/dispatch/mergebot ./natsconn ./testnatscallout ./envoybus ./cmd/intake-receiver ./cmd/cipher-helper; do go test -vet=off -tags testhooks -count=1 -timeout 280s $p 2>&1 | f; done); (cd packages/envoy/infra && go test -vet=off -count=1 -timeout 280s ./census/... 2>&1 | f)
