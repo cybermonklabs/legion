@@ -26,7 +26,7 @@ var keptSourceTriggerSpecs = []keptSourceTriggerSpec{
 
 var keptSourceTables = []string{"asks", "comments", "messages"}
 
-var keptUntrackedSourceTables = []string{"check_results", "components", "handoffs", "issues", "project_privacy_preparations", "projects"}
+var keptUntrackedSourceTables = []string{"check_results", "components", "handoffs", "issues", "projects"}
 
 var keptTrackedSourceKinds = []string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block",
@@ -47,10 +47,7 @@ func keptStorageTriggers() []store.StorageTrigger {
 }
 
 func keptSourceCalled() []string {
-	return []string{
-		"dispatch_graph_node_recorded(text, text)", "dispatch_privacy_active()", "dispatch_viewer_open()",
-		"dispatch_viewer_projects()", "dispatch_viewer_sees_every_project()",
-	}
+	return []string{"dispatch_viewer_open()"}
 }
 
 func keptSourcePolicy(table, alias string) string {

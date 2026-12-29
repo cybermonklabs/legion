@@ -1145,6 +1145,7 @@ To run the fill on an existing database, as the tables' owner:
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
 3. Start the key fill with `update key_fill_control set paused = false;`.
+   Start it only once no server from before `20261227143700_joined_row_security` still runs: such a server signs the link from a decision to its agent as the first author of the version, and after the step `decision_link_signers` has passed over a decision, nothing corrects a link written later.
    The first batch can start up to five and a half minutes later, when the job next reads the row.
 
 4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.

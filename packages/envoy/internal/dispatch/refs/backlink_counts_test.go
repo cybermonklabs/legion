@@ -786,94 +786,12 @@ func armTexts(arms []graphViewArm) []string {
 	return texts
 }
 
-var (
-	armLiteralItem = regexp.MustCompile(`^'([^']*)'::text AS (\w+)$`)
-	armColumnItem  = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.(\w+)$`)
-)
-
 func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 	t.Helper()
-	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
-	var arms []graphViewArm
-	for index, text := range strings.Split(body, "\nUNION ALL\n") {
-		where := fmt.Sprintf("arm %d of graph_edges", index+1)
-		lines := strings.Split(text, "\n")
-		if !strings.HasPrefix(lines[0], " SELECT ") {
-			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])
-		}
-		items := []string{strings.TrimPrefix(lines[0], " SELECT ")}
-		table := ""
-		for _, line := range lines[1:] {
-			if rest, found := strings.CutPrefix(line, "   FROM "); found {
-				fields := strings.Fields(rest)
-				if len(fields) == 0 {
-					t.Fatalf("%s names no relation after its FROM: %q", where, line)
-				}
-				table = fields[0]
-				if table == "(" {
-					table = subSelectRelation(t, where, lines)
-				}
-				break
-			}
-			if !strings.HasPrefix(line, "    ") {
-				t.Fatalf("%s holds a line that is neither a select item nor its FROM: %q", where, line)
-			}
-			items = append(items, strings.TrimPrefix(line, "    "))
-		}
-		if table == "" {
-			t.Fatalf("%s has no FROM line:\n%s", where, text)
-		}
-		if len(items) != 8 {
-			t.Fatalf("%s selects %d items; want the view's 8, one per column:\n%s", where, len(items), text)
-		}
-		for position, item := range items {
-			last := position == len(items)-1
-			if strings.HasSuffix(item, ",") == last {
-				t.Fatalf("%s: select item %q is not one item on one line", where, item)
-			}
-			items[position] = strings.TrimSuffix(item, ",")
-		}
-		arms = append(arms, graphViewArm{
-			table:    table,
-			fromKind: armLiteral(t, where, items[0], "from_kind"),
-			kind:     armLiteral(t, where, items[2], "kind"),
-			toKind:   armLiteral(t, where, items[3], "to_kind"),
-		})
+	shared := refstest.ParseGraphViewArms(t, definition)
+	arms := make([]graphViewArm, len(shared))
+	for index, arm := range shared {
+		arms[index] = graphViewArm{table: arm.Table, fromKind: arm.FromKind, kind: arm.Kind, toKind: arm.ToKind}
 	}
 	return arms
-}
-
-func subSelectRelation(t *testing.T, where string, lines []string) string {
-	t.Helper()
-	for _, line := range lines {
-		trimmed := strings.TrimLeft(line, " ")
-		if len(line)-len(trimmed) <= len("   ") {
-			continue
-		}
-		if rest, found := strings.CutPrefix(trimmed, "FROM "); found {
-			if fields := strings.Fields(rest); len(fields) > 0 && fields[0] != "(" {
-				return fields[0]
-			}
-		}
-	}
-	t.Fatalf("%s opens a sub-select that names no relation:\n%s", where, strings.Join(lines, "\n"))
-	return ""
-}
-
-func armLiteral(t *testing.T, where, item, column string) string {
-	t.Helper()
-	if match := armLiteralItem.FindStringSubmatch(item); match != nil {
-		if match[2] != column {
-			t.Fatalf("%s: select item %q fills %s, not %s", where, item, match[2], column)
-		}
-		return match[1]
-	}
-	if match := armColumnItem.FindStringSubmatch(item); match != nil {
-		if match[1] != column {
-			t.Fatalf("%s: select item %q fills %s, not %s", where, item, match[1], column)
-		}
-		return ""
-	}
-	t.Fatalf("%s: select item %q for %s is neither a '<value>'::text AS <name> literal nor a column reference", where, item, column)
-	return ""
 }
