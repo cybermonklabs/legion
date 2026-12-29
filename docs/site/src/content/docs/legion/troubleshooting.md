@@ -2725,15 +2725,36 @@ A person can end the repeated line with an edit or move that writes the issue's 
     `conclusion=action_required` and no pull request listed, and which the record holds as
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
-    repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
+    repository, holds nothing. `held` names each check suite whose record is incomplete, by its id
+    and a reason, and can be the only hold named: `running` and `suites` are then both empty.
+    `overflowed`, `no_run_id`, `legacy`
     and `claimed` name the other holds. It is a warning when the record holds a check run and
     `running` is empty. The listener reads the record from the bucket's stream leader for this
     line; when that read fails, the line is a warning with `record_unread`, the read's error, and
-    names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
+    names the head and its holds without `running`, `suites`, `held` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
-  - Such a head waits for a webhook of the run that holds it: the listener's record takes the
-    run's end only from a webhook of that run, so the head stays held until GitHub delivers one,
-    as it does when the run is re-run.
+  - The reasons in `held`:
+    - `run's suite missing`: the record holds a run or a started workflow, and no check suite for it.
+    - `suite short of its runs`: GitHub counts more runs in the suite than the record holds for its
+      newest attempt.
+    - `suite's newest attempt running`: a re-run started, and the suite's recorded end is an earlier
+      attempt's.
+    - `suite's run count unknown`: the suite completed, and the record has no count of its runs.
+    - `completion of suite's newest attempt unknown`: the record cannot tell which attempt the
+      suite's recorded end belongs to.
+  - Such a head settles once the missing fact arrives: from a webhook of the run, the suite or the
+    workflow run that holds it, or from a read of GitHub. The listener asks Dispatch for that read
+    after the same 10 minutes, or sooner for a re-run of some jobs, and asks again on waits that
+    double up to 6 hours. It logs `checks asked Dispatch to read a held head from GitHub` with
+    `next_ask_in`. It asks for no read of a head that is `overflowed`, or of one that no webhook
+    recorded and that only waits for a run or a suite to finish: Dispatch's passes read that one.
+  - Dispatch answers those requests only while its legacy polling loops run
+    ([CI lane controls](/legion/dispatch/server/ci-lane/)). Ask a server that has the GitHub App's
+    configuration and the `worker` role: `github.ci_reconcile.state` in its `GET /healthz` is `off`
+    when the loops do not run. On any other server `github` is `null`, which says nothing about them.
+    Without the loops, a held head still settles if a later webhook or a repair answer brings the
+    missing fact. A webhook cannot bring every fact: a re-run of only the failed jobs keeps the
+    others, and GitHub sends no webhook for a job that it keeps.
   - Dispatch's own CI record is separate from the listener's record. [CI repair](/legion/dispatch/server/ci-repair/) reads an object only when a retained receipt names its lost copy. If the broker still has the copy, repair leaves it to the normal intake.
   - The listener writes `checks settlement published` for each settlement it publishes.
 

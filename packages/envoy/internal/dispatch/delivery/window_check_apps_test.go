@@ -295,25 +295,22 @@ func TestLegacyWindowPolicyIgnoresDistinctRunReporting(t *testing.T) {
 
 func TestAnUnfinishedRunIsNoPassForTheWindowInAnyGroup(t *testing.T) {
 	t.Parallel()
-	earlier, err := decodeLegacyWindowSettlement(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unfinished := earlier
-	if err := json.Unmarshal([]byte(`{"kind":"checks","generation":1,"snapshot":"older","check_runs":[{"name":"test","id":101,"conclusion":"success","app_id":15368}]}`), &earlier); err != nil {
-		t.Fatal(err)
-	}
+	earlier := cirecord.Summary{Generation: 1, Snapshot: "older", CheckRuns: []cirecord.CheckRunRef{{Name: "test", ID: 101, Conclusion: "success", AppID: 15368}}}
 	if _, passed, _, _ := windowCheckResults(earlier); !slices.Equal(passed, []string{"test"}) {
 		t.Fatalf("the earlier event passes %v, want test, or this test proves nothing", passed)
 	}
-	for _, group := range []string{"failed", "cancelled", "skipped", "passed"} {
-		in := unfinished
-		if err := json.Unmarshal([]byte(`{"kind":"checks","generation":2,"snapshot":"newer","check_runs":[{"name":"test","id":110,"app_id":15368}],"`+group+`":{"count":1,"checks":["test"]}}`), &in); err != nil {
-			t.Fatal(err)
-		}
-		if in.Failed.Count+in.Cancelled.Count+in.Skipped.Count+in.Passed.Count != 1 {
-			t.Fatalf("the newer event holds %+v, want one check in the group %s, or this test proves nothing", in, group)
-		}
+	test := cirecord.StatusGroup{Count: 1, Checks: []string{"test"}}
+	for _, tc := range []struct {
+		group string
+		newer cirecord.Summary
+	}{
+		{"failed", cirecord.Summary{Failed: test}},
+		{"cancelled", cirecord.Summary{Cancelled: test}},
+		{"skipped", cirecord.Summary{Skipped: test}},
+		{"passed", cirecord.Summary{Passed: test}},
+	} {
+		in := tc.newer
+		in.Generation, in.Snapshot, in.CheckRuns = 2, "newer", []cirecord.CheckRunRef{{Name: "test", ID: 110, AppID: 15368}}
 		for _, afterAPass := range []bool{false, true} {
 			held := &earlier
 			if !afterAPass {
@@ -321,7 +318,7 @@ func TestAnUnfinishedRunIsNoPassForTheWindowInAnyGroup(t *testing.T) {
 			}
 			_, passed, _, strict := windowCheckResults(reduceWindowChecks(held, in))
 			if len(passed) != 0 || len(strict) != 0 {
-				t.Errorf("in the group %s, after a pass of run 101 %t: the window passes %v and %v, want neither: run 110 has no conclusion", group, afterAPass, passed, strict)
+				t.Errorf("in the group %s, after a pass of run 101 %t: the window passes %v and %v, want neither: run 110 has no conclusion", tc.group, afterAPass, passed, strict)
 			}
 		}
 	}

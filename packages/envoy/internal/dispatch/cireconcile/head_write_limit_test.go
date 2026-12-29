@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -129,34 +131,36 @@ func TestAHeadsRecordsStopAtTheirLimitAndTheNextPassTakesTheHead(t *testing.T) {
 	h.requireBothSuites()
 }
 
-func TestAWriteThatItsLimitEndsLeavesAVerifyRequestToTheNextRead(t *testing.T) {
+type stoppedStatusWriter struct {
+	Writer
+	cancel   context.CancelFunc
+	statuses []string
+}
+
+func (w *stoppedStatusWriter) RecordHeadEvidence(context.Context, contracts.CIHead, []contracts.CIObservation, []contracts.StatusObservation) (bool, error) {
+	return false, bus.ErrTooLarge
+}
+
+func (w *stoppedStatusWriter) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
+	w.statuses = append(w.statuses, observation.Context)
+	w.cancel()
+	return false, ctx.Err()
+}
+
+func TestAStoppedStatusWriteLeavesTheNextStatusUncalled(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, verdictAppID)
-	h.listHead()
-	advance := h.clockAt(h.ciClock.Now())
-	settlements := h.subscribe()
-	h.post("check_run", webhookBody("check_run", checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")), "run")
-	request := h.waitForRequest(0)
-	slow := h.slowHeads(func(ctx context.Context, _ int) error {
-		testwait.Within(ctx.Done(), 5*time.Second)
-		return ctx.Err()
+	h := newHeadBatchRig(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	writer := &stoppedStatusWriter{Writer: h.writer, cancel: cancel}
+
+	changed, ok := h.r.record(ctx, writer, h.head, headAnswer{
+		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success")},
+		statuses: []github.RepoStatus{headBatchStatus("ci/first", "failure"), headBatchStatus("ci/second", "success")},
 	})
-	h.reconciler.headWriteLimit = 600 * time.Millisecond
 
-	h.verifyPass()
-
-	if state, _, _ := h.record(); slow.writes != 1 || state.VerifiedRev != 0 || len(state.Suites) != 0 {
-		t.Fatalf("after %d writes that the limit ended the record is verified at %d and holds the suites %v, want one write, no verification and no suite", slow.writes, state.VerifiedRev, state.Suites)
-	}
-	h.noSettlement(settlements, "while what GitHub answered is not written")
-
-	slow.wait = func(context.Context, int) error { return nil }
-	h.reconciler.headWriteLimit = 0
-	advance(verifyRetryAfter(1))
-	h.verifyPass()
-	h.requireBothSuites()
-	if state, _, _ := h.record(); state.VerifiedRev < request.Revision {
-		t.Fatalf("the next read left the record verified at %d, want the request at %d answered", state.VerifiedRev, request.Revision)
+	if !changed || ok || len(writer.statuses) != 1 || writer.statuses[0] != "ci/first" {
+		t.Fatalf("stopped fallback = changed %v, ok %v, statuses %v; want the runs recorded, not ok, and only ci/first called", changed, ok, writer.statuses)
 	}
 }
 
@@ -198,6 +202,10 @@ func TestAStatusWriteThatFailsAfterTheRunsLandedLeavesAVerifyRequestToTheNextRea
 			settled := h.settleThroughVerify(settlements)
 			if len(settled.Statuses) != 1 || settled.Statuses[0].State != "failure" || settled.Passed.Count != 3 {
 				t.Fatalf("the head settled with %+v, want its three passed runs and its failed status", settled)
+			}
+			h.requireBothSuites()
+			if state, _, _ := h.record(); state.VerifiedRev < request.Revision {
+				t.Fatalf("the next read left the record verified at %d, want the request at %d answered", state.VerifiedRev, request.Revision)
 			}
 		})
 	}

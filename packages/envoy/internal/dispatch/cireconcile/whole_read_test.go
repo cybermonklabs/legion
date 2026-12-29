@@ -1011,6 +1011,8 @@ func TestARerunSettlesWhereTheEndOfAnEarlierAttemptsJobWasLost(t *testing.T) {
 	}
 }
 
+func errorOf(_ cistore.Decision, err error) error { return err }
+
 func TestAReadPlacesTheJobsARerunKeptWhileAnotherWorkflowRuns(t *testing.T) {
 	t.Parallel()
 	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {

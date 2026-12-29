@@ -101,7 +101,7 @@ func lacksAttempt(st State, suite Suite, runs []Check) bool {
 		if started, _ := startOf(run); told && started.After(ended) {
 			return true
 		}
-		if n == 1 || placedAttempt(st, run) == n {
+		if inAttempt(st, run, n) {
 			jobs++
 		}
 	}
@@ -222,6 +222,10 @@ func placedAttempt(st State, run Check) int {
 	return cmp.Or(run.RunAttempt, st.JobAttempts[run.CheckRunID])
 }
 
+func inAttempt(st State, run Check, n int) bool {
+	return n == 1 || placedAttempt(st, run) == n
+}
+
 func attemptOfSuite(st *State, next *Suite) {
 	if next.Status == "completed" {
 		next.CompletedAttempt = newestAttempt(*st, next.ID)
@@ -284,7 +288,7 @@ func postedRun(run Check) bool {
 func heldInAttempt(st State, suiteID string, n int, runs []Check) int {
 	counted := map[checkRunID]bool{}
 	for _, run := range runs {
-		if n == 1 || placedAttempt(st, run) == n {
+		if inAttempt(st, run, n) {
 			counted[run.CheckRunID] = true
 		}
 	}

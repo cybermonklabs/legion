@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -173,10 +173,7 @@ func TestAColdStartsListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	client := connectWebhookBus(t, uri)
-	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	if err != nil {
-		t.Fatalf("open the CI store: %v", err)
-	}
+	store := listenertest.OpenCIStore(t, client.Conn, cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the CI store's cache: %v", err)
 	}
@@ -239,6 +236,7 @@ func TestAColdStartsListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion
 	} {
 		data := repairAnswer(t, func(in *contracts.RepairInput) {
 			in.Kind, in.ObjectID, in.Attempt, in.Reason, in.BackfillStartedAt = contracts.GithubCheckSuite, 901, 0, tc.reason, in.ReadAt
+			in.ListingLast, in.ListingResult = false, ""
 			in.Body = json.RawMessage(fmt.Sprintf(`{"id":901,"head_sha":%q,"status":"completed","conclusion":"success",`+
 				`"updated_at":%q,"latest_check_runs_count":%d,"app":{"id":15368}}`, repairHeldCommit, tc.at, tc.count))
 		})

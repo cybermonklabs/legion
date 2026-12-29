@@ -212,22 +212,39 @@ func TestHeadEvidenceBatchUsesOneWriteAfterCheckRuns(t *testing.T) {
 
 func TestHeadEvidenceBatchDoesNotRetryItemsAfterStorageFailure(t *testing.T) {
 	t.Parallel()
-	h := newHeadBatchRig(t)
-	h.calls.before = func(call int) error {
-		if call == 1 {
-			return nats.ErrPermissionViolation
-		}
-		return nil
-	}
-	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
-		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success"), headBatchSuite(101, headSHA, "success")},
-		statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
-	})
-	if changed || ok || h.calls.writes != 1 {
-		t.Fatalf("failed group = changed %v, ok %v, %d writes; want no change, not ok, one attempt without item fallback", changed, ok, h.calls.writes)
-	}
-	if _, err := h.kv.GetFromLeader(t.Context(), cistore.Key(h.head.owner, h.head.repo, h.head.number, headSHA)); !errors.Is(err, nats.ErrKeyNotFound) {
-		t.Fatalf("failed group left a record: %v; want key not found", err)
+	for _, stage := range []struct {
+		name string
+		call int
+	}{
+		{"runs and suites", 1},
+		{"status evidence", 2},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHeadBatchRig(t)
+			h.calls.before = func(call int) error {
+				if call == stage.call {
+					return nats.ErrPermissionViolation
+				}
+				return nil
+			}
+			changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
+				suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success"), headBatchSuite(101, headSHA, "success")},
+				statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
+			})
+			if changed != (stage.call == 2) || ok || h.calls.writes != stage.call {
+				t.Fatalf("failed %s = changed %v, ok %v, %d writes; want changed %v, not ok, %d attempts without item fallback", stage.name, changed, ok, h.calls.writes, stage.call == 2, stage.call)
+			}
+			if stage.call == 1 {
+				if _, err := h.kv.GetFromLeader(t.Context(), cistore.Key(h.head.owner, h.head.repo, h.head.number, headSHA)); !errors.Is(err, nats.ErrKeyNotFound) {
+					t.Fatalf("failed runs left a record: %v; want key not found", err)
+				}
+				return
+			}
+			if st, _ := h.stored(headSHA); len(st.Suites) != 2 || len(st.Statuses) != 0 {
+				t.Fatalf("failed evidence left suites %+v, statuses %+v; want both suites and no status", st.Suites, st.Statuses)
+			}
+		})
 	}
 }
 
@@ -386,32 +403,43 @@ func TestHeadEvidenceBatchRefusedStatusPreservesPeersInBothOrders(t *testing.T) 
 
 func TestHeadEvidenceBatchKeepsAnotherCommitSuiteOnItsOwnRecord(t *testing.T) {
 	t.Parallel()
-	h := newHeadBatchRig(t)
-	const otherSHA = "0123456789abcdef0123456789abcdef01234567"
-	partial, err := json.Marshal(cistore.State{
-		Owner: h.head.owner, Repo: h.head.repo, Number: h.head.number, SHA: otherSHA, Generation: 1, Schema: 1,
-		Checks: map[string]cistore.Check{"test": {Name: "test", CheckRunID: 17, SuiteID: "101", Status: "completed", Conclusion: "success"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.kv.Put(cistore.Key(h.head.owner, h.head.repo, h.head.number, otherSHA), partial); err != nil {
-		t.Fatal(err)
-	}
-	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
-		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success"), headBatchSuite(101, otherSHA, "success"), headBatchSuite(102, headSHA, "failure")},
-		statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
-	})
-	if !changed || !ok {
-		t.Fatalf("mixed-commit answer = changed %v, ok %v; want both commits recorded", changed, ok)
-	}
-	st, _ := h.stored(headSHA)
-	other, _ := h.stored(otherSHA)
-	if len(st.Suites) != 2 || st.Suites["100"].ID != "100" || st.Suites["102"].ID != "102" || len(st.Statuses) != 1 || len(other.Suites) != 1 || other.Suites["101"].ID != "101" || len(other.Statuses) != 0 {
-		t.Fatalf("asked record suites %+v, statuses %+v; other record suites %+v, statuses %+v", st.Suites, st.Statuses, other.Suites, other.Statuses)
-	}
-	if other.RunsWhole || len(other.Checks) != 1 || other.Checks["test"].CheckRunID != 17 || len(other.Runs) != 0 {
-		t.Fatalf("other record whole %v, checks %+v, runs %+v; want its incomplete run list as it was, with run 17 alone", other.RunsWhole, other.Checks, other.Runs)
+	for _, seeded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("other record exists %t", seeded), func(t *testing.T) {
+			t.Parallel()
+			h := newHeadBatchRig(t)
+			const otherSHA = "0123456789abcdef0123456789abcdef01234567"
+			if seeded {
+				partial, err := json.Marshal(cistore.State{
+					Owner: h.head.owner, Repo: h.head.repo, Number: h.head.number, SHA: otherSHA, Generation: 1, Schema: 1,
+					Checks: map[string]cistore.Check{"test": {Name: "test", CheckRunID: 17, SuiteID: "101", Status: "completed", Conclusion: "success"}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.kv.Put(cistore.Key(h.head.owner, h.head.repo, h.head.number, otherSHA), partial); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
+				suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success"), headBatchSuite(101, otherSHA, "success"), headBatchSuite(102, headSHA, "failure")},
+				statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
+			})
+			if !changed || !ok {
+				t.Fatalf("mixed-commit answer = changed %v, ok %v; want both commits recorded", changed, ok)
+			}
+			st, _ := h.stored(headSHA)
+			other, _ := h.stored(otherSHA)
+			if len(st.Suites) != 2 || st.Suites["100"].ID != "100" || st.Suites["102"].ID != "102" || len(st.Statuses) != 1 || len(other.Suites) != 1 || other.Suites["101"].ID != "101" || len(other.Statuses) != 0 {
+				t.Fatalf("asked record suites %+v, statuses %+v; other record suites %+v, statuses %+v", st.Suites, st.Statuses, other.Suites, other.Statuses)
+			}
+			if seeded {
+				if other.RunsWhole || len(other.Checks) != 1 || other.Checks["test"].CheckRunID != 17 || len(other.Runs) != 0 {
+					t.Fatalf("other record whole %v, checks %+v, runs %+v; want its incomplete run list as it was, with run 17 alone", other.RunsWhole, other.Checks, other.Runs)
+				}
+			} else if !other.RunsWhole || len(other.Checks) != 0 || len(other.Runs) != 0 {
+				t.Fatalf("new other record whole %v, checks %+v, runs %+v; want a whole record with no runs", other.RunsWhole, other.Checks, other.Runs)
+			}
+		})
 	}
 }
 
@@ -540,37 +568,51 @@ func TestHeadEvidenceBatchWithNoValidItemsCallsNoStorage(t *testing.T) {
 
 func TestHeadEvidenceBatchReappliesAfterWebhookWinsCompareAndSwap(t *testing.T) {
 	t.Parallel()
-	h := newHeadBatchRig(t)
-	h.seed(5000, nil)
-	var webhookErr error
-	h.calls.before = func(call int) error {
-		if call != 1 {
-			return nil
-		}
-		_, webhookErr = h.listener.RecordSuite(t.Context(), contracts.CIObservation{
-			Owner: h.head.owner, Repo: h.head.repo, Number: h.head.number, SHA: headSHA,
-			SuiteID: "100", AppID: contracts.GithubActionsAppID, Status: "in_progress", ObservedAt: headBatchTime.Add(time.Minute).Format(time.RFC3339),
-			Repository: contracts.RepositoryIDs{ID: "42", NodeID: "repository-node"},
+	for _, stage := range []struct {
+		name string
+		call int
+	}{
+		{"runs and suites", 1},
+		{"status evidence", 2},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHeadBatchRig(t)
+			h.seed(5000, nil)
+			var webhookErr error
+			h.calls.before = func(call int) error {
+				if call != stage.call {
+					return nil
+				}
+				_, webhookErr = h.listener.RecordSuite(t.Context(), contracts.CIObservation{
+					Owner: h.head.owner, Repo: h.head.repo, Number: h.head.number, SHA: headSHA,
+					SuiteID: "100", AppID: contracts.GithubActionsAppID, Status: "in_progress", ObservedAt: headBatchTime.Add(time.Minute).Format(time.RFC3339),
+					Repository: contracts.RepositoryIDs{ID: "42", NodeID: "repository-node"},
+				})
+				return webhookErr
+			}
+			changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
+				suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success"), headBatchSuite(101, headSHA, "success")},
+				statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
+			})
+			if webhookErr != nil || !changed || !ok {
+				t.Fatalf("racing answer = changed %v, ok %v, webhook %v", changed, ok, webhookErr)
+			}
+			st, _ := h.stored(headSHA)
+			if st.Suites["100"].Status != "in_progress" || st.Suites["101"].Status != "completed" || len(st.Statuses) != 1 || !st.Webhook || st.WebhookAt == 0 || st.RepositoryID != "42" || st.RepositoryNodeID != "repository-node" {
+				t.Fatalf("read displaced webhook or lost peers: suites %+v, statuses %+v, webhook %v at %d, repository %s/%s", st.Suites, st.Statuses, st.Webhook, st.WebhookAt, st.RepositoryID, st.RepositoryNodeID)
+			}
+			if h.calls.writes != 3 {
+				t.Fatalf("the %s race made %d writes; want the two batches and one compare-and-swap retry", stage.name, h.calls.writes)
+			}
+			before, revision := h.stored(headSHA)
+			if changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{suites: []github.CheckSuite{headBatchSuite(100, headSHA, "success")}}); changed || !ok {
+				t.Fatalf("stale suite alone = changed %v, ok %v; want no change", changed, ok)
+			}
+			after, next := h.stored(headSHA)
+			if next != revision || !reflect.DeepEqual(before, after) {
+				t.Fatal("a stale suite rewrote evidence after the webhook won")
+			}
 		})
-		return webhookErr
-	}
-	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
-		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success"), headBatchSuite(101, headSHA, "success")},
-		statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
-	})
-	if webhookErr != nil || !changed || !ok {
-		t.Fatalf("racing answer = changed %v, ok %v, webhook %v", changed, ok, webhookErr)
-	}
-	st, _ := h.stored(headSHA)
-	if st.Suites["100"].Status != "in_progress" || st.Suites["101"].Status != "completed" || len(st.Statuses) != 1 || !st.Webhook || st.WebhookAt == 0 || st.RepositoryID != "42" || st.RepositoryNodeID != "repository-node" {
-		t.Fatalf("read displaced webhook or lost peers: suites %+v, statuses %+v, webhook %v at %d, repository %s/%s", st.Suites, st.Statuses, st.Webhook, st.WebhookAt, st.RepositoryID, st.RepositoryNodeID)
-	}
-	before, revision := h.stored(headSHA)
-	if changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{suites: []github.CheckSuite{headBatchSuite(100, headSHA, "success")}}); changed || !ok {
-		t.Fatalf("stale suite alone = changed %v, ok %v; want no change", changed, ok)
-	}
-	after, next := h.stored(headSHA)
-	if next != revision || !reflect.DeepEqual(before, after) {
-		t.Fatal("a stale suite rewrote evidence after the webhook won")
 	}
 }

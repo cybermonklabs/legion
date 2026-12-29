@@ -435,7 +435,7 @@ func TestAnOlderRunReplayedWithNoAppKeepsItsAppAndTheHeadSettles(t *testing.T) {
 		t.Errorf("run 100 replayed with no App is kept as %+v, want App %s", kept, app)
 	}
 	if !SettlementReady(st) {
-		t.Fatalf("after run 100 is replayed with no App the record is held for suite gaps %+v, want it ready", suiteGaps(st))
+		t.Fatalf("after run 100 is replayed with no App the record is held for suite gaps %+v, want it ready", heldGaps(st))
 	}
 }
 
@@ -484,7 +484,7 @@ func TestAnOlderCopyThatNamesTheAppFillsARunStoredWithNone(t *testing.T) {
 				t.Errorf("run %d after an older copy that names App %s is %+v, want the stored copy with App %s", row.withNone, app, got, app)
 			}
 			if !SettlementReady(st) {
-				t.Errorf("run %d's older copy names App %s and the record is still held for suite gaps %+v, want it ready", row.withNone, app, suiteGaps(st))
+				t.Errorf("run %d's older copy names App %s and the record is still held for suite gaps %+v, want it ready", row.withNone, app, heldGaps(st))
 			}
 		})
 	}
