@@ -253,8 +253,8 @@ func TestVerificationRepositoriesSetting(t *testing.T) {
 				"DISPATCH_VERIFICATION_REPOS":           row.repos,
 			}))
 			if row.window != "" {
-				if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_WINDOW_REPOS: ") {
-					t.Fatalf("resolveBootConfig with the window list %q = %v; want the window's refusal first", row.window, err)
+				if err == nil || !strings.HasPrefix(err.Error(), "DISPATCH_MERGE_WINDOW_REPOS: ") || strings.Contains(err.Error(), "DISPATCH_VERIFICATION_REPOS") {
+					t.Fatalf("resolveBootConfig with the window list %q = %v; want the window's refusal alone", row.window, err)
 				}
 				_, _, problems := collectConfig(bootEnvironment(map[string]string{
 					"DISPATCH_MERGE_WINDOW_REPOS":      window,
