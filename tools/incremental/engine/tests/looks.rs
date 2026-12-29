@@ -167,18 +167,23 @@ fn a_unit_that_runs_after_an_output_was_put_back_has_a_record_that_holds() {
 /// nobody said that `b` reads what `a` makes: then `b` read what was put back after it was decided.
 #[test]
 fn a_unit_whose_result_is_lost_runs_once_after_an_output_was_put_back() {
-    for is_known in [true, false] {
+    // `b` reads the output, or a link to it, or asks the plug-in for what is in it.
+    for (from, is_known, asks) in [("out/a", true, false), ("link", false, false), ("out/a", true, true)] {
         let scratch = Scratch::new();
         std::os::unix::fs::symlink("out/a", scratch.path("link")).unwrap();
-        let from = if is_known { "out/a" } else { "link" };
         let run = |name: &str| {
-            let from = if name == "a" { "in" } else { from };
+            let (from, asks) = if name == "a" { ("in", false) } else { (from, asks) };
             let text = std::fs::read_to_string(scratch.path(from)).unwrap_or_else(|_| "none".to_owned());
             scratch.write(&format!("out/{name}"), &format!("{name} of {text}"));
-            with_path(done(name, vec![Asked::Alone(file(from))]), "text", &format!("out/{name}"))
+            let asked = if asks { got(own("text", from), &text) } else { Asked::Alone(file(from)) };
+            with_path(done(name, vec![asked]), "text", &format!("out/{name}"))
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) => layer(&std::fs::read_to_string(scratch.path(from)).unwrap_or_default(), &[file(from)]),
+            _ => yes(asked),
         };
         let b = if is_known { needs("b", &["a"]) } else { unit("b") };
-        let mut plugin = Closures::new(vec![unit("a"), b], |_, asked| yes(asked), run);
+        let mut plugin = Closures::new(vec![unit("a"), b], answer, run);
         scratch.write("in", "1");
         (0..3).for_each(|_| drop(scratch.drive(&mut plugin)));
         assert_eq!(scratch.read("out/b"), "b of a of 1");

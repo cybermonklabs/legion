@@ -37,6 +37,15 @@ fn links(scratch: &Scratch) {
     }
 }
 
+/// Makes this path a link to the file of the cache with this text.
+fn cached(scratch: &Scratch, path: &str, text: &str) {
+    let object = scratch.path("cache").join(text);
+    fs::create_dir_all(scratch.path("cache")).unwrap();
+    fs::write(&object, text).unwrap();
+    let _ = fs::remove_file(scratch.path(path));
+    symlink(object, scratch.path(path)).unwrap();
+}
+
 /// How `u` comes to read what `m` makes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Who {
@@ -52,6 +61,8 @@ enum Who {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum What {
     File,
+    /// The content of a file, where the output is a link to a file of a cache that no unit has as its output.
+    Cached,
     Dir,
     Tree,
 }
@@ -59,7 +70,7 @@ enum What {
 impl What {
     fn question(self, path: &str) -> Question {
         match self {
-            Self::File => file(path),
+            Self::File | Self::Cached => file(path),
             Self::Dir => Question::Dir(path.to_owned()),
             Self::Tree => Question::Tree(path.to_owned()),
         }
@@ -68,7 +79,7 @@ impl What {
     fn see(self, scratch: &Scratch, path: &str) -> String {
         let path = scratch.path(path);
         match self {
-            Self::File => fs::read_to_string(path).unwrap_or_default(),
+            Self::File | Self::Cached => fs::read_to_string(path).unwrap_or_default(),
             Self::Dir | Self::Tree => {
                 if path.is_dir() {
                     names(&path).concat()
@@ -83,6 +94,9 @@ impl What {
     fn make(self, scratch: &Scratch, path: &str, text: &str) {
         if self == Self::File {
             return fs::write(scratch.path(path), text).unwrap();
+        }
+        if self == Self::Cached {
+            return cached(scratch, path, text);
         }
         let _ = fs::remove_dir_all(scratch.path("out/m"));
         fs::create_dir(scratch.path("out/m")).unwrap();
@@ -185,7 +199,7 @@ fn wrong(cases: Vec<(Who, What, &'static str, &'static str)>) -> usize {
 }
 
 const WHO: [Who; 3] = [Who::Needs, Who::TurnedOut, Who::Load];
-const WHAT: [What; 3] = [What::File, What::Dir, What::Tree];
+const WHAT: [What; 4] = [What::File, What::Cached, What::Dir, What::Tree];
 
 #[test]
 fn a_unit_has_what_the_path_leads_to_by_which_it_reads_an_output() {
@@ -194,11 +208,78 @@ fn a_unit_has_what_the_path_leads_to_by_which_it_reads_an_output() {
     assert_eq!(wrong(cases), 0);
 }
 
-/// An output that is itself named by a path with a link on its way, and read by its real path or by another link.
+/// An output that is itself named by a path with a link on its way, and read by its real path or by another way. One that is
+/// named with `..` is refused.
 #[test]
 fn a_unit_has_what_is_there_where_the_output_is_named_by_a_path_through_a_link() {
-    let names = [("dir/m", "out/m"), ("into/../m", "out/m"), ("sub/../out/m", "out/m"), ("dir/m", "link")];
-    let ways = |(who, what)| names.map(|(makes, reads)| (who, what, reads, makes));
+    let ways = |(who, what)| WAYS.map(|(reads, _)| (who, what, reads, "dir/m"));
     let cases = WHO.into_iter().flat_map(|who| WHAT.map(|what| (who, what))).flat_map(ways).collect();
     assert_eq!(wrong(cases), 0);
+}
+
+/// Two outputs with the same content are links to one file. That file is an output of neither, so each unit is kept, and one
+/// that reads the one output does not wait for the other.
+#[test]
+fn two_outputs_that_are_links_to_one_file_are_two_outputs() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.path("out")).unwrap();
+    let run = |name: &str| {
+        if name == "u" {
+            scratch.write("u.out", &scratch.read("out/m"));
+            return with_path(done("u", vec![Asked::Alone(file("out/m"))]), "out", "u.out");
+        }
+        cached(&scratch, &format!("out/{name}"), &scratch.read("in"));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "out", &format!("out/{name}"))
+    };
+    // Were `u` to read from `n` as well, the two would wait for each other.
+    let mut plugin = Closures::new(vec![unit("m"), needs("n", &["u"]), unit("u")], |_, asked| yes(asked), run);
+    for text in ["1", "2", "1"] {
+        scratch.write("in", text);
+        for _ in 0..3 {
+            sleep(Duration::from_millis(60));
+            scratch.drive(&mut plugin);
+        }
+        sleep(Duration::from_millis(60));
+        let ends = scratch.drive(&mut plugin);
+        assert!(ends.values().all(|end| *end == KEPT), "{text}: {ends:?}");
+        assert_eq!(scratch.read("u.out"), text);
+    }
+}
+
+/// `s` points the link `now` at another output, which `n` then makes anew. `u` reads by the link, and ran before `n`.
+#[test]
+fn a_unit_has_what_a_link_leads_to_that_a_unit_of_the_run_pointed_elsewhere() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.path("out")).unwrap();
+    symlink("out/m", scratch.path("now")).unwrap();
+    let run = |name: &str| {
+        let (from, to) = match name {
+            "s" => ("which", "s.out"),
+            "u" => ("now", "u.out"),
+            "m" => ("in/m", "out/m"),
+            _ => ("in/n", "out/n"),
+        };
+        let text = scratch.read(from);
+        if name == "s" {
+            fs::remove_file(scratch.path("now")).unwrap();
+            symlink(format!("out/{text}"), scratch.path("now")).unwrap();
+        }
+        scratch.write(to, &text);
+        with_path(done(name, vec![Asked::Alone(file(from))]), "out", to)
+    };
+    let units = vec![unit("m"), unit("s"), needs("u", &["s"]), unit("n")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let mut drive_again = || {
+        sleep(Duration::from_millis(60));
+        scratch.drive(&mut plugin)
+    };
+    for (path, text) in [("which", "m"), ("in/m", "m1"), ("in/n", "n1")] {
+        scratch.write(path, text);
+    }
+    (0..3).for_each(|_| drop(drive_again()));
+    assert_eq!(scratch.read("u.out"), "m1");
+    scratch.write("which", "n");
+    scratch.write("in/n", "n2");
+    let ends = drive_again();
+    assert_eq!(scratch.read("u.out"), "n2", "{ends:?}");
 }

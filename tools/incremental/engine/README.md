@@ -133,6 +133,12 @@ Your program lives until the engine ends, so it can keep workers warm between re
 - For an output of another unit, name that unit in `needs`.
   Without that, the two can run at the same time, and the record is not used.
   Name also each unit whose output one of your own questions can rest on, because the engine cannot see that for you.
+  Where a record shows that a unit read an output that it does not name, the next run decides it after the unit that makes that output.
+
+- A path in a question can lead to an output and not say so: by a link, by a directory that is a link, or by `..` after one.
+  The engine finds whose output that is, also where a unit of the run points the link elsewhere.
+  It does not find it by a second name of the same file (a hard link) or by a mount.
+  An output that is a link is that link; what it leads to belongs to no unit.
 
 - `complete` says that nothing is missing from `asked`.
   Give a text instead of `true` to say what is missing, and the result is never used again.
