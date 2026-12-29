@@ -1,0 +1,5 @@
+kind: Fixed
+body: Test drivers that read a same-build Dispatch server accept its structured JSON access lines and preserve legacy text parsing where logs can span releases.
+time: 2026-12-25T21:55:00Z
+custom:
+  Issue: pr7155

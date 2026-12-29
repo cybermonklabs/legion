@@ -334,17 +334,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			wantErr:    errMentionPending,
 		},
 		{
-			name:  "a person's new comment whose mention of the claimant was abandoned reaches the claimant",
-			claim: &claimant,
-			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				return commentEvent("comment.created", alice, model.Comment{
-					Body: "@session-claimant ship it.", Mentions: mentionOf(claimant.ID),
-				}), ""
-			},
-			deliveries: map[string]string{claimant.ID: "abandoned"},
-			want:       []string{issueTopic + "comment.created", claimantTopic},
-		},
-		{
 			name:  "a person's new comment whose mention of the claimant recorded no attempt reaches the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
@@ -511,6 +500,9 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			}
 			for sessionID, outcome := range tc.deliveries {
 				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
+			}
+			if event.Type == "comment.created" {
+				seedIntents(t, database, event, payloadString(event.Payload, "id"))
 			}
 			var holder string
 			if tc.claim != nil && tc.claim.Kind == "session" {

@@ -122,7 +122,8 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	}
 	publisher := &countingPublisher{}
 	var logs lockedBuffer
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker,
+	registry, published := publishedCounter()
+	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, EventsPublished: published,
 		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
@@ -132,6 +133,9 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	const warning = `msg="dispatch outbox: invalid direct session destination"`
 	if strings.Contains(logs.String(), warning) {
 		t.Error("logged a direct session refusal before the failed record was stored")
+	}
+	if count := publishedTotal(t, registry); count != 0 {
+		t.Fatalf("the failed record counted %v events published, want 0", count)
 	}
 	var rejected map[string]string
 	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {
@@ -171,6 +175,9 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	if rejected["notifications.agent.TT.victim"] == "" || strings.Count(logs.String(), warning) != 1 {
 		t.Fatalf("after retry: refusals = %v, warnings = %d; want a recorded refusal and one warning",
 			rejected, strings.Count(logs.String(), warning))
+	}
+	if count := publishedTotal(t, registry); count != 1 {
+		t.Fatalf("the successful retry counted %v events published, want 1 beside its one recorded warning", count)
 	}
 }
 
