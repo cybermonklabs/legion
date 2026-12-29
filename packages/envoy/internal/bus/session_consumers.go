@@ -118,6 +118,7 @@ type SessionConsumers struct {
 	logger                     *slog.Logger
 	pendingMu                  sync.Mutex
 	pending                    map[string]uint64
+	restartRecords             map[string]restartRecord
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
 	deleteAnswerFault          func(consumer string) error
@@ -347,6 +348,7 @@ func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopp
 
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
 	s.setPendingStart(name, 0)
+	s.takeBackRestartRecord(ctx, sessionID, name, 0)
 	changed, err := s.update(ctx, sessionID, name, info, filters)
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}.withPrior(info), err
 }
@@ -527,6 +529,11 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
+		// Recorded before the delete: a process that stops or dies between the delete and the create
+		// takes the pending start with it, and the next create reads this record instead.
+		if err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged); err != nil {
+			return SessionConsumerStart{}, err
+		}
 		s.setPendingStart(name, startSeq)
 		if _, err := s.delete(ctx, name); err != nil {
 			if errors.Is(err, errDeleteUnanswered) {
@@ -589,6 +596,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 	}
 	s.setPendingStart(name, 0)
+	s.takeBackRestartRecord(ctx, sessionID, name, 0)
 	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending}.withPrior(info)
 	start.Position = position
 	return start, "", nil, nil
@@ -1475,6 +1483,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
+	lastSeq := s.takeBackRestartRecord(ctx, c.sessionID, name, c.Start.LastSeq)
 	if c.lowered {
 		s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
 			slog.String("session_id", c.sessionID),
@@ -1492,6 +1501,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	}
 	start := c.Start
 	start.CreatedAt = info.Created
+	start.LastSeq = lastSeq
 	return start, nil
 }
 

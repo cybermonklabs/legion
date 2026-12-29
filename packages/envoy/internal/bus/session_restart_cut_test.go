@@ -97,6 +97,198 @@ func TestARestartCutOnItsKeptConsumerSkipsNoMessage(t *testing.T) {
 	}
 }
 
+func TestARestartStoppedBeforeItsCreateSkipsNoMessage(t *testing.T) {
+	t.Parallel()
+	for i, row := range []struct {
+		name            string
+		past, elsewhere bool
+	}{
+		{name: "the next registration has no resume point"},
+		{name: "the next registration's resume point is past the unseen message", past: true},
+		{name: "a registration at another listener comes between the delete and the create", past: true, elsewhere: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, stopping := sessionConsumersOnStream(t)
+			ctx := testwait.Context(t)
+			session, topic := fmt.Sprintf("ses_stopped_before_create_%d", i), "notifications.github.o.r.push"
+			filters := []string{contracts.LegacyAgentSubject(session), topic}
+			if _, err := stopping.Ensure(ctx, session, filters, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			unseen := publishStored(t, owner, topic, "unseen")
+			pull := pullSession(t, stopping, session)
+			requireNext(t, pull, unseen, "the message the session never sees")
+			asked := uint64(0)
+			if row.past {
+				finished := publishStored(t, owner, topic, "finished")
+				if err := requireNext(t, pull, finished, "a later message the session finishes").Ack(); err != nil {
+					t.Fatalf("ack: %v", err)
+				}
+				asked = finished + 1
+			}
+			pull.Stop()
+			waitForAckPending(t, stopping, session, 1)
+
+			following, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
+			if err != nil {
+				t.Fatalf("connect the next listener: %v", err)
+			}
+			t.Cleanup(following.Close)
+			following.ackWait = pastTheDeadline(t)
+			var registered error
+			register := func() { _, registered = following.Ensure(ctx, session, filters, asked) }
+
+			relay, stop := context.WithCancel(ctx)
+			defer stop()
+			stopping.SetDeleteAnswerFault(func(string) error {
+				if row.elsewhere {
+					register()
+				} else {
+					stop()
+				}
+				return nil
+			})
+			start, err := stopping.RestartAtFloor(relay, session, append(filters, "notifications.github.o.r.issue"))
+			if !row.elsewhere {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("control: the restart stopped at its delete's answer = %+v, %v; want its relay's cancellation", start, err)
+				}
+				if _, err := stopping.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
+					t.Fatalf("control: the consumer after the stopped restart: %v; want none, so that the next registration creates it", err)
+				}
+				stopping.Close()
+				register()
+			}
+			if registered != nil {
+				t.Fatalf("the registration at the next listener: %v", registered)
+			}
+			publishStored(t, owner, topic, "later")
+			requireNext(t, pullSession(t, following, session), unseen, "the next listener delivers the message the session never saw")
+		})
+	}
+}
+
+func holdOneUnderAWaitingPull(t *testing.T, owner *Client, consumers *SessionConsumers, session, subject string) uint64 {
+	t.Helper()
+	held := publishStored(t, owner, subject, "held")
+	pull := pullSession(t, consumers, session)
+	requireNext(t, pull, held, "the message the restart finds awaiting an ack")
+	pull.Stop()
+	waitForAckPending(t, consumers, session, 1)
+	return held
+}
+
+func requireMadeAgain(t *testing.T, consumers *SessionConsumers, session string, filters []string) {
+	t.Helper()
+	start, err := consumers.RestartAtFloor(testwait.Context(t), session, append(filters, "notifications.github.o.r.push"))
+	if err != nil || !start.Created {
+		t.Fatalf("control: RestartAtFloor = %+v, %v; want the consumer made again", start, err)
+	}
+}
+
+func TestALaterCreateAfterARestartHandsNoFinishedMessageAgain(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_restart_then_removed"
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	held := holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
+	requireMadeAgain(t, consumers, session, filters)
+	pull := pullSession(t, consumers, session)
+	if err := requireNext(t, pull, held, "the message held across the restart").Ack(); err != nil {
+		t.Fatalf("ack the held message: %v", err)
+	}
+	finished := publishStored(t, owner, filters[0], "finished")
+	if err := requireNext(t, pull, finished, "a message the session finishes after the restart").Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pull.Stop()
+	waitForAckPending(t, consumers, session, 0)
+	name, ok := SessionConsumerName(session)
+	if !ok {
+		t.Fatalf("no consumer name for %s", session)
+	}
+	if _, err := consumers.delete(ctx, name); err != nil {
+		t.Fatalf("remove the consumer with no resume record written: %v", err)
+	}
+	later := publishStored(t, owner, filters[0], "later")
+	if _, err := consumers.Ensure(ctx, session, filters, finished+1); err != nil {
+		t.Fatalf("the later create: %v", err)
+	}
+	requireNext(t, pullSession(t, consumers, session), later, "the later create hands no finished message again")
+}
+
+func TestARestartLeavesAnotherWritersResumeRecord(t *testing.T) {
+	t.Parallel()
+	for i, row := range []struct {
+		name             string
+		duringTheRestart bool
+	}{
+		{"written before the restart", false},
+		{"written after the restart's own", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := sessionConsumersOnStream(t)
+			ctx := testwait.Context(t)
+			session := fmt.Sprintf("ses_restart_keeps_record_%d", i)
+			filters := []string{contracts.LegacyAgentSubject(session)}
+			if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			publishStored(t, owner, contracts.LegacyAgentSubject("ses_restart_bystander"), "so that the floor is above 0")
+			holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
+			var written error
+			write := func() { _, written = consumers.recordResumeFloorAt(ctx, session, 0) }
+			if row.duringTheRestart {
+				consumers.SetDeleteAnswerFault(func(string) error { write(); return nil })
+			} else {
+				write()
+			}
+			requireMadeAgain(t, consumers, session, filters)
+			if written != nil {
+				t.Fatalf("write the other record: %v", written)
+			}
+			state, err := consumers.streamState(ctx)
+			if err != nil {
+				t.Fatalf("stream state: %v", err)
+			}
+			if floor, ok, err := consumers.resumeFloor(ctx, session, state.id); err != nil || !ok || floor != 0 {
+				t.Fatalf("the resume record after the restart = floor %d, held %t, %v; want the other writer's floor 0", floor, ok, err)
+			}
+		})
+	}
+}
+
+func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_restart_unrecorded"
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	held := publishStored(t, owner, filters[0], "held")
+	pull := pullSession(t, consumers, session)
+	requireNext(t, pull, held, "the message stored for the session")
+	pull.Stop()
+	before := waitForAckPending(t, consumers, session, 1)
+
+	unwritten := errors.New("the resume record was not written")
+	consumers.recordFault = func(string) error { return unwritten }
+	if start, err := consumers.RestartAtFloor(ctx, session, append(filters, "notifications.github.o.r.push")); !errors.Is(err, unwritten) {
+		t.Fatalf("RestartAtFloor whose record cannot be written = %+v, %v; want that failure", start, err)
+	}
+	if after := consumerInfo(t, consumers, session); !after.Created.Equal(before.Created) {
+		t.Fatalf("the consumer created at %s was made again at %s, want it left as it was", before.Created, after.Created)
+	}
+}
+
 func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
 	t.Helper()
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
