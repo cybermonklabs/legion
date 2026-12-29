@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,6 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
 )
+
+func (state *startupState) startAccessLines() func() {
+	lines := accesslog.NewLines(os.Stderr, state.met, accessLineCap, accessByteCap)
+	state.accessLines = lines
+	restore := accesslog.SetOutput(lines)
+	return func() {
+		lines.Close(accessDrainBound)
+		restore()
+	}
+}
 
 func (state *startupState) listenWhileStarting() {
 	if !state.boot.MigrateStep {
@@ -62,6 +73,7 @@ func (state *startupState) exitBoot() {
 	if state.registration != nil {
 		deregisterAfterDrain(state.registration)()
 	}
+	state.accessLines.Close(accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
 		os.Exit(0)
@@ -122,7 +134,7 @@ func (state *startupState) prepareServer() {
 		TestCutoverHoldDirectory: boot.TestCutoverHoldDirectory,
 	})
 
-	routesHandler, background := routes.New(appCtx, boot.Roles)
+	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
 	if boot.Roles.Has(dispatchroles.API) {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
@@ -179,6 +191,7 @@ func (state *startupState) prepareServer() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		state.waitMergeReads()
 		waitPush()
 		state.stopGitHubRate()
 		state.exitBoot()
@@ -241,6 +254,7 @@ func (state *startupState) serve() {
 				waitCounts()
 				waitShares()
 				waitCancel()
+				state.waitMergeReads()
 				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 				return
@@ -296,6 +310,7 @@ func (state *startupState) serve() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		state.waitMergeReads()
 		state.waitPush()
 		waitForJob(deferredIndexesDone)
 	}
@@ -304,7 +319,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

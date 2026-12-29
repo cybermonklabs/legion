@@ -26,6 +26,7 @@ def check_layer(stream, expected):
                 name.startswith(("opt/legion/bin/", "opt/legion/githooks/", "opt/legion/codex/bin/", "usr/local/bin/"))
                 or name in {
                     "opt/omp/bin/omp",
+                    "opt/legion/pi-dispatch/bin/dispatch",
                     "opt/legion/pi-envoy/bin/dispatch",
                     "opt/legion/codex-envoy/bin/dispatch",
                 }

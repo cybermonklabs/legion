@@ -23,6 +23,7 @@ import {
   currentModel,
   dispatchTurns,
   EMPTY_CONVERSATION,
+  liveFrame,
   matchTurnBody,
   mergeHistory,
   mergeReplay,
@@ -1115,6 +1116,47 @@ describe("the session's context figures", () => {
   });
 });
 
+describe("the session's to-do list and subagents", () => {
+  const plan = (seq: number, status: string) => ({
+    entries: [{ content: "Read the notes", status }],
+    kind: "plan",
+    seq,
+    v: 1,
+  });
+  const subagents = (seq: number, state: string) => ({
+    kind: "subagents",
+    seq,
+    subagents: [{ id: "Scout", state, title: "Read the code" }],
+    v: 1,
+  });
+
+  test("are each the newest frame by seq", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      plan(5, "pending"),
+      plan(7, "completed"),
+      plan(6, "in_progress"),
+      subagents(8, "running"),
+      subagents(10, "completed"),
+      subagents(9, "failed"),
+    ]);
+    expect(state.plan).toMatchObject(plan(7, "completed"));
+    expect(state.subagents).toMatchObject(subagents(10, "completed"));
+  });
+
+  test("stay through a replay, which holds neither", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [plan(5, "pending"), subagents(6, "running")]);
+    const after = mergeReplay(before, [message(7, "a50", 50, "Hello", false), contextFrame(8)]);
+    expect(after.messages).toHaveLength(1);
+    expect(after.plan).toBe(before.plan);
+    expect(after.subagents).toBe(before.subagents);
+  });
+
+  test("a frame this page cannot read leaves the last one", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [plan(5, "pending"), subagents(6, "running")]);
+    expect(applyFrames(before, [plan(7, "paused"), subagents(8, "napping")])).toBe(before);
+  });
+});
+
 describe("what the header shows of the session's settings", () => {
   const lastTurn = message(1, "a10", 10, "Done.", false, "anthropic/old-model");
 
@@ -1210,5 +1252,50 @@ describe("what the header shows of the session's settings", () => {
       thinkingPicker: true,
     });
     expect(currentModel(state)).toBe("anthropic/old-model");
+  });
+});
+
+describe("a part of a type the view does not know", () => {
+  const text = { text: "Here is the chart.", type: "text" };
+  const call = { argsText: "{}", toolCallId: "c1", toolName: "read", type: "tool-call" };
+  const image = { mediaType: "image/png", type: "image" };
+  const mixed = {
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      parts: [text, image, call],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  };
+
+  test("is left out, and the message keeps its known parts on each path a frame comes by", () => {
+    const kept = { ...mixed, message: { ...mixed.message, parts: [text, call] } };
+    expect<unknown>(liveFrame(mixed)).toEqual(kept);
+    expect<unknown>(applyFrame(EMPTY_CONVERSATION, mixed).messages).toEqual([kept.message]);
+    expect<unknown>(applyFrames(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
+    expect<unknown>(mergeReplay(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
+    expect<unknown>(mergeHistory(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
+    expect(toThreadMessages(applyFrames(EMPTY_CONVERSATION, [mixed]))[0]?.content).toEqual([
+      { text: "Here is the chart.", type: "text" },
+      { argsText: "{}", isError: false, toolCallId: "c1", toolName: "read", type: "tool-call" },
+    ]);
+  });
+
+  test("still refuses a message with a known part that is malformed, or a part with no type", () => {
+    const bad = [
+      { type: "text" },
+      { text: "no type" },
+      { type: 7 },
+      { ...call, toolName: 7 },
+      null,
+    ];
+    for (const part of bad) {
+      const frame = { ...mixed, message: { ...mixed.message, parts: [text, image, part] } };
+      expect(applyFrames(EMPTY_CONVERSATION, [frame]).messages).toEqual([]);
+    }
   });
 });

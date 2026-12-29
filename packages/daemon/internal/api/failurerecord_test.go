@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -178,7 +177,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	state := failureRecordState(t, failed, retired, limits)
 
 	t.Run("GET /legion/v1/state", func(t *testing.T) {
-		body := stateFrom(t, state, statePodAddr+":41000", podClaims(recordFieldsContract))
+		body := stateStating(t, stateServer(t, state, podClaims(ServingFloor)), "192.0.2.1:41000", ServingFloor)
 		served := decodeFailureState(t, body)
 
 		held := served.Issues[failureHeldIssue]
@@ -228,29 +227,6 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 		if want := FailureViewOf(retired); kept == nil || kept.Cause != want.Cause || kept.Detail != want.Detail ||
 			kept.Attempts != want.Attempts || kept.At == nil || !kept.At.Equal(*want.At) {
 			t.Errorf("the retired claim carries %+v, want the record its failure wrote, %+v", kept, want)
-		}
-	})
-
-	t.Run("GET /legion/v1/state, a pod one contract behind", func(t *testing.T) {
-		body := stateFrom(t, state, statePodAddr+":41000", podClaims(recordFieldsContract-1))
-		if bytes.Contains(body, []byte(`"failure"`)) || bytes.Contains(body, []byte(`"heldFrom"`)) {
-			t.Fatalf("the body served to a pod one contract behind carries a key its plugin does not name: %s", body)
-		}
-		served := decodeFailureState(t, body)
-		for key, issue := range served.Issues {
-			if issue.HeldFrom != "" {
-				t.Errorf("%s is served held from %q to a pod one contract behind", key, issue.HeldFrom)
-			}
-			for role, worker := range issue.Workers {
-				if worker.Claim.Failure != nil {
-					t.Errorf("%s's %s is served the failure record %+v to a pod one contract behind",
-						key, role, worker.Claim.Failure)
-				}
-			}
-		}
-		if got := served.Issues[failureHeldIssue].HoldReason; got != string(record.HoldEscalated) {
-			t.Errorf("the hold reason served to a pod one contract behind is %q, want %s: the strip takes the two keys of this contract and nothing else",
-				got, record.HoldEscalated)
 		}
 	})
 

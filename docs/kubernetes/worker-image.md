@@ -28,6 +28,10 @@ It carries:
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
 
+- `@sjawhar/pi-dispatch`, packed from that commit's `plugins/pi-dispatch` with the `bun pm pack` step `release.yaml`'s `pi_dispatch_build` job runs, at the version the commit holds, unpacked at `/opt/legion/pi-dispatch`:
+  the `dispatch` command (`bin/dispatch`), which the image build runs ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), and the Dispatch skills.
+  No pod names it as an extension;
+
 - the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
   The image carries no Claude Code: its licence reserves every right and grants no redistribution, and `ghcr.io/cybermonklabs/legion-worker` is public.
@@ -64,7 +68,7 @@ It carries:
   A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says ([The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report));
 
 - OMP's native module, extracted at build into `/home/legion/.omp/natives/<version>-<digest prefix>/` (the version and the first 12 hexadecimal digits of the embedded addons' digest):
-  from 18.11.0 OMP writes only the variant the CPU selects (AVX2 or not), so this is the build runner's variant, and a pod whose node selects the same one extracts nothing, while a node that selects the other has each role write that one (125 MiB) into its own home overlay, on the pod's `role-homes` volume, at its first OMP run;
+  from 18.11.0 OMP writes only the variant the CPU selects (AVX2 or not), so this is the build runner's variant, and a pod whose node selects the same one extracts nothing, while a node that selects the other has each role write that one (125 MiB) into its own home overlay, on the issue volume outside a microVM, at its first OMP run;
 
 - watchman at `/usr/local/bin/watchman`, the release `ARG WATCHMAN_TOOL` pins, which needs nothing of the image but its C and C++ runtime libraries, and the empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log: the pod's launcher runs it as jj's file monitor for the issue's workspace ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod));
 
@@ -279,7 +283,7 @@ It carries:
   the Go toolchain at `go.work`'s version — `go` and `gofmt`, the tree at `/opt/go` (its `GOROOT`, which `go` finds by resolving the `/usr/local/bin/go` symlink;
   the image sets no `GOROOT`), with the warm module cache of the daemon, Envoy and tools modules `go.work` binds, which the second paragraph after this list places;
   the AWS CLI v2's `aws`;
-  the Google Cloud SDK 594.0.0's `gcloud` and `bq`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH`;
+  the Google Cloud SDK 594.0.0's `gcloud` and `bq` and its `gke-gcloud-auth-plugin`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH` (the name and SHA-256 of the plugin's archive are those of the SDK release's manifest, `https://dl.google.com/dl/cloudsdk/channels/rapid/components-v594.0.0.json`);
   azure-cli 2.93.0's `az`, a virtual environment at `/opt/azure-cli` on a CPython 3.13 that uv installs beside it, so the tree runs in any image that copies it whole;
   mikefarah's `yq` 4, the YAML processor, fetched rather than installed from apt because Debian's `yq` is a different program (kislyuk's Python wrapper over `jq`, 3.4.3 in trixie);
   and `kubectl` 1.35, the minor version of the API server of the production cluster the workers run on, which Kubernetes' version skew policy requires within one minor of kubectl (a deployment whose cluster runs another minor layers its own `kubectl` on the image:
@@ -415,10 +419,7 @@ It reaches nothing else: every other HTTPS request the CLI makes keeps the compi
 A caller keeps the compiled-in roots with `AGENT_BROWSER_USE_SYSTEM_CA=0` (or `false`, or `no`) or with `--use-system-ca false`, which outranks the variable.
 The variable outranks the `useSystemCa` of `~/.agent-browser/config.json`, so under the wrapper that setting has no effect.
 
-`/usr/local/bin/kubectl` is the client; `/opt/legion/bin/kubectl`, earlier on `PATH`, is a wrapper for one case.
-A `kubectl --request-timeout` call loses client-go's in-cluster fallback and dials `localhost:8080` (kubernetes/kubernetes#93474), so for an otherwise unconfigured such call the wrapper points the client at the pod's own cluster.
-It selects a read-only kubeconfig for `https://kubernetes.default.svc:443` with the projected service-account token, only for a built-in API command (or `create -f` or a built-in `create` subcommand) that gives `--request-timeout`, no connection flag and no unknown flag, with no `$HOME/.kube/config`, `.kubeconfig` or `kuberc`, no `KUBECONFIG`, `KUBERNETES_MASTER` or non-`off` `KUBERC`, and the service-account token and CA present under `KUBERNETES_SERVICE_PORT=443`.
-Any explicit server, token, context, user, certificate or kubeconfig, any `config` subcommand, any unknown flag or plugin, and the direct `/usr/local/bin/kubectl`, bypass it, so the wrapper never sends the projected token to a caller-named server and writes no kubeconfig.
+With no kubeconfig, `kubectl --request-timeout` dials `localhost:8080` ([kubernetes/kubernetes#93474](https://github.com/kubernetes/kubernetes/issues/93474)), so use `timeout`.
 
 It runs as user `legion` (uid 1000, declared numerically so `runAsNonRoot` can verify it from the image alone) with `HOME=/home/legion`, which must be writable (OMP writes logs and `models.db` under `~/.omp/profiles/legion`;
 every session is a row in the session database).
@@ -442,7 +443,7 @@ FROM <your-linux-amd64-worker-base>
 COPY --from=legion-dist / /
 ```
 
-Use the distribution digest in the `Publish Legion packages and worker` job summary for `legion-v<version>`.
+Use the distribution digest in the `publish_worker` job summary of the `Publish Legion packages and worker` workflow for `legion-v<version>`.
 The registry tags that same index with `<version>`.
 Verify the index digest against the source commit of `legion-v<version>`:
 
@@ -456,7 +457,8 @@ gh attestation verify "oci://ghcr.io/cybermonklabs/legion-dist@$DIST_DIGEST" \
 ```
 If an infrastructure failure interrupts publication, re-run the failed jobs from that release so they use the same reservation.
 A new plan can skip the distribution if the Legion version is already public.
-GitHub creates the package as private on the first upload. Package visibility is separate from publication.
+GitHub creates the package as private on the first upload.
+Package visibility is separate from publication.
 The distribution image has no operating system or entry point and cannot run by itself.
 
 Use a Linux amd64 base with glibc 2.41 or newer, the supported baseline from Debian 13.
@@ -465,6 +467,7 @@ Install Git at `/usr/bin/git`, Jujutsu at `/usr/local/bin/jj`, GitHub CLI at `/u
 Install any deployment-specific wrappers for the copied executables after this copy.
 Put `/opt/legion/bin` and `/opt/omp/bin` first on `PATH`.
 Legion's bundled plugins run on Oh My Pi or Bun, both included.
+The image also carries Pi Dispatch at `/opt/legion/pi-dispatch`.
 The distribution includes the checksum-pinned Codex runtime and its notices, the Codex Envoy plugin and the Codex role server.
 Supply Node.js and npm in the base if it installs or uses Claude Code or runs CodeGraph.
 Set the final image's `LEGION_LEAK_CHECK_TAG` and its `org.opencontainers.image.source`, `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels from the distribution image's configuration.

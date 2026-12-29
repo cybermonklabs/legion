@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -369,6 +370,7 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 	}{
 		{"a blank defect", " \n\t ", defectHead, "", "DEFECT_TEXT_REQUIRED"},
 		{"a defect of more blocks than Dispatch holds a body to", strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), defectHead, "", "DEFECT_TEXT_TOO_LONG"},
+		{"a defect whose canonical JSON exceeds one MiB", strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 7), defectHead, "", "DEFECT_TEXT_TOO_LONG"},
 		{"a defect holding a decision block", "The retry never stops.\n\n" + theDecisionBlock + "\n", defectHead, "", "DEFECT_TEXT_DECISION_BLOCK"},
 		{"no head", defectText, "", "", "DEFECT_HEAD_REQUIRED"},
 		{"a short head", defectText, "4d2f6a0", "", "DEFECT_HEAD_REQUIRED"},
@@ -532,6 +534,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		name, reason, code string
 	}{
 		{"a reason of more blocks than Dispatch holds a body to", strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), "DEFECT_REASON_TOO_LONG"},
+		{"a reason whose canonical JSON exceeds one MiB", strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 7), "DEFECT_REASON_TOO_LONG"},
 		{"a reason holding a decision block", "Fixed by the retro.\n\n" + theDecisionBlock + "\n", "DEFECT_REASON_DECISION_BLOCK"},
 	} {
 		t.Run(tc.name+" is refused "+tc.code, func(t *testing.T) {
@@ -662,12 +665,12 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 					t.Errorf("close-wait.md lacks the reason %q:\n%s", reason, document)
 				}
 			}
-			for _, line := range strings.Split(dispatchbody.LineFeeds(document), "\n") {
+			for _, line := range strings.Split(lineending.ToLF(document), "\n") {
 				if strings.TrimSpace(line) == "## Closed" && !strings.HasPrefix(line, "      ") {
 					t.Errorf("close-wait.md holds a line of a reason where CommonMark reads a heading:\n%s", document)
 				}
 			}
-			if !strings.Contains(dispatchbody.LineFeeds(document), "\n      ## Closed\n") {
+			if !strings.Contains(lineending.ToLF(document), "\n      ## Closed\n") {
 				t.Errorf("close-wait.md = %q, want the reason's second line inside the item's code block", document)
 			}
 		})

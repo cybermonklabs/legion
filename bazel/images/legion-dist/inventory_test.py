@@ -15,7 +15,8 @@ class InventoryTest(unittest.TestCase):
         codex = "opt/legion/codex/bin/codex"
         host = "opt/legion/codex/bin/codex-code-mode-host"
         dispatch = "opt/legion/codex-envoy/bin/dispatch"
-        executable = {hook, "usr/local/bin/bun", codex, host, dispatch}
+        pi_dispatch = "opt/legion/pi-dispatch/bin/dispatch"
+        executable = {hook, "usr/local/bin/bun", codex, host, dispatch, pi_dispatch}
         expected = executable | {root + "dist/envoy.js", bunx}
         cases = (
             ("missing", expected - {root + "dist/envoy.js"}, "missing: .*envoy.js"),
@@ -24,6 +25,7 @@ class InventoryTest(unittest.TestCase):
             ("inert Codex", expected, "not executable: .*codex/bin/codex"),
             ("inert code mode host", expected, "not executable: .*codex-code-mode-host"),
             ("inert Codex Dispatch", expected, "not executable: .*codex-envoy/bin/dispatch"),
+            ("inert Pi Dispatch", expected, "not executable: .*pi-dispatch/bin/dispatch"),
             ("dangling bunx", expected, "must link to bun"),
             ("exact", expected, None),
         )
@@ -39,6 +41,7 @@ class InventoryTest(unittest.TestCase):
                             ("inert Codex", codex),
                             ("inert code mode host", host),
                             ("inert Codex Dispatch", dispatch),
+                            ("inert Pi Dispatch", pi_dispatch),
                         }:
                             member.mode = 0o644
                         if path == bunx:

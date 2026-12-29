@@ -593,6 +593,7 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -680,18 +681,18 @@ func seededRegionDocumentGated(t *testing.T, gate FormGate) (*store.Store, *Serv
 		service.SetFormGate(gate)
 	}
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
 	seedServiceText(t, service, artifactID, regionSpec)
 	service.SettleNow(artifactID)
-	testwait.Until(t, "settlement to index the block", func() (int, bool) {
-		var rows int
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where block_artifact_id = $1 and block_id = 'region'`, artifactID).Scan(&rows); err != nil {
-			t.Fatal(err)
-		}
-		return rows, rows == 1
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "settlement to index the block", func() (readOrError[int], bool) {
+		var rows readOrError[int]
+		rows.Err = database.Pool.QueryRow(reading, `select count(*) from asks where block_artifact_id = $1 and block_id = 'region'`, artifactID).Scan(&rows.Read)
+		return rows, rows.Err == nil && rows.Read == 1
 	})
 	return database, service, artifactID
 }
@@ -1166,6 +1167,7 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	artifactID := createDocument(t, database, "Context\n")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, ctx, service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

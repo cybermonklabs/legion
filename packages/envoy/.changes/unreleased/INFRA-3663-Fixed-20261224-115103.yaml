@@ -5,10 +5,10 @@ body: |-
   a set over its size limit, read the architecture listing and every note again on each sync, every
   5 minutes and on each push, although the same tree always gives the same failure: about 1,500 to
   2,700 GitHub calls an hour on one installation. Now, while the tree's SHA stays the same, the
-  sync records the same failure again from what the process remembers, and appends no new
+  sync records the same failure again from what the import remembers, and appends no new
   `architecture.sync_failed` event. A failed GitHub read and a failed projection are not
-  remembered, so the next sync reads the tree in full. The memory is in the process only, so a
-  release with a changed parser reads each tree again.
+  remembered, so the next sync reads the tree in full. A release with a changed parser reads each
+  tree again.
 time: 2026-12-24T11:51:03Z
 custom:
   Issue: INFRA-3663

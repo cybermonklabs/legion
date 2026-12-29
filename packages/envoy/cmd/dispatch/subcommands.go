@@ -17,6 +17,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -176,7 +177,7 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "routes: --version %d: the API's versions are 1 and 2\n", *version)
 		return 2
 	}
-	if err := api.WriteRouteIndex(stdout, *version); err != nil {
+	if err := app.WriteRouteIndex(stdout, *version); err != nil {
 		fmt.Fprintf(stderr, "routes: %v\n", err)
 		return 1
 	}
@@ -301,6 +302,11 @@ func committedOpenAPIPath(relative string) (string, error) {
 func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	database, ok := openMigratedWithoutBlockSchema(ctx, label, databaseURL, out)
 	if !ok {
+		return nil, false
+	}
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		fmt.Fprintf(out, "%s: raise event ids: %v\n", label, err)
+		database.Pool.Close()
 		return nil, false
 	}
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
@@ -645,22 +651,21 @@ func bucketlessProcesses(ctx context.Context, database *store.Store) ([]string, 
 }
 
 const keywordVersionsRestoreUsage = `usage: envoy-dispatch keyword-versions-restore
-The rollback of the keyword table's spec vectors (migration 20261202072449): it writes each issue version
+Undoes the narrowing of the keyword table's spec vectors (migration 20261202072449): it writes each issue version
 that the keyword fill's pass stored with its spec's vector once (marked 'version' in
 search_text_versions_spec) whole again, ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C'),
 and deletes its mark in the same statement, in batches of at most 200 rows and 2 MB of vectors, each one
 transaction that first waits, for 1 s at most, for a batch of the keyword fill or of its pass under way;
 then it deletes every 'row' mark. A mark of a table a reset has since emptied, whose token is not the
 keyword fill's cursor row's, it deletes and writes no row.
-Run it before a rollback to a build before that migration, and roll back only once it exits 0 with failed=0.
+Every narrowed version is whole again only once it exits 0 with failed=0.
 It prints the line keyword-versions-restore: written=<n> failed=<n> stale=<n>, stale counting the marks of
 a table a reset emptied that it deleted and wrote no row for, with failed_rows= naming the first ten
 versions it could not write (whose spec version's vector is gone, or whose rebuilt whole vector's parts
 reach the 1,000,000-byte size guard): each keeps its narrowed vector and its mark, and the run exits 1.
 Where it refuses or stops, a second line says why, and the run exits 1.
-It refuses, with exit 1, while a live server process of this build serves and no process of an earlier
-build is in the fleet, since that process's pass would narrow each version again: start a process of the
-build you roll back to first, whose row holds that pass, or stop every process, then run it again.
+It refuses, with exit 1, while a live server process of this build serves, since that process's pass
+would narrow each version again: stop every process that serves, then run it again.
 It opens and migrates the database DATABASE_URL names, and can be run again at any time.
 `
 
@@ -695,8 +700,8 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 	var refused *textversions.RestoreRefusedError
 	switch {
 	case errors.As(err, &refused):
-		report += fmt.Sprintf("\nkeyword-versions-restore: refused: %v. Start a process of the build you roll back to, whose row holds "+
-			"their pass, or stop each of them, then run keyword-versions-restore again", err)
+		report += fmt.Sprintf("\nkeyword-versions-restore: refused: %v. Stop each of them, then run "+
+			"keyword-versions-restore again", err)
 		code = 1
 	case err != nil:
 		report += fmt.Sprintf("\nkeyword-versions-restore: stopped: %v", err)
