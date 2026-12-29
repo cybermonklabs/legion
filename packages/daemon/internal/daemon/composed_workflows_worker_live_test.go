@@ -64,6 +64,7 @@ type composedWorkerStart struct {
 
 type composedWorker struct {
 	start      composedWorkerStart
+	brief      string
 	input      *json.Encoder
 	output     *json.Decoder
 	stdoutPath string
@@ -99,6 +100,7 @@ type composedWorkerRefusal struct {
 
 type composedWorkerMessage struct {
 	Start         *composedWorkerStart            `json:"start,omitempty"`
+	Brief         string                          `json:"brief,omitempty"`
 	ReportKey     string                          `json:"report_key,omitempty"`
 	Receipt       *report.Receipt                 `json:"receipt,omitempty"`
 	ReplayReceipt *report.Receipt                 `json:"replay_receipt,omitempty"`
@@ -525,6 +527,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 		f.t.Fatalf("the original launch did not record worker session %s: %+v (%v)", session, registered, err)
 	}
 	worker.start = *message.Start
+	worker.brief = message.Brief
 	ticks, _, err := startTicks(command.Process.Pid)
 	if err != nil || ticks == 0 {
 		f.t.Fatalf("UNKNOWN: worker PID %d disappeared before its process observation: %v", command.Process.Pid, err)
@@ -639,7 +642,8 @@ func (f *composedOutside) assertSingleWorkerReport(evidence string, receipt repo
 
 func (f *composedOutside) nextWorkerDelivery(worker composedWorker) composedWorker {
 	f.t.Helper()
-	start := worker.read(f.t).Start
+	message := worker.read(f.t)
+	start := message.Start
 	old := worker.start
 	if start == nil || start.PID != old.PID || start.Session != old.Session || start.Claim != old.Claim ||
 		start.Generation != old.Generation || start.Issue != old.Issue || start.Task != old.Task ||
@@ -648,6 +652,7 @@ func (f *composedOutside) nextWorkerDelivery(worker composedWorker) composedWork
 	}
 	start.StartTicks = old.StartTicks
 	worker.start, worker.reused = *start, true
+	worker.brief = message.Brief
 	composedCapture(f.t, f.name+"-reused-start-"+start.Attempt+".json", start)
 	return worker
 }
@@ -761,7 +766,7 @@ func composedWorkerProcess(t *testing.T) error {
 			return err
 		}
 		start.BindingID = binding
-		if err := output.Encode(composedWorkerMessage{Start: &start}); err != nil {
+		if err := output.Encode(composedWorkerMessage{Start: &start, Brief: prompt.Message}); err != nil {
 			return err
 		}
 		var submission composedWorkerReportInput
