@@ -291,7 +291,7 @@ func TestPrepareTwoBaseCountWhenBytesFit(t *testing.T) {
 	defer lock.Close()
 	best := candidate{id: c.entry.Generation, bucket: objectTestBucket, entry: c.entry}
 	local := candidate{id: b.entry.Generation, entry: b.entry, local: true}
-	result, _, err := consumer.tryRemote(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, best, local, lock)
+	result, _, err := consumer.tryRemote(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, objectTestBucket, best, local, lock)
 	if err != nil || result.Generation != b.entry.Generation || result.DownloadedBytes != 0 {
 		t.Fatalf("prepare with two bases and 400 bytes of room = %+v, %v, want held B with zero downloaded bytes", result, err)
 	}

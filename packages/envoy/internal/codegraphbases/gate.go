@@ -2,7 +2,6 @@ package codegraphbases
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +26,7 @@ func ImageEngine(ctx context.Context, image, envFile string) (string, error) {
 		return "", fmt.Errorf("compute engine in image %q: %w", image, err)
 	}
 	var identity EngineID
-	if err := json.Unmarshal(body, &identity); err != nil {
+	if err := decodeStoreRecord(body, &identity); err != nil {
 		return "", fmt.Errorf("read image engine identity: %w", err)
 	}
 	if !ValidEngineHash(identity.Hash) || len(identity.Engine) == 0 || identity.Engine[0] != '{' {
@@ -126,7 +125,7 @@ func readyBase(ctx context.Context, store Store, bucket, repo string, source rea
 	if err != nil {
 		return Entry{}, 0, err
 	}
-	duration, err := client.Behind(ctx, repo, source.branch, entry.Commit, asOf)
+	duration, err := client.Behind(ctx, repo, source.repositoryID, source.branch, entry.Commit, asOf)
 	if err != nil {
 		return Entry{}, 0, fmt.Errorf("read lag for generation %s: %w", entry.Generation, err)
 	}

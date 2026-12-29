@@ -296,7 +296,7 @@ func installedSelection(base, engine string, manifest Manifest) Entry {
 }
 
 func bucketPriority(bucket, regionalBucket string) int {
-	if bucket == regionalBucket {
+	if regionalBucket != "" && bucket == regionalBucket {
 		return 0
 	}
 	return 1
@@ -306,7 +306,7 @@ func (c Consumer) remoteCandidates(ctx context.Context, bucket, repo string, rep
 	var result []candidate
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
-		if !ValidGeneration(entry.Generation) || withdrawn[entry.Generation] {
+		if !ValidGeneration(entry.Generation) || withdrawn[entry.Generation] || entry.Raw.Size <= 0 {
 			continue
 		}
 		if baseIsWithdrawn(filepath.Join(c.Root, engine, repo), entry.Generation) {
@@ -346,6 +346,9 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 	order := c.bucketOrder(ctx)
 	sources, err := c.refreshSources(ctx, identity.Hash, order)
 	if err != nil {
+		if errors.Is(err, errSourceConflict) {
+			return Prepared{}, err
+		}
 		c.log("refresh sources: %v", err)
 		if sources.Sources == nil {
 			return Prepared{}, fmt.Errorf("no readable source list: %w", err)
@@ -433,7 +436,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 			break
 		}
 		if best.local {
-			return c.finishSelection(ctx, checkout, repo, repositoryID, engine, best)
+			return c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, best)
 		}
 		if err := c.gcRepoLocked(ctx, engine, repo, lock); err != nil {
 			return Prepared{}, fmt.Errorf("gc before download: %w", err)
@@ -442,14 +445,16 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 		if err != nil {
 			return Prepared{}, err
 		}
-		result, resume, err := c.tryRemote(ctx, checkout, repo, repositoryID, engine, best, chooseBase(locals), lock)
+		result, resume, err := c.tryRemote(ctx, checkout, repo, repositoryID, engine, regionalBucket, best, chooseBase(locals), lock)
 		if !resume {
 			return result, err
 		}
-		c.log("download base %s from %s: %v", best.id, best.bucket, err)
-		remote = slices.DeleteFunc(remote, func(item candidate) bool {
-			return item.id == best.id && (item.bucket == best.bucket || errors.Is(err, errWithdrawnDuringDownload))
-		})
+		if err != nil {
+			c.log("download base %s from %s: %v", best.id, best.bucket, err)
+			remote = slices.DeleteFunc(remote, func(item candidate) bool {
+				return item.id == best.id && (item.bucket == best.bucket || errors.Is(err, errWithdrawnDuringDownload))
+			})
+		}
 		lock, err = lockRepo(ctx, c.Root, repo)
 		if err != nil {
 			return Prepared{}, err
@@ -530,7 +535,7 @@ func baseIsWithdrawn(repoDir, generation string) bool {
 	return false
 }
 
-func (c Consumer) finishSelection(ctx context.Context, checkout, repo string, repositoryID int64, engine string, selected candidate) (Prepared, error) {
+func (c Consumer) finishSelection(ctx context.Context, checkout, repo string, repositoryID int64, engine, regionalBucket string, selected candidate) (Prepared, error) {
 	base := filepath.Join(c.Root, engine, repo, "bases", selected.id)
 	lease, err := baseReadLease(ctx, base)
 	if err != nil {
@@ -543,13 +548,13 @@ func (c Consumer) finishSelection(ctx context.Context, checkout, repo string, re
 	if err := c.register(checkout, repo, engine, selected.id); err != nil {
 		return Prepared{}, err
 	}
-	if err := c.advanceNewest(repo, repositoryID, engine, selected); err != nil {
+	if err := c.advanceNewest(repo, repositoryID, engine, regionalBucket, selected); err != nil {
 		return Prepared{}, err
 	}
 	return Prepared{Generation: selected.id, Store: filepath.Join(c.Root, engine)}, nil
 }
 
-func (c Consumer) advanceNewest(repo string, repositoryID int64, engine string, selected candidate) error {
+func (c Consumer) advanceNewest(repo string, repositoryID int64, engine, regionalBucket string, selected candidate) error {
 	dir := filepath.Join(c.Root, engine, repo)
 	newest, err := os.ReadFile(filepath.Join(dir, "newest"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -563,8 +568,18 @@ func (c Consumer) advanceNewest(repo string, repositoryID int64, engine string, 
 		base := filepath.Join(dir, "bases", prior)
 		if manifest, err := localManifest(base, repo, repositoryID, engine, prior); err == nil {
 			entry := installedSelection(base, engine, manifest)
-			if !selected.entry.PublishedAt.After(entry.PublishedAt) {
+			freshness := selected.entry.PublishedAt.Compare(entry.PublishedAt)
+			if freshness < 0 {
 				return nil
+			}
+			if freshness == 0 {
+				priorBucket, _ := readSourceBucket(filepath.Join(base, "source-bucket"))
+				selectedBucket, _ := readSourceBucket(filepath.Join(dir, "bases", selected.id, "source-bucket"))
+				priorRank := bucketPriority(priorBucket, regionalBucket)
+				selectedRank := bucketPriority(selectedBucket, regionalBucket)
+				if selectedRank > priorRank || (selectedRank == priorRank && selected.id >= prior) {
+					return nil
+				}
 			}
 		}
 	}

@@ -3,7 +3,6 @@ package codegraphbases
 import (
 	"context"
 	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -48,7 +47,6 @@ type indexReadMode uint8
 const (
 	indexAdministrative indexReadMode = iota
 	indexConsumer
-	indexParent
 )
 
 // ReadIndex returns the complete chain index and its Cloud Storage generation.
@@ -62,11 +60,11 @@ func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID 
 // version for writes. Invalid entries are skipped. Call Download to verify a
 // candidate's object names, versions, and content before installing it.
 func (s Store) ReadParentCandidates(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, error) {
-	index, _, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexParent)
+	index, _, err := s.readCandidateIndex(ctx, bucket, repo, repositoryID, engineHash)
 	return index, err
 }
 
-// readCandidateIndex returns whether every listed entry had a valid generation.
+// readCandidateIndex also reports whether it could use every listed entry.
 func (s Store) readCandidateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (index Index, complete bool, err error) {
 	index, _, complete, err = s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexConsumer)
 	return index, complete, err
@@ -93,13 +91,13 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 	index.Entries = make([]Entry, 0, len(stored.Entries))
 	for i, raw := range stored.Entries {
 		var entry indexedEntry
-		if err := jsonv2.Unmarshal(raw, &entry); err != nil {
-			if mode == indexParent {
+		if err := decodeStoreRecord(raw, &entry); err != nil {
+			if mode != indexAdministrative {
 				continue
 			}
 			return Index{}, 0, false, fmt.Errorf("decode gs://%s/%s entry %d: %w", bucket, name, i, err)
 		}
-		err := jsonv2.Unmarshal(entry.Generation, &entry.Entry.Generation)
+		err := decodeStoreRecord(entry.Generation, &entry.Entry.Generation)
 		if err != nil || !ValidGeneration(entry.Entry.Generation) {
 			if mode != indexAdministrative {
 				continue
@@ -107,14 +105,14 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: entry %d has an invalid generation", bucket, name, ErrObjectIntegrity, i)
 		}
 		if entry.Withdrawn == nil {
-			if mode == indexParent {
+			if mode != indexAdministrative {
 				continue
 			}
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: generation %s requires withdrawn", bucket, name, ErrObjectIntegrity, entry.Entry.Generation)
 		}
 		entry.Entry.Withdrawn = *entry.Withdrawn
 		if err := validateIndexEntry(entry.Entry, repositoryID); err != nil {
-			if mode == indexParent {
+			if mode != indexAdministrative {
 				continue
 			}
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
@@ -326,7 +324,7 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 	if len(body) > maxObjectJSON {
 		return result, 0, fmt.Errorf("read gs://%s/%s: exceeds %d JSON bytes", bucket, name, maxObjectJSON)
 	}
-	if err := jsonv2.Unmarshal(body, &result); err != nil {
+	if err := decodeStoreRecord(body, &result); err != nil {
 		return result, 0, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
 	}
 	return result, r.Attrs.Generation, nil

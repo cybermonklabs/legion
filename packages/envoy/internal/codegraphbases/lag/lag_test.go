@@ -12,8 +12,9 @@ import (
 
 const (
 	lagRepo   = "github.com/example/widgets"
+	lagRepoID = 101
 	lagBranch = "release/main"
-	lagPath   = "/repos/example/widgets/"
+	lagPath   = "/repositories/101/"
 	base      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	merged    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	head      = "cccccccccccccccccccccccccccccccccccccccc"
@@ -36,7 +37,14 @@ func update(kind, before, after string, age time.Duration) activityRow {
 
 func lagTestClient(t *testing.T, token string, handler http.HandlerFunc) *Client {
 	t.Helper()
-	server := httptest.NewServer(handler)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/example/widgets" {
+			checkLagRequest(t, r, token)
+			writeLagJSON(t, w, map[string]int64{"id": lagRepoID})
+			return
+		}
+		handler(w, r)
+	}))
 	t.Cleanup(server.Close)
 	return NewClientForURL(token, server.URL+"/")
 }
@@ -143,7 +151,7 @@ func TestBehindTracksRefUpdates(t *testing.T) {
 				t.Errorf("unexpected GitHub request %s", r.URL)
 				http.NotFound(w, r)
 			})
-			if got, err := client.Behind(t.Context(), lagRepo, lagBranch, base, lagAt); err != nil || got != tc.want {
+			if got, err := client.Behind(t.Context(), lagRepo, lagRepoID, lagBranch, base, lagAt); err != nil || got != tc.want {
 				t.Fatalf("Behind = %v, %v, want %v", got, err, tc.want)
 			}
 		})
@@ -194,7 +202,7 @@ func TestBehindPaginatesUntilCutoffIsProved(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			got, err := client.Behind(t.Context(), lagRepo, lagBranch, base, lagAt)
+			got, err := client.Behind(t.Context(), lagRepo, lagRepoID, lagBranch, base, lagAt)
 			if (err != nil) != tc.wantError || got != tc.want {
 				t.Fatalf("Behind = %v, %v, want %v, want error=%t", got, err, tc.want, tc.wantError)
 			}
@@ -227,7 +235,7 @@ func TestBehindRefusesUnprovedLag(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			if got, err := client.Behind(t.Context(), lagRepo, lagBranch, base, lagAt); err == nil {
+			if got, err := client.Behind(t.Context(), lagRepo, lagRepoID, lagBranch, base, lagAt); err == nil {
 				t.Fatalf("Behind = %v, want error", got)
 			}
 		})
@@ -250,7 +258,7 @@ func TestBehindRefusesForeignActivityLinks(t *testing.T) {
 				w.Header().Set("Link", fmt.Sprintf(`<%s%sactivity?after=next>; rel="next"`, foreign.URL, lagPath))
 				writeLagJSON(t, w, []activityRow{update("push", base, head, 10*time.Minute)})
 			})
-			if got, err := client.Behind(t.Context(), lagRepo, lagBranch, base, lagAt); err == nil {
+			if got, err := client.Behind(t.Context(), lagRepo, lagRepoID, lagBranch, base, lagAt); err == nil {
 				t.Fatalf("Behind = %v, want error", got)
 			}
 		})

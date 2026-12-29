@@ -2,7 +2,6 @@ package codegraphbases
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -55,7 +54,7 @@ func (c Consumer) retirementStatus(ctx context.Context, checkout string, verify 
 		return retirementStatus{}, fmt.Errorf("codegraph status: %w", err)
 	}
 	var status retirementStatus
-	if err := json.Unmarshal(body, &status); err != nil {
+	if err := decodeStoreRecord(body, &status); err != nil {
 		return retirementStatus{}, fmt.Errorf("read codegraph status: %w", err)
 	}
 	if !filepath.IsAbs(status.IndexPath) || filepath.Clean(status.IndexPath) != status.IndexPath || filepath.Dir(status.IndexPath) != checkout {

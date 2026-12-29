@@ -152,9 +152,15 @@ func gateTestClients(t *testing.T, fixture gateStorageFixture, githubAvailable b
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		tail := strings.TrimPrefix(r.URL.Path, "/repos/example/")
-		repo, operation, ok := strings.Cut(tail, "/")
-		if r.Method != http.MethodGet || !ok || (repo != "widgets" && repo != "gadgets") {
+		if name, named := strings.CutPrefix(r.URL.Path, "/repos/"); named && r.Method == http.MethodGet {
+			if id := gateRepositoryIDs["github.com/"+name]; id != 0 {
+				fmt.Fprintf(w, `{"id":%d}`, id)
+				return
+			}
+		}
+		tail, numeric := strings.CutPrefix(r.URL.Path, "/repositories/")
+		id, operation, ok := strings.Cut(tail, "/")
+		if r.Method != http.MethodGet || !numeric || !ok || (id != "101" && id != "102") {
 			t.Errorf("unexpected GitHub request %s", r.URL)
 			http.NotFound(w, r)
 			return

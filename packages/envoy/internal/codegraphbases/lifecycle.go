@@ -49,6 +49,37 @@ func (c Consumer) register(checkout, repo, engineHash, generation string) error 
 	return writeJSONFile(filepath.Join(dir, filename), record)
 }
 
+func prepareRegistrations(dir, engine string) (map[string]bool, error) {
+	dir = filepath.Join(dir, "overlays")
+	if ok, err := storeDirectory(dir); !ok || err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	retained := make(map[string]bool)
+	cutoff := time.Now().Add(-7 * 24 * time.Hour).UnixMilli()
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, err
+		}
+		var registration checkoutRegistration
+		if decodeStoreRecord(body, &registration) == nil &&
+			registration.Engine == engine && ValidGeneration(registration.Generation) &&
+			filepath.IsAbs(registration.Checkout) && registration.LastCommand >= cutoff &&
+			name == prepareRegistrationName(registration.Checkout, registration.Generation) {
+			retained[registration.Generation] = true
+		}
+	}
+	return retained, nil
+}
+
 // GC collects unused bases and staging, then retries pending checkout retirements.
 func (c Consumer) GC(ctx context.Context, engineHash string) error {
 	if !ValidEngineHash(engineHash) {
@@ -195,10 +226,10 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string, loc
 			continue
 		}
 		if err == nil {
-			err = collectGenerations(filepath.Join(dir, "staging"), stagingGenerations)
+			err = collectGenerations(filepath.Join(dir, "staging"), stagingGenerations, nil)
 			bases := filepath.Join(dir, "bases")
 			if engine == engineHash {
-				err = errors.Join(err, collectGenerations(bases, detachedGenerations))
+				err = errors.Join(err, collectGenerations(bases, detachedGenerations, nil))
 				cmd := c.command(ctx, "base", "gc", "--repo", repo)
 				cmd.ExtraFiles = []*os.File{lock}
 				cmd.Env = append(cmd.Environ(),
@@ -209,7 +240,12 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string, loc
 					err = errors.Join(err, fmt.Errorf("codegraph base gc: %w: %s", cmdErr, output))
 				}
 			} else {
-				err = errors.Join(err, collectGenerations(bases, retiredGenerations))
+				retained, registrationErr := prepareRegistrations(dir, engine)
+				if registrationErr == nil {
+					err = errors.Join(err, collectGenerations(bases, retiredGenerations, retained))
+				} else {
+					err = errors.Join(err, registrationErr)
+				}
 				if err == nil {
 					err = removeEmptyRepo(dir)
 				}
@@ -232,7 +268,7 @@ const (
 	detachedGenerations
 )
 
-func collectGenerations(dir string, collection generationCollection) error {
+func collectGenerations(dir string, collection generationCollection, retained map[string]bool) error {
 	if ok, err := storeDirectory(dir); !ok || err != nil {
 		return err
 	}
@@ -248,7 +284,7 @@ func collectGenerations(dir string, collection generationCollection) error {
 			}
 			continue
 		}
-		if collection == detachedGenerations || !ValidGeneration(id) {
+		if collection == detachedGenerations || !ValidGeneration(id) || retained[id] {
 			continue
 		}
 		generation := filepath.Join(dir, id)
@@ -351,9 +387,6 @@ func removeEmptyRepo(dir string) error {
 		}
 	}
 	if err := os.RemoveAll(filepath.Join(dir, "overlays")); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(filepath.Join(dir, "withdrawn")); err != nil {
 		return err
 	}
 	for _, name := range []string{"newest", "staging", "bases"} {

@@ -593,7 +593,7 @@ func TestPrepareContinuesAfterOrdinaryStageFails(t *testing.T) {
 			consumers.Go(func() {
 				defer ownerLock.Close()
 				best := candidate{id: remote.entry.Generation, entry: remote.entry, bucket: objectTestBucket}
-				prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, best, candidate{}, ownerLock)
+				prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, objectTestBucket, best, candidate{}, ownerLock)
 				owner <- outcome{prepared, resume, err}
 			})
 			select {

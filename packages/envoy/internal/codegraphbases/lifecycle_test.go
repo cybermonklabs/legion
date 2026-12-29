@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -155,6 +156,93 @@ func TestStoreGCPreservesLeasedBaseUnderReservedHost(t *testing.T) {
 	}
 	lifecycleExists(t, filepath.Join(base, "codegraph.db"), true)
 	lifecycleExists(t, empty, false)
+}
+
+func TestStoreGCKeepsTombstoneUntilRetiredEngineStoreIsRemoved(t *testing.T) {
+	root := t.TempDir()
+	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	retiredStore := filepath.Join(root, retired)
+	tombstone := filepath.Join(retiredStore, lifecycleRepo, "withdrawn", lifecycleGeneration)
+	siblingBase := filepath.Join(retiredStore, "forge.example/team/sibling", "bases", lifecycleOtherGeneration)
+	siblingDB := filepath.Join(siblingBase, "codegraph.db")
+	leasePath := filepath.Join(siblingBase, "lease")
+	lifecycleWrite(t, tombstone, "")
+	lifecycleWrite(t, siblingDB, "leased database")
+	lifecycleWrite(t, leasePath, "")
+	lease := lifecycleFlock(t, leasePath, unix.LOCK_SH)
+
+	c := Consumer{Root: root}
+	if err := c.GC(t.Context(), engine); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, retiredStore, true)
+	lifecycleExists(t, siblingDB, true)
+	lifecycleExists(t, tombstone, true)
+
+	if err := lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.GC(t.Context(), engine); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, retiredStore, false)
+}
+
+func TestStoreGCKeepsRetiredBaseUntilPrepareRegistrationExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := Consumer{Root: t.TempDir()}
+		engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+		retiredStore := filepath.Join(c.Root, retired)
+		repoDir := filepath.Join(retiredStore, lifecycleRepo)
+		base := filepath.Join(repoDir, "bases", lifecycleGeneration)
+		db := filepath.Join(base, "codegraph.db")
+		leasePath := filepath.Join(base, "lease")
+		unregisteredBase := filepath.Join(repoDir, "bases", lifecycleOtherGeneration)
+		lifecycleWrite(t, db, "prepared database")
+		lifecycleWrite(t, leasePath, "")
+		lifecycleWrite(t, filepath.Join(unregisteredBase, "codegraph.db"), "unregistered database")
+		lifecycleWrite(t, filepath.Join(unregisteredBase, "lease"), "")
+		lease := lifecycleFlock(t, leasePath, unix.LOCK_SH)
+
+		checkout, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.register(checkout, lifecycleRepo, retired, lifecycleGeneration); err != nil {
+			t.Fatal(err)
+		}
+		registration := filepath.Join(repoDir, "overlays", prepareRegistrationName(checkout, lifecycleGeneration))
+
+		if err := c.GC(t.Context(), engine); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleExists(t, db, true)
+		lifecycleExists(t, registration, true)
+		lifecycleExists(t, unregisteredBase, false)
+
+		if err := lease.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.GC(t.Context(), engine); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleExists(t, db, true)
+		lifecycleExists(t, registration, true)
+
+		time.Sleep(7*24*time.Hour - time.Minute)
+		if err := c.GC(t.Context(), engine); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleExists(t, db, true)
+		lifecycleExists(t, registration, true)
+
+		time.Sleep(2 * time.Minute)
+		if err := c.GC(t.Context(), engine); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleExists(t, base, false)
+		lifecycleExists(t, retiredStore, false)
+	})
 }
 
 func TestStoreGCResumesInterruptedGenerationDeletion(t *testing.T) {

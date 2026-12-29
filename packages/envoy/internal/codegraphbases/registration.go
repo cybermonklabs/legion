@@ -72,7 +72,7 @@ func readEngineRegistration(ctx context.Context, buckets BucketPair, hash string
 		return engineRegistration{}, fmt.Errorf("registration response exceeds %d bytes", maxRegistrationBody)
 	}
 	var registration engineRegistration
-	if err := json.Unmarshal(body, &registration); err != nil {
+	if err := decodeStoreRecord(body, &registration); err != nil {
 		return engineRegistration{}, fmt.Errorf("decode registration response: %w", err)
 	}
 	switch {

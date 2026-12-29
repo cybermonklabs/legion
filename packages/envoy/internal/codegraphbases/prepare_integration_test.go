@@ -347,7 +347,7 @@ func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {
 	prepared := make(chan outcome, 1)
 	go func() {
 		best := candidate{id: fixture.entry.Generation, bucket: objectTestBucket, entry: fixture.entry}
-		result, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, best, candidate{}, lock)
+		result, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, objectTestBucket, best, candidate{}, lock)
 		prepared <- outcome{result, resume, err}
 	}()
 	select {
@@ -403,7 +403,7 @@ func TestPrepareDoesNotInstallWhenSelectedGenerationIsNoLongerReadable(t *testin
 	}
 	defer lock.Close()
 	best := candidate{id: fixture.entry.Generation, bucket: objectTestBucket, entry: fixture.entry}
-	result, resume, err := c.tryRemote(t.Context(), t.TempDir(), objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, best, candidate{}, lock)
+	result, resume, err := c.tryRemote(t.Context(), t.TempDir(), objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, objectTestBucket, best, candidate{}, lock)
 	if !resume || !errors.Is(err, ErrObjectIntegrity) {
 		t.Fatalf("prepare tried an entry that became invalid: %+v, resume=%t, %v", result, resume, err)
 	}
@@ -492,7 +492,7 @@ func TestSecondRecoveryWaitsAndReusesInstalledBase(t *testing.T) {
 		entry := fixture.entry
 		entry.Generation = objectTestOtherGeneration
 		other := candidate{id: entry.Generation, bucket: objectTestBucket, entry: entry}
-		result, _, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, other, candidate{}, second)
+		result, _, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, objectTestBucket, other, candidate{}, second)
 		finished <- outcome{result, err}
 	}()
 	installationLock, err := lockRepo(ctx, c.Root, objectTestRepo)

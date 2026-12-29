@@ -20,11 +20,11 @@ type reservation struct {
 	file *os.File
 }
 
-func reserve(repoDir string, entry Entry, recovery bool) (reservation, error) {
-	if entry.RepositoryID <= 0 || !ValidGeneration(entry.Generation) {
-		return reservation{}, errors.New("reservation requires a repository ID and generation UUID")
+func newStaging(repoDir, generation string) (reservation, error) {
+	if !ValidGeneration(generation) {
+		return reservation{}, errors.New("staging requires a generation UUID")
 	}
-	dir := filepath.Join(repoDir, "staging", entry.Generation)
+	dir := filepath.Join(repoDir, "staging", generation)
 	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
 		return reservation{}, err
 	}
@@ -46,6 +46,25 @@ func reserve(repoDir string, entry Entry, recovery bool) (reservation, error) {
 	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return reservation{}, err
 	}
+	success = true
+	return stage, nil
+}
+
+func reserve(repoDir string, entry Entry, recovery bool) (reservation, error) {
+	if entry.RepositoryID <= 0 {
+		return reservation{}, errors.New("reservation requires a repository ID")
+	}
+	stage, err := newStaging(repoDir, entry.Generation)
+	if err != nil {
+		return reservation{}, err
+	}
+	var success bool
+	defer func() {
+		if !success {
+			stage.close()
+		}
+	}()
+	dir := stage.dir
 	if err := os.WriteFile(filepath.Join(dir, "raw-size"), []byte(strconv.FormatInt(entry.Raw.Size, 10)+"\n"), 0600); err != nil {
 		return reservation{}, err
 	}
@@ -74,11 +93,16 @@ func (r reservation) close() {
 	}
 }
 
+type stagingLocation struct {
+	dir    string
+	engine string
+}
+
 type storeUsage struct {
 	count    int
 	total    uint64
 	largest  uint64
-	recovery *reservation
+	recovery *stagingLocation
 }
 
 func (u storeUsage) fits(size int64) bool {
@@ -171,7 +195,7 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 			}
 			result.add(size)
 			if _, err := os.Stat(filepath.Join(dir, "recovery")); err == nil {
-				result.recovery = &reservation{dir: dir}
+				result.recovery = &stagingLocation{dir: dir, engine: engine}
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return storeUsage{}, err
 			}
@@ -203,7 +227,7 @@ func fitsFreeSpace(free uint64, rawSize int64) bool {
 	return rawSize > 0 && free >= freeReserve && free-freeReserve >= uint64(rawSize)
 }
 
-func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, repositoryID int64, engine string, best, local candidate, lock *os.File) (Prepared, bool, error) {
+func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, repositoryID int64, engine, regionalBucket string, best, local candidate, lock *os.File) (Prepared, bool, error) {
 	repoDir := filepath.Join(c.Root, engine, repo)
 	usage, err := inspectUsage(c.Root, repo)
 	if err != nil {
@@ -211,7 +235,8 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	}
 	stageName := filepath.Join(repoDir, "staging", best.id)
 	if _, err := os.Stat(stageName); err == nil {
-		result, err := c.waitForStage(ctx, checkout, repo, repositoryID, engine, stageName, lock)
+		stage := stagingLocation{dir: stageName, engine: engine}
+		result, err := c.waitForStage(ctx, checkout, repo, repositoryID, engine, regionalBucket, stage, lock)
 		recovery := usage.recovery != nil && usage.recovery.dir == stageName
 		return result, !recovery && errors.Is(err, ErrBaseMissing), err
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -219,15 +244,15 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	}
 	if usage.recovery != nil {
 		if local.id != "" {
-			result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
+			result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, local)
 			return result, false, err
 		}
-		result, err := c.waitForStage(ctx, checkout, repo, repositoryID, engine, usage.recovery.dir, lock)
-		return result, false, err
+		result, err := c.waitForStage(ctx, checkout, repo, repositoryID, engine, regionalBucket, *usage.recovery, lock)
+		return result, err == nil && usage.recovery.engine != engine, err
 	}
 	recovery := !usage.fits(best.entry.Raw.Size)
 	if recovery && local.id != "" {
-		result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
+		result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, local)
 		return result, false, err
 	}
 	room, err := hasFreeSpace(c.Root, best.entry.Raw.Size)
@@ -238,7 +263,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 		if local.id == "" {
 			return Prepared{}, false, fmt.Errorf("%w: need %d raw bytes plus 4 GiB", ErrDiskLow, best.entry.Raw.Size)
 		}
-		result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
+		result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, local)
 		return result, false, err
 	}
 	stage, err := reserve(repoDir, best.entry, recovery)
@@ -247,7 +272,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 			if local.id == "" {
 				return Prepared{}, false, fmt.Errorf("%w: %v", ErrDiskLow, err)
 			}
-			result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
+			result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, local)
 			return result, false, err
 		}
 		return Prepared{}, false, err
@@ -265,7 +290,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	if errors.Is(err, unix.ENOSPC) {
 		if local.id != "" {
 			if _, err := localManifest(filepath.Join(repoDir, "bases", local.id), repo, repositoryID, engine, local.id); err == nil {
-				result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
+				result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, local)
 				return result, false, err
 			}
 		}
@@ -293,14 +318,14 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	if err := install(repoDir, best.entry, stage.dir); err != nil {
 		return Prepared{}, false, err
 	}
-	if err := c.advanceNewest(repo, repositoryID, engine, best); err != nil {
+	if err := c.advanceNewest(repo, repositoryID, engine, regionalBucket, best); err != nil {
 		return Prepared{}, false, err
 	}
 	return Prepared{Generation: best.id, Store: filepath.Join(c.Root, engine), DownloadedBytes: count}, false, nil
 }
 
-func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repositoryID int64, engine, staging string, lock *os.File) (Prepared, error) {
-	file, err := os.OpenFile(filepath.Join(staging, "staging.lock"), os.O_RDWR, 0)
+func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repositoryID int64, engine, regionalBucket string, stage stagingLocation, lock *os.File) (Prepared, error) {
+	file, err := os.OpenFile(filepath.Join(stage.dir, "staging.lock"), os.O_RDWR, 0)
 	if err != nil {
 		return Prepared{}, err
 	}
@@ -315,8 +340,14 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 		return Prepared{}, err
 	}
 	defer fetchLock.Close()
-	id := filepath.Base(staging)
-	base := filepath.Join(c.Root, engine, repo, "bases", id)
+	id := filepath.Base(stage.dir)
+	base := filepath.Join(c.Root, stage.engine, repo, "bases", id)
+	if stage.engine != engine {
+		if _, err := installedManifest(base, repo, stage.engine, id); err != nil {
+			return Prepared{}, fmt.Errorf("%w: reservation %s did not install a usable base", ErrBaseMissing, id)
+		}
+		return Prepared{}, nil
+	}
 	manifest, err := localManifest(base, repo, repositoryID, engine, id)
 	if err != nil {
 		return Prepared{}, fmt.Errorf("%w: reservation %s did not install a usable base", ErrBaseMissing, id)
@@ -328,7 +359,7 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 	if err := matchManifest(manifest, repo, engine, entry); err != nil {
 		return Prepared{}, fmt.Errorf("%w: reservation %s installed a mismatched selection receipt: %v", ErrBaseMissing, id, err)
 	}
-	return c.finishSelection(ctx, checkout, repo, repositoryID, engine, candidate{id: id, entry: entry, local: true})
+	return c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, candidate{id: id, entry: entry, local: true})
 }
 
 func baseReadLease(ctx context.Context, base string) (*os.File, error) {
@@ -389,6 +420,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	}
 	defer lock.Close()
 	var failures []error
+	var candidates []candidate
 	for _, bucket := range order {
 		index, _, err := c.Objects.readCandidateIndex(ctx, bucket, repo, source.RepositoryID, engine)
 		if err != nil {
@@ -396,20 +428,22 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 			continue
 		}
 		if indexWithdraws(index, generation) {
-			failures = append(failures, fmt.Errorf("generation %s is withdrawn in %s", generation, bucket))
-			continue
+			return Prepared{}, fmt.Errorf("%w: generation %s is withdrawn in %s", ErrBaseMissing, generation, bucket)
 		}
 		for _, entry := range index.Entries {
 			if entry.Generation != generation {
 				continue
 			}
-			result, err := c.fetchEntry(ctx, bucket, repo, source.RepositoryID, engine, entry)
-			if err == nil {
-				return result, nil
-			}
-			failures = append(failures, err)
+			candidates = append(candidates, candidate{id: generation, bucket: bucket, entry: entry})
 			break
 		}
+	}
+	for _, item := range candidates {
+		result, err := c.fetchEntry(ctx, item.bucket, repo, source.RepositoryID, engine, item.entry)
+		if err == nil {
+			return result, nil
+		}
+		failures = append(failures, err)
 	}
 	return Prepared{}, fmt.Errorf("fetch generation %s: %w", generation, errors.Join(append([]error{ErrBaseMissing}, failures...)...))
 }
@@ -425,14 +459,31 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 	if baseIsWithdrawn(repoDir, entry.Generation) {
 		return Prepared{}, fmt.Errorf("%w: generation %s is withdrawn", ErrBaseMissing, entry.Generation)
 	}
-	if _, err := localManifest(filepath.Join(repoDir, "bases", entry.Generation), repo, repositoryID, engine, entry.Generation); err == nil {
+	base := filepath.Join(repoDir, "bases", entry.Generation)
+	if info, err := os.Lstat(base); err == nil {
+		if !info.IsDir() {
+			return Prepared{}, fmt.Errorf("%w: installed base %s is not a directory", ErrObjectIntegrity, entry.Generation)
+		}
+		lease, err := baseReadLease(ctx, base)
+		if err != nil {
+			return Prepared{}, err
+		}
+		defer lease.Close()
+		if err := verifyFetchedBase(ctx, base, repo, repositoryID, engine, entry); err != nil {
+			return Prepared{}, err
+		}
 		return Prepared{Generation: entry.Generation, Store: store}, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return Prepared{}, err
 	}
-	stage, err := reserve(repoDir, entry, false)
+	stage, err := newStaging(repoDir, entry.Generation)
 	if err != nil {
 		return Prepared{}, err
 	}
 	defer stage.close()
+	if err := writeSelection(stage.dir, entry); err != nil {
+		return Prepared{}, err
+	}
 	count, err := c.Objects.Download(ctx, bucket, repo, repositoryID, engine, entry, stage.dir)
 	if err != nil {
 		return Prepared{}, err

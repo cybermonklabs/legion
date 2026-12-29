@@ -193,7 +193,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			c.log("read installed identity for %s engine %s generation %s: %v", repo, engine, generation, err)
 			continue
 		}
-		if manifest.RepositoryID != repositoryID && !allowInstalled {
+		if manifest.RepositoryID != repositoryID && pass != supplyingMarks && !allowInstalled {
 			continue
 		}
 		bucket, err := readSourceBucket(filepath.Join(base, "source-bucket"))
@@ -232,7 +232,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 				continue
 			}
 			if !complete {
-				c.log("read index for %s engine %s from %s: skipped entries with invalid generation identifiers", repo, engine, bucket)
+				c.log("read index for %s engine %s from %s: skipped malformed entries", repo, engine, bucket)
 			}
 			onlyFromBucket := bucket
 			if pass == selectionMarks {
@@ -312,7 +312,7 @@ func updateMarksRead(ctx context.Context, dir string, times marksRead) error {
 			continue
 		}
 		var observations map[string]int64
-		if err := json.Unmarshal(body, &observations); err != nil {
+		if err := decodeStoreRecord(body, &observations); err != nil {
 			return err
 		}
 		previous[repository] = observations

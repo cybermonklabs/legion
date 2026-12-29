@@ -8,6 +8,7 @@ import (
 	"iter"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,19 +59,19 @@ type refUpdate struct {
 // asOf minus Window. If that tip is covered, it measures any more recent
 // uncovered interval at asOf. A result greater than or equal to Window means
 // the base does not cover the cutoff tip.
-func (c *Client) Behind(ctx context.Context, repo, branch, commit string, asOf time.Time) (time.Duration, error) {
+func (c *Client) Behind(ctx context.Context, repo string, repositoryID int64, branch, commit string, asOf time.Time) (time.Duration, error) {
 	if c != nil && c.initErr != nil {
 		return 0, fmt.Errorf("configure GitHub client: %w", c.initErr)
 	}
 	if c == nil || c.GitHub == nil {
 		return 0, errors.New("GitHub client is unavailable")
 	}
-	prefix, err := repoEndpoint(repo)
+	if repositoryID <= 0 || branch == "" || !validCommit(commit) || asOf.IsZero() {
+		return 0, errors.New("repository ID, branch, commit and as-of time are required for lag")
+	}
+	prefix, err := c.repositoryEndpoint(ctx, repo, repositoryID)
 	if err != nil {
 		return 0, err
-	}
-	if branch == "" || !validCommit(commit) || asOf.IsZero() {
-		return 0, errors.New("branch, commit and as-of time are required for lag")
 	}
 	covers := func(tip string) (bool, error) {
 		if tip == "" || tip == commit {
@@ -146,6 +147,25 @@ func recentLag(recent []refUpdate, asOf time.Time, covers func(string) (bool, er
 	return duration, nil
 }
 
+func (c *Client) repositoryEndpoint(ctx context.Context, repo string, repositoryID int64) (string, error) {
+	prefix, err := repoEndpoint(repo)
+	if err != nil {
+		return "", err
+	}
+	req, err := c.request(ctx, strings.TrimSuffix(prefix, "/"))
+	if err != nil {
+		return "", err
+	}
+	var repository github.Repository
+	if _, err := c.GitHub.Do(req, &repository); err != nil {
+		return "", fmt.Errorf("resolve GitHub repository %s: %w", repo, err)
+	}
+	if repository.GetID() != repositoryID {
+		return "", fmt.Errorf("GitHub repository %s has ID %d, expected %d", repo, repository.GetID(), repositoryID)
+	}
+	return "repositories/" + strconv.FormatInt(repositoryID, 10) + "/", nil
+}
+
 func repoEndpoint(repo string) (string, error) {
 	path, githubRepo := strings.CutPrefix(repo, "github.com/")
 	owner, name, split := strings.Cut(path, "/")
@@ -176,8 +196,12 @@ func (c *Client) covers(ctx context.Context, prefix, tip, commit string) (bool, 
 	var comparison struct {
 		Status string `json:"status"`
 	}
-	if _, err := c.GitHub.Do(req, &comparison); err != nil {
+	response, err := c.GitHub.Do(req, &comparison)
+	if err != nil {
 		return false, fmt.Errorf("compare branch tip %s with base %s: %w", tip, commit, err)
+	}
+	if response.Request.URL.Path != req.URL.Path {
+		return false, errors.New("GitHub comparison redirected to a different path")
 	}
 	switch comparison.Status {
 	case "identical", "ahead":
@@ -272,6 +296,9 @@ func (c *Client) activityPage(ctx context.Context, path string) ([]refUpdate, *h
 	response, err := c.GitHub.Do(req, &updates)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read branch activity: %w", err)
+	}
+	if response.Request.URL.Path != req.URL.Path {
+		return nil, nil, errors.New("GitHub branch activity redirected to a different path")
 	}
 	return updates, response.Response, nil
 }

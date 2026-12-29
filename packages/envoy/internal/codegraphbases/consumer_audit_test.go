@@ -1,0 +1,325 @@
+package codegraphbases
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync/atomic"
+	"testing"
+)
+
+const consumerAuditRepoKey = "v1/github.com/example/widget/repositories/123456789"
+
+func putConsumerAuditSources(fake *objectTestServer, revision, repositoryID int64) {
+	fake.putJSON(SourcesObjectName, Sources{
+		Revision: revision,
+		Sources:  []Source{{Repo: objectTestRepo, RepositoryID: repositoryID, DefaultBranch: "main"}},
+	})
+}
+
+func consumerAuditReadMedia(fake *objectTestServer, object string) bool {
+	return slices.ContainsFunc(fake.history(), func(req storageTestRequest) bool {
+		return req.kind == "media" && req.name == object
+	})
+}
+
+func TestMarksRefreshesInstalledRepositoryIDAfterSourceReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		repositoryID int64
+	}{
+		{"unchanged identity", objectTestRepositoryID},
+		{"replacement identity", objectTestRepositoryID + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			engine := prepareContractIdentity(1000)
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+			t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(c.Root, "absent-image-list.json"))
+			store := filepath.Join(c.Root, engine.index.Hash)
+			repoDir := filepath.Join(store, objectTestRepo)
+			marksInstalledBase(t, c.Root, engine, objectTestRepo, objectTestGeneration, objectTestBucket, objectTestRepositoryID)
+			if err := writeJSONFile(filepath.Join(c.Root, "shared.json"), sharedConfig{
+				Store: store, Buckets: c.Buckets, ListRevision: 1,
+				Repositories: []Source{{Repo: objectTestRepo, RepositoryID: objectTestRepositoryID, DefaultBranch: "main"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			putConsumerAuditSources(fake, 2, tc.repositoryID)
+			indexName := prepareContractIndexName(engine.index.Hash)
+			fake.putJSON(indexName, Index{Engine: engine.index, Withdrawn: []string{objectTestGeneration}})
+
+			if err := c.Marks(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !consumerAuditReadMedia(fake, SourcesObjectName) {
+				t.Error("Marks did not read revision 2 of the source list")
+			}
+			if !consumerAuditReadMedia(fake, indexName) {
+				t.Error("Marks did not read the supplying index for installed repository ID 123456789")
+			}
+			lifecycleExists(t, filepath.Join(repoDir, "withdrawn", objectTestGeneration), true)
+			lifecycleExists(t, filepath.Join(repoDir, "bases", objectTestGeneration, "withdrawn"), true)
+			if got := marksClock(t, c.Root, engine.index.Hash)[consumerAuditRepoKey][objectTestBucket]; got <= 0 {
+				t.Errorf("Marks did not record freshness for installed repository ID 123456789: %d", got)
+			}
+		})
+	}
+}
+
+func TestMarksAppliesTopLevelWithdrawalWithMisCasedEntryWithdrawn(t *testing.T) {
+	for _, tc := range []struct {
+		name, member string
+	}{
+		{"canonical", "withdrawn"},
+		{"mis-cased", "Withdrawn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const previousRead = 1234
+			fake, objects := newObjectTestStore(t)
+			engine := prepareContractIdentity(1000)
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+			t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(c.Root, "absent-image-list.json"))
+			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+			store := filepath.Join(c.Root, engine.index.Hash)
+			repoDir := filepath.Join(store, objectTestRepo)
+			for _, generation := range []string{objectTestGeneration, objectTestOtherGeneration} {
+				marksInstalledBase(t, c.Root, engine, objectTestRepo, generation, objectTestBucket, objectTestRepositoryID)
+			}
+			lifecycleWrite(t, filepath.Join(store, "marks-read"), fmt.Sprintf(`{%q:{%q:%d}}`, consumerAuditRepoKey, objectTestBucket, previousRead))
+			rev := prepareContractRevision{commit: objectTestCommit, tree: objectTestTree}
+			sibling := seedPrepareContractBase(t, fake, engine, 2, rev, []byte("sibling fixture"))
+			sibling.entry.Withdrawn = true
+			index := Index{
+				Engine: engine.index, Entries: []Entry{sibling.entry},
+				Withdrawn: []string{objectTestGeneration}, Retired: []RetiredEntry{},
+			}
+			body, err := json.Marshal(index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			field := []byte(`"withdrawn":true`)
+			if !bytes.Contains(body, field) {
+				t.Fatal("index fixture omitted the entry withdrawal member")
+			}
+			indexName := prepareContractIndexName(engine.index.Hash)
+			fake.put(indexName, bytes.Replace(body, field, []byte(fmt.Sprintf(`%q:true`, tc.member)), 1))
+
+			if err := c.Marks(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !consumerAuditReadMedia(fake, indexName) {
+				t.Fatal("Marks did not read the supplying index")
+			}
+			canonical := tc.member == "withdrawn"
+			if got := marksClock(t, c.Root, engine.index.Hash)[consumerAuditRepoKey][objectTestBucket]; (canonical && got <= previousRead) || (!canonical && got != previousRead) {
+				t.Errorf("supplying clock = %d after reading %q, previous value %d", got, tc.member, previousRead)
+			}
+			lifecycleExists(t, filepath.Join(repoDir, "withdrawn", objectTestGeneration), true)
+			lifecycleExists(t, filepath.Join(repoDir, "bases", objectTestGeneration, "withdrawn"), true)
+			lifecycleExists(t, filepath.Join(repoDir, "withdrawn", objectTestOtherGeneration), canonical)
+			lifecycleExists(t, filepath.Join(repoDir, "bases", objectTestOtherGeneration, "withdrawn"), canonical)
+		})
+	}
+}
+
+func TestFetchRefusesWithdrawalFromAnotherBucket(t *testing.T) {
+	const otherBucket = "example-bases-other"
+	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	for _, tc := range []struct {
+		name, offeringBucket string
+		withdraw             bool
+	}{
+		{"canonical fallback", otherBucket, false},
+		{"preferred bucket withdraws", otherBucket, true},
+		{"other bucket withdraws", objectTestBucket, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, objects := newObjectTestStore(t)
+			second := publicationTimestampBucket(t, first, otherBucket)
+			offering, other := first, second
+			if tc.offeringBucket == otherBucket {
+				offering, other = second, first
+			}
+			putConsumerAuditSources(first, 1, objectTestRepositoryID)
+			putConsumerAuditSources(second, 1, objectTestRepositoryID)
+			fixture := seedObjectTestGeneration(t, offering)
+			prepareFixtureIndex(t, offering, fixture, fixture.entry)
+			index := Index{Engine: fixture.engine}
+			if tc.withdraw {
+				index.Withdrawn = []string{fixture.entry.Generation}
+			}
+			other.putJSON(objectTestIndexName(), index)
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture-a": objectTestBucket, "fixture-b": otherBucket}}
+			repoDir := prepareContractRepo(c, fixture.engine.Hash)
+			base := filepath.Join(repoDir, "bases", fixture.entry.Generation)
+
+			result, err := c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, fixture.entry.Generation)
+			if !tc.withdraw {
+				if err != nil || result.Generation != fixture.entry.Generation || result.DownloadedBytes != fixture.entry.Database.Size {
+					t.Fatalf("canonical fallback Fetch = %+v, %v", result, err)
+				}
+				if got, err := os.ReadFile(filepath.Join(base, "source-bucket")); err != nil || string(got) != otherBucket+"\n" {
+					t.Fatalf("fallback installed from %q, want %s: %v", got, otherBucket, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrBaseMissing) || result.Generation != "" {
+				t.Errorf("Fetch accepted a withdrawal from another bucket: generation=%q err=%v", result.Generation, err)
+			}
+			if !consumerAuditReadMedia(other, objectTestIndexName()) {
+				t.Error("Fetch did not read the withdrawing bucket's index")
+			}
+			if consumerAuditReadMedia(offering, fixture.entry.Database.Object) {
+				t.Error("Fetch requested the withdrawn generation's database media")
+			}
+			lifecycleExists(t, base, false)
+			assertPrepareContractNoStaging(t, repoDir)
+		})
+	}
+}
+
+func TestFetchVerifiesExistingBaseBytes(t *testing.T) {
+	for _, leaf := range []string{"codegraph.db", "manifest.json"} {
+		t.Run(leaf, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			fixture := seedObjectTestGeneration(t, fake)
+			prepareFixtureIndex(t, fake, fixture, fixture.entry)
+			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+			fetch := func() (Prepared, error) {
+				return c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, fixture.entry.Generation)
+			}
+			repoDir := prepareContractRepo(c, fixture.engine.Hash)
+			base := filepath.Join(repoDir, "bases", fixture.entry.Generation)
+			if result, err := fetch(); err != nil || result.Generation != fixture.entry.Generation || result.DownloadedBytes != fixture.entry.Database.Size {
+				t.Fatalf("initial Fetch = %+v, %v", result, err)
+			}
+			if result, err := fetch(); err != nil || result.Generation != fixture.entry.Generation {
+				t.Fatalf("Fetch of intact installed bytes = %+v, %v", result, err)
+			}
+			assertPrepareContractBase(t, base, fixture)
+
+			changed := bytes.Clone(fixture.raw)
+			if leaf == "codegraph.db" {
+				changed[0] ^= 1
+			} else {
+				changed = bytes.Replace(fixture.manifest, []byte(`"src/main.go"`), []byte(`"src/next.go"`), 1)
+				if bytes.Equal(changed, fixture.manifest) {
+					t.Fatal("manifest fixture omitted the original file path")
+				}
+			}
+			file := filepath.Join(base, leaf)
+			if err := os.Chmod(file, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, changed, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if leaf == "codegraph.db" {
+				if err := os.Chmod(file, 0400); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			result, err := fetch()
+			if err == nil {
+				if got, readErr := os.ReadFile(file); readErr == nil && bytes.Equal(got, changed) {
+					t.Fatalf("Fetch accepted altered installed %s: generation=%q downloaded=%d", leaf, result.Generation, result.DownloadedBytes)
+				}
+				if result.Generation != fixture.entry.Generation {
+					t.Fatalf("Fetch after replacing %s returned generation %q", leaf, result.Generation)
+				}
+				assertPrepareContractBase(t, base, fixture)
+			} else if result.Generation != "" {
+				t.Errorf("Fetch returned a generation with unverified %s: %+v, %v", leaf, result, err)
+			}
+			assertPrepareContractNoStaging(t, repoDir)
+		})
+	}
+}
+
+func TestFetchStagesFreshDownloadWithoutCapacityReservation(t *testing.T) {
+	fake, objects := newObjectTestStore(t)
+	fixture := seedObjectTestGeneration(t, fake)
+	prepareFixtureIndex(t, fake, fixture, fixture.entry)
+	putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+	c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+	repoDir := prepareContractRepo(c, fixture.engine.Hash)
+	reservedSize := filepath.Join(repoDir, "staging", fixture.entry.Generation, "raw-size")
+	var databaseReads atomic.Int32
+	fake.handleRequest = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Query().Get("alt") == "media" && r.URL.Path == "/storage/v1/b/"+objectTestBucket+"/o/"+fixture.entry.Database.Object {
+			databaseReads.Add(1)
+			if raw, err := os.ReadFile(reservedSize); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("fresh Fetch held a capacity reservation during database media GET: raw-size=%q err=%v", raw, err)
+			}
+		}
+		return false
+	}
+
+	result, err := c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, fixture.entry.Generation)
+	if err != nil || result.Generation != fixture.entry.Generation || result.DownloadedBytes != fixture.entry.Database.Size {
+		t.Fatalf("fresh Fetch = %+v, %v", result, err)
+	}
+	wantRead := storageTestRequest{"media", fixture.entry.Database.Object, strconv.FormatInt(fixture.entry.Database.ObjectGeneration, 10)}
+	if reads := databaseReads.Load(); reads != 1 || !slices.Contains(fake.history(), wantRead) {
+		t.Fatalf("fresh Fetch reservation observation saw %d database media requests, history %v, want one %v", reads, fake.history(), wantRead)
+	}
+	assertPrepareContractBase(t, filepath.Join(repoDir, "bases", fixture.entry.Generation), fixture)
+	assertPrepareContractNoStaging(t, repoDir)
+	lifecycleExists(t, filepath.Join(repoDir, "newest"), false)
+}
+
+func TestPrepareFallsBackPastNewerZeroRawSize(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		zeroRaw bool
+	}{
+		{"both valid", false},
+		{"newer raw size zero", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			checkout, rev := prepareContractCheckout(t)
+			prepareContractGit(t, checkout, "remote", "add", "origin", "https://github.com/example/widget.git")
+			engine := prepareContractIdentity(1000)
+			older := seedPrepareContractBase(t, fake, engine, 1, rev, []byte("older database"))
+			newer := seedPrepareContractBase(t, fake, engine, 2, rev, []byte("newer database"))
+			want := newer
+			if tc.zeroRaw {
+				newer.entry.Raw.Size = 0
+				want = older
+			}
+			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+			fake.putJSON(prepareContractIndexName(engine.index.Hash), Index{Engine: engine.index, Entries: []Entry{older.entry, newer.entry}})
+			c := prepareContractConsumer(t, objects)
+			c.CodeGraph = lifecycleCLI(t, fmt.Sprintf(`if [ "$*" = "base engine-id" ]; then printf '%%s\n' '{"engine":%s,"hash":%q}'; else test "$*" = "base gc --repo github.com/example/widget"; fi`, engine.manifest, engine.index.Hash))
+			t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(c.Root, "absent-image-list.json"))
+			repoDir := prepareContractRepo(c, engine.index.Hash)
+			if room, err := hasFreeSpace(c.Root, older.entry.Raw.Size); err != nil || !room {
+				t.Fatalf("fixture requires enough disk to install a valid base: room=%t err=%v", room, err)
+			}
+
+			result, err := c.Prepare(t.Context(), checkout)
+			marker := filepath.Join(repoDir, "disk-low", checkoutHash(checkout))
+			if err != nil || result.Generation != want.entry.Generation || result.DownloadedBytes != want.entry.Database.Size {
+				_, markerErr := os.Stat(marker)
+				t.Fatalf("Prepare did not install %s: generation=%q downloaded=%d err=%v wanted_database_media=%t disk_low_marker=%t", want.entry.Generation, result.Generation, result.DownloadedBytes, err, consumerAuditReadMedia(fake, want.entry.Database.Object), markerErr == nil)
+			}
+			if tc.zeroRaw && consumerAuditReadMedia(fake, newer.entry.Database.Object) {
+				t.Error("Prepare requested database media for the zero-size entry")
+			}
+			lifecycleExists(t, marker, false)
+			assertPrepareContractBase(t, filepath.Join(repoDir, "bases", want.entry.Generation), want)
+			assertPrepareContractRegistration(t, repoDir, checkout, want)
+			assertPrepareContractNoStaging(t, repoDir)
+		})
+	}
+}

@@ -139,7 +139,7 @@ type ListRunResult struct {
 // UnmarshalJSON requires the list receipt's wire fields and rejects unknown members.
 func (r *ListRunResult) UnmarshalJSON(data []byte) error {
 	var fields map[string]json.RawMessage
-	if err := jsonv2.Unmarshal(data, &fields); err != nil {
+	if err := decodeStoreRecord(data, &fields); err != nil {
 		return err
 	}
 	for _, name := range []string{

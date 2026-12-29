@@ -255,6 +255,10 @@ func TestMarksDoesNotRelabelOldInstalledBaseFromCurrentList(t *testing.T) {
 		case "/storage/v1/b/fixture-west/o/v1/forge.example/team/project/repositories/123456790/engines/" + engine.index.Hash + "/index.json":
 			currentReads.Add(1)
 			writeMarksIndex(w, engine.index.Hash, lifecycleGeneration)
+		case "/storage/v1/b/fixture-west/o/v1/forge.example/team/project/repositories/123456789/engines/" + engine.index.Hash + "/index.json":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Goog-Generation", "42")
+			fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[],"withdrawn":[],"retired":[]}`, engine.index.Hash)
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			http.NotFound(w, r)

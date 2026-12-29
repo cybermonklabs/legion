@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -93,7 +92,7 @@ func (c Consumer) Engine(ctx context.Context) (EngineID, error) {
 		return EngineID{}, fmt.Errorf("codegraph base engine-id: %w", err)
 	}
 	var identity EngineID
-	if err := json.Unmarshal(body, &identity); err != nil {
+	if err := decodeStoreRecord(body, &identity); err != nil {
 		return EngineID{}, fmt.Errorf("read codegraph engine identity: %w", err)
 	}
 	if !ValidEngineHash(identity.Hash) || len(identity.Engine) == 0 {
@@ -217,6 +216,8 @@ func (c Consumer) imageSources() Sources {
 	return image.Sources
 }
 
+var errSourceConflict = errors.New("conflicting source lists")
+
 func latestSources(lists ...Sources) (Sources, error) {
 	var newest Sources
 	var conflict error
@@ -227,7 +228,7 @@ func latestSources(lists ...Sources) (Sources, error) {
 		if newest.Sources == nil || list.Revision > newest.Revision {
 			newest, conflict = list, nil
 		} else if list.Revision == newest.Revision && !slices.Equal(list.Sources, newest.Sources) {
-			conflict = fmt.Errorf("conflicting source lists at revision %d", list.Revision)
+			conflict = fmt.Errorf("%w at revision %d", errSourceConflict, list.Revision)
 		}
 	}
 	return newest, conflict
@@ -247,7 +248,7 @@ func readJSONFile[T any](filename string) (T, error) {
 	if err != nil {
 		return value, err
 	}
-	err = jsonv2.Unmarshal(body, &value)
+	err = decodeStoreRecord(body, &value)
 	return value, err
 }
 

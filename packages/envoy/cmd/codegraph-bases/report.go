@@ -151,6 +151,6 @@ func lagInBucket(ctx context.Context, store codegraphbases.Store, client *lag.Cl
 	if err != nil {
 		return codegraphbases.Entry{}, 0, err
 	}
-	behind, err := client.Behind(ctx, repo, selected.DefaultBranch, entry.Commit, now)
+	behind, err := client.Behind(ctx, repo, selected.RepositoryID, selected.DefaultBranch, entry.Commit, now)
 	return entry, behind, err
 }

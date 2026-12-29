@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -57,11 +56,54 @@ func (s Store) readObjectManifest(ctx context.Context, bucket, repo string, repo
 }
 
 func decodeObjectManifest(r io.Reader) (Manifest, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return Manifest{}, err
+	}
 	var manifest Manifest
-	if err := jsonv2.UnmarshalRead(r, &manifest); err != nil {
+	if err := decodeStoreRecord(data, &manifest); err != nil {
 		return Manifest{}, err
 	}
 	return manifest, nil
+}
+
+func verifyFetchedBase(ctx context.Context, dir, repo string, repositoryID int64, engine string, entry Entry) error {
+	manifest, err := localManifest(dir, repo, repositoryID, engine, entry.Generation)
+	if err != nil {
+		return err
+	}
+	if err := matchManifest(manifest, repo, engine, entry); err != nil {
+		return err
+	}
+	prefix, err := GenerationPrefix(repo, repositoryID, engine, entry.Generation)
+	if err != nil {
+		return err
+	}
+	if err := validateObjectRef(entry.Manifest, prefix+"manifest.json"); err != nil {
+		return err
+	}
+	if err := validateObjectRef(entry.Database, prefix+"codegraph.db.zst"); err != nil {
+		return err
+	}
+	if err := validateObjectDigest(entry.Raw, "raw database"); err != nil {
+		return err
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return err
+	}
+	hash := sha256.Sum256(body)
+	if err := compareDigest("installed manifest", entry.Manifest.digest(), Digest{Size: int64(len(body)), SHA256: hex.EncodeToString(hash[:])}); err != nil {
+		return err
+	}
+	raw, err := readSealedDatabase(ctx, dir, func(input io.Reader) error {
+		_, err := io.Copy(io.Discard, io.LimitReader(input, entry.Raw.Size))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return compareDigest("installed database", entry.Raw, raw)
 }
 
 // Download verifies a generation into an existing reserved directory. The caller owns the
