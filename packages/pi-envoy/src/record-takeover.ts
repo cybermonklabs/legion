@@ -86,7 +86,7 @@ interface PrintedCard {
 
 function printedCards(
   { sessionId }: Binding,
-  { cards, entries }: JournalSurvey
+  { cards, entries, copiedThrough }: JournalSurvey
 ): readonly PrintedCard[] {
   const keysByEvent = new Map<string, string>();
   for (const data of customEntries(entries, REPLAY_DELIVERED_ENTRY)) {
@@ -96,6 +96,16 @@ function printedCards(
   }
   return cards.flatMap((stored) => {
     const printed = cardIdentity(sessionId, stored.entry);
+    const details: unknown = Reflect.get(stored.entry, "details");
+    if (
+      copiedThrough >= 0 &&
+      stringField(
+        typeof details === "object" && details !== null
+          ? Reflect.get(details, "envoyIdentity")
+          : undefined,
+        "sessionId"
+      ) !== sessionId
+    ) return [];
     if (printed === undefined) return [];
     const dedupeKey = printed.dedupeKey ?? keysByEvent.get(printed.eventId ?? "");
     return [{ stored, identity: legacyCardIdentity(printed, dedupeKey) }];
@@ -106,7 +116,7 @@ type PlacedTrace = readonly [ordinal: number, trace: LegacyTrace<StoredRow>];
 
 function personTraces(
   { sessionId }: Binding,
-  { entries, tagged }: JournalSurvey,
+  { entries, tagged, copiedThrough }: JournalSurvey,
   cards: readonly PrintedCard[],
   now: number
 ): ReadonlyMap<string, readonly LegacyTrace<StoredRow>[]> {
@@ -118,6 +128,20 @@ function personTraces(
       typeof data === "object" && data !== null && "attempt" in data ? data.attempt : undefined;
     if (id === undefined || typeof attempt !== "number") continue;
     if (!Number.isSafeInteger(attempt) || attempt < 1) continue;
+    if (copiedThrough >= 0) {
+      const following = entries.slice(ordinal + 1);
+      const next = following.findIndex(
+        (candidate) => stringField(customData(candidate, HANDLED_ATTEMPT_ENTRY), "message_id") === id
+      );
+      const own = (next < 0 ? following : following.slice(0, next)).some((candidate) => {
+        const taken = customData(candidate, MESSAGE_TAKEN_ENTRY);
+        return (
+          stringField(taken, "session_id") === sessionId &&
+          stringField(taken, "message_id") === id
+        );
+      });
+      if (!own) continue;
+    }
     const noted: PlacedTrace = [ordinal, { kind: "noted", attempt }];
     const traces = found.get(id);
     if (traces === undefined) found.set(id, [noted]);
@@ -256,14 +280,6 @@ async function takeoverBatch(
 ): Promise<HostRead<readonly HostRecord[]>> {
   const { binding } = records;
   const { entries } = survey;
-  const copied =
-    view.initialization === undefined &&
-    entries.some((entry) =>
-      (hostRecordsFromEntry(entry) ?? []).some((record) => {
-        const sessionId = stringField(record, "sessionId");
-        return sessionId !== undefined && sessionId !== binding.sessionId;
-      })
-    );
   const cards = printedCards(binding, survey);
   const traces = personTraces(binding, survey, cards, now);
   const effect = (stored: StoredRow): DurableEffect => ({
@@ -298,37 +314,31 @@ async function takeoverBatch(
   const follows: LegacyTakeoverInput["follows"] =
     state === undefined
       ? { kind: "retain" }
-      : { ...state, kind: "replace", topics: rememberedTopics(state.topics) };
+      : {
+          ...state,
+          kind: "replace",
+          topics: rememberedTopics(state.topics),
+          unfollowed: state.unfollowed ?? [],
+          unreleasedShortKeys: state.unreleasedShortKeys ?? [],
+        };
   const computed = computeLegacyTakeover({
     binding,
     view,
     now,
     checkpoint,
     follows,
-    rows: copied ? [] : cards.map(({ identity, stored }) => ({ identity, effect: effect(stored) })),
-    people: copied ? [] : people,
-    commands: copied ? [] : olderCommands(binding, entries, now),
+    rows: cards.map(({ identity, stored }) => ({ identity, effect: effect(stored) })),
+    people,
+    commands: olderCommands(binding, entries, now),
   });
   if (computed.kind !== "found") return computed;
 
   const batch: HostRecord[] = [];
-  const position = copied ? undefined : consumerSnapshot(entries, binding.sessionId);
+  const position =
+    survey.copiedThrough < 0 ? consumerSnapshot(entries, binding.sessionId) : undefined;
   if (position !== undefined) {
     batch.push(hostRecord(binding, "relay-position", relayPosition(position), now));
   }
-  for (const record of computed.value) {
-    batch.push(
-      record.kind === "follow-change" && record.payload.operation === "replace"
-        ? { ...record, payload: { ...record.payload, ...unfollowedIn(state) } }
-        : record
-    );
-  }
+  batch.push(...computed.value);
   return { kind: "found", value: batch };
-}
-
-function unfollowedIn(state: LedgerState | undefined) {
-  return {
-    unfollowed: state?.unfollowed ?? [],
-    unreleasedShortKeys: state?.unreleasedShortKeys ?? [],
-  };
 }

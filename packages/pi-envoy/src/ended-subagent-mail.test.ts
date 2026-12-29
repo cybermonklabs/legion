@@ -209,4 +209,17 @@ describe("the message of an ended subagent's envelope", () => {
       messageOf({ source: "agent", source_session: "other", payload_summary: "hello" }).key
     ).not.toBe(message.key);
   });
+
+  test("mail at one restored stream place retains sender and words in its key", () => {
+    const first = messageOf({ ...envelope, payload_summary: "one" });
+    const otherWords = messageOf({ ...envelope, payload_summary: "two" });
+    const otherSender = messageOf({
+      ...envelope,
+      source_session: "ses_other",
+      payload_summary: "one",
+    });
+    expect(first.key).not.toBe(otherWords.key);
+    expect(first.key).not.toBe(otherSender.key);
+    expect(first.key).toBe(messageOf({ ...envelope, payload_summary: "one" }).key);
+  });
 });

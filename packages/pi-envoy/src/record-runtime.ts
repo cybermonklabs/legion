@@ -71,7 +71,7 @@ export const noticeDetails = (sessionId: string, { id, content, once }: HeldRepl
     : LOCAL_ENVOY_NOTICE;
 
 class RecordsClosedError extends Error {
-  override readonly name = "RecordsClosedError";
+  override readonly name = "AbortError";
 
   constructor() {
     super("the session no longer writes the journal of these records");
@@ -371,6 +371,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     },
     branchMoved: records.branchMoved,
     close() {
+      options.outage.close();
       lifetime.abort(new RecordsClosedError());
     },
   };

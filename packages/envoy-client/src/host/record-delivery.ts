@@ -439,6 +439,34 @@ export function createDeliveryCoordinator(
               await settle(saved.outcome);
               return;
             }
+            const row =
+              decision.kind === "handled" && decision.command !== undefined
+                ? { kind: "absent" as const }
+                : await ask(() => records.findRepeat(binding, identity, now()));
+            if (row.kind === "found") {
+              open.delete(work);
+              if (records.capability === "confirmed") {
+                const confirmed = await confirm(records, row.value);
+                if (confirmed.kind === "absent") {
+                  await retryRow("Recovered row changed during confirmation");
+                  continue;
+                }
+                completion.resolve(
+                  await persist({ kind: "conversation", shown: true, effect: confirmed.value })
+                );
+              } else {
+                completion.resolve(
+                  await persist({
+                    kind: "conversation",
+                    shown: true,
+                    row: row.value,
+                    writtenAt: row.seenAt ?? now(),
+                  })
+                );
+              }
+              admit();
+              return;
+            }
             let command = decision.kind === "handled" ? decision.command : undefined;
             if (request.command !== undefined && command === undefined) {
               const launch = decideCommand(view, identity, request.command.authoritativeCreatedAt);
@@ -509,33 +537,6 @@ export function createDeliveryCoordinator(
                 await start(() => recoverCommand(recovered));
               }
               return;
-            }
-            if (request.command === undefined) {
-              const row = await ask(() => records.findRepeat(binding, identity, now()));
-              if (row.kind === "found") {
-                open.delete(work);
-                if (records.capability === "confirmed") {
-                  const confirmed = await confirm(records, row.value);
-                  if (confirmed.kind === "absent") {
-                    await retryRow("Recovered row changed during confirmation");
-                    continue;
-                  }
-                  completion.resolve(
-                    await persist({ kind: "conversation", shown: true, effect: confirmed.value })
-                  );
-                } else {
-                  completion.resolve(
-                    await persist({
-                      kind: "conversation",
-                      shown: true,
-                      row: row.value,
-                      writtenAt: row.seenAt ?? now(),
-                    })
-                  );
-                }
-                admit();
-                return;
-              }
             }
             await startEffect();
             return;

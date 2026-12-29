@@ -1,9 +1,8 @@
 import { type InboundEnvelope, senderLabel } from "@legion/envoy-client/delivery";
-import { type HandledIdentity, MAY_BE_A_REPEAT, namesOf } from "@legion/envoy-client/host/identity";
+import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { encode } from "@toon-format/toon";
+import { CHILD_SAVE_NOT_CONFIRMED, subagentMailKey } from "./subagent-inbox";
 
-export const CHILD_SAVE_NOT_CONFIRMED =
-  "the task subagent may have shown the message without saving it";
 export const ENDED_SUBAGENT_MAIL_ENTRY = "envoy-ended-subagent-mail";
 
 const SUBAGENT_LIMIT_MS = 30_000;
@@ -30,7 +29,7 @@ export function subagentMessage(
   envelope: InboundEnvelope,
   identity: HandledIdentity
 ): SubagentMessage {
-  const key = JSON.stringify(namesOf(identity).map(({ text }) => text));
+  const key = subagentMailKey(identity);
   const summary = envelope.payload_summary ?? "";
   const payload = envelope.payload ?? "";
   const repeatsSummary = payload.trimStart().startsWith(summary.replace(/…$/, ""));
@@ -120,7 +119,7 @@ interface SubagentDelivery {
     | {
         readonly wake: () => Promise<void>;
         readonly attached: () => boolean;
-        readonly write: (writtenLate: () => void) => Promise<void>;
+        readonly write: (writtenLate: () => void, mayBeRepeat: boolean) => Promise<void>;
       }
     | undefined;
   readonly sessionOpen: () => boolean;
@@ -158,6 +157,18 @@ export class EndedSubagentMail {
 
   ended(topic: string): boolean {
     return this.#mail.get(topic)?.ended === true;
+  }
+
+  writtenAfterClose(key: string): boolean {
+    return this.#writtenAfterClose.has(key);
+  }
+
+  rememberWrittenAfterClose(key: string): void {
+    this.#writtenAfterClose.add(key);
+  }
+
+  forgetWrittenAfterClose(key: string): void {
+    this.#writtenAfterClose.delete(key);
   }
 
   async deliver(delivery: SubagentDelivery): Promise<void> {
@@ -277,15 +288,23 @@ export class EndedSubagentMail {
 
   async #write(
     delivery: SubagentDelivery,
-    write: (writtenLate: () => void) => Promise<void>
+    write: (writtenLate: () => void, mayBeRepeat: boolean) => Promise<void>
   ): Promise<void> {
     const { topic, message } = delivery;
     const mail = this.#record(delivery);
     mail.writing += 1;
     try {
-      await write(() => {
-        if (!delivery.sessionOpen()) this.#writtenAfterClose.add(message.key);
-      });
+      await write(
+        () => {
+          if (!delivery.sessionOpen()) this.#writtenAfterClose.add(message.key);
+        },
+        this.#possiblyShown.has(message.key) || this.#host.mayBeRepeat?.(message.identity) === true
+      );
+    } catch (error) {
+      if (error instanceof Error && error.message.includes(CHILD_SAVE_NOT_CONFIRMED)) {
+        this.#possiblyShown.add(message.key);
+      }
+      throw error;
     } finally {
       mail.writing -= 1;
     }
@@ -304,9 +323,6 @@ export class EndedSubagentMail {
   }
 
   #failed(delivery: SubagentDelivery, error: unknown): void {
-    if (error instanceof Error && error.message.includes(CHILD_SAVE_NOT_CONFIRMED)) {
-      this.#possiblyShown.add(delivery.message.key);
-    }
     if (!delivery.sessionOpen()) {
       delivery.refuse();
       return;

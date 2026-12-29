@@ -518,7 +518,12 @@ describe("a person's shell command runs at most once", () => {
               journal.fail(undefined);
             }
             journal.release();
-            await clock.stepping("the command's answer", settlement(host, inbox), 5_000, 100);
+            await clock.steppingUntil(
+              "the command's answer",
+              () => host.settled(inbox).length > 0,
+              5_000,
+              100
+            );
             expect(host.settled(inbox)).toEqual(["done"]);
           });
         }

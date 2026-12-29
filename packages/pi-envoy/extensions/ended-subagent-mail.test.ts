@@ -571,6 +571,69 @@ const reply = (stopReason: string) => ({
   message: { role: "assistant", stopReason },
 });
 
+describe("subagent repeat notes name the message, not its stream place", () => {
+  for (const saved of [false, true]) {
+    test(
+      `a refused child save keeps R10 when its rows ${saved ? "survive" : "are lost"} on restart`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const first = await startParent(clock, listener, files);
+        const session: unknown[] = [];
+        const child = await first.startChild({
+          session,
+          save: async () => {
+            throw new Error("the child store did not answer");
+          },
+        });
+        expect(await child.address()).toBe(ADDRESS);
+        listener.send("ses_peer", "send the mail once");
+        await clock.steps(1_000, 500);
+        expect(child.got).toHaveLength(1);
+        const before = await first.end("killed");
+        testAgentRoster().splice(0);
+        const second = await startParent(clock, listener, files, before);
+        const back = await second.startChild({ session: saved ? session : [] });
+        await clock.steps(35_000, 500);
+        expect(back.got).toHaveLength(1);
+        expect(back.got[0]).toContain(MAY_BE_A_REPEAT);
+        expect(second.cards).toEqual([]);
+        expect(settledSeqs(listener)).toEqual([1]);
+        await back.end("finished");
+      })
+    );
+  }
+
+  test(
+    "a child whose failed save parks and wakes again gets R10 in the same parent",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const session: unknown[] = [];
+      const child = await parent.startChild({
+        session,
+        save: async () => {
+          throw new Error("the child store did not answer");
+        },
+      });
+      expect(await child.address()).toBe(ADDRESS);
+      listener.send("ses_peer", "send the mail once");
+      await clock.steps(1_000, 500);
+      session.push(reply("toolUse"));
+      let back: { readonly got: string[]; end(how: ChildEnd): Promise<void> } | undefined;
+      parent.state.wake = async () => {
+        back ??= await parent.startChild({ session: [] });
+      };
+      await child.end("parked");
+      await clock.steps(35_000, 500);
+      expect(back?.got).toHaveLength(1);
+      expect(back?.got[0]).toContain(MAY_BE_A_REPEAT);
+      expect(parent.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
+      await back?.end("finished");
+    })
+  );
+});
+
 describe("mail for a task subagent that has ended", () => {
   test(
     "messages for a subagent that cannot be woken are told to the parent in one notice after 30 s, are answered done only once it stands, and end the address",
@@ -894,6 +957,7 @@ describe("mail for a task subagent that has ended", () => {
         const back = await second.startChild({ session });
         await clock.steps(10_000, 500);
         expect(back.got).toHaveLength(copies);
+        if (copies > 0) expect(back.got[0]).toContain(MAY_BE_A_REPEAT);
         session.push(reply("stop"));
         await back.end("parked");
         await clock.steps(180_000, 1_000);
@@ -929,7 +993,7 @@ describe("mail for a task subagent that has ended", () => {
           if (!answers) throw new Error("the recovered child's store did not answer");
         },
       });
-      await clock.wait("the recovered child's save refusal", () => saves > 0);
+      await clock.steppingUntil("the recovered child's save refusal", () => saves > 0, 5_000, 100);
       expect(settledSeqs(listener)).toEqual([]);
       expect(back.got).toEqual([]);
       answers = true;
@@ -938,6 +1002,40 @@ describe("mail for a task subagent that has ended", () => {
       expect(back.got).toEqual([]);
       expect(second.cards).toEqual([]);
       await back.end("finished");
+    })
+  );
+
+  test(
+    "another sender's mail at the same restored stream place is not a child's saved answer",
+    row(async (clock, files) => {
+      const oldListener = mailListener(LISTENER_WINDOW);
+      const first = await startParent(clock, oldListener, files);
+      const session: unknown[] = [];
+      const child = await first.startChild({ session });
+      expect(await child.address()).toBe(ADDRESS);
+      oldListener.send("ses_first_peer", "the old question", 0, "same-restored-event");
+      await clock.steps(1_000, 100);
+      expect(child.got).toHaveLength(1);
+      session.push(reply("stop"));
+      const before = await first.end("killed");
+      await child.end("parked");
+      testAgentRoster().splice(0);
+
+      const listener = mailListener(LISTENER_WINDOW);
+      const second = await startParent(clock, listener, files, before);
+      const back = await second.startChild({ session });
+      expect(await back.address()).toBe(ADDRESS);
+      listener.send("ses_second_peer", "the new question", 0, "same-restored-event");
+      await clock.steps(2_000, 100);
+      expect(back.got).toHaveLength(1);
+      expect(back.got[0]).toContain("the new question");
+      expect(back.got[0]).not.toContain(MAY_BE_A_REPEAT);
+      expect(settledSeqs(listener)).toEqual([]);
+      session.push(reply("stop"));
+      await back.end("finished");
+      await clock.steps(35_000, 500);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(second.cards).toEqual([]);
     })
   );
 

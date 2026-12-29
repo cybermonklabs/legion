@@ -199,7 +199,12 @@ describe("legacy takeover computation", () => {
         view: upgraded,
         now: T0 + HOUR,
         checkpoint: changed,
-        follows: { kind: "replace", topics: ["Y"] },
+        follows: {
+          kind: "replace",
+          topics: ["Y"],
+          unfollowed: ["Z"],
+          unreleasedShortKeys: ["a1"],
+        },
         rows: [],
         people: [
           { identity: PERSON, evidence: { kind: "take", source: "take", fingerprint: "taken" } },
@@ -208,7 +213,11 @@ describe("legacy takeover computation", () => {
       })
     );
     const restored = found(projectRecords(BINDING, [...first, ...records]));
-    expect(savedFollows(restored).state).toEqual({ topics: ["Y"] });
+    expect(savedFollows(restored).state).toEqual({
+      topics: ["Y"],
+      unfollowed: ["Z"],
+      unreleasedShortKeys: ["a1"],
+    });
     expect(restored.initialization?.firstUpgradedAt).toBe(T0 + HOUR);
     expect(decideCommand(restored, PERSON, T0 + 2 * HOUR).kind).toBe("result-not-known");
     expect(decideDelivery(restored, PERSON, undefined, T0 + 100 * HOUR).kind).toBe("handled");

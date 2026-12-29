@@ -59,8 +59,6 @@ import {
   type RefusalClass,
 } from "@legion/envoy-client/consumer-delivery";
 import {
-  createDeliveryDedupe,
-  DedupeIdentitySchema,
   type DeliveryReplyArgs,
   type DispatchDelivery,
   inboundTimestamp,
@@ -139,7 +137,6 @@ import {
   type HandledIdentity,
   heldAs,
   MAY_BE_A_REPEAT,
-  namesOf,
   repeats,
   STILL_HELD,
   wordsKey,
@@ -149,7 +146,6 @@ import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
   COMMAND_START_LIMIT_MS,
-  createStoreHold,
   StartRefusedError,
 } from "@legion/envoy-client/host/record-delivery";
 import type { CommandPayload, DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
@@ -324,7 +320,6 @@ import {
   untoldWithdrawals,
 } from "@legion/pi-shared/stop-told";
 import {
-  confirmSessionSave,
   hostAgentRoster,
   type LiveAgentSession,
   liveAgentSession,
@@ -368,7 +363,6 @@ import {
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
-  CHILD_SAVE_NOT_CONFIRMED,
   ENDED_SUBAGENT_MAIL_ENTRY,
   EndedSubagentMail,
   type SubagentMessage,
@@ -394,6 +388,7 @@ import {
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
   replayNotices,
+  withRepeatNote,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
 import {
@@ -431,6 +426,7 @@ import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-a
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+import { SubagentInbox, subagentMailKey } from "../src/subagent-inbox";
 import { SubagentTranscripts } from "../src/subagent-transcripts";
 import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
@@ -677,13 +673,6 @@ const REGISTRATION_CAPABILITIES = {
     withShell: [...CAPABILITIES_WITHOUT_BTW, SHELL_INPUT_CAPABILITY],
   },
 } as const;
-
-const ClaimIdentitySchema = DedupeIdentitySchema.extend({
-  event_id: DedupeIdentitySchema.shape.event_id.catch(undefined),
-  dedupe_key: DedupeIdentitySchema.shape.dedupe_key.catch(undefined),
-  source: DedupeIdentitySchema.shape.source.catch(undefined),
-  source_event_id: DedupeIdentitySchema.shape.source_event_id.catch(undefined),
-});
 
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
@@ -1185,7 +1174,7 @@ interface EnvoyExtensionLater {
   releaseSubagentInterests: (parentID: string, topics: readonly string[]) => Promise<void>;
   releaseEndedSubagent: (topic: string) => void;
   nameDirectSubagent: (route: DirectSubagent) => void;
-  subagentWrites: Map<string, SubagentWrite>;
+  subagentInbox: SubagentInbox;
   carriesSession: (reason: SessionSwitchReason | undefined) => boolean;
   armAskAwarenessForPersonInput: (
     context: SessionContext | undefined,
@@ -1514,7 +1503,6 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
     return active;
   };
   const passDeadlineMs = (): number => active?.settings.passDeadlineMs ?? MIN_PASS_DEADLINE_MS;
-  const delivered = createDeliveryDedupe();
   const registrationProof = registrationProofStore();
   const recordOwner = {};
   const continues = new Map<string, string>();
@@ -3416,14 +3404,6 @@ function earlierHandOvers(view: RecordView): EarlierHandOvers {
   return { cards: view.handOvers.filter(isOpen), attempts: new Set(attempts) };
 }
 
-function withRepeatNote(
-  content: string | readonly ContentBlock[]
-): string | readonly ContentBlock[] {
-  return typeof content === "string"
-    ? `${content}\n${MAY_BE_A_REPEAT}`
-    : [...content, { type: "text", text: MAY_BE_A_REPEAT }];
-}
-
 interface Relay {
   readonly sessionID: string;
   readonly delivery: ConsumerDelivery;
@@ -3893,7 +3873,6 @@ function* acceptPersonTurn(
         }
         if (accepted === undefined || commandKind(accepted.turn.body) === undefined) return;
         if (!relayOpen(owner)) return;
-        await vars.activeSessionContext?.sessionManager.ensureOnDisk();
         const launched = launches(await owner.records.view());
         if (launched || held.cancellation.signal.aborted) return;
         outcome.settledHere = true;
@@ -4537,7 +4516,7 @@ function installDelivery(
         () => {
           failedFrames.delete(eventID ?? "");
           relayed.done();
-          owner.delivery.persist();
+          if (handed) owner.delivery.persist();
           placed.resolve();
         },
         (error: unknown) => {
@@ -4801,6 +4780,11 @@ function installDelivery(
           (ms) => timedDispatchClient(ms, () => session),
           (whole) => renderFrame(relayed.data, session, relayed.subject, whole)
         );
+        if (!relayOpen(owner)) {
+          cardNotShown(session, identity);
+          claim.release();
+          return;
+        }
         if (inputWithdrawn({ input: held })) return;
         await untilAnswering();
         if (inputWithdrawn({ input: held })) return;
@@ -4843,6 +4827,7 @@ function installDelivery(
           showCard: (content, deliverAs) =>
             showCard(mayBeRepeat ? withRepeatNote(content) : content, deliverAs),
         });
+        owner.heldInputs.delete(claim);
       } else if (rendered.delivery?.mode === "btw") {
         noteBtw(envelope?.event_id);
         owner.waitingHandoffs.delete(claim);
@@ -4898,6 +4883,7 @@ function installDelivery(
             mayBeRepeat ? withRepeatNote(card.content) : card.content,
             rendered.delivery?.mode === "aside" ? "aside" : "card"
           );
+          if (outcome !== "closed") owner.heldInputs.delete(claim);
           if (outcome !== "closed") markPicturesShown(shownPictures(session), card.shown);
         } else {
           const { turn } = accepted;
@@ -5244,7 +5230,6 @@ function installDelivery(
       : createDeliveryLedger({
           host: {
             sessionID: () => (vars.shuttingDown ? undefined : transcriptSessionID()),
-            writeSessionID: transcriptSessionID,
             followedSubjects,
             showFailureNotice: async (addressed, notice) => {
               const identity = failedFrames.get(notice.envelope.event_id ?? "");
@@ -5330,23 +5315,18 @@ function installDelivery(
     mail.ended = true;
   };
 
-  const childMailWrittenAfterClose = new Set<string>();
-  const childMailKey = (owner: Relay, key: string): string =>
-    JSON.stringify([owner.sessionID, key]);
   const childTookMail = async (owner: Relay, key: string): Promise<void> => {
     try {
       await endSubagentMail(owner, key, "a task subagent took this message");
     } catch (error) {
       if (relayOpen(owner)) throw error;
-      childMailWrittenAfterClose.add(childMailKey(owner, key));
+      subagentMail.rememberWrittenAfterClose(key);
     }
   };
 
   const subagentMail = new EndedSubagentMail({
     sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
-    delivered: (identity) =>
-      vars.relay?.directMail.get(JSON.stringify(namesOf(identity).map(({ text }) => text)))
-        ?.ended === true,
+    delivered: (identity) => vars.relay?.directMail.get(subagentMailKey(identity))?.ended === true,
     mayBeRepeat: (identity) =>
       vars.relay?.earlier.cards.some((card) => repeats(heldAs(card, STILL_HELD), identity, 0)) ===
       true,
@@ -5359,8 +5339,8 @@ function installDelivery(
       try {
         if (cutMessages.length > 0) {
           await records.saveEntry(ENDED_SUBAGENT_MAIL_ENTRY, {
-            messages: cutMessages.map(({ key, from, title, text }) => ({
-              event_id: key,
+            messages: cutMessages.map(({ identity, from, title, text }) => ({
+              event_id: identity.eventId,
               from,
               title,
               text,
@@ -5372,7 +5352,7 @@ function installDelivery(
         const eventId = `ended-subagent.${createHash("sha256")
           .update(
             JSON.stringify(
-              identities.map((identity) => namesOf(identity).map(({ text }) => text)).sort()
+              identities.map(subagentMailKey).sort()
             )
           )
           .digest("hex")}`;
@@ -5430,13 +5410,13 @@ function installDelivery(
     try {
       const view = await owner.records.view();
       isEnded = decideDelivery(view, identity, undefined, Date.now()).kind === "handled";
-      if (!isEnded && childMailWrittenAfterClose.has(childMailKey(owner, message.key))) {
+      if (!isEnded && subagentMail.writtenAfterClose(message.key)) {
         await owner.records.complete(identity, {
           kind: "passed-over",
           shown: false,
           reason: "a task subagent took this message",
         });
-        childMailWrittenAfterClose.delete(childMailKey(owner, message.key));
+        subagentMail.forgetWrittenAfterClose(message.key);
         isEnded = true;
       }
       if (!isEnded && (await owner.records.shown(identity)) !== undefined) {
@@ -5480,20 +5460,24 @@ function installDelivery(
           }
         },
         attached: () => route.target?.open() === true,
-        write: async (writtenLate) => {
+        write: async (writtenLate, mayBeRepeat) => {
           if (route.target === undefined || !route.target.open()) {
             throw new Error("the task subagent could not take its direct Envoy message");
           }
           await owner.records.save("hand-over", { identity });
           if (!relayOpen(owner))
             throw new Error("the parent closed before the child took its message");
-          await route.target.deliver(frame, rendered, () => {
-            void childTookMail(owner, message.key).then(writtenLate, (error: unknown) =>
-              logger.warn("envoy: a child message written late could not be recorded", {
-                error: messageFor(error),
-              })
-            );
-          });
+          await route.target.deliver(
+            frame,
+            { ...rendered, subagentIdentity: identity, mayBeRepeat },
+            () => {
+              void childTookMail(owner, message.key).then(writtenLate, (error: unknown) =>
+                logger.warn("envoy: a child message written late could not be recorded", {
+                  error: messageFor(error),
+                })
+              );
+            }
+          );
           await childTookMail(owner, message.key);
         },
       },
@@ -6025,112 +6009,6 @@ function installManagedStreamSession(scope: LegionManagedPart, vars: EnvoyExtens
 }
 
 type ManagedStreamSessionPart = ReturnType<typeof installManagedStreamSession>;
-
-interface SubagentWrite {
-  written(): void;
-  close(): Promise<void>;
-  readonly ended: Promise<void>;
-  ending: boolean;
-  saving?: Promise<void>;
-}
-
-async function confirmSubagentWrite(
-  context: SessionContext | undefined,
-  host: string,
-  key: string
-): Promise<void> {
-  if (context === undefined) throw new Error("the task subagent has no session context");
-  await confirmSessionSave(context.sessionManager);
-  if (context.sessionManager.getSessionId() !== host) {
-    throw new Error("the child's session changed while its store saved");
-  }
-  if (context.sessionManager.flushSyncThenConfirm === undefined) return;
-  if (!context.sessionManager.getEntries().some((entry) => subagentDeliveryOf(entry) === key)) {
-    throw new Error("the child's journal does not list the message it was given");
-  }
-}
-
-function saveSubagentWrite(
-  pending: SubagentWrite,
-  context: SessionContext | undefined,
-  host: string,
-  key: string
-): void {
-  if (pending.saving !== undefined) return;
-  const save = () => confirmSubagentWrite(context, host, key);
-  pending.saving = (async () => {
-    const ended = pending.ended.then(() => {
-      throw new Error("the task subagent ended while saving its message");
-    });
-    ended.catch(() => undefined);
-    const hold = createStoreHold({
-      awaitRetry: async () => {
-        const { promise, resolve } = Promise.withResolvers<void>();
-        const timer = setTimeout(resolve, 250);
-        try {
-          await Promise.race([promise, ended]);
-        } finally {
-          clearTimeout(timer);
-        }
-      },
-    });
-    try {
-      await hold.ask(
-        async () => {
-          try {
-            await save();
-            return { kind: "saved" as const };
-          } catch (error) {
-            return { kind: "unavailable" as const, reason: messageFor(error) };
-          }
-        },
-        (work) => Promise.race([work, ended])
-      );
-      if (pending.ending) throw new Error("the task subagent ended while saving its message");
-      pending.written();
-    } catch {
-      if (!pending.ending) return;
-      await save();
-      pending.written();
-    }
-  })();
-  void pending.saving.catch(() => undefined);
-}
-
-function noteSubagentWrite(scope: {
-  readonly vars: EnvoyExtensionState;
-  readonly subagentWrites: EnvoyExtensionLater["subagentWrites"];
-  readonly host: string;
-  readonly message: unknown;
-  readonly context: SessionContext;
-}): void {
-  const { vars, subagentWrites, host, message, context } = scope;
-  const key = vars.subagentID === host ? subagentDeliveryOf(message) : undefined;
-  const pending = key === undefined ? undefined : subagentWrites.get(key);
-  if (pending !== undefined && key !== undefined) saveSubagentWrite(pending, context, host, key);
-}
-
-function subagentDeliveryOf(entry: unknown): string | undefined {
-  if (typeof entry !== "object" || entry === null) return undefined;
-  const message = "message" in entry ? entry.message : entry;
-  if (typeof message !== "object" || message === null || !("details" in message)) return undefined;
-  if (stringField(message, "customType") !== ENVOY_MESSAGE) return undefined;
-  return stringField(message.details, "subagentDelivery");
-}
-
-function subagentAnswered(entries: readonly unknown[], subagentDelivery: string): boolean {
-  const taken = entries.findIndex((entry) => subagentDeliveryOf(entry) === subagentDelivery);
-  if (taken === -1) return false;
-  return entries.slice(taken + 1).some((entry) => {
-    if (typeof entry !== "object" || entry === null || !("message" in entry)) return false;
-    const stopReason = stringField(entry.message, "stopReason");
-    return (
-      stringField(entry.message, "role") === "assistant" &&
-      stopReason !== "aborted" &&
-      stopReason !== "error"
-    );
-  });
-}
 
 function pendingInputsIn(scope: {
   readonly owner: Relay | undefined;
@@ -7421,7 +7299,7 @@ function installAgentStream(
     const host = eventSessionID(context);
     if (!vars.shuttingDown && host === vars.sessionID) agentStreamWork.messageEnded(message);
     if (endsEval(message)) rereadPlanSoon(context);
-    noteSubagentWrite({ vars, subagentWrites: later.subagentWrites, host, message, context });
+    if (vars.subagentID === host) later.subagentInbox.written(message, context);
     const userTurn = nativeUserTurn(message) ? message : undefined;
     const mayMatchDispatch =
       userTurn === undefined ||
@@ -9071,7 +8949,6 @@ function installSubagentRelays(
     pi,
     logger,
     active,
-    delivered,
     subagentTargets,
     directSubagents,
     attachedSubagents,
@@ -9351,100 +9228,43 @@ function installSubagentRelays(
   };
   later.releaseSubagentInterests = releaseSubagentInterests;
 
-  const subagentWrites: EnvoyExtensionLater["subagentWrites"] = new Map();
-  later.subagentWrites = subagentWrites;
+  const subagentInbox = new SubagentInbox({
+    context: () => vars.subagentContext,
+    open: () => !vars.shuttingDown,
+    send: (content, details) =>
+      pi.sendMessage(
+        { customType: ENVOY_MESSAGE, content, display: true, details },
+        { deliverAs: "aside", triggerTurn: true }
+      ),
+    notice: (content) => {
+      void pi.sendMessage(
+        { customType: ENVOY_MESSAGE, content, display: true, details: LOCAL_ENVOY_NOTICE },
+        { deliverAs: "aside", triggerTurn: false }
+      );
+    },
+    log: (message) => logger.info(message),
+  });
+  later.subagentInbox = subagentInbox;
   const subagentTopicTarget: SubagentTopicTarget = {
     topics: new Map(),
     open: () => !vars.shuttingDown,
-    deliver: (frame, direct) => {
+    deliver: async (frame, direct) => {
       const rendered = direct ?? renderInbound(frame.data, vars.subagentID, frame.subject);
       if (rendered.skip || rendered.delivery !== undefined) return;
-      const parsed = ClaimIdentitySchema.safeParse(rendered.envelope);
-      const identity = parsed.success
-        ? parsed.data
-        : { event_id: `${frame.streamID}:${frame.streamSeq}` };
-      if (direct && delivered.pending(identity)) {
-        throw new Error("the task subagent is still writing this direct Envoy message");
-      }
-      const claim = delivered.claim(identity);
-      if (claim === undefined) return;
-      const subagentDelivery = `${frame.streamID}:${frame.streamSeq}`;
-      const answered = () =>
-        subagentAnswered(vars.subagentContext?.sessionManager.getEntries() ?? [], subagentDelivery);
-      const written = Promise.withResolvers<void>();
-      const ended = Promise.withResolvers<void>();
-      const pending: SubagentWrite = {
-        written: written.resolve,
-        ended: ended.promise,
-        ending: false,
-        async close() {
-          pending.ending = true;
-          ended.resolve();
-          const taken = answered();
-          try {
-            if (pending.saving !== undefined) await pending.saving;
-            else if (!direct) written.resolve();
-            else if (taken) {
-              await confirmSubagentWrite(vars.subagentContext, vars.subagentID, subagentDelivery);
-              written.resolve();
-            } else {
-              throw new Error("the task subagent closed before it answered the message");
-            }
-          } catch (error) {
-            written.reject(
-              pending.saving === undefined && !taken
-                ? error
-                : new Error(CHILD_SAVE_NOT_CONFIRMED, { cause: error })
-            );
-          }
-        },
-      };
-      subagentWrites.set(subagentDelivery, pending);
-      if (answered()) {
-        saveSubagentWrite(pending, vars.subagentContext, vars.subagentID, subagentDelivery);
-      } else {
-        try {
-          const sending = pi.sendMessage(
-            {
-              customType: "envoy-message",
-              content: rendered.content,
-              display: true,
-              details: { subagentDelivery },
-            },
-            { deliverAs: "aside", triggerTurn: true }
-          );
-          if (
-            sending === undefined &&
-            vars.subagentContext?.sessionManager.flushSyncThenConfirm === undefined
-          )
-            written.resolve();
-          else if (sending !== undefined) void sending.catch(written.reject);
-        } catch (error) {
-          written.reject(error);
+      const identity = direct?.subagentIdentity ?? frameIdentity(vars.subagentID, rendered, frame);
+      try {
+        await subagentInbox.deliver(identity, rendered.content, direct?.mayBeRepeat);
+        if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
+      } catch (error) {
+        if (direct !== undefined) throw error;
+        if (!vars.shuttingDown) {
+          logger.warn("envoy: a topic event could not be written to its subagent", {
+            sessionID: vars.subagentID,
+            subject: frame.subject,
+            error: messageFor(error),
+          });
         }
       }
-      return written.promise
-        .then(
-          () => {
-            claim.settle();
-            if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
-          },
-          (error: unknown) => {
-            if (direct) {
-              claim.release();
-              throw error;
-            }
-            claim.settle();
-            if (!vars.shuttingDown) {
-              logger.warn("envoy: a topic event could not be written to its subagent", {
-                sessionID: vars.subagentID,
-                subject: frame.subject,
-                error: messageFor(error),
-              });
-            }
-          }
-        )
-        .finally(() => subagentWrites.delete(subagentDelivery));
     },
   };
 
@@ -9463,7 +9283,7 @@ function installSubagentRelays(
     return (await vars.parentTopicRelay?.directAddress(subagentTopicTarget, vars.subagentID)) ?? "";
   };
 
-  return { isSubagent, subagentWrites, subagentTopicTarget, replyAddress };
+  return { isSubagent, subagentInbox, subagentTopicTarget, replyAddress };
 }
 
 type SubagentRelaysPart = ReturnType<typeof installSubagentRelays>;
@@ -9667,7 +9487,7 @@ function installSessionLifecycle(
     reconcileNow,
     claimInstance,
     isSubagent,
-    subagentWrites,
+    subagentInbox,
     subagentTopicTarget,
     agentStreamWork,
     stopAgentStreamWork,
@@ -9923,7 +9743,7 @@ function installSessionLifecycle(
 
   pi.on("session_shutdown", async (_event, context) => {
     const stopped = stopSession(context);
-    await Promise.all([...subagentWrites.values()].map((pending) => pending.close()));
+    await subagentInbox.close();
     const worker = vars.workerDirectReply;
     vars.workerDirectReply = undefined;
     if (worker !== undefined) {

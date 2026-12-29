@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { recordsOutage } from "./records-outage";
 
@@ -105,3 +105,36 @@ test.each([4_000, 5_000])(
     expect(teller.refusedAt(MINUTE + 1, 0)).toBe(1);
   }
 );
+
+test("one unanswered save tells the held conversation after a minute without another refusal", async () => {
+  jest.useFakeTimers();
+  const told: string[] = [];
+  const waiting = Promise.withResolvers<void>();
+  let clock = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    now: () => clock,
+  });
+  try {
+    outage.waits(waiting.promise);
+    outage.refused(DOWN, PLACE);
+    clock = MINUTE;
+    jest.advanceTimersByTime(MINUTE);
+    expect(told).toEqual([]);
+    clock += 1;
+    jest.advanceTimersByTime(1);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("Envoy inbound unavailable");
+    jest.advanceTimersByTime(MINUTE);
+    expect(told).toHaveLength(1);
+    outage.answered();
+    expect(told).toHaveLength(2);
+    expect(told[1]).toContain("Envoy inbound restored");
+    waiting.resolve();
+    await turn();
+  } finally {
+    outage.close();
+    jest.useRealTimers();
+  }
+});

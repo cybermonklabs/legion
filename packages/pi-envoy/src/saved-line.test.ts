@@ -12,7 +12,7 @@ import {
   RECORDED_STREAM,
   sessionMail,
 } from "../test/confirmed-host";
-import { rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
+import { onPassClock, rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import { holdRequest } from "../test/recorded-rows";
 import { completionsIn } from "../test/stored-records";
@@ -43,33 +43,47 @@ function oncePerMessage(): RecordedDispatch {
 describe("a card whose hand-over is saved first", () => {
   test(
     "ten cards for a working agent all reach its next step, in their order, with a store that needs 28 ms for a save",
-    inRow(async () => {
-      const journal = new ConfirmedJournal();
-      const host = await bootRecordedHost("burst", journal);
-      const save = journal.save.bind(journal);
-      journal.save = async () => {
-        await Bun.sleep(SLOW_SAVE_MS);
-        await save();
-      };
-      await host.startTurn();
-      const began = performance.now();
-      const numbers = Array.from({ length: 10 }, (_, index) => index + 1);
-      const inboxes = numbers.map((number) =>
-        host.relay(number, sessionMail(`burst-${String(number).padStart(2, "0")}`))
-      );
-      await until(
-        "Oh My Pi to queue every card",
-        rowProbe(() => host.queuedCards() === numbers.length)
-      );
-      expect(performance.now() - began).toBeLessThan(2_000);
-
-      await host.step();
-      expect(
-        host.shown("words burst-").map(({ content }) => /words burst-(\d+)/.exec(content)?.[1])
-      ).toEqual(numbers.map((number) => String(number).padStart(2, "0")));
-      for (const inbox of inboxes) await settlement(host, inbox);
-      expect(inboxes.map(host.settled)).toEqual(inboxes.map(() => ["done"]));
-    })
+    () =>
+      onPassClock(async (clock) => {
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost("burst", journal);
+        const save = journal.save.bind(journal);
+        const waiting: { readonly at: number; readonly ready: () => void }[] = [];
+        journal.save = async () => {
+          const ready = Promise.withResolvers<void>();
+          waiting.push({ at: clock.now() + SLOW_SAVE_MS, ready: ready.resolve });
+          await ready.promise;
+          await save();
+        };
+        await host.startTurn();
+        const began = clock.now();
+        const numbers = Array.from({ length: 10 }, (_, index) => index + 1);
+        const inboxes = numbers.map((number) =>
+          host.relay(number, sessionMail(`burst-${String(number).padStart(2, "0")}`))
+        );
+        while (host.queuedCards() < numbers.length && clock.now() - began < 2_000) {
+          await clock.advance(SLOW_SAVE_MS);
+          for (const wait of waiting.splice(0)) {
+            if (wait.at <= clock.now()) wait.ready();
+            else waiting.push(wait);
+          }
+        }
+        expect(host.queuedCards()).toBe(numbers.length);
+        expect(clock.now() - began).toBeLessThan(2_000);
+        journal.save = save;
+        for (const wait of waiting.splice(0)) wait.ready();
+        await host.step();
+        expect(
+          host.shown("words burst-").map(({ content }) => /words burst-(\d+)/.exec(content)?.[1])
+        ).toEqual(numbers.map((number) => String(number).padStart(2, "0")));
+        await clock.steppingUntil(
+          "every card's settlement",
+          () => inboxes.every((inbox) => host.settled(inbox).includes("done")),
+          2_000,
+          28
+        );
+        expect(inboxes.map(host.settled)).toEqual(inboxes.map(() => ["done"]));
+      })
   );
 
   test.each(["the note saves", "the recovered card's picture loads"] as const)(
@@ -232,6 +246,44 @@ describe("a card whose hand-over is saved first", () => {
     })
   );
 });
+
+for (const refusal of ["failed", "stale"] as const) {
+  test(
+    `an unaccepted shell card saved before completion is not shown twice (${refusal})`,
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const dispatch = new RecordedDispatch();
+      const raw = personMail({ body: "!echo not-run" });
+      if (refusal === "failed") dispatch.storesFailed(raw, "the message was not accepted");
+      else {
+        const answer = dispatch.answer.bind(dispatch);
+        dispatch.answer = (url, init) =>
+          url.pathname.endsWith("/accept")
+            ? Response.json(
+                { code: "ACCEPT_STALE", error: "the attempt is too old" },
+                { status: 409 }
+              )
+            : answer(url, init);
+      }
+      const first = await bootRecordedHost(`shell-card-${refusal}`, journal, { dispatch });
+      journal.hold((row) => JSON.stringify(row).includes('"kind":"completion"'));
+      first.relay(1, raw, { delivered: 2 });
+      await until(
+        "the saved card before completion",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      const kept = journal.reopened("confirmed");
+      expect(kept.cards("!echo not-run")).toHaveLength(1);
+      await first.kill();
+      const back = await bootRecordedHost(`shell-card-back-${refusal}`, kept, { dispatch });
+      const inbox = back.relay(1, raw, { delivered: 3 });
+      await settlement(back, inbox);
+      expect(kept.cards("!echo not-run")).toHaveLength(1);
+      expect(back.shown("!echo not-run")).toEqual([]);
+      expect(back.settled(inbox)).toEqual(["done"]);
+    })
+  );
+}
 
 test(
   "a session that replaces a deleted one is put on the disk before its first message counts as saved",

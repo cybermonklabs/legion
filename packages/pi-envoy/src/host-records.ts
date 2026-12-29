@@ -124,13 +124,18 @@ export function cardIdentity(sessionId: string, card: object): HandledIdentity |
   return legacyCardIdentity(printed, dedupeKey);
 }
 
+function endedSubagentMessages(identity: unknown): readonly HandledIdentity[] {
+  const parsed = HandledIdentitySchema.array().safeParse(field(identity, "endedSubagentMessages"));
+  return parsed.success ? parsed.data : [];
+}
+
 function cardIdentities(sessionId: string, card: object): readonly HandledIdentity[] {
   const identity = cardIdentity(sessionId, card);
   if (identity === undefined) return [];
-  const members = HandledIdentitySchema.array().safeParse(identity.endedSubagentMessages);
-  return members.success
-    ? [identity, ...members.data.map((member) => ({ ...member, sessionId }))]
-    : [identity];
+  return [
+    identity,
+    ...endedSubagentMessages(identity).map((member) => ({ ...member, sessionId })),
+  ];
 }
 
 const field = (holder: unknown, key: string): unknown =>
@@ -153,7 +158,6 @@ const keysOf = ({ event, dedupe, publication, person }: CardKeys): readonly stri
 function storedCardKeys(card: object): readonly string[] {
   const { details, cardEvent } = storedFacts(card);
   const kept: unknown = details?.envoyIdentity;
-  const members = HandledIdentitySchema.array().safeParse(field(kept, "endedSubagentMessages"));
   return [
     ...keysOf({
       event: stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
@@ -161,16 +165,14 @@ function storedCardKeys(card: object): readonly string[] {
       publication: stringField(kept, "publicationDigest"),
       person: stringField(field(kept, "person"), "id"),
     }),
-    ...(members.success
-      ? members.data.flatMap(({ eventId, dedupeKey, publicationDigest, person }) =>
-          keysOf({
-            event: eventId,
-            dedupe: dedupeKey,
-            publication: publicationDigest,
-            person: person?.id,
-          })
-        )
-      : []),
+    ...endedSubagentMessages(kept).flatMap(({ eventId, dedupeKey, publicationDigest, person }) =>
+      keysOf({
+        event: eventId,
+        dedupe: dedupeKey,
+        publication: publicationDigest,
+        person: person?.id,
+      })
+    ),
   ];
 }
 
@@ -236,6 +238,7 @@ interface Fold {
   readonly unsaved: Map<string, RowReference>;
   olderEntries: number;
   used: boolean;
+  copiedThrough: number;
   failure: Extract<HostRead<never>, { kind: "unavailable" }> | undefined;
 }
 
@@ -253,6 +256,7 @@ export interface JournalSurvey {
   readonly tagged: readonly StoredRow[];
   readonly olderEntries: number;
   readonly used: boolean;
+  readonly copiedThrough: number;
 }
 
 export interface EntryRecords {
@@ -297,6 +301,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     unsaved: new Map(),
     olderEntries: 0,
     used: false,
+    copiedThrough: -1,
     failure: undefined,
   });
 
@@ -322,6 +327,12 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     if (records === undefined) {
       into.failure = unavailable("an entry of host records holds no list of records");
       return;
+    }
+    if (records.some((record) => isForeign(binding, record))) {
+      into.copiedThrough = ordinal;
+      into.cards.length = 0;
+      into.cardsByKey.clear();
+      into.tagged.length = 0;
     }
     const own = records.filter((record) => !isForeign(binding, record));
     if (own.length === 0) return;
@@ -361,6 +372,11 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     if (!hasTag && !card) return;
     const stored = { entry, row: entryRow(binding, entry, ordinal) };
     if (hasTag) into.tagged.push(stored);
+    const cardSession = stringField(field(field(entry, "details"), "envoyIdentity"), "sessionId");
+    if (
+      card &&
+      (cardSession === undefined ? into.copiedThrough >= 0 : cardSession !== binding.sessionId)
+    ) return;
     if (!card) return;
     into.cards.push(stored);
     for (const key of storedCardKeys(entry)) push(into.cardsByKey, key, stored);
@@ -663,8 +679,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     async survey() {
       const walked = await walk(binding);
       if (walked.kind !== "found") return walked;
-      const { cards, tagged, olderEntries, used } = walked.value;
-      return { kind: "found", value: { entries, cards, tagged, olderEntries, used } };
+      const { cards, tagged, olderEntries, used, copiedThrough } = walked.value;
+      return { kind: "found", value: { entries, cards, tagged, olderEntries, used, copiedThrough } };
     },
     effectOf: (row) => effectOf(binding, row),
     untilSaved,

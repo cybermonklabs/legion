@@ -4923,7 +4923,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("does not POST a queued Send when the host moves during its credential trade", async () => {
     const broker = stubBroker("accept-before-first-post");
     const trading = Promise.withResolvers<void>();
@@ -4968,11 +4967,10 @@ describe("envoy OMP extension", () => {
       const resumed = natsState.controls.get("notifications.agent.ses_delivery");
       if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
       resumed.push(frame, `${inbox}.again`);
-      await until("the unaccepted Send to return as a card", () =>
-        sends.some(({ content }) => String(content).includes(DIRECT_MESSAGE_BODY))
-      );
-      expect(accepts).toEqual([]);
-      expect(inputs).toEqual([]);
+      await until("the returned Send to reach the host as a user turn", () => inputs.length > 0);
+      expect(accepts).toHaveLength(1);
+      expect(inputs).toEqual([{ text: DIRECT_MESSAGE_BODY, options: { tag: DIRECT_MESSAGE_ID } }]);
+      expect(sends.filter(({ content }) => String(content).includes(DIRECT_MESSAGE_BODY))).toEqual([]);
       expect(replies).toEqual([]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     } finally {
@@ -4985,8 +4983,7 @@ describe("envoy OMP extension", () => {
     ["shell", "!touch ran"],
     ["slash", "/unknown-command"],
   ] as const) {
-    // If this test fails because it is brittle, delete it.
-    test(`refuses a ${kind} Send on return when the relay closes during its credential trade`, async () => {
+    test(`takes an unaccepted ${kind} Send on return after its credential trade`, async () => {
       const slug = `${kind}-closed-during-credential-trade`;
       const broker = stubBroker(slug);
       const trading = Promise.withResolvers<void>();
@@ -5026,6 +5023,10 @@ describe("envoy OMP extension", () => {
           await until("the recipient check to return the original frame", () =>
             answers(inbox).includes("nak")
           );
+          expect(accepts).toEqual([]);
+          expect(inputs).toEqual([]);
+          expect(replies).toEqual([]);
+          expect(existsSync(join(cwd, "ran"))).toBe(false);
           await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(host));
           host = "ses_delivery";
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -5033,30 +5034,23 @@ describe("envoy OMP extension", () => {
           if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
           resumed.push(frame(slug), `${inbox}.returned`);
           resumed.push(frame(`${slug}-copy`), `${inbox}.copy`);
-          await until(
-            "the refused command and its copy to settle",
-            () =>
-              answers(`${inbox}.returned`).includes("done") &&
-              answers(`${inbox}.copy`).includes("done")
-          );
+          await until("the returned command to be taken", () => accepts.length > 0);
 
-          expect(accepts).toEqual([]);
-          const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
-          expect(replies).toEqual([
-            {
-              path: replyPath,
-              body: {
-                actor: { id: "ses_delivery", kind: "session" },
-                attempt: 1,
-                body: "The message was not sent: this session closed before the command ran.",
-              },
-            },
-          ]);
-          expect(broker.presented.filter(({ path }) => path.endsWith("/reply"))).toEqual([
-            { path: replyPath, signedAs: "ses_delivery" },
-          ]);
-          expect(existsSync(join(cwd, "ran"))).toBe(false);
-          expect(inputs).toEqual([]);
+          expect(accepts).toHaveLength(1);
+          if (kind === "shell") {
+            await until("the shell command's reply", () => replies.length > 0);
+            expect(existsSync(join(cwd, "ran"))).toBe(true);
+            expect(replies).toHaveLength(1);
+            expect(replies[0]?.body.body).not.toBe(
+              "The message was not sent: this session closed before the command ran."
+            );
+            expect(inputs).toEqual([]);
+          } else {
+            await until("the slash command to reach the host", () => inputs.length > 0);
+            expect(inputs).toEqual([{ text: body, options: { tag: DIRECT_MESSAGE_ID } }]);
+            expect(replies).toEqual([]);
+            expect(existsSync(join(cwd, "ran"))).toBe(false);
+          }
           expect(fixture.userMessages).toEqual([]);
           expect(sends.filter(({ content }) => String(content).includes(body))).toEqual([]);
         } finally {
@@ -24325,14 +24319,17 @@ describe("envoy OMP extension", () => {
     const boot = async (
       id: string,
       file: string,
-      sendMessage?: (content: string) => void | Promise<void>,
+      sendMessage?: (
+        content: string,
+        details?: Readonly<Record<string, unknown>>
+      ) => void | Promise<void>,
       restoredEntries?: readonly unknown[]
     ) => {
       const fixture = createPi();
       await envoyExtension(
         sendMessage === undefined
           ? fixture.pi
-          : { ...fixture.pi, sendMessage: (message) => sendMessage(message.content) }
+          : { ...fixture.pi, sendMessage: (message) => sendMessage(message.content, message.details) }
       );
       const initial = sessionWithTranscript(id, file, heartbeats);
       const context =
@@ -25057,7 +25054,10 @@ describe("envoy OMP extension", () => {
     const fixture = transcriptFixture();
     const standIn = rowFetch();
     const writing = Promise.withResolvers<void>();
-    const received = Promise.withResolvers<void>();
+    const received = Promise.withResolvers<{
+      readonly content: string;
+      readonly details: Readonly<Record<string, unknown>> | undefined;
+    }>();
     const saved = Promise.withResolvers<void>();
     let saving = false;
     const childRows: unknown[] = [];
@@ -25074,9 +25074,9 @@ describe("envoy OMP extension", () => {
       const child = await host.boot(
         "ses_child",
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl"),
-        () => {
+        (content, details) => {
           writes++;
-          received.resolve();
+          received.resolve({ content, details });
           return writing.promise;
         }
       );
@@ -25127,12 +25127,12 @@ describe("envoy OMP extension", () => {
               .find((value) => value === "done" || value.startsWith("nak"))
           );
         const original = send(11);
-        await received.promise;
+        const sent = await received.promise;
         expect(await settledAs(send(12))).toMatch(/^nak/);
         const message = {
           role: "custom",
           customType: "envoy-message",
-          details: { subagentDelivery: `${TEST_STREAM_ID}:11` },
+          ...sent,
         };
         childRows.push({ type: "custom_message", ...message });
         await child.handlers.get("message_end")?.({ message }, confirmedContext);

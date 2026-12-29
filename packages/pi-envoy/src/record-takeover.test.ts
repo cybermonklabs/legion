@@ -333,6 +333,10 @@ test("a fork of a conversation begun on this build inherits only its latest foll
   });
   await first.save("relay-position", { consumer: "parent-consumer", sequence: 42 });
   await first.complete(post(1), { kind: "passed-over", shown: false, reason: "only the parent" });
+  journal.append("custom_message", {
+    customType: "envoy-message",
+    content: renderInbound(sessionMail("parent-only-card"), RECORDED_SESSION).content,
+  });
 
   const fork = await upgraded(new ConfirmedJournal(journal.reopened().rows, "ses_new_fork"));
   const view = await fork.view();
@@ -343,6 +347,31 @@ test("a fork of a conversation begun on this build inherits only its latest foll
   expect(view.completions).toEqual([]);
   expect(view.attempts.size).toBe(0);
   expect(await decision(first, post(1))).toBe("handled");
+});
+
+test("a fork imports a legacy take and line that name that fork", async () => {
+  const parent = new ConfirmedJournal();
+  const original = await upgraded(parent);
+  await original.saveFollows({ topics: ["notifications.team.alpha"] });
+  const fork = new ConfirmedJournal(parent.reopened().rows, "ses_fork");
+  fork.append("custom", {
+    customType: HANDLED_ATTEMPT_ENTRY,
+    data: { message_id: RECORDED_MESSAGE, attempt: 1 },
+  });
+  fork.append("custom", {
+    customType: MESSAGE_TAKEN_ENTRY,
+    data: { message_id: RECORDED_MESSAGE, session_id: "ses_fork" },
+  });
+  fork.append("message", { message: typedWords });
+  const current = await upgraded(fork);
+  const own = {
+    ...post(1),
+    sessionId: "ses_fork",
+    dedupeKey: `agent.ses_fork.${RECORDED_MESSAGE}:steer`,
+    person: { ...post(1).person, target: "session:ses_fork" },
+  };
+  expect(await decision(current, own)).toBe("handled");
+  expect((await current.view()).completions.length).toBeGreaterThan(0);
 });
 
 test.each(["github", "slack"])(

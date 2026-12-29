@@ -71,9 +71,11 @@ claude-envoy is the same design for Claude Code.
   The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
   A fork inherits the newest follows and unfollows in the copied journal, whether a replay-state entry or host records hold them.
   It inherits no relay position, handled-message records or native consumer identity from the original session.
+  A later release's entries that name the fork still belong to it; the copied prefix does not erase them.
 
 - A person's message stays where a Stop finds it from its arrival until Oh My Pi queues it, or until the start of a shell command is saved, whatever it waits for: the records, a read of Dispatch, the accept, or another message's picture.
   It is in `heldInputs` before Dispatch is asked and in `pendingInputs` from then on, with no gap between them, and each step after a wait checks again that no Stop took it back.
+  Once Oh My Pi queues an untagged card, the plugin cannot take that copy back, so a Stop leaves it out instead of calling it withdrawn.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
   A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has.
@@ -143,6 +145,9 @@ claude-envoy is the same design for Claude Code.
   It then looks in its own session: a message its model has answered was taken, and one that stands there unanswered was not, because Oh My Pi also writes the messages a closing session still queues.
   A child's written event or answer is not a durable save: its own session manager must confirm the listed line before the parent completes the message.
   A refused or timed-out child save is retried without submitting the line again.
+  Identity, the repeat line and the session's store hold live together in `src/subagent-inbox.ts`, and the worker protocol carries the identity unchanged.
+  A saved line without an answer is replayed with `MAY_BE_A_REPEAT` and starts a turn; a saved answer is matched by identity, never stream position.
+  All messages for that subagent share one hold, which tells that conversation after a minute without a store answer and once again when the store answers.
   When the child ends, one final save is attempted; an unconfirmed line remains mail for the parent, marked as a possible repeat.
   The parent also routes ordinary topics to the main-thread conversations that follow them, and still takes the posts that a role's ended topic is owed.
   Subagent interests are not restored as the parent's on resume, except private addresses, which are held until their subagent comes back or their waiting mail is told.
@@ -152,6 +157,7 @@ claude-envoy is the same design for Claude Code.
   A subagent that is attached again takes its address back at once, with the mail its parent has not been told; only a card already handed to the parent stays the parent's.
   The parent's notice carries the full identity of every message it covers, so a restart finds each saved line before making a new group.
   A notice handed over without a confirmed line can show again with the possible-repeat warning.
+  The warning is a line beginning `This may be a repeat` on a card, and a `repeat:` field with those words in an ended-subagent notice.
   The address is released only after a quiet time, within one unbroken connection, that is longer than the listener's longest wait before it sends a refused message again, because an edge listener has few messages out at once and a release drops those still behind them.
 
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch post to it is first checked against Dispatch's stored copy.

@@ -40,7 +40,7 @@ The listener drops a role message whose source holds that role.
 - **Order conflicting deliveries.** Envoy may deliver out of order across topics.
   When two deliveries conflict, act on the one with the later `at`.
 - **Check a possible repeat before you act.** Envoy delivers at least once, so you may have acted on a delivery already, even if your conversation does not show it.
-  Treat a delivery as a possible repeat if a line in it begins `This may be a repeat`, or if you have had its `id` before.
+  Treat a delivery as a possible repeat if a line in it begins `This may be a repeat`, if its `repeat:` field begins with those words, or if you have had its `id` before.
   First check what was done about it, in your conversation and at the live source, such as an earlier answer, the sent mail or the pull request.
   Then do only what is not done: without the check you can do the work twice, for example send a mail twice.
   Neither the line nor a repeated `id` shows that the work was done, so do not drop the delivery for that alone.
