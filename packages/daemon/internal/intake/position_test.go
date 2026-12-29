@@ -420,8 +420,6 @@ func TestDispatchPositionRejectsRankFiltersChangedDuringCoverage(t *testing.T) {
 	}
 }
 
-// afterConsumerInfo runs its function once, after the first read of the consumer's info and before the
-// stream leader is asked.
 type afterConsumerInfo struct {
 	consumerNaming
 	run func()

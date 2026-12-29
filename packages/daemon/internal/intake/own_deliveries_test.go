@@ -269,8 +269,6 @@ func TestADeletedConsumerEndsItsReaderAndIsNotMadeAgain(t *testing.T) {
 	}
 }
 
-// quickHeartbeat is a consumer whose reader notices within seconds that nobody answers its pulls, and
-// whose failed is told of each pull that failed.
 type quickHeartbeat struct {
 	jetstream.Consumer
 	failed func(error)

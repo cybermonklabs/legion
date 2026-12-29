@@ -28,8 +28,6 @@ import (
 
 const streamInfoRequest = "$JS.API.STREAM.INFO." + notificationStream
 
-// refusedInfoRig runs the intake of one daemon on a real server through a proxy that refuses and counts
-// its reads of the notification stream's info. The test itself publishes and looks past the proxy.
 type refusedInfoRig struct {
 	pool   *pgxpool.Pool
 	logs   *lockedBuffer
@@ -109,8 +107,6 @@ func freshRefusedInfoRig(t *testing.T) *refusedInfoRig {
 	return r
 }
 
-// start runs the intake as the daemon does: its consumers with the issue worker's hand-over, the watch
-// that asks for the Dispatch roster, and the hand-off consumer.
 func (r *refusedInfoRig) start(t *testing.T) (*Consumers, func()) {
 	t.Helper()
 	js, err := jetstream.New(r.dial())
@@ -191,7 +187,6 @@ func (r *refusedInfoRig) handoff(t *testing.T, session string) {
 	publish(t, r.admin, listenerwire.LegionHandoffSubject(captureToken, session), handoffJSON(t, captureToken, session))
 }
 
-// requireApplied waits for each of want. Delivery is at least once, so an earlier message can come again.
 func (r *refusedInfoRig) requireApplied(t *testing.T, want ...string) {
 	t.Helper()
 	for left := slices.Clone(want); len(left) > 0; {
@@ -225,7 +220,6 @@ func (r *refusedInfoRig) durable(t *testing.T, logical string) string {
 	return logical
 }
 
-// probeRequests are the requests that ask the stream about the Dispatch consumer's messages.
 func (r *refusedInfoRig) probeRequests(t *testing.T) []string {
 	t.Helper()
 	logical := dispatchConsumerName(r.spec.Project)
@@ -267,7 +261,6 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 				consumers, stop = r.start(t)
 				r.requireRosterAfter(t, before, "its start")
 			}
-			// A row's own cleanup would stop an intake that the next row still uses.
 			whole := t
 
 			row("start", func(t *testing.T) {
@@ -330,8 +323,6 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 				last := r.issueEvent(t, issueSubject, 2005)
 				r.requireApplied(t, "issue event 2005")
 				assertAcknowledgedThrough(t, r.stream, r.durable(t, dispatchConsumerName(captureProject)), last)
-				// The consumer never reaches another reader's message, so only the stream can say that nothing
-				// waits before it.
 				beyond := int64(r.wake(t, legionWakeSubject, "beyond the Dispatch consumer").Sequence)
 				r.requireApplied(t, "beyond the Dispatch consumer")
 				for _, request := range r.probeRequests(t) {

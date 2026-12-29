@@ -60,6 +60,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Instead the daemon reads the current Dispatch roster at each start and each NATS connect, without waiting for a read of the stream, and that read repairs what a lost message would have changed.
   What a reconcile must know of the stream, it asks through a probe consumer on the Dispatch consumer's own subjects.
   A probe with no answer is unknown: it never reads as idle or caught up, and the reconcile keeps its hold.
+  A stream that is made again takes its consumers with it, so an answer counts only while the Dispatch consumer keeps its name, creation time and filters.
   A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.

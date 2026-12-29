@@ -118,7 +118,6 @@ func TestAnEarlierStreamsFailureOutlivesTheCurrentMessageAtItsSequence(t *testin
 		}
 		return seq, at
 	}
-	// A replay that carried a position would move this one, which is behind both messages.
 	if _, err := pool.Exec(ctx, `update consumer_positions set stream_seq = 0, stream_time = $2 where consumer = $1`, rank, storedAt.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}

@@ -610,7 +610,6 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 		return 0, fmt.Errorf("the last message read is %d, although %d wait for delivery after %d", last, info.NumPending, info.Delivered.Stream)
 	}
 	if info.NumAckPending > 0 {
-		// A change of the filters can leave an open message on none of them.
 		last = max(last, info.Delivered.Stream)
 	}
 	return last, nil
@@ -655,8 +654,6 @@ func (c *Consumers) dispatchPosition(ctx context.Context, target int64, reconcil
 	return c.scopedDispatchPosition(ctx, reconcile)
 }
 
-// dispatchCoverage is what one leader probe proved for a consumer: latest was the last message on its
-// filters once the stream held the message at cut.
 type dispatchCoverage struct {
 	generation uint64
 	name       string
@@ -726,7 +723,6 @@ func (c *Consumers) dispatchCovers(ctx context.Context, name string, info *jetst
 		}
 		return false
 	}
-	// A target is a sequence that the stream already gave out, so a message stored after this probe is past it.
 	coverage.cut, coverage.latest = max(coverage.cut, target), latest
 	if latest > uint64(known) {
 		coverage.retryAt = c.spec.Clock.Now().Add(dispatchCoverageRetry)
@@ -742,8 +738,6 @@ func (c *Consumers) readDispatchCoverage(ctx context.Context, name string, info 
 	return c.readSharedDispatchLast(read, name, info)
 }
 
-// readSharedDispatchLast asks the stream leader for the last message on the consumer's filters. A stream
-// that is made again takes its consumers with it, so the same consumer after the read proves the same stream.
 func (c *Consumers) readSharedDispatchLast(ctx context.Context, name string, consumer *jetstream.ConsumerInfo) (uint64, error) {
 	last, err := c.scopedReads.lastStoredOnFilters(ctx, c.js, consumer, true)
 	if err != nil {
