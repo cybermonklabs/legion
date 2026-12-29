@@ -1,0 +1,477 @@
+import { expect, test } from "bun:test";
+import { once } from "node:events";
+import { watch } from "node:fs";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { requestLogFetch } from "./request-log";
+
+const keyA = "fixture-private-ingress-a";
+const keyB = "fixture-private-ingress-b";
+const authorization = ["Bearer", "fixture-private-credential"].join(" ");
+const proof = "fixture-private-dpop";
+const queryToken = "fixture-private-query";
+const requestPayload = "fixture-private-request-body";
+const responsePayload = "fixture-private-response-body";
+const approvalId = "93e57aef-a0e2-4579-975a-18f948164a6a";
+const questionId = "f85127b2-dfc0-4764-af10-62d153dfd4da";
+const brokerId = "b1c022ea-e936-44d6-9384-d33c17b5b704";
+const grantId = "d1536560-84ac-4428-a3e2-db068c82d27e";
+const credentials = [{ id: "shared-credential", service: "dispatch", env: "FIXTURE_BEARER" }];
+const workers = [
+  { worker: "worker-a", session: "session-a", ingressKeyEnv: "FIXTURE_INGRESS_A" },
+  { worker: "worker-b", session: "session-b", ingressKeyEnv: "FIXTURE_INGRESS_B" },
+];
+
+const loopback = { hostname: "127.0.0.1", port: 0 } as const;
+
+interface RunningRecorder {
+  cli: Bun.Subprocess<"ignore", "pipe", "pipe">;
+  log: string;
+  url: string;
+}
+
+async function launch(
+  upstreams: Record<string, { origin: string; proxyEnv?: string; caFileEnv?: string }>,
+  extra = {},
+  environment: Record<string, string> = {}
+): Promise<RunningRecorder> {
+  const scratch = await mkdtemp(join(tmpdir(), "owner-proxy-request-log-"));
+  const log = join(scratch, "requests.jsonl");
+  const config = join(scratch, "config.json");
+  await writeFile(config, JSON.stringify({ log, upstreams, workers, credentials, ...extra }));
+  const cli = Bun.spawn(
+    [process.execPath, join(import.meta.dir, "request-log.ts"), "--config", config],
+    {
+      env: {
+        PATH: process.env.PATH,
+        FIXTURE_INGRESS_A: keyA,
+        FIXTURE_INGRESS_B: keyB,
+        FIXTURE_BEARER: authorization.slice(7),
+        ...environment,
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const reader = cli.stdout.getReader();
+  const decoder = new TextDecoder();
+  let ready = "";
+  try {
+    while (!ready.includes("\n")) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      ready += decoder.decode(chunk.value, { stream: true });
+    }
+    expect(ready).toStartWith('{"url":"http://127.0.0.1:');
+    return { cli, log, url: JSON.parse(ready).url as string };
+  } catch (error) {
+    cli.kill();
+    await cli.exited;
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function through(url: string, key: string, path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("x-request-log-key", key);
+  headers.set("authorization", authorization);
+  headers.set("dpop", proof);
+  headers.set("x-envoy-session", "fixture-untrusted-session");
+  return fetch(`${url}${path}`, { ...init, headers });
+}
+
+test("CLI keeps concurrent same-credential calls joined to their sending sessions and source replies", async () => {
+  const firstReached = Promise.withResolvers<void>();
+  const secondReached = Promise.withResolvers<void>();
+  const upstream = Bun.serve({
+    ...loopback,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (
+        request.method !== "POST" ||
+        url.search !== `?token=${queryToken}&keep=%2F%2b+%20` ||
+        request.headers.get("authorization") !== authorization ||
+        request.headers.get("dpop") !== proof ||
+        request.headers.has("x-request-log-key") ||
+        (await request.text()) !== requestPayload
+      )
+        return new Response(null, { status: 400 });
+      if (url.pathname === `/api/v1/asks/${approvalId}/answer`) {
+        firstReached.resolve();
+        await secondReached.promise;
+        return Response.json({ id: approvalId, text: responsePayload }, { status: 201 });
+      }
+      if (url.pathname === `/api/v1/asks/${questionId}/answer`) {
+        secondReached.resolve();
+        return Response.json({ id: questionId, text: responsePayload }, { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    const { url } = run;
+    const send = (key: string, id: string) =>
+      requestLogFetch({
+        url,
+        key,
+        origins: { dispatch: upstream.url.origin },
+      })(`${upstream.url.origin}/api/v1/asks/${id}/answer?token=${queryToken}&keep=%2F%2b+%20`, {
+        method: "POST",
+        body: requestPayload,
+        headers: { authorization, dpop: proof, "x-envoy-session": "fixture-untrusted-session" },
+        signal: AbortSignal.timeout(2000),
+      });
+    const first = send(keyA, approvalId);
+    await Promise.race([
+      firstReached.promise,
+      first.then(() => {
+        throw new Error("first call missed upstream");
+      }),
+    ]);
+    const second = send(keyB, questionId);
+    const replies = await Promise.all([first, second]);
+    expect(replies.map((reply) => reply.status)).toEqual([201, 200]);
+    expect(await replies[0]?.json()).toEqual({ id: approvalId, text: responsePayload });
+    expect(await replies[1]?.json()).toEqual({ id: questionId, text: responsePayload });
+    const evidence = await readFile(run.log, "utf8");
+    const rows = evidence
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const attempts = rows.filter((row) => row.phase === "attempt");
+    expect(attempts).toHaveLength(2);
+    expect(new Set(attempts.map((row) => row.id)).size).toBe(2);
+    for (const [index, itemId] of [approvalId, questionId].entries()) {
+      const attempt = attempts.find((row) => row.item === itemId);
+      expect(attempt).toMatchObject({
+        worker: index === 0 ? "worker-a" : "worker-b",
+        session: index === 0 ? "session-a" : "session-b",
+        credential: "shared-credential",
+        route: "/api/v1/asks/{id}/answer",
+        method: "POST",
+      });
+      expect(Number.isFinite(Date.parse(attempt.at))).toBe(true);
+      expect(rows.find((row) => row.id === attempt.id && row.phase === "response")?.status).toBe(
+        index === 0 ? 201 : 200
+      );
+      expect(replies[index]?.headers.get("x-request-log-id")).toBe(attempt.id);
+    }
+    expect((await stat(run.log)).mode & 0o777).toBe(0o600);
+    for (const secret of [
+      keyA,
+      keyB,
+      authorization.slice(7),
+      proof,
+      queryToken,
+      requestPayload,
+      responsePayload,
+      "fixture-untrusted-session",
+    ]) {
+      expect(evidence).not.toContain(secret);
+    }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty successes", async () => {
+  const dispatch = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/v1/inbox") {
+        const wanted = url.searchParams.get("kind");
+        if (wanted === "approval") return Response.json([]);
+        if (wanted === "ask" && url.searchParams.getAll("exclude_project").length === 2) {
+          return Response.json([{ kind: "question", question: responsePayload }]);
+        }
+        return new Response(null, { status: 503 });
+      }
+      const event = { id: 51, type: "ask.opened" };
+      return Response.json([
+        url.searchParams.get("view") === "ids"
+          ? { ...event, kind: "question", project: "SAMPLE" }
+          : { ...event, payload: { kind: "question", question: responsePayload } },
+      ]);
+    },
+  });
+  const broker = Bun.serve({
+    ...loopback,
+    async fetch(request) {
+      if ((await request.text()) !== requestPayload) return new Response(null, { status: 400 });
+      if (new URL(request.url).pathname.endsWith("/values")) {
+        return Response.json({
+          values: { EXAMPLE_READ: "fixture-private-grant-value" },
+          access_token: "fixture-private-access-token",
+        });
+      }
+      return Response.json(
+        {
+          request_id: brokerId,
+          grant_id: grantId,
+          state: "granted",
+          secrets: [{ name: "EXAMPLE_READ", decision: "automatic" }],
+          approve_url: responsePayload,
+        },
+        { status: 201 }
+      );
+    },
+  });
+  const github = Bun.serve({ ...loopback, fetch: () => Response.json({}) });
+  const origins = {
+    dispatch: { origin: dispatch.url.origin },
+    broker: { origin: broker.url.origin },
+    github: { origin: github.url.origin },
+  };
+  github.stop(true);
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch(origins, {
+      projects: ["SAMPLE", "SECOND", "THIRD"],
+      brokerSecrets: [{ name: "EXAMPLE_READ", id: "source-secret", permission: "read" }],
+    });
+    const { url } = run;
+    const send = (path: string, init?: RequestInit) => through(url, keyA, path, init);
+    const off = await send(
+      `/dispatch/api/v1/inbox?assignee=me&kind=ask&project=SAMPLE&exclude_project=SECOND&exclude_project=THIRD&waiting_on=human&view=keys&exclude_question_prefix=${queryToken}&token=${queryToken}`
+    );
+    expect(await off.json()).toEqual([{ kind: "question", question: responsePayload }]);
+    expect(await (await send("/dispatch/api/v1/inbox?kind=approval")).json()).toEqual([]);
+    expect((await send("/dispatch/api/v1/inbox?kind=invalid")).status).toBe(503);
+    expect(await (await send("/dispatch/api/v1/events/log?after=50&view=ids")).json()).toEqual([
+      { id: 51, type: "ask.opened", kind: "question", project: "SAMPLE" },
+    ]);
+    expect(await (await send("/dispatch/api/v1/events/log?after=50")).json()).toEqual([
+      { id: 51, type: "ask.opened", payload: { kind: "question", question: responsePayload } },
+    ]);
+    expect((await send("/github/search/issues?q=fixture-free-form-search")).status).toBe(502);
+    const grant = await send("/broker/v1/requests", { method: "POST", body: requestPayload });
+    expect(grant.status).toBe(201);
+    expect(await grant.json()).toMatchObject({ approve_url: responsePayload });
+    const values = await send(`/broker/v1/grants/${grantId}/values`, {
+      method: "POST",
+      body: requestPayload,
+    });
+    expect(await values.json()).toHaveProperty("access_token", "fixture-private-access-token");
+    expect(
+      (await through(run.url, "wrong-key", "/dispatch/api/v1/inbox?kind=question")).status
+    ).toBe(401);
+    const evidence = await readFile(run.log, "utf8");
+    const rows = evidence
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rows.filter((row) => row.phase === "attempt")).toHaveLength(8);
+    expect(rows.filter((row) => row.phase === "response").map((row) => row.reply)).toEqual([
+      { schema: "inbox", count: 1, kinds: { question: 1, approval: 0, ask: 0, unknown: 0 } },
+      { schema: "inbox", count: 0, kinds: { question: 0, approval: 0, ask: 0, unknown: 0 } },
+      { schema: "no-body" },
+      {
+        schema: "events",
+        count: 1,
+        items: [
+          {
+            id: "51",
+            type: "ask.opened",
+            shape: "ids-and-types",
+            kind: "question",
+            project: "SAMPLE",
+          },
+        ],
+      },
+      {
+        schema: "events",
+        count: 1,
+        items: [{ id: "51", type: "ask.opened", shape: "full", kind: "question" }],
+      },
+      {
+        schema: "broker-request",
+        requestId: brokerId,
+        grantId,
+        state: "granted",
+        secrets: [{ id: "source-secret", permission: "read" }],
+      },
+      { schema: "uninspected" },
+    ]);
+    expect(
+      rows.find((row) => row.phase === "attempt" && row.route === "/v1/grants/{id}/values")?.item
+    ).toBe(grantId);
+    expect(
+      rows.find((row) => row.phase === "attempt" && row.params.kind?.includes("ask"))?.params
+    ).toMatchObject({
+      assignee: ["me"],
+      kind: ["ask"],
+      project: ["SAMPLE"],
+      exclude_project: ["SECOND", "THIRD"],
+      waiting_on: ["human"],
+      view: ["keys"],
+    });
+    expect(
+      rows.find((row) => row.phase === "response" && row.params.kind?.includes("unknown"))?.status
+    ).toBe(503);
+    expect(rows.find((row) => row.phase === "failed")).toMatchObject({
+      service: "github",
+      reason: "upstream-unavailable",
+      status: null,
+    });
+    for (const secret of [
+      authorization.slice(7),
+      proof,
+      queryToken,
+      requestPayload,
+      responsePayload,
+      "fixture-free-form-search",
+      "EXAMPLE_READ",
+      "fixture-private-grant-value",
+      "fixture-private-access-token",
+    ]) {
+      expect(evidence).not.toContain(secret);
+    }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    dispatch.stop(true);
+    broker.stop(true);
+  }
+});
+
+test("CLI distinguishes a request refused before forwarding from a write whose response is cut", async () => {
+  const releaseBody = Promise.withResolvers<void>();
+  let received = 0;
+  const upstream = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      received++;
+      response.writeHead(201, { "content-length": 500, "x-request-id": approvalId });
+      response.write("partial");
+      releaseBody.promise.then(() => response.destroy());
+    });
+  });
+  const listening = once(upstream, "listening");
+  upstream.listen(0, "127.0.0.1");
+  await listening;
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({
+      dispatch: { origin: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}` },
+    });
+    const path = `/dispatch/api/v1/asks/${approvalId}/answer`;
+    const placeholder = ["agent", "secrets", "placeholder", "synthetic"].join("-");
+    const blocked = await fetch(run.url + path, {
+      headers: { "x-request-log-key": keyA, authorization: `Bearer ${placeholder}` },
+      method: "POST",
+      body: requestPayload,
+    });
+    expect(blocked.status).toBe(502);
+    expect(received).toBe(0);
+
+    const afterHeaders = Promise.withResolvers<void>();
+    const log = run.log;
+    const watcher = watch(log, async () => {
+      if ((await readFile(log, "utf8")).includes('"phase":"upstream-headers"'))
+        afterHeaders.resolve();
+    });
+    try {
+      const pending = through(run.url, keyB, path, {
+        method: "POST",
+        body: requestPayload,
+        signal: AbortSignal.timeout(2000),
+      });
+      await Promise.race([
+        afterHeaders.promise,
+        pending.then(() => {
+          throw new Error("Upstream response completed before the cut");
+        }),
+      ]);
+      releaseBody.resolve();
+      expect((await pending).status).toBe(502);
+    } finally {
+      watcher.close();
+    }
+    expect(received).toBe(1);
+    const evidence = await readFile(log, "utf8");
+    const rows = evidence
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rows.map((row) => [row.worker, row.phase])).toEqual([
+      ["worker-a", "attempt"],
+      ["worker-a", "failed"],
+      ["worker-b", "attempt"],
+      ["worker-b", "forward"],
+      ["worker-b", "upstream-headers"],
+      ["worker-b", "failed"],
+    ]);
+    expect(rows[1]).toMatchObject({ reason: "airlock-route-required", status: null });
+    expect(rows[5]).toMatchObject({
+      reason: "upstream-body-unavailable",
+      status: 201,
+      upstreamRequestId: approvalId,
+    });
+    expect(evidence).not.toContain(placeholder);
+  } finally {
+    releaseBody.resolve();
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.closeAllConnections();
+    upstream.close();
+  }
+});
+
+test("CLI uses its configured proxy for the original HTTPS authority and records a pre-source tunnel refusal", async () => {
+  const seen: string[] = [];
+  const tunnel = createServer();
+  tunnel.on("connect", (request, socket) => {
+    seen.push(request.url ?? "");
+    socket.end("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
+  });
+  const listening = once(tunnel, "listening");
+  tunnel.listen(0, "127.0.0.1");
+  await listening;
+  const origin = "https://request-log.test";
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch(
+      { github: { origin, proxyEnv: "FIXTURE_PROXY" } },
+      { credentials: [] },
+      {
+        FIXTURE_PROXY: `http://127.0.0.1:${(tunnel.address() as AddressInfo).port}`,
+        NO_PROXY: "*",
+      }
+    );
+    const fetchThroughRecorder = requestLogFetch({
+      url: run.url,
+      key: keyA,
+      origins: { github: origin },
+    });
+    const response = await fetchThroughRecorder(`${origin}/user`, { headers: { authorization } });
+    expect(response.status).toBe(502);
+    expect(seen).toEqual(["request-log.test:443"]);
+    const evidence = await readFile(run.log, "utf8");
+    const rows = evidence
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rows.at(-1)).toMatchObject({
+      route: "/user",
+      phase: "failed",
+      reason: "upstream-tunnel-refused",
+      status: 407,
+    });
+    expect(evidence).not.toContain(authorization.slice(7));
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    tunnel.close();
+  }
+});

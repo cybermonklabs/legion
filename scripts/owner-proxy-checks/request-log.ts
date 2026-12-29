@@ -1,0 +1,274 @@
+import { appendFileSync, closeSync, constants, fstatSync, openSync } from "node:fs";
+import { loadRequestConfig, type RequestConfig, services, startupMessage } from "./request-config";
+import {
+  projectReply,
+  queryFor,
+  recordsBody,
+  replyId,
+  routeFor,
+  type Service,
+} from "./request-evidence";
+
+const ingressHeader = "x-request-log-key";
+const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+const hopHeaders = [
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+];
+
+function forwardedHeaders(input: Headers): Headers {
+  const headers = new Headers(input);
+  for (const name of headers.get("connection")?.split(",") ?? []) headers.delete(name.trim());
+  for (const name of hopHeaders) headers.delete(name);
+  headers.delete(ingressHeader);
+  return headers;
+}
+
+function openPrivateLog(path: string) {
+  const fd = openSync(
+    path,
+    constants.O_APPEND |
+      constants.O_WRONLY |
+      constants.O_CREAT |
+      constants.O_NOFOLLOW |
+      constants.O_NONBLOCK,
+    0o600
+  );
+  try {
+    const stat = fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      (stat.mode & 0o077) !== 0 ||
+      stat.nlink !== 1 ||
+      stat.uid !== process.getuid?.()
+    ) {
+      throw new Error("Expected a private evidence file");
+    }
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+function errorResponse(status: number, error: string) {
+  return Response.json({ error }, { status });
+}
+
+function serverFor(config: RequestConfig, fd: number) {
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: config.port,
+    idleTimeout: 0,
+    async fetch(request) {
+      const worker = config.workers.get(request.headers.get(ingressHeader) ?? "");
+      if (!worker) return errorResponse(401, "Recorder authentication required");
+      const incoming = new URL(request.url);
+      const service = services.find((name) => incoming.pathname.startsWith(`/${name}/`));
+      const upstream = service && config.upstreams[service];
+      if (!service || !upstream) return errorResponse(404, "Recorder service unavailable");
+      const target = new URL(
+        upstream.origin + incoming.href.slice(incoming.origin.length + service.length + 1)
+      );
+      const route = routeFor(service, target.pathname, config.names);
+      const authentication = /^(?:Bearer|DPoP) (\S+)$/i.exec(
+        request.headers.get("authorization") ?? ""
+      )?.[1];
+      const credential =
+        (authentication && config.credentials[service]?.get(authentication)) || null;
+      const fields = {
+        version: 1,
+        id: crypto.randomUUID(),
+        ...worker,
+        service,
+        credential,
+        method: methods.includes(request.method) ? request.method : "other",
+        route: route.path,
+        item: route.item,
+        revision: route.revision,
+        repository: route.repository,
+        ...queryFor(service, target, config.names),
+      };
+      const requestIdHeader = { "x-request-log-id": fields.id };
+      function log(phase: string, details?: Record<string, unknown>) {
+        appendFileSync(
+          fd,
+          `${JSON.stringify({ ...fields, phase, at: new Date().toISOString(), ...details })}\n`
+        );
+      }
+      try {
+        log("attempt");
+        if (authentication?.startsWith("agent-secrets-placeholder-") && !upstream.proxy) {
+          log("failed", { reason: "airlock-route-required", status: null });
+          return Response.json(
+            { error: "Recorder upstream requires an airlock route" },
+            { status: 502, headers: requestIdHeader }
+          );
+        }
+        let body: ArrayBuffer | undefined;
+        try {
+          if (request.body) body = await request.arrayBuffer();
+        } catch {
+          log("failed", { reason: "ingress-body-unavailable", status: null });
+          return errorResponse(400, "Recorder could not read the request body");
+        }
+        if (request.signal.aborted) {
+          log("failed", { reason: "client-closed-before-forward", status: null });
+          return errorResponse(400, "Recorder client disconnected");
+        }
+        const headers = forwardedHeaders(request.headers);
+        headers.delete("host");
+        headers.delete("content-length");
+        headers.delete("expect");
+        const signal = AbortSignal.timeout(config.timeoutMs);
+        const proxy = upstream.proxy ? { url: upstream.proxy, respectNoProxy: false } : "";
+        log("forward");
+        let answer: Response;
+        try {
+          answer = await fetch(target, {
+            method: request.method,
+            headers,
+            body,
+            redirect: "manual",
+            proxy,
+            tls: { rejectUnauthorized: true, ...(upstream.ca ? { ca: upstream.ca } : {}) },
+            signal,
+          });
+        } catch (error) {
+          const tunnelRefused =
+            upstream.proxy &&
+            error instanceof Error &&
+            Reflect.get(error, "code") === "ERR_PROXY_TUNNEL";
+          const tunnelStatus = tunnelRefused && /: ([1-5][0-9]{2})\b/.exec(error.message);
+          log("failed", {
+            reason: tunnelRefused
+              ? "upstream-tunnel-refused"
+              : signal.aborted
+                ? "upstream-timeout"
+                : "upstream-unavailable",
+            status: tunnelStatus ? Number(tunnelStatus[1]) : null,
+          });
+          return Response.json(
+            { error: "Recorder could not receive upstream headers" },
+            { status: 502, headers: requestIdHeader }
+          );
+        }
+        const status = answer.status;
+        const upstreamRequestId = replyId(service, answer.headers);
+        log("upstream-headers", { status, upstreamRequestId });
+        let payload: ArrayBuffer | null = null;
+        try {
+          if (answer.body) payload = await answer.arrayBuffer();
+        } catch {
+          log("failed", { reason: "upstream-body-unavailable", status, upstreamRequestId });
+          return Response.json(
+            { error: "Recorder could not read the upstream body" },
+            { status: 502, headers: requestIdHeader }
+          );
+        }
+        let reply: object = { schema: payload?.byteLength ? "uninspected" : "no-body" };
+        if (payload?.byteLength && recordsBody(service, route.path, status)) {
+          try {
+            reply = projectReply(
+              service,
+              route.path,
+              JSON.parse(new TextDecoder().decode(payload)),
+              config.names
+            );
+          } catch {
+            reply = { schema: "invalid-json" };
+          }
+        }
+        log("response", {
+          status,
+          upstreamRequestId,
+          reply,
+          clientAborted: request.signal.aborted,
+        });
+        const answered = forwardedHeaders(answer.headers);
+        answered.delete("content-length");
+        answered.delete("content-encoding");
+        answered.set("x-request-log-id", fields.id);
+        return new Response(payload?.byteLength ? payload : null, { headers: answered, status });
+      } catch {
+        console.error("Recorder could not write request evidence");
+        return errorResponse(503, "Recorder evidence unavailable");
+      }
+    },
+  });
+}
+
+export interface RequestLogTransport {
+  url: string;
+  key: string;
+  origins: Partial<Record<Service, string>>;
+}
+
+export function requestLogFetch(config: RequestLogTransport): typeof fetch {
+  const ingress = new URL(config.url);
+  if (
+    ingress.protocol !== "http:" ||
+    ingress.hostname !== "127.0.0.1" ||
+    ingress.username ||
+    ingress.password ||
+    ingress.pathname !== "/" ||
+    ingress.search ||
+    ingress.hash
+  )
+    throw new Error("Expected the recorder's loopback origin");
+  const origins = services.flatMap((service) => {
+    const origin = config.origins[service];
+    return origin ? [{ origin: new URL(origin).origin, service }] : [];
+  });
+  if (new Set(origins.map(({ origin }) => origin)).size !== origins.length)
+    throw new Error("Recorder client origins must be distinct");
+  const send: typeof fetch = Object.assign(
+    async (input: string | URL | Request, init?: BunFetchRequestInit) => {
+      if (init?.proxy || init?.tls || init?.unix)
+        throw new Error("Configure the recorder's upstream transport explicitly");
+      const url = new URL(input instanceof Request ? input.url : input);
+      const route = origins.find(({ origin }) => origin === url.origin);
+      if (!route || url.username || url.password)
+        throw new Error("URL is outside the recorder's client routes");
+      const request = new Request(input, init);
+      const headers = new Headers(request.headers);
+      headers.set(ingressHeader, config.key);
+      return fetch(`${ingress.origin}/${route.service}${url.pathname}${url.search}`, {
+        method: request.method,
+        headers,
+        body: request.body,
+        signal: request.signal,
+        redirect: "manual",
+        proxy: "",
+      });
+    },
+    { preconnect: fetch.preconnect }
+  );
+  return send;
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  if (args.length !== 2 || args[0] !== "--config" || !args[1]) {
+    console.error("Usage: bun scripts/owner-proxy-checks/request-log.ts --config <file>");
+    process.exit(2);
+  }
+  let fd: number | undefined;
+  try {
+    const config = loadRequestConfig(args[1]);
+    fd = openPrivateLog(config.log);
+    const server = serverFor(config, fd);
+    console.log(JSON.stringify({ url: server.url.origin }));
+  } catch (error) {
+    if (fd !== undefined) closeSync(fd);
+    console.error(startupMessage(error));
+    process.exit(2);
+  }
+}
