@@ -106,31 +106,19 @@ func Wait[T any](t *testing.T, what string, arrived <-chan T, warnings func() []
 }
 
 // wait answers what arrived carries. It takes the value as it comes, with no poll between
-// readiness checks, until the wait's give-up time (testwait.GiveUpAt); only then does it read the
-// watch, through Poll, which looks once more and fails naming the horizon's holder.
+// readiness checks, until the wait's give-up time (testwait.GiveUpAt). A wait that gives up fails
+// as Poll's does: the watch's account of the horizon, which names its holder, is the last reading,
+// and the caller's detail is logged after it.
 func wait[T any](t *testing.T, what string, arrived <-chan T, watch *Watch, detail func() string) T {
 	t.Helper()
-	end, bounded := testwait.GiveUpAt(t)
-	var expired <-chan time.Time
-	if bounded {
-		timer := time.NewTimer(time.Until(end))
-		defer timer.Stop()
-		expired = timer.C
-	}
-	select {
-	case result := <-arrived:
-		return result
-	case <-expired:
-	}
-	var result T
-	watch.Poll(t, what, detail, func() bool {
-		select {
-		case result = <-arrived:
-			return true
-		default:
-			return false
+	returned := false
+	defer func() {
+		if !returned && detail != nil {
+			t.Log(detail())
 		}
-	})
+	}()
+	result := testwait.ReceiveReading(t, what, arrived, func() *Watch { return watch })
+	returned = true
 	return result
 }
 

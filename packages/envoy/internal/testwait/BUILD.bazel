@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "idle_test.go",
         "margin_test.go",
+        "receive_test.go",
     ],
     embed = [":testwait"],
 )
