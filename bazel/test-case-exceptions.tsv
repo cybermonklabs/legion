@@ -2903,7 +2903,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestLoadRunsTheShippedHookWithoutTheKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadingAnswersReadsNoProviderKey"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoopbackBrokerMayBePlainHTTP"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeInstructionsRefusesAnUnusableFile"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeInstructionsWritesTheHeadedCopy"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeProviderKeysHandsThePaneTheAirlockProxyAsAFile"]	300	-
@@ -15798,7 +15797,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAnswersBeforeItsRecordIsStored"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestASearchAnswersBeforeItsRecordIsStored"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAnswersWhenItsRecordCannotBeStored"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestASearchAnswersWhenItsRecordCannotBeStored"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchAtACutNamesItsKeyAndShape"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_26","go",["TestASearchAtACutNamesItsKeyAndShape"]]
