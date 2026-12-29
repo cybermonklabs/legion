@@ -2180,7 +2180,12 @@ pilot's binding ends: a name a live registration holds is not the settings' to g
 pass whose own settings fix the name for another account does not take it while the binding is
 live, whatever has become of the hold, neither a hold that has lapsed nor a name whose hold the
 sweep deleted, and that account's own token exchange under the name is refused too, with
-`400 invalid_grant`, while the binding names its own holder. It leaves the name and logs `broker: the token exchange left a session name the
+`400 invalid_grant`. Both rules read the holder the registration recorded on the binding, so they
+hold for a binding this release registered. A binding an earlier release registered names no
+holder (migration 0075), and names nobody to protect: the pass leaves such a name alone unless the
+account it reserves it for already holds it, and a token exchange under the name is refused by
+nothing but the hold itself, as before this release. Its registrar's next registration of the same
+generation and key names the holder and brings both rules into force. It leaves the name and logs `broker: the token exchange left a session name the
 configuration fixes with its holder until the entry claims it`, with the holder it read and an
 empty `holder` where no hold row is left. A binding that names no holder is left alone too, since
 it cannot say the name is that account's. Settings that move a session name from the pilot to

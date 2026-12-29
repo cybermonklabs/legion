@@ -1104,6 +1104,9 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 
 func heldNameHint(held *oauthstore.SessionHeldError, claimant, refusedActor string) string {
 	name, days := held.Session, int(oauthstore.SessionRetention/(24*time.Hour))
+	if held.Registered {
+		return fmt.Sprintf("The session name '%s' is held for the identity a live actor binding registered it for. It stays with that identity until the binding ends, whatever the configuration fixes. Ask under a name of your own.", name)
+	}
 	if held.Fixed {
 		return fmt.Sprintf("The session name '%s' belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own.", name)
 	}
