@@ -125,9 +125,10 @@ Three things are different for the work when it is watched:
   others do without then, as they do in most containers.
 - A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
 - A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
-  taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
-  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag. Under
-  `ptrace` no signal does that.
+  taken the call. The kernel then does nothing of what was asked. If the handler has `SA_RESTART`, the kernel makes the
+  call again and nobody notices. Else the program sees `EINTR`, and that is a named gap (`signal`), since programs take it
+  for an answer: `[ -e FILE ]` in `dash`, or `os.path.exists` in Python, then says that a file is not there which is. In
+  Python, `signal.siginterrupt(number, False)` sets the flag. Under `ptrace` no signal does that.
 
 How no such call is missed (`src/notify.rs`, `src/span.rs`):
 
@@ -135,7 +136,12 @@ How no such call is missed (`src/notify.rs`, `src/span.rs`):
   of a call that ended before the recorder took it. The recorder makes one last call of its own after the work has ended, so
   a number comes after each call of the work.
 - A number does not say whose call it was, and that process can have ended. So the gap goes to each unit for which a process
-  with such a handler was at work. A process has the handlers of the one that forked it.
+  was at work that has such a handler and to which such a signal can have come. A process has the handlers of the one that
+  forked it.
+- Which signals can have come is known by what sends one (`src/signal.rs`): a process of the work that sends it, a timer of the
+  process itself, a terminal, a descriptor that is ready, the end of the process above. For the end of a child the kernel is
+  asked which children there are: where each that was there at the last call of a process is there now, none has ended. So a
+  Python (`SIGINT`) or a `dash` (`SIGCHLD`) that is at work beside a Go program gets no gap for the calls of that one.
 - A handler for a signal of a fault (`SIGSEGV`, `SIGBUS` and their like) does not count, since a thread that waits makes no
   fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
 - Only a process that surely made no call is left out: the kernel counts how often each thread got a processor
@@ -146,8 +152,10 @@ How no such call is missed (`src/notify.rs`, `src/span.rs`):
   6.18, which was tried, a thread with such a handler so first gets something to do there, after which only a fatal signal
   ends its wait.
 
-What stays: a process with such a handler that is at work beside a Go program can get the gap for a call of that one, which
-the kernel made again. That costs a run and keeps nothing wrong.
+What stays: a process to which such a signal can have come, at work beside a Go program, can get the gap for a call of that
+one, which the kernel made again. So it is for a shell between the end of a child and its own next call, and at a terminal,
+since who types there is not of the work. That costs a run and keeps nothing wrong. A signal that somebody outside of the work
+sends is not known (`NEVER_SEEN` in `src/lib.rs`).
 
 ## Try it
 

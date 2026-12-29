@@ -314,6 +314,14 @@ pub fn children(pid: i32) -> Option<Vec<i32>> {
     Some(alive)
 }
 
+/// Whether the one thread of a process sleeps in a call that only a signal ends, or that a child of it ends. The recorder
+/// lets these calls pass.
+pub fn waits(pid: i32) -> bool {
+    let call = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/syscall")).unwrap_or_default();
+    let number = call.split(' ').next().and_then(|number| number.parse().ok());
+    number.is_some_and(|number| [SYS_wait4, SYS_waitid, SYS_rt_sigsuspend, SYS_pause].contains(&number))
+}
+
 /// Every process that is there now, with its parent and when it began.
 fn tree() -> HashMap<i32, (i32, u64)> {
     let names = std::fs::read_dir("/proc").into_iter().flatten();

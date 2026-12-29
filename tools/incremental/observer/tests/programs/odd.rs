@@ -879,6 +879,18 @@ pub fn main() {
         "loses" => unsafe { loses(s(1), s(2)) },
         "hears" => unsafe { hears(s(1)) },
         "looks-beside" => unsafe { looks_beside(s(1).parse().unwrap(), s(2) == "after") },
+        // Ends while all its threads ask, so that their last calls are lost.
+        "ends-asking" => {
+            for _ in 0..8 {
+                std::thread::spawn(|| {
+                    loop {
+                        unsafe { access(c"/".as_ptr(), F_OK) };
+                    }
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            unsafe { _exit(0) }
+        }
         // Loses calls that the kernel makes again, until this path is there.
         "loses-until" => unsafe {
             handle(SIGALRM, true);

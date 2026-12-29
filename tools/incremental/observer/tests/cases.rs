@@ -926,6 +926,23 @@ fn a_signal_that_ends_a_call_is_a_gap_each_time() {
     assert!(bad.is_empty(), "{} of {}: {:?}", bad.len(), all.len(), bad.first());
 }
 
+/// A program whose threads end while they ask loses those calls. The shell that waits for it and then looks has lost none.
+#[test]
+fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
+    let around = |line: &str| {
+        let line = line.replace("ODD", ODD);
+        sh("a shell around a program that ends while it asks", &line, Want::Same).setup(old())
+    };
+    let lines =
+        ["ODD ends-asking; [ -e a ]", "ODD ends-asking | ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];
+    let all: Vec<Case> = (0..100).flat_map(|_| lines.map(around)).collect();
+    for way in ways() {
+        let (bad, _) = run_all(&all, &places(&all, way), way, None, false);
+        println!("{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
+        assert!(bad.is_empty(), "{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
+    }
+}
+
 #[test]
 fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_no_work() {
     for way in ways() {

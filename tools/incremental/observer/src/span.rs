@@ -167,6 +167,42 @@ struct Handles {
 struct Children {
     made: usize,
     alive: Vec<i32>,
+    /// Whether it waited for them at that moment, in a call that goes on until one of them ends. The signal of the first one
+    /// that ends then comes in that call, and ends no other one.
+    waits: bool,
+}
+
+impl Children {
+    /// Whether nothing more can come from them that ends a call: one or none is left, and that one is waited for.
+    fn are_done(&self, made: usize) -> bool {
+        self.made == made && self.alive.len() <= usize::from(self.waits)
+    }
+
+    /// How many of these have ended since then, and which it has now. `made` is how many it made until now. Nothing where
+    /// the two do not fit, or where nobody can tell.
+    fn since(&self, who: i32, made: usize) -> Option<(usize, Vec<i32>)> {
+        let now = mem::children(who)?;
+        let ended = self.alive.iter().filter(|child| !now.contains(child)).count();
+        (now.len() + ended == self.alive.len() + made.checked_sub(self.made)?).then_some((ended, now))
+    }
+
+    /// The same at this moment, where the process waits for them, and no signal of them can have ended a call before.
+    fn waited_for(&self, who: i32, made: usize) -> Option<Self> {
+        let mut had = self.clone();
+        if self.waits {
+            let (ended, alive) = self.since(who, made)?;
+            had = Self { made, alive, waits: false };
+            if ended > 1 {
+                return None;
+            }
+        }
+        if !mem::waits(who) {
+            return None;
+        }
+        // None of them ended until now, so it still waits.
+        let (ended, alive) = had.since(who, made)?;
+        (ended == 0).then_some(Self { made, alive, waits: true })
+    }
 }
 
 /// A process in which a signal can end a call for good.
@@ -603,7 +639,8 @@ impl Spans {
         });
         let line = self.line(tid).clone();
         let Some(who) = line.chain.first().copied() else { return false };
-        if self.restarting.contains(&who) {
+        // It loses calls that the kernel makes again, or with a thread that ends.
+        if self.restarting.contains(&who) || tid != who {
             for up in &line.chain[1..] {
                 self.asks_whether_it_rests(*up, last);
             }
@@ -632,6 +669,14 @@ impl Spans {
         // without a call, as it does when the program has started that it waits for, and then what is known of it is
         // too old.
         let is_due = one.asked <= 8 || one.asked.is_power_of_two();
+        if is_due && one.line.ends & signal::CHILD != 0 {
+            let made = self.forks.get(&up).map_or(0, Vec::len);
+            if let Some(had) = one.children.as_ref().filter(|had| !had.are_done(made))
+                && let Some(now) = had.waited_for(up, made)
+            {
+                one.children = Some(now);
+            }
+        }
         match &one.rests {
             Some((since, _)) if last < *since || (one.is_sure && !is_due) => return,
             Some((_, rest)) if rest.goes_on() => {
@@ -658,9 +703,9 @@ impl Spans {
         let made = self.forks.get(&who).map_or(0, Vec::len);
         let had = self.callers.get(&(who, began)).and_then(|one| one.children.as_ref());
         if made == 0 || had.is_some_and(|had| had.made == made && had.alive.is_empty()) {
-            return Some(Children { made, alive: Vec::new() });
+            return Some(Children { made, alive: Vec::new(), waits: false });
         }
-        mem::children(who).map(|alive| Children { made, alive })
+        mem::children(who).map(|alive| Children { made, alive, waits: false })
     }
 
     /// Whether a signal can have come to this process since its last call that it has a handler for which ends a call.
@@ -677,15 +722,8 @@ impl Spans {
             return true;
         }
         let Some(had) = &one.children else { return true };
-        if had.made == made && had.alive.is_empty() {
-            return false;
-        }
-        // Each of those is still there, and beside them there are as many as it made since then.
-        let is_same = |now: Vec<i32>| {
-            had.alive.iter().all(|child| now.contains(child))
-                && now.len() - had.alive.len() == made.saturating_sub(had.made)
-        };
-        !mem::children(who).is_some_and(is_same)
+        let is_quiet = |(ended, _)| ended <= usize::from(had.waits);
+        !had.are_done(made) && !had.since(who, made).is_some_and(is_quiet)
     }
 
     /// Those of the callers in these lines that have ended are let go once it is known of each call from before this turn
