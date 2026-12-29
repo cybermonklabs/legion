@@ -1,0 +1,14 @@
+--- a/packages/pi-envoy/extensions/envoy.ts	2026-12-29 21:20:33.058627334 +0000
++++ c/packages/pi-envoy/extensions/envoy.ts	2026-12-29 22:00:24.362348658 +0000
+@@ -4632,7 +4632,10 @@
+         step = turnSteps.next(sent);
+       }
+       if (claim !== undefined && step.value === undefined) owner.heldInputs.delete(claim);
+-      if (step.value === undefined) return;
++      if (step.value === undefined) {
++        relayed.release();
++        return;
++      }
+       const { outcome, acceptance } = step.value;
+       const handoff = owner.handoff.then(async () => {
+         await acceptance;
