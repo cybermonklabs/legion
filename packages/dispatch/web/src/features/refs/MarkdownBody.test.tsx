@@ -679,6 +679,33 @@ describe("Dispatch pictures", () => {
     }
   });
 
+  test("a linked Dispatch picture whose link goes nowhere opens in full, and names its own page where it fails", async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+      new ApiError(404, { code: "NOT_FOUND", error: "No issue CORE-404" })
+    );
+    const view = render(
+      withQueries(
+        linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", "dispatch://CORE-404")
+      )
+    );
+
+    try {
+      const shot = await within(view.container).findByRole("img", { name: "shot.png" });
+      await waitFor(() => expect(shot.closest("a")).not.toHaveAttribute("href"));
+      const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+      shot.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
+      fireEvent.error(shot);
+      const page = await within(view.container).findByRole("link", { name: "shot.png" });
+      expect(page).toHaveAttribute("href", "/issues/CORE-1/artifacts/shot-png?v=1");
+      expect(within(view.container).queryByRole("img")).not.toBeInTheDocument();
+    } finally {
+      getIssueSummary.mockRestore();
+      view.unmount();
+    }
+  });
+
   test("a linked Dispatch picture that pins no version is its short form inside the link until its latest version is read", async () => {
     const summaryRead = Promise.withResolvers<IssueReferenceSummary>();
     const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(

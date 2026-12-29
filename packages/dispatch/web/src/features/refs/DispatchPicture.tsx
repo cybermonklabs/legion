@@ -4,7 +4,7 @@ import { artifactVersionPath } from "../../api/client";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
-import { useReferenceTarget } from "./reference-target";
+import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import {
   type DispatchReferenceRoute,
   parseNodeReference,
@@ -17,6 +17,7 @@ export interface PictureAnchor {
   readonly caption: string;
   readonly key: string;
   readonly linked: boolean;
+  readonly linkRoute: DispatchReferenceRoute | undefined;
   readonly route: DispatchReferenceRoute;
 }
 
@@ -31,11 +32,13 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
     if (route === undefined) {
       continue;
     }
+    const link = anchor.parentElement?.closest("a") ?? undefined;
     pictures.push({
       anchor,
       caption: anchor.getAttribute("data-picture-caption") ?? "",
       key: `picture:${reference}:${index}`,
-      linked: anchor.parentElement?.closest("a") != null,
+      linked: link !== undefined,
+      linkRoute: parseNodeReference(link?.getAttribute("data-dispatch-ref") ?? ""),
       route,
     });
     index += 1;
@@ -86,15 +89,19 @@ function BlockPicture({
 export function DispatchPicture({
   caption,
   linked = false,
+  linkRoute,
   route,
   variant,
 }: {
   caption: string;
   linked?: boolean;
+  linkRoute?: DispatchReferenceRoute | undefined;
   route: DispatchReferenceRoute;
   variant: "block" | "inline";
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
+  const page = useReferenceHref(route);
+  const opensLink = !useReferenceTarget(linkRoute, { text: false }).missing && linked;
   const named = referencedArtifact(route);
   const pinned = named?.version;
   const latest = useReferenceTarget(
@@ -108,10 +115,11 @@ export function DispatchPicture({
         ? latest
         : artifactVersionPath(named.owner, named.slug, pinned);
   if (src === undefined || src === failedSrc) {
-    if (linked) {
+    if (opensLink) {
       return <span>{shortForm(route)}</span>;
     }
-    return <RefLink address reads="name" route={route} text={caption} />;
+    const name = <RefLink address reads="name" route={route} text={caption} />;
+    return linked ? <a href={page}>{name}</a> : name;
   }
   return variant === "inline" ? (
     <>
@@ -125,6 +133,11 @@ export function DispatchPicture({
       {caption}
     </>
   ) : (
-    <BlockPicture caption={caption} linked={linked} onError={() => setFailedSrc(src)} src={src} />
+    <BlockPicture
+      caption={caption}
+      linked={opensLink}
+      onError={() => setFailedSrc(src)}
+      src={src}
+    />
   );
 }
