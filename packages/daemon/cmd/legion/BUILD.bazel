@@ -357,7 +357,11 @@ go_tagged_test(
     timeout = "short",
     of = "legion_test",
     deadline = 55,
-    data = ["//packages/claude-envoy:built"],
+    data = [
+        "//packages/claude-envoy:built",
+        "//packages/claude-envoy:codex/.codex-plugin/plugin.json",  # keep
+        "//packages/claude-envoy:codex/hooks/hooks.json",  # keep
+    ],
     env = {"LEGION_TEST_CLAUDE_ENVOY_BUILT": "$(rlocationpath //packages/claude-envoy:built)"},
     services = [],
     tag = "codex_guard_routing",

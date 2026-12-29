@@ -236,10 +236,11 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	childToolStarted := make(chan struct{}, 1)
 	messageInjected := make(chan struct{})
 	postChildPhase := false
-	rootSawPayload := false
-	helperSawPayload := false
+	helperPayloadCount := 0
+	rootPayloadCount := 0
 	helperRequests := 0
 	rootPostToolReqs := 0
+	childFollowupHasOutput := false
 
 	countPayload := func(body fixtureModelRequest) int {
 		count := 0
@@ -267,27 +268,28 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			mu.Lock()
 			helperRequests++
 			reqNum := helperRequests
-			n := countPayload(body)
-			if n > 0 {
-				helperSawPayload = true
-			}
+			helperPayloadCount += countPayload(body)
 			mu.Unlock()
 			if reqNum == 1 {
 				select {
 				case childToolStarted <- struct{}{}:
 				default:
 				}
-			}
-			select {
-			case <-messageInjected:
-			case <-ctx.Done():
-				t.Error("context cancelled waiting for injection in child handler")
-			}
-			item = codexFixtureCall(body, "child_send", "envoy_send", "mcp__envoy__envoy_send", map[string]any{"target_session": "ses_peer", "message": "child-work-done"})
-			if item == nil {
-				item = fixtureAssistant(fixtureChildAnswer)
-			}
-			if body.output("child_send") != "" {
+				select {
+				case <-messageInjected:
+				case <-ctx.Done():
+					t.Error("context cancelled waiting for injection in child handler")
+				}
+				item = codexFixtureCall(body, "child_send", "envoy_send", "mcp__envoy__envoy_send", map[string]any{"target_session": "ses_peer", "message": "child-work-done"})
+				if item == nil {
+					t.Error("child first request: envoy_send tool not found")
+					item = fixtureAssistant(fixtureChildAnswer)
+				}
+			} else {
+				out := body.output("child_send")
+				mu.Lock()
+				childFollowupHasOutput = out != ""
+				mu.Unlock()
 				item = fixtureAssistant(fixtureChildAnswer)
 			}
 
@@ -295,10 +297,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			mu.Lock()
 			postChildPhase = true
 			rootPostToolReqs++
-			n := countPayload(body)
-			if n > 0 {
-				rootSawPayload = true
-			}
+			rootPayloadCount += countPayload(body)
 			mu.Unlock()
 			item = fixtureAssistant("done")
 
@@ -397,7 +396,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		entries, err := os.ReadDir(candidate)
 		if err == nil {
 			for _, e := range entries {
-				if e.IsDir() && e.Name() == "codex-envoy" {
+				if e.IsDir() && e.Name() == "codex-envoy@legion" {
 					pluginData = filepath.Join(candidate, e.Name())
 					break
 				}
@@ -409,7 +408,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if pluginData == "" {
-		t.Fatal("PLUGIN_DATA directory for codex-envoy not found under CODEX_HOME")
+		t.Fatal("PLUGIN_DATA directory for codex-envoy@legion not found under CODEX_HOME")
 	}
 
 	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
@@ -457,10 +456,11 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	mu.Lock()
 	gotCanaryName := canaryName
-	gotRootSaw := rootSawPayload
-	gotHelperSaw := helperSawPayload
+	gotHelperPayload := helperPayloadCount
+	gotRootPayload := rootPayloadCount
 	gotHelperReqs := helperRequests
 	gotRootPostReqs := rootPostToolReqs
+	gotChildFollowupOutput := childFollowupHasOutput
 	mu.Unlock()
 
 	if gotCanaryName == "" {
@@ -482,8 +482,8 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		}
 	}
 
-	t.Logf("rootSaw=%t helperSaw=%t helperReqs=%d rootPostReqs=%d canaryTaken=%t taken=%v",
-		gotRootSaw, gotHelperSaw, gotHelperReqs, gotRootPostReqs, canaryTaken, takenFiles)
+	t.Logf("helperPayload=%d rootPayload=%d helperReqs=%d rootPostReqs=%d childFollowupOutput=%t canaryTaken=%t taken=%v",
+		gotHelperPayload, gotRootPayload, gotHelperReqs, gotRootPostReqs, gotChildFollowupOutput, canaryTaken, takenFiles)
 
 	_ = filepath.WalkDir(inboxDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -503,17 +503,20 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	if gotRootPostReqs < 1 {
 		t.Errorf("rootPostToolReqs=%d, want >= 1", gotRootPostReqs)
 	}
+	if !gotChildFollowupOutput {
+		t.Error("child followup request did not contain body.output(\"child_send\")")
+	}
 
 	if expectHelperSees {
-		if !gotHelperSaw {
+		if gotHelperPayload == 0 {
 			t.Error("helper did NOT see canary with guard removed -- guard is dead code")
 		}
 	} else {
-		if !gotRootSaw {
-			t.Error("root did NOT see the canary")
+		if gotRootPayload != 1 {
+			t.Errorf("rootPayloadCount=%d, want exactly 1", gotRootPayload)
 		}
-		if gotHelperSaw {
-			t.Error("helper SAW the canary (wrong recipient)")
+		if gotHelperPayload != 0 {
+			t.Errorf("helperPayloadCount=%d, want 0 (helper should not see canary)", gotHelperPayload)
 		}
 		if !canaryTaken {
 			t.Errorf("canary file %s was not moved to taken/", gotCanaryName)

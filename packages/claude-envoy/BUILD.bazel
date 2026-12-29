@@ -468,7 +468,10 @@ exports_files(
 )
 
 exports_files(
-    ["codex/.codex-plugin/plugin.json"],
+    [
+        "codex/.codex-plugin/plugin.json",
+        "codex/hooks/hooks.json",
+    ],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
 )
 
