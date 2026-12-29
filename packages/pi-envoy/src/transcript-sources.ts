@@ -47,8 +47,10 @@ const HeaderSchema = z.object({
   type: z.literal("session"),
   id: z.string(),
   parentSession: z.string().optional(),
+  seanceSource: z.string().optional(),
 });
 const HeadSchema = z.union([HeaderSchema, z.object({ type: z.literal("title") })]);
+type Header = z.infer<typeof HeaderSchema>;
 
 export interface TranscriptSourcesOptions {
   readonly session: () => Manager | undefined;
@@ -62,6 +64,13 @@ export interface TranscriptSourcesReader {
   began(manager: Manager): void;
   branched(manager: Manager): void;
   grew(): void;
+  subagent(signs: SubagentSigns): Promise<() => TranscriptSources>;
+}
+
+export interface SubagentSigns {
+  readonly carried: Carried;
+  headed: boolean;
+  header: Header | undefined;
 }
 
 type Manager = SessionContext["sessionManager"];
@@ -90,6 +99,7 @@ interface SessionLink {
   readonly path: string;
   readonly id: string;
   readonly parent: string | undefined;
+  readonly named: boolean;
   readonly carried: Carried;
 }
 
@@ -105,6 +115,8 @@ interface HostList {
 }
 
 interface Chain {
+  readonly start: string;
+  readonly known: (reference: string) => boolean;
   readonly sessions: string[];
   whole: boolean;
 }
@@ -155,6 +167,29 @@ function approvesPlan(entry: object): boolean {
 
 const carriedBy = grownFold(nothingCarried, noteCarried);
 
+function holdsMarkText(line: string): boolean {
+  return MARKS.some(({ text }) => line.includes(text));
+}
+
+export function newSubagentSigns(): SubagentSigns {
+  return { carried: nothingCarried(), headed: false, header: undefined };
+}
+
+export function noteSubagentLine(
+  signs: SubagentSigns,
+  line: string,
+  entry: Readonly<Record<string, unknown>> | undefined
+): void {
+  if (!signs.headed) {
+    const head = HeadSchema.safeParse(entry).data;
+    if (head?.type === "title") return;
+    signs.headed = true;
+    signs.header = head;
+  } else if (entry === undefined) {
+    if (holdsMarkText(line)) signs.carried.foreign = "other";
+  } else if (entry.type !== SUBAGENT_ENTRY) noteCarried(signs.carried, entry);
+}
+
 async function eachLine(path: string, take: (line: string) => boolean): Promise<void> {
   const file = await open(path);
   try {
@@ -164,7 +199,7 @@ async function eachLine(path: string, take: (line: string) => boolean): Promise<
   }
 }
 
-async function readHeader(path: string): Promise<z.infer<typeof HeaderSchema> | undefined> {
+async function readHeader(path: string): Promise<Header | undefined> {
   let header: z.infer<typeof HeadSchema> | undefined;
   await eachLine(path, (line) => {
     header = HeadSchema.parse(JSON.parse(line));
@@ -196,7 +231,7 @@ async function carriedIn(path: string): Promise<Carried> {
   const carried = nothingCarried();
   if (!(await holdsMark(path))) return carried;
   await eachLine(path, (line) => {
-    const marked = MARKS.some(({ text }) => line.includes(text));
+    const marked = holdsMarkText(line);
     if (!marked && !line.includes('"mode_change"')) return true;
     try {
       noteCarried(carried, JSON.parse(line));
@@ -212,7 +247,8 @@ async function readSessionFile(path: string): Promise<SessionLink | undefined> {
   try {
     const header = await readHeader(path);
     if (header === undefined) return undefined;
-    return { carried: await carriedIn(path), id: header.id, parent: header.parentSession, path };
+    const { id, parentSession: parent } = header;
+    return { carried: await carriedIn(path), id, named: idIn(path) === id, parent, path };
   } catch {
     return undefined;
   }
@@ -239,7 +275,7 @@ async function readParent(
   return undefined;
 }
 
-function headerOf(manager: Manager): z.infer<typeof HeaderSchema> | undefined {
+function headerOf(manager: Manager): Header | undefined {
   return HeaderSchema.safeParse(manager.getHeader?.()).data;
 }
 
@@ -258,23 +294,23 @@ function ownLink({ file, id, manager }: Held): SessionLink | undefined {
   const header = headerOf(manager);
   const list = wholeList(manager);
   if (header?.id !== id || list === undefined || list.entries.length === 0) return undefined;
-  return { carried: list.carried, id, parent: header.parentSession, path: file };
+  const { parentSession: parent } = header;
+  return { carried: list.carried, id, named: idIn(file) === id, parent, path: file };
 }
 
-function newChain(): Chain {
-  return { sessions: [], whole: true };
+function newChain(start: string, known: Chain["known"] = () => false): Chain {
+  return { known, sessions: [], start, whole: true };
 }
 
 function follow(
   chain: Chain,
-  start: string,
-  { carried, id, parent, path }: SessionLink
+  { carried, named, parent, path }: SessionLink
 ): ParentReference | undefined {
-  if (carried.foreign || idIn(path) !== id) chain.whole = false;
+  if (carried.foreign || !named) chain.whole = false;
   chain.sessions.push(...carried.sessions);
-  if (parent === undefined) return undefined;
+  if (parent === undefined || chain.known(parent)) return undefined;
   const next = idIn(parent);
-  if (next === undefined || next === start || chain.sessions.includes(next)) {
+  if (next === undefined || next === chain.start || chain.sessions.includes(next)) {
     chain.whole = false;
     return undefined;
   }
@@ -286,20 +322,47 @@ function follow(
   return undefined;
 }
 
+async function followAll(
+  chain: Chain,
+  first: SessionLink,
+  files: TranscriptSourcesOptions["files"]
+): Promise<Answer & { readonly unread: boolean }> {
+  let next = follow(chain, first);
+  while (next !== undefined) {
+    const parent = await readParent(next, files).catch(() => undefined);
+    if (parent === undefined) return { sessions: chain.sessions, unread: true, whole: false };
+    next = follow(chain, parent);
+  }
+  return { sessions: chain.sessions, unread: false, whole: chain.whole };
+}
+
 async function readChain(
   { answer, file, id, own }: Held,
   files: TranscriptSourcesOptions["files"]
 ): Promise<Answer & { readonly unread: boolean }> {
   const first = own ?? (file === undefined ? undefined : await readSessionFile(file));
   if (first?.id !== id) return { ...answer, unread: true };
-  const chain = newChain();
-  let next = follow(chain, id, first);
-  while (next !== undefined) {
-    const parent = await readParent(next, files).catch(() => undefined);
-    if (parent === undefined) return { sessions: chain.sessions, unread: true, whole: false };
-    next = follow(chain, id, parent);
+  return followAll(newChain(id), first, files);
+}
+
+function readBehind(
+  { id, parentSession, seanceSource }: Header,
+  of: Held,
+  file: string,
+  files: TranscriptSourcesOptions["files"]
+): Promise<Answer> {
+  const chain = newChain(id, (reference) => {
+    const named = idIn(reference);
+    if (reference === file || named === of.id) return true;
+    return named !== undefined && of.answer.sessions.includes(named);
+  });
+  const consulted = seanceSource === undefined ? parentSession : idIn(seanceSource);
+  if (parentSession === undefined || consulted !== parentSession) {
+    chain.whole = false;
+    if (consulted !== undefined && !chain.known(consulted)) chain.sessions.push(consulted);
   }
-  return { ...chain, unread: false };
+  const link = { carried: nothingCarried(), id, named: true, parent: parentSession, path: file };
+  return followAll(chain, link, files);
 }
 
 export function createTranscriptSources(
@@ -307,6 +370,7 @@ export function createTranscriptSources(
 ): TranscriptSourcesReader {
   let held: Held | undefined;
   const waitedFor = new Set<string>();
+  const behind = new WeakMap<Header, { readonly of: Held; readonly answer: Promise<Answer> }>();
 
   const say = (of: Held, answer: Answer): void => {
     of.answer = answer;
@@ -322,10 +386,10 @@ export function createTranscriptSources(
   const read = (of: Held): void => {
     of.reads += 1;
     of.own ??= ownLink(of);
-    const chain = newChain();
-    const next = of.own && follow(chain, of.id, of.own);
+    const chain = newChain(of.id);
+    const next = of.own && follow(chain, of.own);
     if (of.own !== undefined && next === undefined) {
-      settle(of, chain);
+      settle(of, { sessions: chain.sessions, whole: chain.whole });
       return;
     }
     if (chain.whole && of.left?.whole && next?.id === of.left.id) {
@@ -420,6 +484,24 @@ export function createTranscriptSources(
     },
     grew() {
       hold();
+    },
+    async subagent({ carried, header }) {
+      const of = hold();
+      if (of === undefined) return () => UNKNOWN_TRANSCRIPT_SOURCES;
+      let known = header && behind.get(header);
+      if (header !== undefined && of.file !== undefined && known?.of !== of) {
+        known = { answer: readBehind(header, of, of.file, options.files), of };
+        behind.set(header, known);
+      }
+      const { sessions, whole } = (await known?.answer) ?? { sessions: [], whole: false };
+      return () => {
+        if (hold() !== of) return UNKNOWN_TRANSCRIPT_SOURCES;
+        const { answer, id } = of;
+        return transcriptSources(
+          [...carried.sessions, ...sessions, ...answer.sessions].filter((from) => from !== id),
+          whole && carried.foreign === undefined && answer.whole
+        );
+      };
     },
   };
 }
