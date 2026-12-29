@@ -91,7 +91,8 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 		}
 	}
 	if input.External != "" {
-		existing, err := s.resolveIssueRef(ctx, create.external.reference)
+		repository, number, _ := strings.Cut(create.external.reference, "#")
+		existing, err := externalIssueForImport(ctx, s.deps.Store.Pool, input.External, input.Project, repository, number)
 		if err == nil {
 			create.existing = existing
 			return create, nil
