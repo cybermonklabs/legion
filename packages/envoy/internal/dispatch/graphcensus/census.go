@@ -266,10 +266,10 @@ func (r *StoreReport) Unpopulated() []string {
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
 // them still reads the count.
 //
-// A database the store does not exist in yet (Absent) has nothing to census. The sizing is taken
-// on just such a database (R4 reads before the first migration), and the sizing refuses nothing
-// (SizingReport), so there a census with the sizing passes on the sizing alone, and a census
-// asked for without it refuses, since it read nothing.
+// A database whose store this build cannot census (Absent) has no kind to read. The sizing can be
+// taken there where the database has the view document_block_history, and a sizing that was taken
+// refuses nothing (SizingReport), so there a census with the sizing passes on the sizing alone, and
+// a census asked for without it refuses, since it read nothing.
 func (r *StoreReport) Refused() bool {
 	if r.Absent {
 		return r.Sizing == nil
@@ -296,9 +296,10 @@ func (r *StoreReport) Refused() bool {
 // and projection rows rather than tuples.
 //
 // sizing adds the growth pass (SizingReport), which reads the same snapshot. The growth pass
-// reads no table of the store but its type nodes, and those only where the store holds them, so
-// it runs on a database this build's migrations have not reached, where the census reads no kind
-// and says the store is absent (storeAbsence).
+// reads no table of the store but its type nodes, and those only where the store holds them. So
+// where a migration later than document_block_history's is not applied, the census reads no kind
+// and says the store is absent (storeAbsence), and the growth pass runs. Where the database holds
+// no such view, the growth pass ends in errNoBlockHistory.
 //
 // declined is the restore's test of which returns it declines (ReturnDeclined), which the
 // dangling-citation counter reads its returning set through: nil where the caller has none, and

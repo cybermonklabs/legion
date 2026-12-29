@@ -1072,6 +1072,7 @@ type server struct {
 	serverLiveState
 	serverWriteState
 	serverPrioritiesState
+	serverNoticeState
 	serverResultsState
 	serverQuestionsState
 	serverAuthState
@@ -1507,6 +1508,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		liveAgentView:  {start: s.startAgentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
+	s.escapeNoticeParties = text.EscapeNoticeParties
 	if set.Has(roles.API) {
 		s.takeBootMark()
 	}

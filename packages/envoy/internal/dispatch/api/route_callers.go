@@ -28,6 +28,7 @@ const (
 	CallerOwnSession
 	CallerLegionDaemon
 	CallerRoleHolderDaemon
+	CallerNoticeDaemon
 	CallerResultsToken
 	CallerAuthor
 	CallerFollower
@@ -107,6 +108,12 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerRoleHolderDaemon:
 		return callerKindFacts{name: "callerRoleHolderDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
+	case callerNoticeDaemon:
+		return callerKindFacts{name: "callerNoticeDaemon", auth: "any", code: apicode.NoticeDaemonRequired,
+			message: "only the credential-proven daemon of this issue's project can post a notice",
+			refuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
+				return actor.Kind != "session" || actor.Project == nil || actor.ID != legionDaemonSessionPrefix+*actor.Project
+			}}
 	case callerResultsToken:
 		return callerKindFacts{name: "callerResultsToken", auth: "any", code: apicode.ResultsScopeRequired,
 			message: "only a CI job's results token writes the result of a spec check, and this request's credential is not one",

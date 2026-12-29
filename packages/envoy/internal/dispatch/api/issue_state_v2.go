@@ -541,11 +541,11 @@ func (run *issueStateRun) apply(
 	for _, step := range planned.plan.steps {
 		adapter.closeReads[step.key] = planned.checks[step.key].read
 		call := adapter.call(step, nil, nil)
-		parsed, err := s.parseIssueWrite(ctx, call)
+		read, err := s.readIssueWrite(ctx, call)
 		if err != nil {
 			return statusChangeAnswer{}, err
 		}
-		_, err = s.prepareIssueWrite(ctx, call, parsed, planned.joined, func(apply preparedIssueWrite) (issueWriteResult, error) {
+		_, err = s.prepareIssueWrite(ctx, call, read, planned.joined, func(apply preparedIssueWrite) (issueWriteResult, error) {
 			applies = append(applies, apply)
 			return issueWriteResult{}, nil
 		})

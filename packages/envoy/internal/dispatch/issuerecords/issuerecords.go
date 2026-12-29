@@ -273,7 +273,7 @@ func (v visibleProjects) redact(eventType string, payload json.RawMessage) (json
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return nil, err
 	}
-	redacted, err := projection.Apply(fields, v.sees, nil)
+	redacted, err := projection.Apply(payload, fields, v.sees, nil)
 	if err != nil || redacted == nil {
 		return payload, err
 	}
