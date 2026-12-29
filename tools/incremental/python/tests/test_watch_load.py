@@ -446,6 +446,72 @@ def test_a_host_that_runs_each_module_itself_asks_for_none_of_them(
     assert (said, "keeper.py" in by.split()) == ("True", True)
 
 
+def test_what_the_project_asks_through_the_file_that_loads_it_counts(root: pathlib.Path) -> None:
+    """The host's file has more than the loader in it, and a script can have started the host."""
+    (root / "words.txt").write_text("")
+    (root / "project.py").write_text("import __main__\n__main__.read('words.txt')\n")
+    (root / "starts.py").write_text("""
+import os, runpy, sys
+sys.argv = [sys.argv[1]]
+runpy.run_path(sys.argv[0], run_name="__main__")
+""")
+    program = """
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd()]
+        def read(path):
+            open(path).close()
+        def begins():
+            watch.load_begins(os.getcwd(), until=__file__)
+        def load():
+            begins()
+            read("only-the-host.txt")
+            import project
+            read("only-the-host.txt")
+            watch.load_is_over()
+        open("only-the-host.txt", "w").close()
+        load()
+        print([one["file"] for one in watch.questions()[0] if one.get("file", "")[-4:] == ".txt"])
+    """
+    assert in_a_process(root, program) == "['words.txt']\n"
+    host, script = root.parent / "small_host.py", str(root / "starts.py")
+    done = subprocess.run(
+        [sys.executable, script, str(host)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    assert done.stdout == "['words.txt']\n", done.stderr
+
+
+@pytest.mark.parametrize("begins", ["import host", "import host; host.begins()"])
+def test_a_program_that_begins_the_load_asks_for_the_project(
+    begins: str, root: pathlib.Path
+) -> None:
+    """It is on the stack as the load begins, and is no code of the host for that."""
+    (root / "words.txt").write_text("")
+    host = root.parent / "installed/host"
+    host.mkdir(parents=True)
+    (host / "__init__.py").write_text("""
+import os, incremental_watch as watch
+own = os.path.dirname(__file__)
+def begins():
+    watch.load_begins(os.getcwd(), until=__file__, own=(own,))
+begins()
+""")
+    (root / "program.py").write_text(f"""
+import sys
+sys.path.append({str(host.parent)!r})
+{begins}
+open("words.txt").close()
+import incremental_watch as watch
+watch.load_is_over()
+print([one["file"] for one in watch.questions()[0] if one.get("file", "")[-4:] == ".txt"])
+""")
+    starts = "import os, sys; sys.path[:0] = [os.getcwd()]; import program"
+    assert in_a_process(root, starts) == "['words.txt']\n"
+
+
 def test_a_project_that_is_named_by_a_link_asks_for_itself(root: pathlib.Path) -> None:
     (root / "words.txt").write_text("")
     (root / "project.py").write_text("open('words.txt').close()\n")
