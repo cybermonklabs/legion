@@ -24,6 +24,7 @@ COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
 COPY plugins/codex-dispatch/package.json plugins/codex-dispatch/package.json
 COPY plugins/codex-envoy/package.json plugins/codex-envoy/package.json
 COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
+COPY plugins/host-abi/package.json plugins/host-abi/package.json
 COPY packages/design/package.json packages/design/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
