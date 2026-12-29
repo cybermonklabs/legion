@@ -204,7 +204,7 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   } else if (next.kind === "known" && copy.copy.kind !== "gap")
     reapply(turn, copy.copy, copy.mailbox_id);
   else {
-    if (next.kind === "list")
+    if (next.kind === "list" && turn.state.follows.due !== "whole")
       update(turn, {
         follows: signIn(turn.state.follows, "log"),
         mailbox: cut(turn.state.mailbox),
