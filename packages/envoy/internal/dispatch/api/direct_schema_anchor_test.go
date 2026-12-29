@@ -27,13 +27,25 @@ func TestAnAnchoredCommentRetriesWithoutClosingTheRoomOrLosingItsBrowserFlush(t 
 	issue := createInteractionIssue(t, handler, "SCHEMA", "An anchored retry", "The quick brown fox.")
 	peer := connectBrowserPeer(t, service, issue.PrimaryArtifactID)
 	testcleanup.Add(t, peer.close)
-	if err := service.HoldRoomPersistence(issue.PrimaryArtifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistenceUntilFlush(issue.PrimaryArtifactID, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	testcleanup.Add(t, func() { _ = service.HoldRoomPersistence(issue.PrimaryArtifactID, 0) })
+	testcleanup.Add(t, func() {
+		if err := service.ReleaseRoomPersistenceForTest(issue.PrimaryArtifactID); err != nil {
+			t.Errorf("release the room's persistence hold: %v", err)
+		}
+	})
 	peer.appendToFirstParagraph(t, " A browser keystroke.")
 	waitForLiveText(t, service, issue.PrimaryArtifactID, "The quick brown fox. A browser keystroke.\n")
-	installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+	stored, err := docs.StoredTreeForTest(context.Background(), database, issue.PrimaryArtifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := pmdoc.Render(stored)
+	if err != nil || strings.Contains(before, "A browser keystroke.") {
+		t.Fatalf("the held browser edit is already durable: markdown=%q error=%v", before, err)
+	}
+	checks := installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "An anchored comment stored once.",
 		"anchor": map[string]any{"artifact": "spec", "quote": "quick"},
@@ -41,10 +53,9 @@ func TestAnAnchoredCommentRetriesWithoutClosingTheRoomOrLosingItsBrowserFlush(t 
 	if response.Code != http.StatusCreated {
 		t.Fatalf("comment=%d %s", response.Code, response.Body.String())
 	}
-	if err := service.HoldRoomPersistence(issue.PrimaryArtifactID, 0); err != nil {
-		t.Fatal(err)
+	if *checks != 2 {
+		t.Fatalf("the anchored comment reached %d commit checks, want both attempts", *checks)
 	}
-	peer.barrier(t)
 	var comments int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue.Key).Scan(&comments); err != nil {
 		t.Fatal(err)
@@ -59,6 +70,10 @@ func TestAnAnchoredCommentRetriesWithoutClosingTheRoomOrLosingItsBrowserFlush(t 
 	if strings.Count(markdown, "A browser keystroke.") != 1 {
 		t.Fatalf("the stored anchored version holds the browser text %q, want it once", markdown)
 	}
+	if err := service.ReleaseRoomPersistenceForTest(issue.PrimaryArtifactID); err != nil {
+		t.Fatal(err)
+	}
+	peer.barrier(t)
 	counters, err := service.RoomCounters(issue.PrimaryArtifactID)
 	if err != nil || counters.RoomFailures != 0 || counters.RoomCloses != 0 {
 		t.Fatalf("room counters=%+v error=%v, want no failure or close", counters, err)
