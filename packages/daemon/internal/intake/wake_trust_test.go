@@ -535,7 +535,7 @@ func TestWakeTrustRetriesWithOnlyTheCommittedRecord(t *testing.T) {
 	ctx := testwait.Context(t)
 	js := testnats.InProcessJetStream(t)
 	config := wakeTestConfig()
-	config.MaxConsumers = 5
+	config.MaxConsumers = len(fixedNames("CAPTURE")) + 1
 	stream := testnats.CreateStream(t, js, config)
 	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "occupy-last-place"}); err != nil {
 		t.Fatal(err)
