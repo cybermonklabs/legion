@@ -149,8 +149,15 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 			}
 		}
 		if len(comments) > 0 {
-			if err := refs.LockCommentOwners(queued, tx, comments); err != nil {
-				return false, objectPassDebt{}, err
+			for _, comment := range comments {
+				one, err := s.store.Pool.Begin(context.Background())
+				if err != nil {
+					return false, objectPassDebt{}, err
+				}
+				defer one.Rollback(context.Background())
+				if err := refs.LockCommentOwners(context.Background(), one, []string{comment}); err != nil {
+					return false, objectPassDebt{}, err
+				}
 			}
 			if commented, err = refs.CommentsNamingNoNode(queued, tx, comments, causes); err != nil {
 				return false, objectPassDebt{}, err
