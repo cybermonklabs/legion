@@ -185,7 +185,18 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 }
 
+<<<<<<< efa4a61fc4c3ef2139643aba5b0d6eae4329830c
 var speedCountedTables = speedcorpus.CountedTables
+=======
+var speedCountedTables = []string{
+	"access_group_members", "artifacts", "asks", "components", "delivery_rank_issue_revisions", "events",
+	"issue_component_members", "issue_components", "issue_links", "issue_resolved", "issues",
+	"merge_window_repositories", "people", "priority_members", "priority_nodes", "priority_tuples",
+	"project_access", "projects", "pull_request_heads",
+	"workflow_merge_inclusions", "workflow_run_launches", "workflow_run_reports",
+	"workflow_task_carried_heads", "workflow_task_pull_requests", "workflow_task_slots",
+}
+>>>>>>> e513b78e3ce5e4e8634d380a7c1c4c6afdd88197
 
 func holdSpeedCorpusStill(t *testing.T, database *store.Store) {
 	t.Helper()
