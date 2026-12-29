@@ -611,7 +611,7 @@ var copyProductionSettings = map[string]otherRendered{
 		"production's, for a build whose image carries envoy-dispatch migrate (copyConditionalSettings says when)"},
 	"ENVOY_NATS_REPLICAS": {"3", agentInfra + "dispatch/Pulumi.prod.yaml:138-151, dispatch/main.go:1271; " + infraGCP + "981-983", "3",
 		"production's, on the copy's three-pod hub"},
-	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://__ENVOY_SERVICE__.__NAMESPACE__.svc:9020", "the copy's own listener, or the session-list stand-in before it where a replay registers fewer sessions than Dispatch lists"},
+	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://listener.__NAMESPACE__.svc:9020", "the copy's own listener"},
 	"ENVOY_ACCOUNT_TOKEN_FILE": {"/var/run/secrets/envoy-listener/token", infraGCP + "1007, packages/envoy/infra/gcp/dispatch_listener.go:85-86", "/var/run/secrets/envoy-listener/token", "production's path, holding the token cluster.sh up minted for the copy's own issuer"},
 	"ENVOY_TOKEN":              {"the listener's token, from production's Secret", infraGCP + "1001", "secretKeyRef listener-credentials/ENVOY_API_TOKEN", "the run's own listener token"},
 	"DISPATCH_AGENT_SECRETS_URL": {"production's secrets broker (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:35, dispatch/main.go:3641; " + infraGCP + "1008-1014",
