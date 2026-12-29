@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -626,33 +627,72 @@ func racedVictims(f *trimFixture, targets []string) []string {
 
 type racedSub struct {
 	path, target string
-	built        time.Time
+}
+
+// watchRacedSubs watches each subdirectory for the removal of a child, which only the sweep's
+// deleter makes. The watches are in place before the sweep starts, so no removal goes unseen.
+func watchRacedSubs(t *testing.T, subs []racedSub) (int, map[int32]racedSub) {
+	t.Helper()
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatalf("watch the raced subdirectories: %v", err)
+	}
+	watched := make(map[int32]racedSub, len(subs))
+	for _, sub := range subs {
+		wd, err := unix.InotifyAddWatch(fd, sub.path, unix.IN_DELETE|unix.IN_ONLYDIR|unix.IN_DONT_FOLLOW)
+		if err != nil {
+			_ = unix.Close(fd)
+			t.Fatalf("watch %s for the removal of a child: %v", sub.path, err)
+		}
+		watched[int32(wd)] = sub
+	}
+	return fd, watched
 }
 
 // raceTheSwaps swaps each subdirectory for a link to its target as soon as a removal has taken a
-// child out of it, the moment raceTheSwap waits for. A removal changes the subdirectory's
-// modification time, so one cheap Lstat per victim finds the one the sweep's deleter is in.
-func raceTheSwaps(subs []racedSub, deadline time.Time, stop <-chan struct{}, swapped chan<- map[string]bool) {
+// child out of it, the moment raceTheSwap waits for. It sleeps until the watch reports that
+// removal rather than polling: a poller that spins is what a loaded machine takes the processor
+// from, and on GitHub's runners its gaps between looks were most of the swap's step, up to 17 ms
+// of a 45 ms window. It closes the watch's descriptor.
+func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, stop <-chan struct{}, swapped chan<- map[string]bool) {
 	out := map[string]bool{}
 	defer func() { swapped <- out }()
-	for len(subs) > 0 && time.Now().Before(deadline) {
+	defer func() { _ = unix.Close(fd) }()
+	events := make([]byte, 4096)
+	ready := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	for len(watched) > 0 && time.Now().Before(deadline) {
 		select {
 		case <-stop:
 			return
 		default:
 		}
-		left := subs[:0]
-		for _, sub := range subs {
-			info, err := os.Lstat(sub.path)
-			if err == nil && info.ModTime().Equal(sub.built) {
-				left = append(left, sub)
+		// An event ends the wait at once; the bound only lets the loop see stop.
+		if n, err := unix.Poll(ready, 10); n <= 0 {
+			if err != nil && err != unix.EINTR {
+				return
+			}
+			continue
+		}
+		n, err := unix.Read(fd, events)
+		if err != nil {
+			if err == unix.EAGAIN || err == unix.EINTR {
 				continue
 			}
-			if err == nil && os.Rename(sub.path, sub.path+".real") == nil {
+			return
+		}
+		for at := 0; at+unix.SizeofInotifyEvent <= n; {
+			wd, mask := int32(binary.NativeEndian.Uint32(events[at:])), binary.NativeEndian.Uint32(events[at+4:])
+			at += unix.SizeofInotifyEvent + int(binary.NativeEndian.Uint32(events[at+12:]))
+			sub, ok := watched[wd]
+			if !ok || mask&unix.IN_DELETE == 0 {
+				continue
+			}
+			delete(watched, wd)
+			if os.Rename(sub.path, sub.path+".real") == nil {
 				out[sub.path] = os.Symlink(sub.target, sub.path) == nil
 			}
+			_, _ = unix.InotifyRmWatch(fd, uint32(wd))
 		}
-		subs = left
 	}
 }
 
@@ -679,17 +719,14 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 			trials[each]++
 			sub := filepath.Join(victims[each], "sub")
 			buildRacedEntry(t, victims[each], sub, at)
-			info, err := os.Lstat(sub)
-			if err != nil {
-				t.Fatal(err)
-			}
-			subs = append(subs, racedSub{path: sub, target: targets[each], built: info.ModTime()})
+			subs = append(subs, racedSub{path: sub, target: targets[each]})
 		}
 		if len(pending) == 0 {
 			break
 		}
+		fd, watched := watchRacedSubs(t, subs)
 		stop, swapped := make(chan struct{}), make(chan map[string]bool, 1)
-		go raceTheSwaps(subs, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), stop, swapped)
+		go raceTheSwaps(fd, watched, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), stop, swapped)
 		sweep(raced)
 		close(stop)
 		got := <-swapped
