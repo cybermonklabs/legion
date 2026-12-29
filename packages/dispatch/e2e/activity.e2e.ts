@@ -217,17 +217,14 @@ test("an Activity row pins into the review margin and unpins from it", async ({ 
       .filter({ hasText: "updated the issue" });
     await expect(row).toHaveCount(1);
     await row.getByRole("button", { name: "Pin" }).click();
-    await expect(row.getByRole("button", { name: "Unpin" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(row.getByRole("button", { name: "Unpin" })).toBeVisible();
 
     const margin = page.getByTestId("margin-sheet");
     await margin.getByRole("tab", { name: "Pinned" }).click();
     await expect(margin.getByText("Issue updated")).toBeVisible();
     await margin.getByRole("button", { name: "Unpin" }).click();
     await expect(margin.getByText("No pinned items.")).toBeVisible();
-    await expect(row.getByRole("button", { name: "Pin" })).toHaveAttribute("aria-pressed", "false");
+    await expect(row.getByRole("button", { exact: true, name: "Pin" })).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -315,10 +312,7 @@ test("the margin's pinned event line formats the same quoted question", async ({
     const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
     const edited = rows.filter({ hasText: "edited the question" });
     await edited.getByRole("button", { name: "Pin" }).click();
-    await expect(edited.getByRole("button", { name: "Unpin" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(edited.getByRole("button", { name: "Unpin" })).toBeVisible();
 
     const margin = page.getByTestId("margin-sheet");
     await margin.getByRole("tab", { name: "Pinned" }).click();

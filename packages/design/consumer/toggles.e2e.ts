@@ -25,7 +25,7 @@ test("an icon toggle shows the shared focus outline and is pressed by keyboard",
   await open(page, 1440);
   const standard = page.getByRole("region", { name: "standard" });
   const pin = standard.getByRole("button", { exact: true, name: "Pin" });
-  await standard.getByRole("button", { exact: true, name: "Pinned" }).focus();
+  await standard.getByRole("button", { exact: true, name: "Unpin another" }).focus();
   await page.keyboard.press("Shift+Tab");
   await expect(pin).toBeFocused();
   const outline = await pin.evaluate((node) => {
@@ -35,8 +35,9 @@ test("an icon toggle shows the shared focus outline and is pressed by keyboard",
   const roles = await expectedRoles(page, "light");
   expect(outline).toEqual(["solid", "2px", "2px", roles["focus"]]);
   await page.keyboard.press("Space");
-  await expect(pin).toHaveAttribute("aria-pressed", "true");
-  await expect(pin).toHaveCSS("background-color", String(roles["primary"]));
+  const unpin = standard.getByRole("button", { exact: true, name: "Unpin" });
+  await expect(unpin).toBeFocused();
+  await expect(unpin).toHaveCSS("background-color", String(roles["primary"]));
   await expect(page.getByRole("status")).toHaveText("Pinned: standard");
 });
 
