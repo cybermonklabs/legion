@@ -5,7 +5,7 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/cmd/github-native-cost",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/githubrate"],
+    deps = ["//packages/envoy/githubreceipts"],
 )
 
 go_binary(
