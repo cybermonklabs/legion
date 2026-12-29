@@ -77,6 +77,60 @@ describe("the Experiment routes' windows", () => {
     }
   });
 
+  test("the fractional upper bound includes the stored millisecond just inside it", async () => {
+    using model = experimentModel();
+    model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    prepared(model, experimentSurface, "g", day.to);
+    model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+    mergesRead(model);
+    const points = [[999, 3], [1000, 7], [1001, 11]] as const;
+    model.db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, ?)", [
+      ...measured,
+      day.from,
+      JSON.stringify(points),
+    ]);
+    model.db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'shell', '[[1000,1002,1]]')", [
+      ...measured,
+      day.from,
+    ]);
+    for (const [millisecond] of points) proofMerged(model, millisecond, day.from + millisecond);
+    const fromNs = 999_750_000n;
+    const toNs = 1_000_250_000n;
+    const included = points.filter(([millisecond]) => {
+      const atNs = BigInt(millisecond) * 1_000_000n;
+      return fromNs <= atNs && atNs < toNs;
+    });
+    const result = await item(model, {
+      from: "2026-12-26T00:00:00.99975Z",
+      to: "2026-12-26T00:00:01.00025Z",
+    });
+    expect(result.status).toBe(200);
+    expect({
+      usd: result.body.cost?.usd,
+      merges: result.body.delivered.pulls.map(({ number }) => number),
+    }).toEqual({
+      usd: included.reduce((total, [, usd]) => total + usd, 0),
+      merges: included.map(([number]) => number),
+    });
+    expect(result.body.tools).toEqual({
+      state: "costed",
+      classes: [{ class: "shell", ms: 0.25, calls: 1, byRole: { prover: 0.25 } }],
+    });
+  });
+
+  test.each(["item", "list"] as const)(
+    "%s keeps a positive window wholly inside one millisecond",
+    async (name) => {
+      using model = experimentModel();
+      const window = {
+        from: "2026-12-26T00:00:01.000000001Z",
+        to: "2026-12-26T00:00:01.000000002Z",
+      };
+      const read = await routesByName[name](model, window);
+      expect([read.status, windowOf(name, read)]).toEqual([200, window]);
+    }
+  );
+
   test("both routes refuse a fixed window longer than 168 hours with 400 INVALID_QUERY, and read exactly 168 whole hours as asked", async () => {
     using model = experimentModel(eightDays);
     const week = { from: iso(day.to - 168 * hour), to: iso(day.to) };
