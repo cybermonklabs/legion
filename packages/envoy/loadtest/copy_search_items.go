@@ -173,15 +173,13 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 	return err
 }
 
-const sqlCopyHoldsSearchWordCounts = "select to_regclass('public.search_word_projects') is not null"
-
 // pauseSearchWordCounts turns off the trigger that counts the words of the rows a statement inserts,
 // until writeSearchTerms counts them all. Two shards that insert one word's count at once would
 // fail on its key, and every shard would wait for the counts of the words it shares with another.
 func (mp *copyMultiplier) pauseSearchWordCounts(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepSearch+" pause word counts", "", 0, func(tx pgx.Tx) error {
 		var counted bool
-		if err := tx.QueryRow(ctx, sqlCopyHoldsSearchWordCounts).Scan(&counted); err != nil || !counted {
+		if err := tx.QueryRow(ctx, sqlSearchWordsTable).Scan(&counted); err != nil || !counted {
 			return err
 		}
 		_, err := tx.Exec(ctx, "alter table search_items disable trigger search_items_word_counts_insert")
@@ -201,7 +199,7 @@ func (mp *copyMultiplier) writeSearchTerms(ctx context.Context, logger *log.Logg
 			return err
 		}
 		var counted bool
-		if err := tx.QueryRow(ctx, sqlCopyHoldsSearchWordCounts).Scan(&counted); err != nil {
+		if err := tx.QueryRow(ctx, sqlSearchWordsTable).Scan(&counted); err != nil {
 			return err
 		}
 		statements := []string{
