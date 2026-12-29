@@ -47,6 +47,10 @@ var agentIDGuardRE = regexp.MustCompile(
 	`(?m)^\s*if\s*\(\s*"agent_id"\s+in\s+input\s*&&\s*typeof\s+input\.agent_id\s*===?\s*"string"\s*&&\s*input\.agent_id\s*!==?\s*""\s*\)\s*\n?\s*return;?\s*$`,
 )
 
+var transcriptPathGuardRE = regexp.MustCompile(
+	`(?ms)if\s*\(\s*!\s*\(\s*"transcript_path"\s*in\s+input\s*\)\s*\|\|\s*rolloutThreadId\s*\(\s*input\.transcript_path\s*\)\s*!==?\s*sessionId\.toLowerCase\s*\(\s*\)\s*\)\s*return;?`,
+)
+
 const (
 	rootProbeToken      = "GUARD_ROOT_PROBE_OK"
 	childProbeToken     = "GUARD_CHILD_PROBE_OK"
@@ -133,8 +137,10 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 
 // instrumentHooksForProbe wraps the PostToolUse hook command in hooks.json.
 // The wrapper captures PLUGIN_DATA to probePath, runs the real hook with its
-// original stdin/stdout/exit, and appends one boolean-only diagnostics line
-// per invocation to probePath+".diag".
+// original stdin/stdout/exit, and appends one JSON-parsed diagnostics line
+// per invocation to probePath+".diag". The diagnostic script at
+// probePath+".diag.js" must be written (see writeDiagScript) before the
+// first PostToolUse fires.
 func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	t.Helper()
 	repoRoot := testcheckout.RepositoryRoot(t)
@@ -150,19 +156,20 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	}
 	qp := q(probePath)
 	qd := q(probePath + ".diag")
+	qs := q(probePath + ".diag.js")
 	// Shell wrapper: save PLUGIN_DATA, capture stdin, run the real hook with
-	// original stdin, capture exit code, extract boolean diagnostics from
-	// the saved input, append one line to the diagnostics file, clean up.
+	// original stdin (teeing stdout), capture exit code, run the diagnostic
+	// extractor, clean up temp files, preserve the hook's exit code.
 	instrumentedCmd := strings.Join([]string{
 		`printf '%s' "$PLUGIN_DATA" > ` + qp + ` 2>/dev/null`,
-		`_tf=` + qp + `.$$`,
-		`cat > "$_tf"`,
-		originalCmd + ` < "$_tf"`,
+		`_in=` + qp + `.in.$$`,
+		`_out=` + qp + `.out.$$`,
+		`cat > "$_in"`,
+		originalCmd + ` < "$_in" > "$_out"`,
 		`_rc=$?`,
-		`_a=0; grep -qF '"agent_id"' "$_tf" && _a=1`,
-		`_t=0; grep -qF '"transcript_path"' "$_tf" && _t=1`,
-		`printf 'agent_id=%d transcript_path=%d exit=%d\n' "$_a" "$_t" "$_rc" >> ` + qd + ` 2>/dev/null`,
-		`rm -f "$_tf"`,
+		`cat "$_out"`,
+		`bun ` + qs + ` "$_in" "$_out" "$_rc" >> ` + qd + ` 2>/dev/null`,
+		`rm -f "$_in" "$_out"`,
 		`exit "$_rc"`,
 	}, "; ")
 	serializedOrig, _ := json.Marshal(originalCmd)
@@ -182,15 +189,40 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	}
 }
 
-func createMutantPlugin(t *testing.T, srcPlugin, destRoot string) (string, int) {
+// writeDiagScript creates the diagnostic extractor script that the hook
+// wrapper calls after each invocation. It parses the hook's stdin JSON and
+// stdout to record booleans only: agent_id_nonempty, session_is_parent,
+// has_transcript_path, canary_in_output, and exit code.
+func writeDiagScript(t *testing.T, probePath, sessionID, canary string) {
 	t.Helper()
-	mutantDir := filepath.Join(destRoot, "mutant-plugins")
+	sid, _ := json.Marshal(sessionID)
+	can, _ := json.Marshal(canary)
+	script := fmt.Sprintf(`const fs = require("fs");
+const inp = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const out = fs.readFileSync(process.argv[3], "utf8");
+const rc = parseInt(process.argv[4], 10);
+const d = {
+  agent_id_nonempty: typeof inp.agent_id === "string" && inp.agent_id !== "",
+  session_is_parent: inp.session_id === %s,
+  has_transcript_path: typeof inp.transcript_path === "string" && inp.transcript_path !== "",
+  canary_in_output: out.includes(%s),
+  exit: rc,
+};
+process.stdout.write(JSON.stringify(d) + "\n");
+`, string(sid), string(can))
+	if err := os.WriteFile(probePath+".diag.js", []byte(script), 0o600); err != nil {
+		t.Fatalf("write diag script: %v", err)
+	}
+}
+
+func copyPlugin(t *testing.T, srcPlugin, destDir string) string {
+	t.Helper()
 	if err := filepath.WalkDir(srcPlugin, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(srcPlugin, path)
-		target := filepath.Join(mutantDir, rel)
+		target := filepath.Join(destDir, rel)
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o700)
 		}
@@ -204,24 +236,39 @@ func createMutantPlugin(t *testing.T, srcPlugin, destRoot string) (string, int) 
 		}
 		return os.WriteFile(target, data, info.Mode())
 	}); err != nil {
-		t.Fatalf("copy plugin for mutant: %v", err)
+		t.Fatalf("copy plugin: %v", err)
 	}
+	return destDir
+}
+
+// createPreFixMutant removes both the agent_id guard and the transcript_path
+// guard, reproducing the hook behavior before the fix in 2c98ca0db. With both
+// guards removed, a child agent's PostToolUse processes the root's inbox
+// (they share the same session_id) and delivers the canary to the helper.
+func createPreFixMutant(t *testing.T, srcPlugin, destRoot string) string {
+	t.Helper()
+	mutantDir := copyPlugin(t, srcPlugin, filepath.Join(destRoot, "prefix-plugins"))
 	hookPath := filepath.Join(mutantDir, "dist", "codex-tool-hook.js")
 	hookData, err := os.ReadFile(hookPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	matches := agentIDGuardRE.FindAllIndex(hookData, -1)
-	if len(matches) != 1 {
-		t.Fatalf("expected exactly 1 agent_id guard in codex-tool-hook.js, found %d", len(matches))
+	agentMatches := agentIDGuardRE.FindAllIndex(hookData, -1)
+	if len(agentMatches) != 1 {
+		t.Fatalf("expected exactly 1 agent_id guard, found %d", len(agentMatches))
 	}
-	mutantData := agentIDGuardRE.ReplaceAll(hookData, []byte("/* GUARD REMOVED BY MUTANT */"))
+	mutantData := agentIDGuardRE.ReplaceAll(hookData, []byte("/* AGENT_ID GUARD REMOVED */"))
+	tpMatches := transcriptPathGuardRE.FindAllIndex(mutantData, -1)
+	if len(tpMatches) != 1 {
+		t.Fatalf("expected exactly 1 transcript_path guard, found %d", len(tpMatches))
+	}
+	mutantData = transcriptPathGuardRE.ReplaceAll(mutantData, []byte("/* TRANSCRIPT_PATH GUARD REMOVED */"))
 	if err := os.WriteFile(hookPath, mutantData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("mutant: removed agent_id guard at byte offset %d-%d (%d bytes total)",
-		matches[0][0], matches[0][1], len(hookData))
-	return mutantDir, len(matches)
+	t.Logf("pre-fix mutant: removed agent_id guard (%d-%d) and transcript_path guard (%d-%d) from %d bytes",
+		agentMatches[0][0], agentMatches[0][1], tpMatches[0][0], tpMatches[0][1], len(hookData))
+	return mutantDir
 }
 
 func startGuardListener(t *testing.T) string {
@@ -482,7 +529,10 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	marker := readNativeBridgeMarker(t, filepath.Join(home, "thread-1.json"))
 	sessionID := marker["threadId"]
-	t.Logf("session_id=%s", sessionID)
+
+	// Write the diagnostic extractor script now that session_id is known.
+	// This must exist before the first PostToolUse fires (tools phase).
+	writeDiagScript(t, dataProbe, sessionID, payload)
 
 	// A warm-up turn lets the Codex CLI finish starting MCP servers and
 	// discovering tools. Without this, the first model request may arrive
@@ -627,17 +677,21 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	}
 
 	if expectHelperSees {
-		// The agent_id guard is removed in this arm, but the helper still
-		// cannot see the canary: the hook uses input.session_id to key the
-		// inbox directory, so the child looks in its own inbox (empty), not
-		// the root's. The transcript_path guard (codex-tool-hook.ts lines
-		// 89-93) also independently filters by session. This arm verifies
-		// the helper ran, its tool probe worked, and the canary stayed in
-		// the root's inbox untouched by the helper.
-		if gotHelperPayload != 0 {
-			t.Errorf("helperPayloadCount=%d, want 0 (helper inbox is keyed by its own session_id)", gotHelperPayload)
+		// Pre-fix control: both guards removed (agent_id and transcript_path).
+		// Child and root share the same session_id, so the child's PostToolUse
+		// processes the root's inbox. The canary appears in the helper's model
+		// request, proving the pre-fix hook delivered to the wrong recipient.
+		if gotHelperPayload == 0 {
+			t.Error("pre-fix control: helper did not see canary (expected wrong delivery)")
+		}
+		// The canary was taken by the child, so the root's postchild turn
+		// should NOT see it (already consumed).
+		if gotRootPayload != 0 {
+			t.Errorf("pre-fix control: rootPayloadCount=%d, want 0 (child should have consumed it)", gotRootPayload)
 		}
 	} else {
+		// Current hook: both guards present. Only the root's PostToolUse
+		// processes the inbox. The canary appears in the root's model request.
 		if gotRootPayload != 1 {
 			t.Errorf("rootPayloadCount=%d, want exactly 1", gotRootPayload)
 		}
@@ -655,13 +709,10 @@ func TestGuardRouting(t *testing.T) {
 
 	out := t.TempDir()
 	currentPlugin := unpackBuiltPlugin(t, tarPath, filepath.Join(out, "current"))
-	mutantPlugin, guardCount := createMutantPlugin(t, currentPlugin, out)
-	if guardCount != 1 {
-		t.Fatalf("agent_id guard count in codex-tool-hook.js: %d, want exactly 1", guardCount)
-	}
+	preFixPlugin := createPreFixMutant(t, currentPlugin, out)
 
 	t.Run("WrongRecipient", func(t *testing.T) {
-		testGuardRouting(t, mutantPlugin, true)
+		testGuardRouting(t, preFixPlugin, true)
 	})
 	t.Run("CurrentHook", func(t *testing.T) {
 		testGuardRouting(t, currentPlugin, false)
