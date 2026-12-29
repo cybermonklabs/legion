@@ -251,7 +251,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 	}
 	pull := w.ReportedPull(source)
 	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
-		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
+		pull != nil && !w.pullHoldsReport(pull, source.Report) {
 		return nil, false
 	}
 	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeKeepsChecks(source, pull) {
