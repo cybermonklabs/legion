@@ -96,7 +96,7 @@ func newHoldBroker(t *testing.T, adjust ...func(*api.Deps)) *holdBroker {
 }
 
 func TestARelayedDenialCannotUseAnOldHoldAnswerAfterAShortWait(t *testing.T) {
-	under, over := hold.ReadReserve-100*time.Millisecond, hold.ReadReserve+100*time.Millisecond
+	under, over := hold.ReadReserve-100*time.Millisecond, hold.ReadReserve/2+100*time.Millisecond
 	for _, row := range []struct {
 		name   string
 		left   time.Duration

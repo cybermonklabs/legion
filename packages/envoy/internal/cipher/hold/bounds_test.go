@@ -43,7 +43,7 @@ func TestHoldTimingScaleShortensTheAskAndReadReserve(t *testing.T) {
 		ask    time.Duration
 	}{
 		{name: "no caller deadline", ask: hold.AskTimeout / timingScale},
-		{name: "leaves the caller a read reserve", caller: caller, ask: caller - hold.ReadReserve/timingScale},
+		{name: "leaves the caller a read reserve", caller: caller, ask: caller - 2*hold.ReadReserve/timingScale},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.ask <= 0 {
