@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
@@ -34,3 +35,19 @@ func (i *onePrincipalIdentity) Principal(_ *http.Request, email string) (auth.Pr
 }
 
 var _ identity.PrincipalIdentity = (*onePrincipalIdentity)(nil)
+
+const (
+	tourGitHubGranted = "github-granted"
+	tourGitHubRefused = "github-refused"
+)
+
+var tourGitHubReaders = map[string]struct {
+	principal auth.Principal
+	user      githuboauth.User
+	token     string
+}{
+	tourGitHubGranted: {auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-github-granted"},
+		githuboauth.User{ID: 7101, Login: "granted-on-github"}, "throwaway_granted"},
+	tourGitHubRefused: {auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-github-refused"},
+		githuboauth.User{ID: 7102, Login: "refused-on-github"}, "throwaway_refused"},
+}

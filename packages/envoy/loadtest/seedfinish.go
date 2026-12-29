@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -190,9 +191,11 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 		if _, err := db.Exec(ctx, sqlRequestKeysDel); err != nil {
 			return fmt.Errorf("%s: %w", sqlRequestKeysDel, err)
 		}
-		var left int64
-		if err := db.QueryRow(ctx, sqlRequestKeysCount).Scan(&left); err != nil {
-			return fmt.Errorf("%s: %w", sqlRequestKeysCount, err)
+		bounded, cancel := context.WithTimeout(ctx, f.timeout)
+		defer cancel()
+		left, err := f.count(bounded, db, sqlRequestKeysCount, "")
+		if err != nil {
+			return err
 		}
 		if left != 0 {
 			return fmt.Errorf("request_keys still holds %d rows after the delete; the template would carry them", left)
@@ -215,23 +218,35 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending string) error {
 	bounded, cancel := context.WithTimeout(ctx, f.timeout)
 	defer cancel()
+	last := ""
 	for {
-		var n int64
-		if err := db.QueryRow(bounded, query).Scan(&n); err != nil {
-			if ctx.Err() == nil && bounded.Err() != nil {
-				return fmt.Errorf("%s: no answer before the wait's %s ended: %w", query, seconds(f.timeout), err)
-			}
-			return fmt.Errorf("%s: %w", query, err)
+		n, err := f.count(bounded, db, query, last)
+		if err != nil {
+			return err
 		}
 		if n == 0 {
 			return nil
 		}
+		last = fmt.Sprintf(" (at the last answer, "+pending+")", n)
 		if !sleepUntil(bounded, time.Now().Add(f.poll)) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			return fmt.Errorf(pending+" after %s", n, seconds(f.timeout))
 		}
+	}
+}
+
+func (f seedFinisher) count(bounded context.Context, db pgSession, query, last string) (int64, error) {
+	var n int64
+	err := db.QueryRow(bounded, query).Scan(&n)
+	switch {
+	case err == nil:
+		return n, nil
+	case errors.Is(bounded.Err(), context.DeadlineExceeded):
+		return 0, fmt.Errorf("%s: no answer before the wait's %s ended%s: %w", query, seconds(f.timeout), last, err)
+	default:
+		return 0, fmt.Errorf("%s: %w", query, err)
 	}
 }
 

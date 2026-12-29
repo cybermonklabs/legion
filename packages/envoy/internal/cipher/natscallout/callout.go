@@ -476,8 +476,6 @@ func asRefusal(err error) *Refusal {
 	return refuse(labelServiceFailed, "the service failed").because(err)
 }
 
-const userLife = 900 * time.Second
-
 func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
 	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 }
@@ -493,7 +491,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, req Request,
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(userLife)
+	expires := anchor.Add(natsgrant.CalloutUserLife)
 	if decision.Expires.Before(expires) {
 		expires = decision.Expires
 	}

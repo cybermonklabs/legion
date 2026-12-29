@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 func get(t testing.TB, url string) (int, string) {
 	t.Helper()

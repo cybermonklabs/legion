@@ -215,11 +215,12 @@ func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	hidden := make(map[string]bool, len(keys)-len(seen))
+	hidden := make(map[string]bool, len(keys))
 	for _, key := range keys {
-		if !slices.Contains(seen, key) {
-			hidden[key] = true
-		}
+		hidden[key] = true
+	}
+	for _, key := range seen {
+		delete(hidden, key)
 	}
 	return hidden, nil
 }

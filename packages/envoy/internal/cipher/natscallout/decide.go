@@ -151,6 +151,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID))
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
+	case config.NATSRoleService:
+		return natsgrant.RoleService()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
@@ -180,8 +182,12 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerDrill()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
-	case config.NATSRoleService:
-		return natsgrant.RoleService()
+	case config.NATSAuditRead:
+		return natsgrant.AuditRead()
+	case config.NATSAuditDrill:
+		return natsgrant.AuditDrill()
+	case config.NATSAuditDrillControl:
+		return natsgrant.AuditDrillControl()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -245,6 +251,15 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 		return natsgrant.FamilyGrantListener
 	default:
 		return natsgrant.FamilyGrantNone
+	}
+}
+
+func longestLogin(kind config.NATSServiceKind) time.Duration {
+	switch kind {
+	case config.NATSRoleService:
+		return natsgrant.MailLoginLife
+	default:
+		return longestServiceToken
 	}
 }
 
@@ -322,8 +337,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // (answerDeadline): an answer that ran out while the row was read admits nobody, since the
 // decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's life bounded: every answer passes the guard and the cap of
-// userLife in admit (callout.go), whatever decided it. Each answer it admits is placed in the
-// account the layout step of req's server gives its occupant (requestLayout).
+// natsgrant.CalloutUserLife in admit (callout.go), whatever decided it. Each answer it admits is
+// placed in the account the layout step of req's server gives its occupant (requestLayout).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	layout, refused := requestLayout(req)
 	if refused != nil {
@@ -558,7 +573,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 	}
-	if longest := began.Add(natsgrant.MailLoginLife); entry.Kind == config.NATSRoleService && caller.Expiry.After(longest) {
+	if longest := began.Add(longestLogin(entry.Kind)); caller.Expiry.After(longest) {
 		caller.Expiry = longest
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req, layout, caller)
