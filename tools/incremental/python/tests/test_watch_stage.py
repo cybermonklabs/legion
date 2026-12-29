@@ -24,7 +24,7 @@ import incremental_watch as watch
 from incremental_watch import _hooks, _places, _stage
 
 type Finish = Callable[..., watch.Record]
-OF_EACH = {"earlier", "began", "as_of", "wrote_in"}
+OF_EACH = {"earlier", "earlier_variables", "earlier_searched", "began", "as_of", "wrote_in"}
 
 
 @pytest.fixture
@@ -500,7 +500,7 @@ def test_a_change_during_the_check_is_seen(
     (root / "data").mkdir()
     names, is_over = _stage._names, False
 
-    def and_then_another(folder: str) -> set[str]:
+    def and_then_another(folder: str) -> dict[str, str]:
         found = names(folder)
         if is_over:
             subprocess.run(["touch", "data/other"], check=True)
@@ -515,6 +515,25 @@ def test_a_change_during_the_check_is_seen(
     monkeypatch.setattr(_stage, "_names", and_then_another)
     grow_older(root / "data")
     assert stage(work)["as_of"] == {}
+
+
+@pytest.mark.parametrize("command", ["mkdir data/given", "ln -s /etc data/given"])
+def test_a_name_that_is_another_kind_now_is_a_change(
+    command: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+    (root / "data/given").write_text("x")
+    grow_older(root / "data")
+
+    def work() -> None:
+        os.listdir("data")
+        replace(root / "data/own")
+        subprocess.run(["rm", "data/given"], check=True)
+        subprocess.run(command.split(), check=True)
+
+    record = stage(work)
+    assert record["dirs"] == ["data"]
+    assert record["as_of"] == {}
 
 
 def test_the_names_of_a_large_directory_are_not_read(
@@ -673,17 +692,18 @@ def test_without_the_library_a_program_is_said(stage: Finish) -> None:
 
 
 def test_a_project_in_a_directory_of_the_system() -> None:
-    places = _places.Places("/usr/src/app")
+    places = _places.places("/usr/src/app")
     assert not places.is_installed("/usr/src/app/words.txt")
     assert places.is_installed("/usr/lib/x")
     assert places.is_installed("/usr/src/other")
+    assert _places.places("/usr/src/app") is places
 
 
 def test_an_environment_inside_the_project_is_installed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(sys, "prefix", "/project/.venv")
-    places = _places.Places("/project")
+    places = _places.places("/project")
     assert places.is_installed("/project/.venv/lib/x.py")
     assert not places.is_installed("/project/lib/x.py")
 
