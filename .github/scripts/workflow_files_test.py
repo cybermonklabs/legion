@@ -142,6 +142,7 @@ class BackgroundStepsTest(unittest.TestCase):
             if step.get("id") == "free-disk" and step.get("background") is True
         ]
         self.assertEqual(1, len(cleanup), "expected one background step with id free-disk")
+        self.assertNotIn("if", steps[cleanup[0]], "free-disk must run in every job")
         waits = [i for i, step in enumerate(steps) if step.get("wait") == "free-disk"]
         self.assertEqual(1, len(waits), "expected one wait for free-disk")
         names = [step.get("name") for step in steps]
@@ -152,10 +153,10 @@ class BackgroundStepsTest(unittest.TestCase):
         self.assertLess(waits[0], names.index("Test exact labels"))
         self.assertTrue(
             any(
-                step.get("background") is not True and BEP_DIR_WRITE.search(shell_run(step))
+                "if" not in step and step.get("background") is not True and BEP_DIR_WRITE.search(shell_run(step))
                 for step in steps[:names.index("Validate exact request")]
             ),
-            "a foreground step must write BEP_DIR to $GITHUB_ENV before request validation",
+            "a foreground step with no if: must write BEP_DIR to $GITHUB_ENV before request validation",
         )
 
     def test_background_steps_have_ids_and_later_waits_and_write_no_runner_file(self):
@@ -176,7 +177,8 @@ class BackgroundStepsTest(unittest.TestCase):
                                 wait == step_id or (isinstance(wait, list) and step_id in wait)
                                 for wait in waits
                             )
-                            or any("wait-all" in later and later["wait-all"] in (None, True) for later in later_steps),
+                            or any("wait-all" in later and (later["wait-all"] is None or later["wait-all"] is True)
+                                   for later in later_steps),
                             f"background step {step_id} needs a later wait",
                         )
                         self.assertNotRegex(
