@@ -2213,6 +2213,43 @@ describe("a message whose person was told of a Stop does not come back", () => {
       })()
   );
 
+  test(
+    "a message that comes back waits as often as Dispatch answers neither its accept nor the read after it, and then shows once",
+    inRow(async () => {
+      const raw = personMail();
+      const dispatch = service();
+      const answer = dispatch.answer.bind(dispatch);
+      dispatch.answer = (url, init) =>
+        dispatch.silent && url.pathname.endsWith("/accept")
+          ? Response.json({ code: "UNAVAILABLE", error: "no answer" }, { status: 503 })
+          : answer(url, init);
+      dispatch.silent = true;
+      const host = await bootRecordedHost("told-no-answer", new ConfirmedJournal(), { dispatch });
+      await onPassClock(async (clock) => {
+        const relayed = async (delivered: number): Promise<readonly string[]> => {
+          const inbox = host.relay(1, raw, { delivered });
+          await clock.steppingUntil(
+            `the end of delivery ${delivered}`,
+            () => host.settled(inbox).length > 0,
+            60_000,
+            100
+          );
+          return host.settled(inbox);
+        };
+        for (const delivered of [2, 3, 4, 5]) {
+          expect(await relayed(delivered)).toEqual(["nak"]);
+          expect(reached(host)).toBe(0);
+          expect(host.shown("message not shown")).toEqual([]);
+        }
+
+        dispatch.silent = false;
+        expect(await relayed(6)).toEqual(["done"]);
+        expect(reached(host)).toBe(1);
+        expect(host.shown("message not shown")).toEqual([]);
+      });
+    })
+  );
+
   test.each([
     ["whose attempt is on record", { status: 403, code: "FORBIDDEN" }],
     ["whose accept is refused", { status: 404, code: "MESSAGE_NOT_FOUND" }],
