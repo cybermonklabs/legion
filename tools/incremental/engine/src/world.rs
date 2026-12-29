@@ -6,7 +6,7 @@
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, accepts, arguments, environment, host, variables};
+use crate::start::{ACCEPTED, accepts, arguments, environment, host, is_open_for_writing, variables};
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, Ref, RefCell};
@@ -18,6 +18,7 @@ use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Once;
 use std::time::{Duration, Instant, SystemTime};
 
 /// The answer for something that is there and may not be read.
@@ -57,6 +58,8 @@ pub struct World {
     learned: Cell<bool>,
     /// The answer to each [`Question::Load`], as the engine found it.
     loads: RefCell<BTreeMap<String, Answer>>,
+    /// The questions about files that somebody had open for writing when they were looked at.
+    written_to: RefCell<HashSet<Question>>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -282,6 +285,7 @@ impl World {
             fresh: Cell::new(None),
             learned: Cell::new(false),
             loads: RefCell::default(),
+            written_to: RefCell::default(),
         }
     }
 
@@ -550,8 +554,18 @@ impl World {
             {
                 Answer::Found(REFUSED.to_owned())
             }
-            Err(_) => Answer::Unknown,
+            Err(error) => {
+                if error.kind() == ErrorKind::ResourceBusy {
+                    self.written_to.borrow_mut().insert(question.clone());
+                }
+                Answer::Unknown
+            }
         })
+    }
+
+    /// Whether somebody had what this question asks about open for writing when it was looked at, so that it has no answer.
+    pub fn was_written_to(&self, question: &Question) -> bool {
+        self.written_to.borrow().contains(question)
     }
 
     /// How what the question asks is since a moment. `is_known` says that its answer was looked up at that moment and is the
@@ -607,6 +621,17 @@ impl World {
             _ => walk.see(Since::CannotTell),
         }
         walk.is
+    }
+
+    /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
+    /// put into a directory, or taken out, changes no answer that only says that the directory is there.
+    pub fn came_since(&self, question: &Question, moment: Moment) -> bool {
+        let is_older = |path: &String| {
+            let there = fs::metadata(self.place(path)).ok().filter(Metadata::is_dir);
+            there.is_some_and(|there| there.created().is_ok_and(|created| created < moment.time))
+        };
+        self.since(question, moment, false) != Since::Same
+            && !matches!(question, Question::File(path) | Question::Link(path) if is_older(path))
     }
 
     fn look(&self, question: &Question, at: &Path, walk: &mut Walk) {
@@ -698,10 +723,32 @@ fn hex(hash: Sha256) -> String {
     })
 }
 
+/// Opens a file to read it, and says whether somebody has it open for writing: what is read of it can be another thing than
+/// what it holds later, and its time does not show that. A read of a file of somebody else, about which the kernel answers
+/// nobody else, is as one of a file that nobody writes to. So is one on a file system that can't tell, which is said once.
+pub fn open(path: &Path) -> io::Result<(File, bool)> {
+    static SAID: Once = Once::new();
+    let file = File::open(path)?;
+    let is_written_to = is_open_for_writing(&file).unwrap_or_else(|error| {
+        if error != libc::EACCES {
+            let error = io::Error::from_raw_os_error(error);
+            SAID.call_once(|| {
+                eprintln!("nobody can tell whether a file is written to while it is read: {}: {error}", path.display());
+            });
+        }
+        false
+    });
+    Ok((file, is_written_to))
+}
+
+/// The digest of a file of the store, which is also copied to `to`.
+pub fn copy(from: &Path, to: Option<&Path>) -> io::Result<String> {
+    copy_from(File::open(from)?, to, &mut |_| {})
+}
+
 /// The digest of a file, which is also copied to `to`. `see` sees each part of its bytes.
-pub fn copy(from: &Path, to: Option<&Path>, see: &mut dyn FnMut(&[u8])) -> io::Result<String> {
+pub fn copy_from(mut from: File, to: Option<&Path>, see: &mut dyn FnMut(&[u8])) -> io::Result<String> {
     let _span = Span::new(Class::Hash);
-    let mut from = File::open(from)?;
     let mut to = to.map(File::create).transpose()?;
     let mut hash = Sha256::new();
     let mut part = vec![0; 1 << 17];
@@ -756,10 +803,13 @@ pub enum Object<'a> {
 }
 
 impl Object<'_> {
-    /// Its digest.
+    /// Its digest. Fails with [`ErrorKind::ResourceBusy`] where somebody writes to the file, or can ([`open`]).
     pub fn digest(&self) -> io::Result<String> {
         match self {
-            Self::File(path) => copy(path, None, &mut |_| {}),
+            Self::File(path) => match open(path)? {
+                (_, true) => Err(ErrorKind::ResourceBusy.into()),
+                (file, false) => copy_from(file, None, &mut |_| {}),
+            },
             Self::List(bytes) => Ok(digest(bytes)),
         }
     }

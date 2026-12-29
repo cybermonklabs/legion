@@ -21,6 +21,10 @@
 //! `state/starts.log` with how many entries that directory had, and the worker's process ID to `state/workers.log`. Where
 //! `mute.txt` is there, it says nothing at a start after `state/greeted` was written, as it is at its first start.
 
+//!
+//! The param of each unit also ends with what `given/<unit>.txt` holds when the project is loaded. A unit `count_<unit>`
+//! writes there how often it ran, by `state/count`, and no more than `state/limit` says.
+
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
 use std::path::{Path, PathBuf};
@@ -36,7 +40,10 @@ fn load() -> Vec<(String, String)> {
     let text = std::fs::read_to_string("pipeline.txt").unwrap_or_default();
     let hidden = std::fs::read_to_string("state/hidden.txt").unwrap_or_default();
     let line = |line: &str| {
-        line.split_once('=').map(|(unit, param)| (unit.trim().to_owned(), format!("{}{hidden}", param.trim())))
+        line.split_once('=').map(|(unit, param)| {
+            let given = std::fs::read_to_string(format!("given/{}.txt", unit.trim())).unwrap_or_default();
+            (unit.trim().to_owned(), format!("{}{given}{hidden}", param.trim()))
+        })
     };
     text.lines().filter_map(line).collect()
 }
@@ -100,6 +107,15 @@ fn touch() {
         std::thread::sleep(Duration::from_millis(10));
     }
     std::fs::write("extra.txt", "touched").expect("extra.txt");
+}
+
+/// Writes to `given/<unit>.txt` how often it did so.
+fn count(unit: &str) {
+    let number = |name: &str| std::fs::read_to_string(format!("state/{name}")).ok()?.trim().parse::<u32>().ok();
+    let ran = number("count").unwrap_or(0) + 1;
+    std::fs::create_dir_all("state").and_then(|()| std::fs::write("state/count", ran.to_string())).expect("its state");
+    let told = ran.min(number("limit").unwrap_or(u32::MAX)).to_string();
+    std::fs::create_dir_all("given").and_then(|()| std::fs::write(format!("given/{unit}.txt"), told)).expect("given");
 }
 
 /// Waits for the lock that a worker of an older process may still hold, takes it, makes a temporary directory, and gives
@@ -192,6 +208,13 @@ fn main() {
                 std::fs::create_dir_all("params").expect("params");
                 std::fs::write(format!("params/{other}.txt"), "written").expect("params");
             }
+            let mut outputs = json!({"out": {"path": format!("out/{name}.txt")}});
+            if let Some(other) = name.strip_prefix("count_") {
+                count(other);
+                let given = format!("given/{other}.txt");
+                incremental::clock::settle(&[PathBuf::from(&given)]);
+                outputs["given"] = json!({"path": given});
+            }
             let param = format!("{}{}", param(&units, name).unwrap_or_default(), lazy(name));
             let (input, out) = (format!("in/{name}.txt"), format!("out/{name}.txt"));
             std::fs::create_dir_all("out").expect("out");
@@ -199,7 +222,7 @@ fn main() {
                 .expect("out");
             incremental::clock::settle(&[PathBuf::from(&out)]);
             let asked = json!([[{"own": ["param", name]}, param], {"file": input}]);
-            let ran = json!({"unit": name, "ended": "done", "outputs": {"out": {"path": out}}, "asked": asked,
+            let ran = json!({"unit": name, "ended": "done", "outputs": outputs, "asked": asked,
                 "complete": true, "observed_by": "plug-in"});
             say(&json!({"ran": ran}));
         }

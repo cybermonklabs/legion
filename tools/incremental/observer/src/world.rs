@@ -471,6 +471,7 @@ impl World {
                 }
                 Err(error @ (EACCES | EPERM)) => answer::from(error),
                 // The stamp says that the file was there when the work asked, so a path that leads nowhere now is no answer.
+                // Nor is what a file holds that somebody writes to.
                 Ok(_) | Err(_) => Got::Unknown,
             },
         });

@@ -133,6 +133,11 @@ pub trait Started {
     fn wait(&mut self) -> Result<Option<String>>;
 }
 
+/// Whether somebody has this file open for writing, or mapped so. Fails where nobody can tell.
+pub fn is_open_for_writing(file: &std::fs::File) -> std::result::Result<bool, i32> {
+    watched::is_open_for_writing(file)
+}
+
 /// Starts a program and does not watch it.
 #[derive(Default)]
 pub struct Plain {
@@ -246,6 +251,10 @@ mod watched {
         Answer::Unknown
     }
 
+    pub fn is_open_for_writing(_: &std::fs::File) -> std::result::Result<bool, i32> {
+        Err(libc::ENOSYS)
+    }
+
     pub const NEVER_SEEN: &[&str] = &[];
 }
 
@@ -257,6 +266,7 @@ mod watched {
     use std::sync::Arc;
 
     pub use observer::NEVER_SEEN;
+    pub use observer::answer::is_open_for_writing;
 
     pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
         Ok(Box::new(Recorder(watch)))

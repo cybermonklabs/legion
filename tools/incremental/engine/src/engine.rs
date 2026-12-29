@@ -11,7 +11,7 @@ use crate::message::{
 use crate::place::Search;
 use crate::plugin::{Event, Plugin, Program};
 use crate::profile;
-use crate::reads::Reads;
+use crate::reads::{Places, Reads};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
@@ -23,6 +23,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
+
+/// Why nobody knows what a file holds, said after its name.
+const WRITTEN_TO: &str = "was open for writing when it was read, so what it holds later can be another thing";
 
 /// Why a record is not used for which nobody vouches.
 const UNSEEN: &str = "nobody saw all that its run did";
@@ -81,6 +84,13 @@ pub struct Engine<'a> {
     listed: BTreeMap<Option<String>, Answer>,
     /// The load of the plug-in, where it names one ([`crate::load`]).
     load: Option<load::State>,
+    /// What the plug-in read before this pass and answers from, each with its answer then, or `None` where that is not
+    /// known because it changed since ([`Engine::made_anew`]).
+    loaded: Vec<(Question, Option<Answer>)>,
+    /// Where each of these asks.
+    loaded_at: Places,
+    /// The number of the looks with which that was noted, where they were kept.
+    loaded_with: Option<u64>,
 }
 
 /// A unit about which a decision was made.
@@ -300,6 +310,9 @@ impl<'a> Engine<'a> {
             made_now: HashMap::new(),
             listed: BTreeMap::new(),
             load: None,
+            loaded: Vec::new(),
+            loaded_at: Places::default(),
+            loaded_with: None,
         })
     }
 
@@ -343,19 +356,135 @@ impl<'a> Engine<'a> {
         self.store
     }
 
-    /// Says that the load program runs, from the start of the run, or why it did not start: then no keep may rest on the
-    /// load in this run. Until the program ends, the answer to the load is one of this run alone, and no layer that rests on
-    /// it is kept for another run ([`Today::close`]).
-    pub fn begin_load(&mut self, load: &Load, program: std::result::Result<Program, String>) {
-        let answer = self.answer_to_the_load();
-        let (program, refused) = match program {
+    /// Starts the load program, at the start of the run. Where it does not start, no keep may rest on the load in this run.
+    /// Until the program ends, the answer to the load is one of this run alone, and no layer that rests on it is kept for
+    /// another run ([`Today::close`]).
+    pub fn begin_load(&mut self, load: &Load, starts: load::Starts) -> Result<()> {
+        let (began, answer) = (self.now()?, self.answer_to_the_load());
+        let (program, refused) = match starts(self.stamps()) {
             Ok(program) => (Some(program), None),
             Err(why) => {
                 eprintln!("load: nothing that rests on it is kept: it did not start: {why}");
                 (None, Some(format!("it did not start: {why}")))
             }
         };
-        self.load = Some(load::State { load: load.clone(), answer, program, refused });
+        self.load = Some(load::State { load: load.clone(), answer, program, began, starts, again: 0, refused });
+        Ok(())
+    }
+
+    /// Notes how that is now which the plug-in read before this run and answers from ([`Plugin::loaded`]).
+    pub fn note_loaded(&mut self) -> Result<()> {
+        let Some((then, at, questions)) = self.plugin.as_deref().and_then(Plugin::loaded) else { return Ok(()) };
+        let since = self.begin_looks()?.back_to(then, at);
+        let world = &self.world;
+        let is_same = |question: &Question| world.since(question, since, false) == Since::Same;
+        let as_read = |question: Question| {
+            let answer = world.answer(&question).filter(|_| is_same(&question));
+            (question, answer)
+        };
+        let loaded = questions.into_iter().map(as_read).collect();
+        self.set_loaded(loaded);
+        self.loaded_with = self.world.looks_number();
+        Ok(())
+    }
+
+    /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
+    /// had read it ([`Engine::note_loaded`]). What nobody of the run made counts in the next run, as each edit after a look.
+    pub fn made_anew(&mut self) -> Option<String> {
+        // The same looks: no unit ran, and the engine put nothing in its place.
+        if self.loaded.is_empty() || self.loaded_with.is_some() && self.loaded_with == self.world.looks_number() {
+            return None;
+        }
+        self.world.moved();
+        let is_other = |(question, was): &&_| self.is_another(question, was);
+        let others: Vec<Question> = self.loaded.iter().filter(is_other).map(|(question, _)| question.clone()).collect();
+        others.iter().find_map(|question| {
+            let unit = self.maker_of(question)?;
+            Some(format!("{unit} made {} anew after the load of the project had read it", text(question)))
+        })
+    }
+
+    /// Whether this unit, which ended or got its outputs back just now, made something anew that the plug-in had read
+    /// before.
+    pub fn changes_the_load(&self, unit: &str) -> bool {
+        let outputs = self.settled.get(unit).into_iter().flat_map(|settled| settled.outputs.values());
+        let mut paths = outputs.filter_map(|kept| match kept {
+            Kept::Path(path, _) => self.world.places().at(path),
+            Kept::Text(_) => None,
+        });
+        paths.any(|path| {
+            self.loaded_at.at(&path).any(|place| {
+                let (question, was) = &self.loaded[place];
+                self.is_another(question, was)
+            })
+        })
+    }
+
+    /// Whether the answer to this question is another one than it was, or can be.
+    fn is_another(&self, question: &Question, was: &Option<Answer>) -> bool {
+        let now = self.world.answer(question);
+        !was.as_ref().zip(now.as_ref()).is_some_and(|(was, now)| holds(was, now))
+    }
+
+    /// Takes what the plug-in read before this pass.
+    fn set_loaded(&mut self, loaded: Vec<(Question, Option<Answer>)>) {
+        self.loaded_at = Places::of(&self.world, loaded.iter().map(|(question, _)| question));
+        self.loaded = loaded;
+    }
+
+    /// A unit of this run that makes what this question asks about.
+    fn maker_of(&mut self, question: &Question) -> Option<String> {
+        let units = self.settled.keys().map(String::as_str);
+        self.reads.makers_of(&self.store, &self.world, question, units).into_iter().next()
+    }
+
+    /// Loads the project anew because of what a unit made, for one pass more. False where that can't be, or was done
+    /// [`load::AGAIN`] times.
+    pub fn loads_again(&mut self, why: &str) -> Result<bool> {
+        match &mut self.load {
+            Some(state) if state.again < load::AGAIN => state.again += 1,
+            _ => return Ok(false),
+        }
+        eprintln!("load: the units are decided again: {why}");
+        self.load_anew(why.to_owned())?;
+        Ok(true)
+    }
+
+    /// Starts the plug-in anew, so that it loads the project again, and its load program beside it, which says what that
+    /// reads. It ends before a unit runs, so what it read is from before all that the pass makes.
+    fn load_anew(&mut self, why: String) -> Result<()> {
+        let stamps = self.stamps();
+        let program = self.load.as_ref().map(|state| (state.starts)(stamps));
+        if let Some(plugin) = self.plugin.as_deref_mut() {
+            plugin.restart()?;
+            // What the old process numbered is not what the new one numbers.
+            self.facts.clear();
+            self.shared.clear();
+        }
+        self.world.moved();
+        let answer = self.answer_to_the_load();
+        let Some(state) = &mut self.load else { return Ok(()) };
+        (state.answer, state.refused) = (answer, Some(why));
+        let leaves_out = state.load.leaves_out.clone();
+        let read = program.map_or_else(
+            || Ok(Vec::new()),
+            |program| {
+                let mut program = program?;
+                program.greet().map_err(|error| error.to_string())?;
+                let (_, seen) = program.end_seen(&leaves_out).map_err(|error| error.to_string())?;
+                seen.map(|seen| load::read(seen, self.world.root(), &leaves_out)).ok_or("nobody watched it".to_owned())
+            },
+        );
+        self.loaded_with = None;
+        let loaded = match read {
+            Ok(read) => read.into_iter().map(|(question, answer)| (question, Some(answer))).collect(),
+            Err(why) => {
+                eprintln!("load: nobody can tell what it read, so not whether a unit makes that anew: {why}");
+                Vec::new()
+            }
+        };
+        self.set_loaded(loaded);
+        Ok(())
     }
 
     /// A new answer to the load, of this moment alone: no layer that rests on another one holds.
@@ -383,30 +512,27 @@ impl<'a> Engine<'a> {
     pub fn confirm_load(&mut self) -> Result<bool> {
         let Some(state) = self.load.as_mut() else { return Ok(true) };
         let Some(program) = state.program.take() else { return Ok(true) };
-        let (load, answer) = (state.load.clone(), state.answer.clone());
+        let (load, answer, run_began) = (state.load.clone(), state.answer.clone(), state.began);
         let old = self.store.facts.note(Question::Load(load::PROJECT.to_owned()), answer);
         let (began, cpu) = (Instant::now(), profile::children_cpu_ms());
-        let settled = self.settle_load(program, &load, old);
+        let settled = self.settle_load(program, &load, old, run_began);
         profile::note("load_wait_ms", u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         profile::note("load_cpu_ms", profile::children_cpu_ms().saturating_sub(cpu));
         let Err(why) = settled else { return Ok(true) };
         eprintln!("load: nothing that rests on it is kept: {why}");
-        if let Some(plugin) = self.plugin.as_deref_mut() {
-            plugin.restart()?;
-            // What the old process numbered is not what the new one numbers.
-            self.facts.clear();
-            self.shared.clear();
-        }
-        let answer = self.answer_to_the_load();
-        if let Some(state) = self.load.as_mut() {
-            (state.answer, state.refused) = (answer, Some(why));
-        }
+        self.load_anew(why)?;
         Ok(false)
     }
 
     /// Whether the load program gave each answer that rests on the load as the plug-in did, the recorder saw all that it
-    /// used, and all that it read is still as it read it, or why not.
-    fn settle_load(&mut self, mut program: Program, load: &Load, old: NoteNo) -> std::result::Result<(), String> {
+    /// used, all that it read is still as it read it, and no unit made any of that since `began`, or why not.
+    fn settle_load(
+        &mut self,
+        mut program: Program,
+        load: &Load,
+        old: NoteNo,
+        began: Moment,
+    ) -> std::result::Result<(), String> {
         program.greet().map_err(|error| format!("it did not say which plug-in it is: {error}"))?;
         let (name, version) = (program.name().to_owned(), program.version().to_owned());
         if (name.as_str(), version.as_str()) != (self.maker.plugin.as_str(), self.maker.version.as_str()) {
@@ -443,9 +569,28 @@ impl<'a> Engine<'a> {
         self.world.moved();
         let is_other = |(question, answer): &&Fact| !self.world.answer(question).is_some_and(|now| holds(answer, &now));
         if let Some((question, _)) = read.iter().find(is_other) {
+            self.note_again(question);
             return Err(format!("{} is not as it was when it read it", text(question)));
         }
+        // It can have read after a unit what the plug-in read before that. No answer that was compared shows it, as a unit
+        // that ran had no question to compare.
+        for (question, _) in &read {
+            if self.world.came_since(question, began)
+                && let Some(unit) = self.note_again(question)
+            {
+                return Err(format!("{unit} made {} while the project was loaded", text(question)));
+            }
+        }
         Ok(())
+    }
+
+    /// Notes that the project is loaded anew because of the unit that makes what this question asks about, where one does.
+    fn note_again(&mut self, question: &Question) -> Option<String> {
+        let unit = self.maker_of(question)?;
+        if let Some(state) = &mut self.load {
+            state.again += 1;
+        }
+        Some(unit)
     }
 
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
@@ -779,6 +924,8 @@ impl<'a> Engine<'a> {
 
     /// Keeps looks in [`Engine::hold`] from now on: the engine starts every unit itself, so it knows when one may write.
     pub fn share_looks(&self) {
+        // Another call on this engine can have kept looks before, and an edit since then counts now.
+        self.world.moved();
         self.world.share_looks();
     }
 
@@ -1437,7 +1584,14 @@ impl<'a> Engine<'a> {
             let said = ran.said_at.take().unwrap_or_else(|| self.clock().take(ran.outputs.values()));
             let mut search = self.world.places().search();
             for (name, output) in &ran.outputs {
-                match self.keep(output, &mut search)? {
+                let kept = self.keep(output, &mut search)?;
+                if let Some(path) = self.store.written_to().first()
+                    && !matches!(ran.complete, Complete::No(_))
+                {
+                    let path = path.display();
+                    ran.complete = Complete::No(format!("its output {name}: {path} {WRITTEN_TO}"));
+                }
+                match kept {
                     Ok(kept) => drop(outputs.insert(name.clone(), kept)),
                     Err(why) => {
                         ran.ended = Ended::Failed;
@@ -1729,6 +1883,12 @@ impl<'a> Engine<'a> {
             }
         }
         let facts = &self.store.facts;
+        for note in notes.iter().flat_map(|list| list.iter()) {
+            let question = facts.question(*note);
+            if facts.notes.get(*note).answer == Answer::Unknown && self.world.was_written_to(question) {
+                miss(format!("{} {WRITTEN_TO}", text(question)));
+            }
+        }
         for note in &before {
             let question = facts.notes.get(*note).question;
             let is_list = matches!(facts.questions.get(question), Question::Asks(_));

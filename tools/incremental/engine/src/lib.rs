@@ -27,7 +27,11 @@ use std::fmt;
 
 /// Why the engine stopped.
 #[derive(Debug)]
-pub struct Error(String);
+pub struct Error {
+    what: String,
+    /// Whether a run ended because a unit made something anew that was read before it ([`Error::read_too_early`]).
+    is_early: bool,
+}
 
 /// What the engine's own functions give.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -35,13 +39,24 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// An error that says this.
     pub fn new(what: impl Into<String>) -> Self {
-        Self(what.into())
+        Self { what: what.into(), is_early: false }
+    }
+
+    /// The error of a run whose results may come from what a unit of the same run made anew after it was read. Another run
+    /// repairs that.
+    pub fn read_too_early(what: impl Into<String>) -> Self {
+        Self { what: what.into(), is_early: true }
+    }
+
+    /// Whether it is one of [`Error::read_too_early`].
+    pub fn is_early(&self) -> bool {
+        self.is_early
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, to: &mut fmt::Formatter) -> fmt::Result {
-        to.write_str(&self.0)
+        to.write_str(&self.what)
     }
 }
 
@@ -54,6 +69,6 @@ pub(crate) trait On<T> {
 
 impl<T, E: fmt::Display> On<T> for std::result::Result<T, E> {
     fn on(self, what: impl fmt::Display) -> Result<T> {
-        self.map_err(|error| Error(format!("{what}: {error}")))
+        self.map_err(|error| Error::new(format!("{what}: {error}")))
     }
 }

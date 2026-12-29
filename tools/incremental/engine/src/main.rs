@@ -193,11 +193,16 @@ fn load_watch(options: &Options) -> Watch {
 
 /// Starts the load program that the plug-in names ([`load_watch`]), beside the plug-in, in each run, and gives it to the
 /// engine, which confirms the load once the units ended ([`incremental::load`]).
-fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) {
+fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) -> Result<()> {
     let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
-    let watch = Watch { stamps: engine.stamps(), ..load_watch(options) };
-    let program = recorder(watch).and_then(|starter| Program::launch(starter, command, root));
-    engine.begin_load(load, program.map_err(|error| error.to_string()));
+    let Watch { given, accepted, .. } = load_watch(options);
+    let starts = move |stamps| {
+        let (given, accepted) = (given.clone(), accepted.clone());
+        let watch = Watch { given, accepted, stamps, unmarked: true };
+        let program = recorder(watch).and_then(|starter| Program::launch(starter, command.clone(), root.clone()));
+        program.map_err(|error| error.to_string())
+    };
+    engine.begin_load(load, Box::new(starts))
 }
 
 fn run(options: &Options) -> Result<bool> {
@@ -215,7 +220,7 @@ fn run(options: &Options) -> Result<bool> {
         engine.force_all();
     }
     if let Some(load) = &load {
-        start_load(options, &mut engine, load, root);
+        start_load(options, &mut engine, load, root)?;
     }
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     tell_clocks(&engine);

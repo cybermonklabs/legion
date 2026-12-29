@@ -181,7 +181,10 @@ fn an_answer_that_rests_on_the_load_is_asked_again_where_the_load_read_another_t
 /// Each way in which the load does not agree with the plug-in, or is not seen whole: standard error says why, and the keep
 /// on the load does not stand, so the unit runs in the same run. The first run asks no param, as the unit has no record;
 /// the second asks it for the record of the first, and asks the load it too. No layer in the store rests on the load.
-fn keeps_nothing(fault: &str, what: &str, said: &str) {
+///
+/// The load starts once more where it does not hold: with the plug-in that starts anew. The first run asks a param of nobody,
+/// so two loads that differ show only in the second one, and `loads` says how many starts that makes.
+fn keeps_nothing(fault: &str, what: &str, said: &str, loads: usize) {
     let project = Project::new(&[("a", "one")]);
     project.scratch.write("states/one.txt", "");
     project.scratch.write(fault, what);
@@ -191,27 +194,28 @@ fn keeps_nothing(fault: &str, what: &str, said: &str) {
     let again = project.run();
     assert!(again.errors.contains(NOT_KEPT) && again.errors.contains(said), "{}", again.errors);
     assert!(again.units["a"].starts_with("ran"), "{:?} {}", again.units, again.errors);
-    assert_eq!(project.loads(), 2, "{}", again.errors);
+    assert_eq!(project.loads(), loads, "{}", again.errors);
 }
 
 #[test]
 fn two_loads_that_differ_keep_nothing_that_rests_on_the_load() {
-    keeps_nothing("differ.txt", "", r#"the two loads differ: {"own":["param","a"]}"#);
+    keeps_nothing("differ.txt", "", r#"the two loads differ: {"own":["param","a"]}"#, 3);
 }
 
 #[test]
 fn a_load_that_says_that_an_answer_is_not_all_keeps_nothing_that_rests_on_it() {
-    keeps_nothing("printed.txt", "", "is not all: it printed something");
+    keeps_nothing("printed.txt", "", "is not all: it printed something", 4);
 }
 
 #[test]
 fn a_load_that_the_recorder_did_not_see_whole_keeps_nothing_that_rests_on_it() {
-    keeps_nothing("gap.txt", ".", "the recorder did not see all that it used");
+    keeps_nothing("gap.txt", ".", "the recorder did not see all that it used", 4);
     // The load leaves out `state`, and this is another directory.
     keeps_nothing(
         "gap.txt",
         "states",
         "the recorder did not see all that it used: host: states: how much space is free",
+        4,
     );
 }
 
@@ -265,7 +269,7 @@ fn a_change_that_the_client_accepts_is_no_reason_against_the_load() {
         let said = project.run_with(&accepts);
         assert!(!said.errors.contains("load: "), "{}", said.errors);
     }
-    assert_eq!(project.loads(), 3, "one for each run");
+    assert_eq!(project.loads(), 4, "one for each run, and one for the plug-in that started anew in the first one");
 }
 
 /// The client hands the project something at a path that the load leaves out. A layer made with one such thing must not hold
@@ -525,4 +529,33 @@ fn a_unit_that_changes_what_the_load_reads_for_a_question_makes_a_unit_on_it_run
     let after = project.run_with(&["b"]);
     assert!(after.units["b"].starts_with("kept"), "{:?} {}", after.units, after.errors);
     assert!(!after.errors.contains("load: "), "{}", after.errors);
+}
+
+/// A unit makes anew what the second load of the run read: `count_u` writes a count that the load of `u` reads, and no keep
+/// may rest on the load any more, so it runs once in each pass. `u` then has the count from before. The units are decided
+/// again until the load read what is there at the end (seed 108794 of the search).
+#[test]
+fn a_unit_that_makes_anew_what_the_second_load_read_makes_the_run_load_again() {
+    let project = Project::new(&[("u", "p"), ("count_u", "c")]);
+    project.scratch.write("state/limit", "2");
+    let ran = project.run();
+    assert_eq!(
+        (project.scratch.read("given/u.txt"), project.scratch.read("out/u.txt")),
+        ("2".to_owned(), "p2in".to_owned())
+    );
+    assert!(ran.errors.contains("decided again: count_u made"), "{}", ran.errors);
+    assert_eq!(project.loads(), 3, "{}", ran.errors);
+    let after = project.run();
+    assert!(after.units.values().all(|how| how.starts_with("kept")), "{:?} {}", after.units, after.errors);
+}
+
+/// Where that never comes to an end, the run says so and does not end well: it never gives the old value as a success.
+#[test]
+fn a_unit_that_makes_anew_in_each_pass_what_the_load_read_ends_the_run_with_an_error() {
+    let project = Project::new(&[("u", "p"), ("count_u", "c")]);
+    let ran = project.engine(&[]);
+    let errors = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(2), "{errors}");
+    assert!(errors.contains("count_u made {\"file\":\"given/u.txt\"} anew after the load"), "{errors}");
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "", "it told of a unit as if the run had ended well");
 }

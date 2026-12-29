@@ -12,10 +12,11 @@ use incremental::engine::Engine;
 use incremental::message::{Answer, Do, Given, Handed, Observer, Question, Ran, Why};
 use incremental::plugin::{Event, Plugin, watched};
 use incremental::profile::{self, Class, Span};
-use incremental::start::{Pipes, Started, Watch, recorder};
+use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use incremental::{Error, Result};
+use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pythonize::{depythonize, pythonize};
@@ -25,7 +26,14 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
+
+create_exception!(
+    incremental_python,
+    ReadTooEarly,
+    PyRuntimeError,
+    "A unit made something anew that the host had read before the run: what it was used for may have the old one."
+);
 
 /// What a host says of the units that it runs, in the words of `message::Reply`.
 #[derive(Deserialize)]
@@ -85,6 +93,12 @@ impl Sink {
     }
 }
 
+/// What starts the program that starts the units. The recorder is made with the first unit that runs.
+enum Starter {
+    Watched(Watch),
+    Plain(Plain),
+}
+
 /// The process that called, as a plug-in.
 struct Inside {
     host: Py<PyAny>,
@@ -93,13 +107,14 @@ struct Inside {
     takes: usize,
     /// The number of the engine's looks ([`Plugin::look`]).
     look: Option<u64>,
+    loaded: (Instant, SystemTime, Vec<Question>),
     root: PathBuf,
     from: Receiver<Result<Said>>,
     events: VecDeque<Event>,
     open: HashMap<u64, HashSet<String>>,
     ended: u64,
-    /// How the recorder starts the program that starts the units, until it did.
-    watch: Option<Watch>,
+    /// What starts the program that starts the units, until it did: the recorder, or nobody that watches.
+    starter: Option<Starter>,
     command: Vec<OsString>,
     process: Option<(Box<dyn Started>, Option<Pipes>)>,
     clock: Times,
@@ -183,6 +198,10 @@ impl Plugin for Inside {
         self.ended
     }
 
+    fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
+        Some(self.loaded.clone())
+    }
+
     fn look(&mut self, number: Option<u64>) {
         self.look = number;
     }
@@ -220,9 +239,12 @@ impl Plugin for Inside {
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
-        if let Some(watch) = self.watch.take() {
+        if let Some(starter) = self.starter.take() {
             let _span = Span::new(Class::Start);
-            let mut process = recorder(watch)?.start(&self.command, &self.root)?;
+            let mut process = match starter {
+                Starter::Watched(watch) => recorder(watch)?.start(&self.command, &self.root)?,
+                Starter::Plain(mut plain) => plain.start(&self.command, &self.root)?,
+            };
             let pipes = process.pipes();
             self.process = Some((process, pipes));
         }
@@ -273,11 +295,14 @@ struct Asked {
     root: PathBuf,
     wanted: Vec<String>,
     jobs: usize,
+    watch: bool,
     given: Vec<String>,
     accepted: Vec<String>,
     command: Vec<OsString>,
     name: String,
     version: String,
+    /// What the host read of the project before, and since when.
+    loaded: (Instant, SystemTime, Vec<Question>),
 }
 
 /// What became of a unit: how, its name, and why.
@@ -310,11 +335,17 @@ fn whole(
             was.display()
         );
     }
-    let watch = Watch {
-        given: asked.given,
-        accepted: asked.accepted,
-        stamps: store.stamps()?,
-        unmarked: false,
+    let starter = if asked.watch {
+        Starter::Watched(Watch {
+            given: asked.given,
+            accepted: asked.accepted,
+            stamps: store.stamps()?,
+            unmarked: false,
+        })
+    } else {
+        Starter::Plain(Plain {
+            given: Some(asked.given),
+        })
     };
     let mut plugin = Inside {
         host,
@@ -322,12 +353,13 @@ fn whole(
         version: asked.version,
         takes: asked.jobs,
         look: None,
+        loaded: asked.loaded,
         root: world.place(""),
         from,
         events: VecDeque::new(),
         open: HashMap::new(),
         ended: 0,
-        watch: Some(watch),
+        starter: Some(starter),
         command: asked.command,
         process: None,
         clock,
@@ -362,8 +394,16 @@ fn whole(
 /// it the way to say what became of a unit, `host.answer(questions, look)` gives the answers, and `host.run(work)` begins to
 /// run units and comes back at once. While `look` is the same number, what the host read of the project for one answer serves
 /// the others ([`Plugin::look`]); where it is `None`, nothing does.
+///
+/// `command` starts the units, and starts itself with the first one that runs. Where `watch` is true it runs under the general
+/// recorder, which says what each unit used beside what the host says. Where it is false nobody watches, and a unit is kept
+/// only where the host vouches for its record.
+///
+/// `loaded` holds questions about what the host read of the project before this call and answers from, and `loaded_since`
+/// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
+/// this raises `ReadTooEarly` ([`Plugin::loaded`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, given, accepted, command, name, version, host))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -375,14 +415,23 @@ fn settle(
     root: PathBuf,
     wanted: Vec<String>,
     jobs: usize,
+    watch: bool,
     given: Vec<String>,
     accepted: Vec<String>,
     command: Vec<OsString>,
     name: String,
     version: String,
     host: Py<PyAny>,
+    loaded: Bound<PyAny>,
+    loaded_since: (u64, u64),
 ) -> PyResult<Vec<Told>> {
     let began = Instant::now();
+    let (age, then) = (
+        Duration::from_nanos(loaded_since.0),
+        Duration::from_nanos(loaded_since.1),
+    );
+    let since = began.checked_sub(age).unwrap_or(began);
+    let loaded = (since, SystemTime::UNIX_EPOCH + then, depythonize(&loaded)?);
     profile::begin();
     let (to, from) = channel();
     let clock = Times::default();
@@ -397,17 +446,22 @@ fn settle(
         root,
         wanted,
         jobs,
+        watch,
         given,
         accepted,
         command,
         name,
         version,
+        loaded,
     };
-    let told = py.detach(|| whole(asked, host, from, clock).map_err(|error| error.to_string()));
+    let told = py.detach(|| whole(asked, host, from, clock));
     if profile::is_on() {
         profile::write(began);
     }
-    told.map_err(PyRuntimeError::new_err)
+    told.map_err(|error| match error.is_early() {
+        true => ReadTooEarly::new_err(error.to_string()),
+        false => PyRuntimeError::new_err(error.to_string()),
+    })
 }
 
 /// The digests of what a pickle holds and of the places of its code in the source files ([`contents::contents`]).
@@ -521,6 +575,7 @@ fn because(why: &Why) -> String {
 #[pymodule]
 fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_class::<Sink>()?;
+    module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(settle, module)?)
 }

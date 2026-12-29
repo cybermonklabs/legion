@@ -858,6 +858,9 @@ pub fn found(from: &mut Sources, question: QuestionNo, full: Full, search: &mut 
         (Some(value), None) => Some(Back::Value(Rc::new(value))),
         (None, Some(path)) => {
             let content = from.store.put(&from.world.place(&path.to_string_lossy()), search)?;
+            if !from.store.written_to().is_empty() {
+                return Err(wrong(from, question, "a file that somebody still has open for writing"));
+            }
             Some(Back::File(content.ok_or_else(|| wrong(from, question, "a file that is not there"))?))
         }
         (None, None) => None,

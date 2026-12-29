@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 pub struct Scratch(PathBuf);
 
@@ -101,6 +101,8 @@ pub struct Closures<'a> {
     pub places: BTreeMap<String, String>,
     /// What it does at the start of each request for answers, as a plug-in that looks at the project once for each.
     pub begin: Option<Box<dyn FnMut() + 'a>>,
+    /// What it read before the engine asked anything, and since when.
+    pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     events: VecDeque<Event>,
@@ -126,6 +128,7 @@ impl<'a> Closures<'a> {
             ended: Cell::new(0),
             places: BTreeMap::new(),
             begin: None,
+            loaded: None,
             clock: None,
             events: VecDeque::new(),
         }
@@ -169,6 +172,10 @@ impl Plugin for Closures<'_> {
 
     fn places(&self) -> BTreeMap<String, String> {
         self.places.clone()
+    }
+
+    fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
+        self.loaded.clone()
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {

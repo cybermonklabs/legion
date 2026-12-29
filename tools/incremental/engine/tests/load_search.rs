@@ -51,6 +51,8 @@ const VALUES: [&str; 3] = ["a", "b", ""];
 const HIDDEN: [&str; 3] = ["h0", "h1", "h2"];
 /// The most units in a project.
 const MOST: usize = 5;
+/// What the engine says where a run can't bring a result up to date that rests on what the load read ([`State`]).
+const TOO_EARLY: &str = "anew after the load of the project had read it. Run again: this run may have used the old one";
 /// How long a run of the engine may take.
 const DEADLINE: Duration = Duration::from_secs(180);
 
@@ -286,6 +288,11 @@ impl State {
     /// Whether the param of the unit is another text in each load.
     fn is_random(&self, unit: &str) -> bool {
         self.spec(unit).is_some_and(|spec| spec.words.iter().any(|word| word.ends_with(":rand")))
+    }
+
+    /// Whether a unit gives another output each time that it runs, or can, as it reads one that does.
+    fn makes_another_thing_each_time(&self) -> bool {
+        (0..self.units.len()).any(|unit| self.is_random(&format!("u{unit}")))
     }
 
     /// Whether no answer about the unit rests on the load: it says `free`, or the unit that makes it does.
@@ -552,6 +559,8 @@ struct Counts {
     held_a_worker: usize,
     /// Runs whose plug-in says nothing at its second start: they ended with the engine's error, or without a second start.
     mute_ended: usize,
+    /// Runs that ended with the error that a unit made something anew after the load had read it.
+    too_early: usize,
     mute_quiet: usize,
 }
 
@@ -584,6 +593,7 @@ impl Counts {
         self.restarts += other.restarts;
         self.held_a_worker += other.held_a_worker;
         self.mute_ended += other.mute_ended;
+        self.too_early += other.too_early;
         self.mute_quiet += other.mute_quiet;
     }
 
@@ -603,7 +613,7 @@ impl Counts {
              unit that they do not need {}; ran in a pass and restored in a later one {}; loads started {}, runs in which \
              nothing on the load was kept {}, second passes {}; starts of the plug-in {}, of them anew in \
              a run {}, with a worker {}; plug-in mute at its second start: the run ended with the error {}, no second \
-             start {}; steps: {}",
+             start {}; runs that ended with the error that a unit made anew what the load had read {}; steps: {}",
             self.sequences,
             self.runs,
             self.statuses,
@@ -631,6 +641,7 @@ impl Counts {
             self.held_a_worker,
             self.mute_ended,
             self.mute_quiet,
+            self.too_early,
             kinds.collect::<Vec<_>>().join(", "),
         )
     }
@@ -872,7 +883,8 @@ impl Search {
     /// A unit that ran read outputs as it ran (`e:`), and as its param was asked (`q:`, or each source for a free unit),
     /// which is after each unit that it needs ended. A unit that is kept read nothing in this run but its param, and only
     /// a free param is read as the unit is decided: an output that the unit does not need may be written anew after that,
-    /// as nothing orders the two.
+    /// as nothing orders the two. What the load read (`e:`) is not among them: a run in which a unit wrote that anew after
+    /// the load loads the project again, or does not end well.
     fn read_late(&self, said: &Said, unit: &str, ran: bool) -> bool {
         let root = self.root();
         let stable = |of: &str| {
@@ -884,7 +896,7 @@ impl Search {
         let words = self.state.spec(unit).map_or(&[][..], |spec| &spec.words[..]);
         let needs = |of: &str| words.iter().any(|word| word.strip_prefix("needs:") == Some(of));
         words.iter().filter_map(|word| word.split_once(":out:")).any(|(when, of)| {
-            let ordered = (when == "q" || free) && needs(of);
+            let ordered = (when == "q" || free) && needs(of) || when == "e" && !free;
             (ran || free) && !ordered && !stable(of)
         })
     }
@@ -941,7 +953,8 @@ impl Search {
             let ended = wait_for_programs(&root);
             end_workers(&root);
             ended?;
-            if !matches!(code, Some(0 | 1)) {
+            let is_early = code == Some(2) && errors.contains(TOO_EARLY) && self.state.makes_another_thing_each_time();
+            if !matches!(code, Some(0 | 1)) && !is_early {
                 return Err(format!("from nothing the engine did not end well ({code:?}):\n{errors}"));
             }
             printed = out;
@@ -1002,10 +1015,16 @@ impl Search {
     fn run(&mut self, words: &[String], jobs: usize) -> Result<(), String> {
         self.counts.runs += 1;
         let said = self.engine("run", words, jobs);
-        if !matches!(said.code, Some(0 | 1)) {
-            return Err(format!("the engine did not end well ({:?}):\n{}", said.code, said.errors));
+        match said.code {
+            Some(0 | 1) => self.check(&said, Check::Run),
+            // It says itself that a result can come from an old output, so there is nothing to compare. Only a unit that
+            // makes another thing each time brings that about.
+            Some(2) if said.errors.contains(TOO_EARLY) && self.state.makes_another_thing_each_time() => {
+                self.counts.too_early += 1;
+                Ok(())
+            }
+            code => Err(format!("the engine did not end well ({code:?}):\n{}", said.errors)),
         }
-        self.check(&said, Check::Run)
     }
 
     /// Some units, by name, or all where it picks none.
@@ -1356,6 +1375,10 @@ impl Search {
                 // The run may have seen the project before the edit and after it: the next run is checked.
                 match said.code {
                     Some(0 | 1) => Ok(()),
+                    Some(2) if said.errors.contains(TOO_EARLY) => {
+                        self.counts.too_early += 1;
+                        Ok(())
+                    }
                     code => Err(format!("the engine did not end well ({code:?}):\n{}", said.errors)),
                 }
             }
@@ -1768,19 +1791,21 @@ fn a_unit_that_ran_on_the_output_of_a_keep_on_the_load_runs_again_once_that_keep
     assert_eq!(case.out(2), case.made_from(2, 1), "{errors}");
 }
 
-/// The load reads an output that is another one in each run, as one with a time in it, so it never holds. Each run has one
-/// pass more, in which each unit that rests on the load runs without asking, and no further pass for the load: each run
-/// ends, with one load. (In the first run the load may read that output after its unit wrote it.)
+/// The load reads an output that is another one each time that it is made, as one with a time in it, so what u1 made from
+/// the load is never made from what is there at the end. Each run loads the project three times more, and ends with an error.
 #[test]
-fn a_load_that_never_holds_costs_one_pass_more_and_no_more() {
+fn a_load_that_never_settles_ends_the_run_with_an_error() {
     let case = Case::new("never", &[("p0", &["e:rand"]), ("p1", &["e:out:u0", "needs:u0"])]);
     let loads = || text(&case.root().join("state/loads.log")).lines().count();
+    let mut before = 0;
     for number in 1..=3 {
-        let (said, errors) = case.run();
-        assert_eq!(said["u1"], "ran", "run {number}: {errors}");
-        assert_eq!(loads(), number, "run {number}: {errors}");
-        let said = errors.matches("load: nothing that rests on it is kept").count();
-        assert!(said == 1 || number == 1 && said == 0, "run {number}: {errors}");
+        let (code, _, errors) = finish(case.start());
+        wait_for_programs(&case.root()).unwrap();
+        // Three times because of `u0`, and once more where the two loads of the first pass differ.
+        let count = loads() - before;
+        before += count;
+        assert!(code == Some(2) && (4..=5).contains(&count), "run {number}: {code:?} after {count} loads: {errors}");
+        assert!(errors.contains(TOO_EARLY), "run {number}: {errors}");
     }
 }
 

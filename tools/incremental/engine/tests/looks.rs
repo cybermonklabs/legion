@@ -9,7 +9,7 @@ use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Unit,
 use serde_json::json;
 use std::cell::Cell;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Long enough that what was written before has an older time than what comes now.
 fn later() {
@@ -283,4 +283,87 @@ fn what_was_worked_out_of_whose_output_is_read_is_as_if_each_path_were_compared_
         assert_eq!(engine.reads(&readers, makers), want(&outputs[..count]), "with {count} outputs");
     }
     assert!(want(&outputs).len() > 10, "{:?}", want(&outputs));
+}
+
+/// A plug-in in the process of its host loaded the project before the run: `u` is made from what the load read of `given`,
+/// and `m` makes `given`. Where `m` makes it anew, `u` may have the old one, and the run does not end well. Where `m` makes
+/// the same again, or where somebody else edits what no unit makes, it does.
+#[test]
+fn a_run_ends_with_an_error_where_a_unit_made_anew_what_the_load_of_the_host_had_read() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let run_with = |edit: &dyn Fn()| {
+        later();
+        let since = (Instant::now(), SystemTime::now());
+        let read = |path: &str| std::fs::read_to_string(scratch.path(path)).unwrap_or_default();
+        let (given, other) = (read("given"), read("other"));
+        edit();
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(name) if name == "u" => value(json!({"asks": [{"own": ["given", ""]}]})),
+            Question::Asks(_) => value(json!({"asks": [file("in")]})),
+            Question::Own(..) => found(&format!("{given} {other}")),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            if name == "m" {
+                scratch.write("given", &scratch.read("in"));
+                return with_path(done("m", vec![Asked::Alone(file("in"))]), "text", "given");
+            }
+            scratch.write("u.out", &given);
+            let own =
+                Asked::Got(Question::Own("given".to_owned(), String::new()), Answer::Found(format!("{given} {other}")));
+            with_path(done("u", vec![own]), "text", "u.out")
+        };
+        let mut plugin = Closures::new(vec![unit("m"), unit("u")], answer, run);
+        plugin.loaded = Some((since.0, since.1, vec![file("given"), file("other")]));
+        drive(&mut scratch.engine(&mut plugin), &[], 1)
+    };
+    let nothing = || {};
+    let error = run_with(&nothing).expect_err("`u` has no value of `given`, and the run ended well");
+    assert!(error.is_early() && error.to_string().starts_with("m made"), "{error}");
+    assert!(!scratch.path("u.out").exists(), "`u` started after `m` had made what it is given");
+    let ran = |ends: Result<std::collections::BTreeMap<String, End>, incremental::Error>| {
+        let ends = ends.unwrap_or_else(|error| panic!("{error}"));
+        ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..))).map(|(unit, _)| unit).collect::<Vec<_>>()
+    };
+    assert_eq!(ran(run_with(&nothing)), ["u"], "the next run has what `m` made");
+    assert_eq!(scratch.read("u.out"), "1");
+    assert!(ran(run_with(&nothing)).is_empty());
+    // `m` runs again and makes the same.
+    scratch.write("given", "0");
+    assert!(run_with(&nothing).is_err(), "`given` came back from the store after the load had read another one");
+    // Somebody else edits what no unit makes, after the load read it: that counts in the next run.
+    assert!(ran(run_with(&nothing)).iter().all(|unit| unit == "u"));
+    assert!(ran(run_with(&|| scratch.write("other", "edited"))).is_empty());
+    assert_eq!(ran(run_with(&nothing)), ["u"]);
+    // The same for an edit of what `m` makes, between the load and the run: the engine puts it back, and `u` never had it.
+    assert!(run_with(&|| scratch.write("given", "7")).is_err());
+}
+
+/// The load of the host only asked whether something is there: the file that `m` makes, or the directory that comes with it.
+#[test]
+fn what_the_load_of_the_host_did_not_find_and_a_unit_then_made_ends_the_run_with_an_error() {
+    for (asked, is_early) in [("made/given", true), ("made", true), ("other", false)] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let run_again = || {
+            later();
+            let since = (Instant::now(), SystemTime::now());
+            let answer = |_: Option<&str>, asked: &Question| match asked {
+                Question::Asks(_) => value(json!({"asks": [file("in")]})),
+                _ => yes(asked),
+            };
+            let run = |_: &str| {
+                scratch.write("made/given", &scratch.read("in"));
+                with_path(done("m", vec![Asked::Alone(file("in"))]), "text", "made/given")
+            };
+            let mut plugin = Closures::new(vec![unit("m")], answer, run);
+            plugin.loaded = Some((since.0, since.1, vec![Question::Link(asked.to_owned())]));
+            let mut engine = scratch.engine(&mut plugin);
+            let ends = drive(&mut engine, &[], 1);
+            (ends.map(|_| ()).map_err(|error| error.is_early()), engine.looked_again())
+        };
+        assert_eq!(run_again().0, if is_early { Err(true) } else { Ok(()) }, "{asked}");
+        assert_eq!(run_again(), (Ok(()), 0), "{asked}: nothing ran, so nothing is looked at a second time");
+    }
 }

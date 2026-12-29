@@ -36,6 +36,12 @@ pub trait Plugin {
     fn reads_from(&self) -> Option<(Instant, SystemTime)> {
         None
     }
+    /// What it read of the project before the engine asked it anything, and answers from, such as a file that the load read
+    /// beside its code; with a moment before the first of these reads, on the steady clock and on the system clock. Where a
+    /// unit of the run makes one of these anew, the run ends with [`Error::read_too_early`] ([`crate::drive`]).
+    fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
+        None
+    }
     /// How many units it said to have ended so far, whether [`Plugin::event`] gave them already or not.
     fn ended(&self) -> u64;
     /// Comes before each question, with the number of the looks of the engine that its answer goes with

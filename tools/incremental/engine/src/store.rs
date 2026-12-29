@@ -139,6 +139,7 @@ pub struct Store {
     files: HashSet<String>,
     checked: RefCell<HashSet<String>>,
     used: RefCell<BTreeSet<String>>,
+    written_to: RefCell<Vec<PathBuf>>,
     /// The questions and notes of all that was read.
     pub facts: Facts,
     /// The files of records that were refused when the store was opened, with the reason.
@@ -164,6 +165,7 @@ impl Store {
             withdrawn: RefCell::default(),
             files: HashSet::new(),
             checked: RefCell::default(),
+            written_to: RefCell::default(),
             used: RefCell::default(),
             facts: Facts::default(),
             refused: Vec::new(),
@@ -399,7 +401,7 @@ impl Store {
             return None;
         }
         if !self.checked.borrow().contains(digest) {
-            world::copy(&object, None, &mut |_| {}).ok().filter(|now| now == digest)?;
+            world::copy(&object, None).ok().filter(|now| now == digest)?;
             self.checked.borrow_mut().insert(digest.to_owned());
         }
         Some(object)
@@ -432,6 +434,12 @@ impl Store {
         Ok(())
     }
 
+    /// The files that somebody had open for writing when they were copied into the store, since this was asked last. What the
+    /// store has of them can be another thing than what they hold later.
+    pub fn written_to(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.written_to.borrow_mut())
+    }
+
     /// Copies what is at this path into the store, and looks in its bytes for the places. Gives its content as the engine
     /// answers it, or `None` where nothing is there.
     pub fn put(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
@@ -447,7 +455,11 @@ impl Store {
         let digest = match object {
             Object::File(path) => {
                 search.begin();
-                world::copy(path, Some(&scratch), &mut |part| search.part(part))?
+                let (file, is_written_to) = world::open(path)?;
+                if is_written_to {
+                    self.written_to.borrow_mut().push(path.to_owned());
+                }
+                world::copy_from(file, Some(&scratch), &mut |part| search.part(part))?
             }
             Object::List(bytes) => {
                 search.whole(bytes);
@@ -487,7 +499,7 @@ impl Store {
             return Ok(false);
         }
         if kind != Kind::Tree {
-            return Ok(world::copy(&object, None, &mut |_| {})? == digest);
+            return Ok(world::copy(&object, None)? == digest);
         }
         let list = fs::read(&object)?;
         let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
@@ -594,7 +606,7 @@ impl Store {
             return Ok(false);
         }
         if kind != Kind::Tree {
-            let same = world::copy(&object, Some(path), &mut |_| {})? == digest;
+            let same = world::copy(&object, Some(path))? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
             fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
             return Ok(same);

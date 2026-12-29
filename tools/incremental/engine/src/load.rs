@@ -13,8 +13,14 @@
 use crate::message::{Answer, Complete, Given, Load, Question};
 use crate::plugin::Program;
 use crate::start::Seen;
-use crate::world::digest;
+use crate::world::{Moment, Stamps, digest};
 use std::path::Path;
+
+/// Starts the load program, with the digests that the engine knows.
+pub type Starts = Box<dyn Fn(Stamps) -> std::result::Result<Program, String>>;
+
+/// How often a run loads the project anew at most, each time because a unit made something that the load read before.
+pub const AGAIN: usize = 3;
 
 /// The load of a plug-in in one run.
 pub struct State {
@@ -24,6 +30,12 @@ pub struct State {
     pub answer: Answer,
     /// The load program, until it is asked and ends, once the units of the first pass ended.
     pub program: Option<Program>,
+    /// A moment before any unit of this run could make something.
+    pub began: Moment,
+    /// How the load program starts, for each time that the project is loaded anew in this run.
+    pub starts: Starts,
+    /// How often it was loaded anew because a unit had made something anew that the load before had read.
+    pub again: usize,
     /// Why the load does not hold in this run, where it does not: no keep may rest on it then.
     pub refused: Option<String>,
 }
