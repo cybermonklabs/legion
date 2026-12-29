@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -11,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -80,7 +80,7 @@ func newToldRig(t *testing.T, settings answerSettings) *answerRig {
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
-	rig.expire(t, lost)
+	rig.ageOut(t, lost)
 	back := expiryReturn{confirms: true}
 	told := expiryAnswerOf(t, rig.send(t, rig.registration(t, back)))
 	if !told.gap || told.key == nil {
@@ -94,13 +94,6 @@ func newToldRig(t *testing.T, settings answerSettings) *answerRig {
 	}
 	rig.listen(t, settings)
 	return rig
-}
-
-func (r *answerRig) expire(t *testing.T, through uint64) {
-	t.Helper()
-	if err := r.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
-		t.Fatalf("remove the messages through %d from the stream: %v", through, err)
-	}
 }
 
 func (r *answerRig) marked(t *testing.T) bool {
@@ -226,13 +219,22 @@ func (r *answerRig) acknowledged(t *testing.T) (deliveries []string) {
 	return deliveries
 }
 
-func (r *answerRig) stored(t *testing.T) int {
+// stored returns what the session's record holds of its expired mail after each write since the rig listens that took the
+// mark of a notice away. The judgement beside the relay's start writes the record too, and leaves the mark.
+func (r *answerRig) stored(t *testing.T) []string {
 	t.Helper()
-	subjects, _ := r.seen(t)
-	writes := 0
-	for _, subject := range subjects {
-		if subject == "$KV."+bus.KnownSessionBucket+"."+r.sessionID {
-			writes++
+	subjects, bodies := r.seen(t)
+	var writes []string
+	for i, subject := range subjects {
+		if subject != "$KV."+bus.KnownSessionBucket+"."+r.sessionID {
+			continue
+		}
+		var record session.KnownSession
+		if err := json.Unmarshal(bodies[i], &record); err != nil {
+			t.Fatalf("decode a write of the session's record: %v", err)
+		}
+		if !record.Expiry.Told {
+			writes = append(writes, string(mustJSON(t, record.Expiry)))
 		}
 	}
 	return writes
@@ -245,7 +247,7 @@ func (r *answerRig) requireLaterLossTold(t *testing.T, unread ...uint64) {
 	r.relays.setOwned(false)
 	lost := r.store(t, r.inbox())
 	r.pass(t, walkedAge+time.Hour)
-	r.expire(t, lost)
+	r.ageOut(t, lost)
 	r.requireLoss(t, "after a message expired unread behind the session's answer", expiryReturn{}, slices.Min(append(unread, lost)))
 }
 
@@ -376,6 +378,7 @@ func TestTheListenerAnswersTheRepeatOfAnAnsweredMessage(t *testing.T) {
 	rig := newToldRig(t, answerSettings{repeatWait: answerRepeatWait})
 	seq := rig.store(t, rig.inbox())
 	frame := firstFrame(t, rig)
+	rig.awaitStartJudged(t)
 	rig.failWrites(1)
 	rig.standIn.reply(frame, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
@@ -383,8 +386,8 @@ func TestTheListenerAnswersTheRepeatOfAnAnsweredMessage(t *testing.T) {
 	if got, want := rig.acknowledged(t), []string{fmt.Sprintf("message %d as delivery 2", seq)}; !slices.Equal(got, want) {
 		t.Errorf("the listener acknowledged %q, want %q", got, want)
 	}
-	if writes := rig.stored(t); writes != 1 {
-		t.Errorf("the session's record was written %d times, want once, at the repeat", writes)
+	if writes := rig.stored(t); len(writes) != 1 {
+		t.Errorf("the session's record was written %d times, want once, at the repeat:\n%s", len(writes), strings.Join(writes, "\n"))
 	}
 	if delivered := rig.consumer(t).Delivered.Consumer; delivered != 2 {
 		t.Errorf("the server delivered %d times, want the message and its one repeat", delivered)
@@ -470,7 +473,7 @@ func TestAnAnswerThatIsNotTheFirstAfterANoticeWaitsForNoWrite(t *testing.T) {
 
 func newOldMailRig(t *testing.T, settings answerSettings, messages int) (*answerRig, *testnats.Proxy, []uint64) {
 	t.Helper()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	proxy := testnats.StartProxy(t, url)
 	client := relayRigClient(t, proxy.URL(), bus.WithKeepInterval(backgroundReadsHeld))
 	relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, url, proxy.URL(), nil, nil), url, relayPauseFirst, relayPauseMax, nil)
@@ -482,7 +485,7 @@ func newOldMailRig(t *testing.T, settings answerSettings, messages int) (*answer
 	}
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before the session reads it", stored[0])
-	rig.fake.Set(time.Now().Add(walkedAge))
+	rig.setClock(time.Now().Add(walkedAge))
 	return rig, proxy, stored
 }
 
@@ -595,8 +598,8 @@ func TestAHeldAcknowledgementNeedsNoWriteOnceAnotherAnswerRemovedTheMark(t *test
 	if got := rig.acknowledged(t); !slices.Equal(got, want) {
 		t.Errorf("the listener acknowledged %q, want %q", got, want)
 	}
-	if writes := rig.stored(t); writes != 1 {
-		t.Errorf("the session's record was written %d times, want once, at the second answer", writes)
+	if writes := rig.stored(t); len(writes) != 1 {
+		t.Errorf("the session's record was written %d times, want once, at the second answer:\n%s", len(writes), strings.Join(writes, "\n"))
 	}
 	rig.requireConsumerKept(t)
 	rig.requireLaterLossTold(t)
@@ -609,7 +612,7 @@ func TestAHeldAcknowledgementWhoseMessageExpiredLeavesItsPlace(t *testing.T) {
 	rig.failWrites(2)
 	rig.standIn.reply(first, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
-	rig.expire(t, first.seq)
+	rig.ageOut(t, first.seq)
 	rig.fake.Advance(2 * bus.SessionConsumerAckWait)
 	second := answerPaths[0].handOver(t, rig)
 	rig.standIn.reply(second, bus.RelayReplyDone)

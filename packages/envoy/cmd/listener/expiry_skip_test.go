@@ -107,7 +107,7 @@ func (m *missedReads) rewrite(data []byte) ([]byte, error) {
 func missedReadsRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *missedReads) {
 	t.Helper()
 	misses := &missedReads{}
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	misses.url = testnats.StartPublishRewriteRelayOn(t, url, storedReads, misses.rewrite).URL()
 	client := relayRigClient(t, misses.url, bus.WithKeepInterval(backgroundReadsHeld))
 	return expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax), options...), misses
@@ -289,13 +289,14 @@ func TestARestartedListenerTellsTheAgeOfTheMessageItWaitsBefore(t *testing.T) {
 func TestTheWalkReadsTheListOfDeletedSequencesOnceForEachItLacks(t *testing.T) {
 	t.Parallel()
 	var lists atomic.Int64
-	relayed := testnats.StartPublishRewriteRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte) ([]byte, error) {
+	url := expiryURL(t)
+	relayed := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte) ([]byte, error) {
 		if bytes.Contains(request, []byte("deleted_details")) {
 			lists.Add(1)
 		}
 		return request, nil
 	})
-	rig := expiryRigOn(t, newRelayRigUnownedOn(t, relayRigClient(t, relayed.URL(), bus.WithKeepInterval(backgroundReadsHeld)), relayed.URL(), relayPauseFirst, relayPauseMax))
+	rig := expiryRigOn(t, newRelayRigUnownedOn(t, relayRigClient(t, relayed.URL(), bus.WithKeepInterval(backgroundReadsHeld)), before(t, url, relayed.URL()), relayPauseFirst, relayPauseMax))
 	hole := func() {
 		t.Helper()
 		deleted := rig.storeBeside(t)
@@ -480,7 +481,7 @@ func TestAMessageAnsweredBesideASettlingWriteIsNoLoss(t *testing.T) {
 
 func TestAFloorAnsweredOnceTheMessagesReadWasSentDoesNotShowItRead(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	proxy := testnats.StartProxy(t, url)
 	client := relayRigClient(t, proxy.URL(), bus.WithKeepInterval(backgroundReadsHeld))
 	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
@@ -490,8 +491,8 @@ func TestAFloorAnsweredOnceTheMessagesReadWasSentDoesNotShowItRead(t *testing.T)
 	floor := proxy.Withhold(causeInfoSubject(fixedConsumerName(t, rig.sessionID)), "")
 	t.Cleanup(floor.Release)
 	wire := watchCauseWire(t, url, "_INBOX.>")
-	ended := make(chan error, 1)
-	go func() { ended <- rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge)) }()
+	ended, old := make(chan error, 1), rig.storedAt(t, during).Add(72*time.Hour-time.Second)
+	go func() { ended <- rig.walkAt(testwait.Context(t), old) }()
 	testwait.Receive(t, "the read of the session's floor to be held", floor.Held())
 	for {
 		msg := testwait.Receive(t, "the answer to the read ahead of the last message", wire.messages)

@@ -28,7 +28,7 @@ import (
 
 func privateExpiryRig(t *testing.T) (*privateRig, *expiryRig) {
 	t.Helper()
-	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
 	access.relays.setOwned(false)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
@@ -202,14 +202,14 @@ func TestAFrontGapFoundByTheConsumersCreateIsNamedByThatRead(t *testing.T) {
 	t.Parallel()
 	var reads atomic.Int64
 	var expire atomic.Pointer[func()]
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	streamReads := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte) ([]byte, error) {
 		if between := expire.Load(); between != nil && reads.Add(1) == 2 {
 			(*between)()
 		}
 		return request, nil
 	})
-	relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), streamReads.URL(), relayPauseFirst, relayPauseMax)
+	relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), before(t, url, streamReads.URL()), relayPauseFirst, relayPauseMax)
 	relay.url = url
 	rig := expiryRigOn(t, relay)
 	rig.join(t, expirySession)
@@ -833,7 +833,7 @@ func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *tes
 
 func TestATellingClearsNothingWhereTheLeaderHasNoAnswer(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	leader := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
 	client := relayRigClient(t, leader.URL(), bus.WithKeepInterval(backgroundReadsHeld))
 	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
@@ -897,7 +897,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 	for _, before := range []int32{1, 2} {
 		t.Run(fmt.Sprintf("replaced before read %d of the stream", before), func(t *testing.T) {
 			t.Parallel()
-			url := testnats.URL(t)
+			url := expiryURL(t)
 			js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open JetStream beside the listener's connections: %v", err)
