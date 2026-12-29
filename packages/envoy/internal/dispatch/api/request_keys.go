@@ -1602,6 +1602,7 @@ func replayKeptOrRecovered[T recoveryPoint](
 }
 
 type keyedAnswer struct {
+	heldRefusal
 	w          http.ResponseWriter
 	request    *http.Request
 	header     http.Header
@@ -1609,17 +1610,6 @@ type keyedAnswer struct {
 	body       bytes.Buffer
 	passed     bool
 	recipients *model.WriteRecipients
-	refusal    string
-}
-
-// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
-// accesslog.RefusalHolder: noteRefusal names it on the request's line once the answer goes out.
-func (a *keyedAnswer) HoldRefusal(name string) { a.refusal = name }
-
-func (a *keyedAnswer) noteRefusal() {
-	if a.refusal != "" {
-		accesslog.NoteRefusal(a.w, a.refusal)
-	}
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1646,7 +1636,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
-	a.noteRefusal()
+	a.noteRefusal(a.w)
 	if a.recipients != nil {
 		body := append(a.body.Bytes(), p...)
 		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body, a.recipients)
@@ -1683,7 +1673,7 @@ func (a *keyedAnswer) deliver() {
 	if a.passed {
 		return
 	}
-	a.noteRefusal()
+	a.noteRefusal(a.w)
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 
