@@ -261,7 +261,7 @@ func configureRepositoryRows(classes RowSecurityList) {
 		}
 	}
 	for name, numbers := range map[string]string{
-		"delivery_changes":          "case when t.kind = 'pull_request' and t.ref ~ '^[0-9]{1,9}$' then jsonb_build_array(t.ref::integer) else '[]'::jsonb end",
+		"delivery_changes":          "case when t.kind = 'pull_request' and t.ref ~ '^[1-9][0-9]*$' and pg_input_is_valid(t.ref, 'integer') then jsonb_build_array(t.ref::integer) else '[]'::jsonb end",
 		"merge_bot_merges":          mergePullRequests,
 		"merge_bot_run_causes":      causePullRequests,
 		"merge_bot_staging_cancels": runPullRequests,
