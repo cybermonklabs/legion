@@ -340,6 +340,7 @@ func stillRouteListeners(t *testing.T) (warm, cold *listenerDeps, sessionClock *
 	warm, cold = trailingListenersOn(t, sessionClock, []bus.ConnectOption{bus.WithPublishAcknowledgementClock(acknowledgements)})
 	onStillClock(warm, sessionClock)
 	onStillClock(cold, sessionClock)
+	cold.consumers = setupSessionConsumers(t, cold.client)
 	return warm, cold, sessionClock
 }
 

@@ -150,6 +150,7 @@ type openOpts struct {
 	requestWait    time.Duration
 	staleBound     time.Duration
 	scanIdle       time.Duration
+	roleConn       *nats.Conn
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -194,6 +195,10 @@ func WithBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) OpenOption {
 
 func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
 	return func(o *openOpts) { o.roleWatch = append(o.roleWatch, options...) }
+}
+
+func WithRoleClaimConnection(conn *nats.Conn) OpenOption {
+	return func(o *openOpts) { o.roleConn = conn }
 }
 
 const registryRequestWait = 10 * time.Second
@@ -243,11 +248,16 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if opts.bucketWrap != nil {
 		kv = opts.bucketWrap(kv)
 	}
-	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
+	roleConn := cmp.Or(opts.roleConn, conn)
+	roleJS, err := bus.JetStreamOn(roleConn, nats.MaxWait(opts.requestWait))
 	if err != nil {
 		return nil, err
 	}
-	restoredRoleRevisions, err := scanRoleClaims(conn, roleKV, kvwatch.ScanIdleTimeout, opts.log, opts.roleScan)
+	roleKV, err := bus.EnsureKeyValue(ctx, roleConn, roleJS, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
+	if err != nil {
+		return nil, err
+	}
+	restoredRoleRevisions, err := scanRoleClaims(roleConn, roleKV, kvwatch.ScanIdleTimeout, opts.log, opts.roleScan)
 	if err != nil {
 		return nil, err
 	}

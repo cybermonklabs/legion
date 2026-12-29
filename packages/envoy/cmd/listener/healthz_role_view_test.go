@@ -39,7 +39,7 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 		t.Fatalf("wait for the session cache: %v", err)
 	}
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer})
+	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(oneConnection(client), registry, sessions, nil, nil), consumer: consumer})
 	handler := healthzHandler(&state, nil, nil, nil)
 	get := func() (int, map[string]any) {
 		recorder := httptest.NewRecorder()

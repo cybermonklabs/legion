@@ -65,7 +65,7 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	}
 	pinged := checkedBucket{watcher: kvwatch.New("pinged", kv, discardingCache{})}
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "pinged", cache: pinged}}, consumer: consumer})
+	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "pinged", client: client, cache: pinged}}, consumer: consumer})
 	handler := healthzHandler(&state, nil, nil, nil)
 	read := func(recorder *httptest.ResponseRecorder) (int, map[string]any) {
 		var body map[string]any
