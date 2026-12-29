@@ -2,7 +2,7 @@
 set +x
 set -Eeuo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-python3 - "$root" "$@" <<'PY'
+python3 - "$root" <<'PY'
 import ctypes.util
 import json
 import os
@@ -158,47 +158,7 @@ json.dump(answers, sys.stdout)
 '''
 
 
-VERSIONS = (("2.12.2", "DOCKER_COMPOSE_2_12_2"), ("2.40.3", "DOCKER_COMPOSE_2_40_3"))
-ROWS = (
-    ("dollar-name", "postgres://dispatch@127.0.0.1:15432/dispatch?application_name=$NAME"),
-    ("braced-name", "postgres://dispatch@127.0.0.1:15432/dispatch?application_name=${NAME}"),
-    ("consecutive-dollars", "postgres://dispatch@127.0.0.1:15432/dispatch?application_name=$$NAME$$${OTHER}$$$$"),
-    ("trailing-dollar", "postgres://dispatch@127.0.0.1:15432/dispatch?application_name=credential$"),
-)
-MANUAL_CASES = (
-    ("plain", "postgres://synthetic:plain@127.0.0.1:15432/base?connect_timeout=3"),
-    ("literal-plus", "postgres://synthetic@127.0.0.1:15432/base?password=p+word&options=-c+work_mem%3D4MB"),
-    ("encoded-spaces", "postgres://synthetic@127.0.0.1:15432/base?password=p%20word&options=-c%20work_mem%3D4MB&fallback_application_name=old%20name"),
-    ("userinfo-spaces", "postgres://u%20ser:p%20word@127.0.0.1:15432/base?connect_timeout=3"),
-    ("encoded-bytes", "postgres://synthetic@127.0.0.1:15432/base?password=p%FFword&options=-c%20custom.fixture%3D%FF"),
-    ("raw-hash-user", "postgres://u#ser:plain@127.0.0.1:15432/base?connect_timeout=3"),
-    ("raw-hash-password", "postgres://synthetic:p#word@127.0.0.1:15432/base?connect_timeout=3"),
-    ("raw-question-userinfo", "postgres://u?ser:p?word@127.0.0.1:15432/base?connect_timeout=3"),
-    ("query-overrides", "postgres://synthetic:plain@127.0.0.1:15432/base?user=other&password=other&dbname=other&application_name=old"),
-    ("encoded-override-keys", "postgres://synthetic:plain@127.0.0.1:15432/base?%64bname=first&dbname=last&%61pplication_name=first&application_name=last"),
-)
-MANUAL_PLAN = {"2.12.2": {"encoded-spaces", "encoded-bytes"}, "2.40.3": {name for name, _ in MANUAL_CASES}}
-PARTS = (
-    *(f"manual-{version}-{name}" for version, _ in VERSIONS for name, _ in MANUAL_CASES if name in MANUAL_PLAN[version]),
-    *(f"render-{version}" for version, _ in VERSIONS),
-    "writer",
-    "manual-remote",
-)
-
-
-def pinned(work, environment, version):
-    variable = dict(VERSIONS)[version]
-    binary = os.environ.get(variable, "")
-    if not binary or not Path(binary).is_absolute() or not os.access(binary, os.X_OK):
-        check(False, f"Compose {version}: {variable} must name its pinned executable")
-        return None
-    result = invoke(f"Compose {version}: version", [binary, "version", "--short"], cwd=work, env=environment)
-    valid = result.returncode == 0 and result.stdout.strip() == version.encode()
-    check(valid, f"Compose {version}: pinned version")
-    return binary if valid else None
-
-
-def manual_entry(work, environment):
+def manual_uri_cases(work, environment, binaries):
     tree = work / "manual-tree"
     for relative in (
         "scripts/e2e/dispatch-compose-credential.sh",
@@ -235,7 +195,7 @@ def manual_entry(work, environment):
         libraries = list((Path(pgbin).resolve().parent / "root/usr/lib").glob("*/libpq.so.5"))
         if len(libraries) != 1 or not libraries[0].is_file():
             check(False, "manual entry: PGBIN supplies exactly one declared libpq")
-            return None
+            return
         library = libraries[0].resolve()
         adapter = work / "libpq-adapter"
         adapter.mkdir()
@@ -255,102 +215,109 @@ def manual_entry(work, environment):
         }
     elif os.environ.get("TEST_SRCDIR") or ctypes.util.find_library("pq") is None:
         check(False, "manual entry: the real libpq parser is required")
-        return None
-    return tree, clients, environment
-
-
-def manual_case(work, environment, version, name):
-    binary = pinned(work, environment, version)
-    entry = manual_entry(work, environment)
-    if binary is None or entry is None:
         return
-    tree, clients, environment = entry
-    original = dict(MANUAL_CASES)[name]
-    (clients / "compose-path").write_text(binary)
-    label = f"Compose {version} manual {name}"
-    case = work / f"manual-{version}-{name}"
-    case.mkdir()
-    config = case / "config.json"
-    created = case / "database"
-    trace = case / "client-trace"
-    evidence = case / "evidence"
-    ready = case / "stack-ready"
-    os.mkfifo(ready)
-    result = invoke(
-        label,
-        ["bash", str(tree / "scripts/e2e/dispatch-compose-credential.sh")],
-        cwd=work,
-        env=environment | {
-            "LEGION_TEST_PG_DSN": original,
-            "DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR": str(evidence),
-            "DCC_CONFIG": str(config),
-            "DCC_DATABASE": str(created),
-            "DCC_STACK": str(case / "stack"),
-            "DCC_STACK_READY": str(ready),
-            "DCC_TRACE": str(trace),
-        },
+    cases = (
+        ("plain", "postgres://synthetic:plain@127.0.0.1:15432/base?connect_timeout=3"),
+        ("literal-plus", "postgres://synthetic@127.0.0.1:15432/base?password=p+word&options=-c+work_mem%3D4MB"),
+        ("encoded-spaces", "postgres://synthetic@127.0.0.1:15432/base?password=p%20word&options=-c%20work_mem%3D4MB&fallback_application_name=old%20name"),
+        ("userinfo-spaces", "postgres://u%20ser:p%20word@127.0.0.1:15432/base?connect_timeout=3"),
+        ("encoded-bytes", "postgres://synthetic@127.0.0.1:15432/base?password=p%FFword&options=-c%20custom.fixture%3D%FF"),
+        ("raw-hash-user", "postgres://u#ser:plain@127.0.0.1:15432/base?connect_timeout=3"),
+        ("raw-hash-password", "postgres://synthetic:p#word@127.0.0.1:15432/base?connect_timeout=3"),
+        ("raw-question-userinfo", "postgres://u?ser:p?word@127.0.0.1:15432/base?connect_timeout=3"),
+        ("query-overrides", "postgres://synthetic:plain@127.0.0.1:15432/base?user=other&password=other&dbname=other&application_name=old"),
+        ("encoded-override-keys", "postgres://synthetic:plain@127.0.0.1:15432/base?%64bname=first&dbname=last&%61pplication_name=first&application_name=last"),
     )
-    phases = trace.read_text().splitlines() if trace.is_file() else []
-    try:
-        service = json.loads(config.read_bytes())["services"]["dispatch"]
-        emitted = service["environment"]["DATABASE_URL"].replace("$$", "$")
-    except (AttributeError, KeyError, OSError, TypeError, ValueError):
-        emitted = None
-    reached = result.returncode == 2 and "up" in phases and created.is_file() and emitted is not None
-    reasons = [
-        reason for reason in (
-            "libpq", "unbound variable", "No such file or directory",
-            "not on PATH", "cannot run", "Traceback", "refused a Postgres URL",
-        ) if reason.encode() in result.stdout + result.stderr
-    ]
-    stack_log = evidence / "dev-stack.log"
-    stack = stack_log.read_text(errors="replace").splitlines()[-3:] if stack_log.is_file() else []
-    detail = "" if reached else (
-        f" (exit {result.returncode}, clients {','.join(phases) or 'none'}, "
-        f"config {'unreadable' if emitted is None else 'read'}, "
-        f"diagnostics {','.join(reasons) or 'withheld'}, stand-in stack log ends {stack})"
-    )
-    check(reached, f"{label}: whole entry reaches Compose up without a daemon{detail}")
-    if not reached:
+    captured = []
+    names = {name for name, _ in cases}
+    planned = {"2.12.2": {"encoded-spaces", "encoded-bytes"}, "2.40.3": names}
+    for version, binary in binaries:
+        (clients / "compose-path").write_text(binary)
+        for name, original in cases:
+            if name not in planned[version]:
+                continue
+            label = f"Compose {version} manual {name}"
+            case = work / f"manual-{version}-{name}"
+            case.mkdir()
+            config = case / "config.json"
+            created = case / "database"
+            trace = case / "client-trace"
+            evidence = case / "evidence"
+            ready = case / "stack-ready"
+            os.mkfifo(ready)
+            result = invoke(
+                label,
+                ["bash", str(tree / "scripts/e2e/dispatch-compose-credential.sh")],
+                cwd=work,
+                env=environment | {
+                    "LEGION_TEST_PG_DSN": original,
+                    "DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR": str(evidence),
+                    "DCC_CONFIG": str(config),
+                    "DCC_DATABASE": str(created),
+                    "DCC_STACK": str(case / "stack"),
+                    "DCC_STACK_READY": str(ready),
+                    "DCC_TRACE": str(trace),
+                },
+            )
+            phases = trace.read_text().splitlines() if trace.is_file() else []
+            try:
+                service = json.loads(config.read_bytes())["services"]["dispatch"]
+                emitted = service["environment"]["DATABASE_URL"].replace("$$", "$")
+            except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                emitted = None
+            reached = result.returncode == 2 and "up" in phases and created.is_file() and emitted is not None
+            reasons = [
+                reason for reason in (
+                    "libpq", "unbound variable", "No such file or directory",
+                    "not on PATH", "cannot run", "Traceback", "refused a Postgres URL",
+                ) if reason.encode() in result.stdout + result.stderr
+            ]
+            stack_log = evidence / "dev-stack.log"
+            stack = stack_log.read_text(errors="replace").splitlines()[-3:] if stack_log.is_file() else []
+            detail = "" if reached else (
+                f" (exit {result.returncode}, clients {','.join(phases) or 'none'}, "
+                f"config {'unreadable' if emitted is None else 'read'}, "
+                f"diagnostics {','.join(reasons) or 'withheld'}, stand-in stack log ends {stack})"
+            )
+            check(reached, f"{label}: whole entry reaches Compose up without a daemon{detail}")
+            if not reached:
+                continue
+            for start in ("set", "unset"):
+                passed = f"PASS render-{start} (".encode()
+                check(
+                    any(line.startswith(passed) for line in result.stdout.splitlines()),
+                    f"{label}: the entry's own render with the token directory {start} holds",
+                )
+            check(limits_of(service) == (2.0, 2147483648), f"{label}: the entry's Dispatch gets 2 CPUs and 2147483648 bytes")
+            captured.append((label, original, emitted, created.read_text()))
+    check(bool(captured), "manual entry: at least one URI was captured from actual Compose")
+    if not captured:
         return
-    for start in ("set", "unset"):
-        passed = f"PASS render-{start} (".encode()
-        check(
-            any(line.startswith(passed) for line in result.stdout.splitlines()),
-            f"{label}: the entry's own render with the token directory {start} holds",
-        )
-    check(limits_of(service) == (2.0, 2147483648), f"{label}: the entry's Dispatch gets 2 CPUs and 2147483648 bytes")
-    database = created.read_text()
     result = invoke(
-        f"{label}: the libpq reader",
+        "manual entry: the libpq reader",
         [sys.executable, "-B", "-c", READ_DSNS, str(tree / "scripts/e2e/lib/loopback-dsn.py")],
         cwd=work,
         env=environment,
-        input=json.dumps([original, emitted]).encode(),
+        input=json.dumps([dsn for _, original, emitted, _ in captured for dsn in (original, emitted)]).encode(),
     )
-    check(result.returncode == 0, f"{label}: libpq reads the original and emitted URIs")
+    check(result.returncode == 0, "manual entry: libpq reads original and emitted URI fixtures")
     if result.returncode:
         return
-    before, after = json.loads(result.stdout)
-    check(emitted.startswith(("postgres://", "postgresql://")), f"{label}: DATABASE_URL stays a URI")
-    check("$NAME-${NAME}-$$" in emitted, f"{label}: URI carries literal dollar marker bytes")
-    check(before is not None and after is not None, f"{label}: both URIs pass libpq validation")
-    if before is None or after is None:
-        return
-    for keyword in ("host", "port", "user", "password"):
-        check(before.get(keyword) == after.get(keyword), f"{label}: libpq {keyword} is unchanged")
-    unrelated = lambda read: {key: value for key, value in read.items() if key not in ("dbname", "application_name")}
-    check(unrelated(before) == unrelated(after), f"{label}: every unrelated libpq option is unchanged")
-    check(after.get("dbname") == database, f"{label}: libpq selects the created database")
-    marker = "dcc-" + database.removeprefix("dcc_") + "-$NAME-${NAME}-$$"
-    check(after.get("application_name") == marker, f"{label}: libpq reads the exact dollar marker")
-
-
-def manual_remote(work, environment):
-    entry = manual_entry(work, environment)
-    if entry is None:
-        return
-    tree, _, environment = entry
+    answers = json.loads(result.stdout)
+    for index, (label, original, emitted, database) in enumerate(captured):
+        before, after = answers[index * 2:index * 2 + 2]
+        check(emitted.startswith(("postgres://", "postgresql://")), f"{label}: DATABASE_URL stays a URI")
+        check("$NAME-${NAME}-$$" in emitted, f"{label}: URI carries literal dollar marker bytes")
+        check(before is not None and after is not None, f"{label}: both URIs pass libpq validation")
+        if before is None or after is None:
+            continue
+        for keyword in ("host", "port", "user", "password"):
+            check(before.get(keyword) == after.get(keyword), f"{label}: libpq {keyword} is unchanged")
+        unrelated = lambda read: {key: value for key, value in read.items() if key not in ("dbname", "application_name")}
+        check(unrelated(before) == unrelated(after), f"{label}: every unrelated libpq option is unchanged")
+        check(after.get("dbname") == database, f"{label}: libpq selects the created database")
+        marker = "dcc-" + database.removeprefix("dcc_") + "-$NAME-${NAME}-$$"
+        check(after.get("application_name") == marker, f"{label}: libpq reads the exact dollar marker")
     trace = work / "manual-remote-trace"
     result = invoke(
         "manual entry: a remote host",
@@ -369,8 +336,21 @@ def manual_remote(work, environment):
     check(b"private-canary" not in result.stdout + result.stderr, "manual entry: the refusal prints no password")
 
 
-def writer_settings(environment):
-    return environment | {
+with tempfile.TemporaryDirectory(
+    prefix="dispatch-credential-render-", dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")
+) as directory:
+    work = Path(directory).resolve()
+    env_file = work / "compose.env"
+    limits_file = work / "limits.compose.yml"
+    environment = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(work),
+        "DOCKER_CONFIG": str(work / "docker-config"),
+        "DOCKER_HOST": "unix:///dev/null",
+        "NAME": "POISON_NAME_FROM_ENVIRONMENT",
+        "OTHER": "POISON_OTHER_FROM_ENVIRONMENT",
+    }
+    settings = environment | {
         "image_tag": "credential-render-test",
         "agent_token": "synthetic-agent-token",
         "listen_host": "127.54.32.10",
@@ -381,16 +361,28 @@ def writer_settings(environment):
         "listener_token_file": "credential-render-listener-token",
         "nats_token_dir": "credential-render-nats-token",
     }
+    rows = (
+        ("dollar-name", "postgres://dispatch@127.0.0.1:15432/dispatch?application_name=$NAME"),
+        ("braced-name", "postgres://dispatch@127.0.0.1:15432/dispatch?application_name=${NAME}"),
+        ("consecutive-dollars", "postgres://dispatch@127.0.0.1:15432/dispatch?application_name=$$NAME$$${OTHER}$$$$"),
+        ("trailing-dollar", "postgres://dispatch@127.0.0.1:15432/dispatch?application_name=credential$"),
+    )
+    binaries = []
+    for version, variable in (
+        ("2.12.2", "DOCKER_COMPOSE_2_12_2"),
+        ("2.40.3", "DOCKER_COMPOSE_2_40_3"),
+    ):
+        binary = os.environ.get(variable, "")
+        if not binary or not Path(binary).is_absolute() or not os.access(binary, os.X_OK):
+            check(False, f"Compose {version}: {variable} must name its pinned executable")
+            continue
+        result = invoke(f"Compose {version}: version", [binary, "version", "--short"], cwd=work, env=environment)
+        valid = result.returncode == 0 and result.stdout.strip() == version.encode()
+        check(valid, f"Compose {version}: pinned version")
+        if valid:
+            binaries.append((version, binary))
 
-
-def render_rows(work, environment, version):
-    binary = pinned(work, environment, version)
-    if binary is None:
-        return
-    settings = writer_settings(environment)
-    env_file = work / "compose.env"
-    limits_file = work / "limits.compose.yml"
-    for index, (row, database_url) in enumerate(ROWS):
+    for index, (row, database_url) in enumerate(rows):
         result = invoke(
             f"{row}: shared proof writers",
             [
@@ -408,46 +400,44 @@ def render_rows(work, environment, version):
         locations = [("base-directory", compose_dir)]
         if index == 0:
             locations.append(("different-directory", work))
-        for location, cwd in locations:
-            label = f"Compose {version} {location} {row}"
-            result = invoke(
-                label,
-                [
-                    binary, "--project-name", "credential-render-test", "--env-file", str(env_file),
-                    "-f", str(compose_file), "-f", str(limits_file), "config", "--format", "json",
-                ],
-                cwd=cwd,
-                env=environment,
-            )
-            if result.returncode:
-                check(False, f"{label}: config (exit {result.returncode}, diagnostics withheld)")
-                continue
-            try:
-                service = json.loads(result.stdout)["services"]["dispatch"]
-                effective = service["environment"]["DATABASE_URL"].replace("$$", "$")
-                binds = {volume["target"]: volume for volume in service["volumes"]}
-            except (AttributeError, KeyError, TypeError, ValueError):
-                check(False, f"{label}: resolved service shape (values withheld)")
-                continue
-            check(effective.encode() == database_url.encode(), f"{label}: DATABASE_URL bytes")
-            cpus, memory = limits_of(service)
-            check(cpus == 2.0, f"{label}: 2 CPUs")
-            check(memory == 2147483648, f"{label}: 2147483648 memory bytes")
-            check(
-                binds["/run/dispatch-nats"]["source"] == str(compose_dir / settings["nats_token_dir"])
-                and binds["/run/envoy-listener/token"]["source"] == str(compose_dir / settings["listener_token_file"]),
-                f"{label}: relative inputs resolve from the base compose directory",
-            )
-            check(
-                service["environment"]["DISPATCH_LISTEN_HOST"] == settings["listen_host"]
-                and service["environment"]["DISPATCH_SERVER_URL"]
-                == f"http://{settings['listen_host']}:{settings['port']}",
-                f"{label}: the listen host and the server URL it is reached at",
-            )
+        for version, binary in binaries:
+            for location, cwd in locations:
+                label = f"Compose {version} {location} {row}"
+                result = invoke(
+                    label,
+                    [
+                        binary, "--project-name", "credential-render-test", "--env-file", str(env_file),
+                        "-f", str(compose_file), "-f", str(limits_file), "config", "--format", "json",
+                    ],
+                    cwd=cwd,
+                    env=environment,
+                )
+                if result.returncode:
+                    check(False, f"{label}: config (exit {result.returncode}, diagnostics withheld)")
+                    continue
+                try:
+                    service = json.loads(result.stdout)["services"]["dispatch"]
+                    effective = service["environment"]["DATABASE_URL"].replace("$$", "$")
+                    binds = {volume["target"]: volume for volume in service["volumes"]}
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    check(False, f"{label}: resolved service shape (values withheld)")
+                    continue
+                check(effective.encode() == database_url.encode(), f"{label}: DATABASE_URL bytes")
+                cpus, memory = limits_of(service)
+                check(cpus == 2.0, f"{label}: 2 CPUs")
+                check(memory == 2147483648, f"{label}: 2147483648 memory bytes")
+                check(
+                    binds["/run/dispatch-nats"]["source"] == str(compose_dir / settings["nats_token_dir"])
+                    and binds["/run/envoy-listener/token"]["source"] == str(compose_dir / settings["listener_token_file"]),
+                    f"{label}: relative inputs resolve from the base compose directory",
+                )
+                check(
+                    service["environment"]["DISPATCH_LISTEN_HOST"] == settings["listen_host"]
+                    and service["environment"]["DISPATCH_SERVER_URL"]
+                    == f"http://{settings['listen_host']}:{settings['port']}",
+                    f"{label}: the listen host and the server URL it is reached at",
+                )
 
-
-def writer_refusals(work, environment):
-    settings = writer_settings(environment)
     result = invoke(
         "the writer given a directory",
         [
@@ -455,16 +445,16 @@ def writer_refusals(work, environment):
             "credential-render-wrong-output", str(writer), str(work),
         ],
         cwd=work,
-        env=settings | {"database_url": ROWS[0][1]},
+        env=settings | {"database_url": rows[0][1]},
     )
     check(result.returncode != 0 and b"Is a directory" in result.stderr, "the writer refuses a directory as its output file")
-    check(ROWS[0][1].encode() not in result.stdout + result.stderr, "that refusal prints no DATABASE_URL")
+    check(rows[0][1].encode() not in result.stdout + result.stderr, "that refusal prints no DATABASE_URL")
 
     result = invoke(
         "the writer given no database URL",
         [
             "bash", "-c", 'set +x; set -euo pipefail; source "$1"; unset database_url; dispatch_credential_write_env "$2"',
-            "credential-render-unset", str(writer), str(work / "compose.env"),
+            "credential-render-unset", str(writer), str(env_file),
         ],
         cwd=work,
         env={name: value for name, value in settings.items() if name != "database_url"},
@@ -472,39 +462,7 @@ def writer_refusals(work, environment):
     check(result.returncode != 0, "the writer refuses a setting it has not been given")
     check(b"database_url" in result.stderr, "that refusal names the setting")
 
-
-def run_part(part, work, environment):
-    if part == "writer":
-        writer_refusals(work, environment)
-    elif part == "manual-remote":
-        manual_remote(work, environment)
-    elif part.startswith("render-"):
-        render_rows(work, environment, part.removeprefix("render-"))
-    else:
-        version, name = part.removeprefix("manual-").split("-", 1)
-        manual_case(work, environment, version, name)
-
-
-if sys.argv[2:] == ["--parts"]:
-    print("\n".join(PARTS))
-    sys.exit(0)
-chosen = sys.argv[2:] or list(PARTS)
-unknown = [part for part in chosen if part not in PARTS]
-if unknown:
-    sys.exit(f"dispatch-compose-credential-render: no part {' '.join(unknown)}; --parts lists them")
-for part in chosen:
-    with tempfile.TemporaryDirectory(
-        prefix="dispatch-credential-render-", dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")
-    ) as directory:
-        work = Path(directory).resolve()
-        run_part(part, work, {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(work),
-            "DOCKER_CONFIG": str(work / "docker-config"),
-            "DOCKER_HOST": "unix:///dev/null",
-            "NAME": "POISON_NAME_FROM_ENVIRONMENT",
-            "OTHER": "POISON_OTHER_FROM_ENVIRONMENT",
-        })
+    manual_uri_cases(work, environment, binaries)
 
 sys.exit(1 if failures else 0)
 PY

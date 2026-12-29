@@ -175,9 +175,6 @@ tool_harness_test(
         "//scripts/e2e/lib:credential_guard",
         "//scripts/e2e/lib:dispatch_credential_settings",
     ],
-    # 16 parts, the 12 Compose entries listed first, so each shard runs two of them.
-    parts = "--parts",
-    shard_count = 6,
     tags = ["x86_64"],
     tools = [
         "docker_compose_2_12_2",
