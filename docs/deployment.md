@@ -1112,7 +1112,8 @@ An invalid request fails without a whole-suite fallback.
 For tests that compare the tested tree against another commit, add `-f base_sha=<full40-lowercase-base-commit>`.
 Use the commit the tested tree lands onto. It must be a strict ancestor of `tested_sha`.
 The workflow stages the base files named by the tested tree and passes their snapshots and commit to Bazel's repository rules.
-The request artifacts record `base_sha` when supplied.
+The request and verdict record `base_sha` when supplied.
+The collector refuses to certify a result if Bazel's canonical command line does not name that comparison commit.
 Runs without it keep the default Bazel configuration.
 The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$' --jobs=64`, with the comparison inputs when supplied and the requested labels as array arguments.
 Each label is first checked with an exact-label Bazel query.

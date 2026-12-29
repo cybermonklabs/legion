@@ -1097,6 +1097,17 @@ def capture_bazel_result(output, request, status, spawn_log, execution_root):
     return {"invocation": invocation, "console_sha256": file_sha256(output / "bazel.log"), "reports": digests}
 
 
+def canonical_comparison_bases(command_line):
+    bases = []
+    for section in command_line["sections"]:
+        for option in section.get("optionList", {}).get("option", []):
+            if option.get("optionName") == "repo_env":
+                name, _, value = option["optionValue"].partition("=")
+                if name == "LEGION_BASE_SHA":
+                    bases.append(value)
+    return bases
+
+
 def archived_step_outcome(output, request):
     try:
         with open_regular_file(output / "proof.json") as stream:
@@ -1107,7 +1118,7 @@ def archived_step_outcome(output, request):
         raise ValueError("archived proof must be an object")
     if "bazel_step_outcome" not in proof:
         return None, not request.get("requires_bazel_step_outcome")
-    if any(proof.get(key) != request.get(key) for key in ("workflow_sha", "tested_sha", "request_id", "labels", "evidence")):
+    if any(proof.get(key) != request.get(key) for key in ("workflow_sha", "tested_sha", "base_sha", "request_id", "labels", "evidence")):
         raise ValueError("archived proof belongs to a different request")
     outcome = proof["bazel_step_outcome"]
     raw_outcome = proof.get("bazel_step_outcome_raw", outcome)
@@ -1131,6 +1142,7 @@ def collect(args):
     summaries = {}
     results = {}
     metadata = {}
+    canonical_commands = []
     finished_code = None
     finished_count = 0
     last_message = False
@@ -1248,6 +1260,8 @@ def collect(args):
                     execution_errors.append("Bazel skipped a requested pattern")
                 if "buildMetadata" in event:
                     metadata.update(event["buildMetadata"].get("metadata", {}))
+                if "base_sha" in request and identity.get("structuredCommandLine") == {"commandLineLabel": "canonical"}:
+                    canonical_commands.append(event.get("structuredCommandLine"))
                 if "finished" in event:
                     finished_count += 1
                     if finished_count > 1:
@@ -1273,8 +1287,20 @@ def collect(args):
     if started and unbound_invocation:
         execution_errors.append("BEP invocation does not match the current Bazel command")
     complete_stream = last_message and finished_count == 1 and not bep_malformed
+    base_matches = True
+    if "base_sha" in request:
+        try:
+            command_line, = canonical_commands
+            base_matches = (
+                command_line.get("commandLineLabel") == "canonical"
+                and canonical_comparison_bases(command_line) == [request["base_sha"]]
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            base_matches = False
+        if not base_matches:
+            execution_errors.append("BEP LEGION_BASE_SHA does not match the request")
     trust_attempts = (
-        termination == "exited" and not unbound_invocation and complete_stream
+        termination == "exited" and not unbound_invocation and complete_stream and base_matches
         and (successful_step or observed_failure)
     )
     diagnostic_results = results.copy() if trust_attempts else {}
@@ -1445,6 +1471,7 @@ def collect(args):
     proof_path = args.output / ("replay-proof.json" if args.replay else "proof.json")
     write_json(proof_path, {
         "workflow_sha": request["workflow_sha"], "tested_sha": request["tested_sha"],
+        **({"base_sha": request["base_sha"]} if "base_sha" in request else {}),
         "request_id": request["request_id"], "labels": request["labels"],
         "evidence": request["evidence"], "termination": termination, "exit_code": exit_code,
         "bazel_step_outcome": step_outcome,
