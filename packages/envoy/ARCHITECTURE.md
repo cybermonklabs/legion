@@ -114,7 +114,12 @@ The three share one module, which pins their dependency versions, and one image;
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
-  A row that an earlier build wrote has no keys until its next change, and no read depends on them.
+  A row that an earlier build wrote has no keys until its next change or until the key fill reaches it, and no read depends on them.
+  A batch of the fill has half of PostgreSQL's `deadlock_timeout` to end, so a request that waits for one goes on before the server looks for a deadlock.
+  So a row's first keys must not carry many others along: they pass to no table whose own fill has not begun, and to no row of their own table that has none yet.
+  Within a table the fill carries the keys on itself, in bounded pages, and `TestNoRowOfTheKeyFillCarriesManyOthers` holds every other link of the class list to one row.
+  Before its first block, the fill of a table commits a mark, `key_fills.started_at`, and then waits until every transaction that could have missed the mark has ended, so a trigger that reads no mark may leave the rows of that table to its fill.
+  The server runs the fill under an operator's pause and at a pace; a direct `store.FillKeys` has neither.
   A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
   A row that names a parent that nobody stores is saved, and it is closed until the parent is there (`RowSecurityParent.Required`).
   The store's lock order writes an item's graph node before the item, so the item's insert passes its keys to that node (`RowSecurityParent.Late`).

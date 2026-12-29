@@ -347,7 +347,11 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_order_fill: keptRetiredFill,
   issue_resolved_fill: keptRetiredFill,
   agent_sessions:
-    "the record of each session's first use (migration 20261225163100), which no process writes yet",
+    "the record of each session's first use (migration 20261225163100), which the key fill writes once for each session of the events before it",
+  key_fill_control:
+    "the key fill's one row (migration 20261227022148), whether an operator has paused it and the pace it keeps to, which its migration inserts: without it the fill stops for good and never reads done (store.ErrKeyFillsGone)",
+  key_fills:
+    "how far the key fill has come in each table (migration 20261225163050), which the fill writes after a boot",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill: keptRetiredFill,

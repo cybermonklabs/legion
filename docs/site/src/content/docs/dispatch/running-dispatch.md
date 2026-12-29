@@ -1521,6 +1521,8 @@ files and configuration that its servers will use:
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
 
+On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.
+
 With the step off or unset, a server runs migrations and release passes before it listens.
 Concurrent migration runners take turns so a migration applies once.
 Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).

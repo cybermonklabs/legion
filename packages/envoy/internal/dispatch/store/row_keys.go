@@ -180,6 +180,39 @@ func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
 
 var rowAlias = regexp.MustCompile(`\b[pt]\.`)
 
+type followerStatements struct {
+	walk, fill string
+	next       string
+}
+
+func (l RowSecurityList) followers(name string) (statements followerStatements, found bool, err error) {
+	if name == "events" {
+		return followerStatements{}, false, nil
+	}
+	waits, follows := l.ownSources(name)
+	conditions := slices.Clone(follows)
+	for _, on := range waits {
+		conditions = append(conditions, "("+on+") and ("+l.unfilledRow(name, "t")+")")
+	}
+	if len(conditions) == 0 {
+		return followerStatements{}, false, nil
+	}
+	const returning, answer = "returning held.id::text", "(select count(*) from stale), array(select id from changed)"
+	if statements.walk, err = l.keyStatementAnswering(name, l.fillRows(name), false, returning, answer); err != nil {
+		return followerStatements{}, false, err
+	}
+	rows := "select t.ctid as row_place, t.* from public." + name + " t where t.id = any($3::uuid[])"
+	if statements.fill, err = l.keyStatementAnswering(name, rows, false, returning, answer); err != nil {
+		return followerStatements{}, false, err
+	}
+	for index, on := range conditions {
+		conditions[index] = "select t.id from public." + name + " p join public." + name + " t on " + on +
+			" where p.id = any($1::uuid[]) and t.ctid < $2::tid and t.id > $3::uuid"
+	}
+	statements.next = "select array(select id::text from (" + strings.Join(conditions, " union ") + ") following order by following.id limit $4)"
+	return statements, true, nil
+}
+
 func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, error) {
 	return l.keyStatementAnswering(name, rows, copying, "", "count(*) from stale")
 }

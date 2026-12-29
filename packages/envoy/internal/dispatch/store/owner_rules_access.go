@@ -11,3 +11,8 @@ const OwnerAnswersProjectMembership OwnerRule = "answer a private project's memb
 
 // OwnerReadsProjectRepositories answers repositories to a verified repository reader, independently of its credential's project visibility.
 const OwnerReadsProjectRepositories OwnerRule = "read a private project's repositories for the broker"
+
+// OwnerFillsCopiedSources writes the keys of a row that a Going run copies words from, and of the rows that it takes
+// them from, before the key fill has reached them. A copy kept without them would stay readable after the project of
+// its source became private.
+const OwnerFillsCopiedSources OwnerRule = "give the sources of a run's copies their keys"

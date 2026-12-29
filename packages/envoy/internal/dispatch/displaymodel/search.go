@@ -43,6 +43,20 @@ type SearchResult struct {
 	model.NamedDocument
 }
 
+// SearchProtection is what protects the words of a stored row. Table and ID name that row. Unfilled says that it has no
+// keys yet, so what protects its words is not known.
+type SearchProtection struct {
+	Project             *string
+	Owner               *string
+	Parties             []string
+	TargetProjectKeys   []string
+	TargetOwnerRequired bool
+	TargetParties       []string
+
+	Table, ID string
+	Unfilled  bool
+}
+
 type SearchResponse struct {
 	Results     []SearchResult           `json:"results"`
 	Total       int                      `json:"total"`

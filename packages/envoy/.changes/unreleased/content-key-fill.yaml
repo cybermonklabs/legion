@@ -1,0 +1,13 @@
+kind: Added
+body: >-
+  A background job gives the rows from before the keys of project and owner theirs. On a database that already holds
+  rows it starts paused, and an operator starts it with `update key_fill_control set paused = false;`. The same
+  statement with `true` pauses it at its next batch, and a restart or a later release keeps the choice. A new database
+  fills at once. The job spends at most a quarter of its time in batches and paces itself to 2 MiB of write-ahead log a
+  second. `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;` halves that pace from its next
+  batch, with no restart. Where `key_fill_control.watched_until` holds a time, the job also pauses itself once that time
+  has passed; it is empty by default. `key_fills.unsourced` counts the rows of each table whose source is not there.
+  The meaning vector fill keeps a pace of its own, so pause it first where the database has little room for both. The
+  job holds a connection of its own in the lease pool, so that pool holds 48 connections and a server process opens at
+  most 140. Nothing reads the keys yet, so no answer changes.
+time: 2026-12-29T00:10:00Z

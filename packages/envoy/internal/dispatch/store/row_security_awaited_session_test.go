@@ -92,6 +92,7 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"going_runs_row_security_stamp":          "a person writes it",
 	"user_document_reads_row_security_stamp": "a person writes it",
 	"dispatch_recipient_keys":                "the entries of messages reach it",
+	"dispatch_stamp_search_record":           "TestASearchOfAnAgentWaitsForItsProject holds its own wait",
 	"dispatch_writer_keys":                   "each entry with a writer reaches it",
 }
 

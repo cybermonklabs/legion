@@ -239,6 +239,32 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
 }
 
+// A deletion before the release has left its event alone, and the payload of an event can hold any word.
+func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
+	t.Parallel()
+	const release = 20261225191823
+	const document = "a1000000-0000-4000-8000-000000000006"
+	database := openMigratedTestStore(t, release)
+	seedContentProjects(t, database)
+	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'KEYCASE-1', 'SEEDA', 'removed-document', 'Removed document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
+	contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	contentExec(t, database, `delete from artifact_versions where artifact_id = $1`, document)
+	contentExec(t, database, `delete from artifacts where id = $1`, document)
+	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'KEYCASE-1', 100 + place, 'artifact.removed', '{"kind":"user","id":"carol"}', payload, false
+		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
+			with ordinality removed(payload, place)`, document)
+
+	migrateAbove(t, database, release, latestVersion)
+	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
+	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
+	}
+	retainedRevisionKeys(t, database, document, "", "deployment")
+}
+
 func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
