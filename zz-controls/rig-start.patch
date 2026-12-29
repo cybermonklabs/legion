@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/edit_time_rig_hooks_test.go
++++ b/packages/envoy/internal/dispatch/api/edit_time_rig_hooks_test.go
+@@ -108,7 +108,7 @@
+ 			acts = append(acts, e.between)
+ 			e.ranBetween = true
+ 		}
+-		e.began = true
++		e.began, e.granted = true, time.Now()
+ 	}
+ 	e.aside = e.aside || len(acts) > 0
+ 	e.mu.Unlock()
+@@ -132,7 +132,7 @@
+ 		return
+ 	}
+ 	if keys, ok := args[1].([]string); ok && slices.Contains(keys, e.lockKey) {
+-		e.phase, e.conn, e.granted = underTheLock, conn, time.Now()
++		e.phase, e.conn = underTheLock, conn
+ 	}
+ }
+ 

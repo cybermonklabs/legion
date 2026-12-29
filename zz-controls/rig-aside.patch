@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/edit_time_rig_hooks_test.go
++++ b/packages/envoy/internal/dispatch/api/edit_time_rig_hooks_test.go
+@@ -90,9 +90,6 @@
+ func (e *editTrace) counts(kind string, bytes int) {
+ 	e.mu.Lock()
+ 	defer e.mu.Unlock()
+-	if e.aside {
+-		return
+-	}
+ 	e.decoded = e.decoded || kind == workDecode
+ 	e.work = append(e.work, editWork{kind: kind, bytes: bytes, phase: e.phase})
+ }
