@@ -116,7 +116,7 @@ A file that uses a hook in most of its lines keeps its name under the tag instea
 
 Bazel runs `go vet`'s passes beside each compile of a package in this module (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
-`//packages/envoy:code_rules_vet` fails on `go vet`'s findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
+`//packages/envoy:go_vet_linux` fails on `go vet`'s findings under the Linux tag sets, and `//packages/envoy:go_vet_linux_tag_sets` checks those sets against the source build constraints.
 Bazel's Bun dependency install keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
