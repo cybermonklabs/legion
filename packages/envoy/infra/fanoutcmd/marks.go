@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -125,13 +126,13 @@ func connectMarks(servers, tokenFile, seedFile, inboxPrefix string) (*nats.Conn,
 		if err != nil {
 			return nil, fmt.Errorf("--seed-file names a seed file that could not be read: %w", redact.File(err))
 		}
-		return nats.Connect(servers, append(options, credential)...)
+		return natsconn.Connect(servers, append(options, credential)...)
 	}
 	token, err := natscred.ServiceFile(tokenFile, "--token-file").Read()
 	if err != nil {
 		return nil, err
 	}
-	return nats.Connect(servers, append(options, nats.UserInfo(natscred.ServiceUser, token))...)
+	return natsconn.Connect(servers, append(options, nats.UserInfo(natscred.ServiceUser, token))...)
 }
 
 func endMarks(ctx context.Context, call marksCall) int {
