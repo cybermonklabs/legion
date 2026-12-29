@@ -400,8 +400,6 @@ func createProofVersionEvent(state createProofDocumentState, named bool, summary
 	return createProofEventFields("artifact.version", state.Owner, fields)
 }
 
-// createProofPutBackVariant is the edit that puts an answered question's block back. Dispatch then
-// writes the answer into the block again, in a version of its own.
 const createProofPutBackVariant = "an answered question block put back"
 
 func createProofDocumentEvents(fixture createProofFixture) func(*testing.T, *routeTour, tourRequest) createProofEventBuilder {
@@ -987,8 +985,6 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *route
 	}
 }
 
-// createProofWaitingIssues reads the project's issues that wait for a slot from their stored rows, in
-// board order. No status fixture links one issue as another's blocker, so the board alone orders them.
 func createProofWaitingIssues(t *testing.T, tour *routeTour, project string) []string {
 	t.Helper()
 	var keys []string

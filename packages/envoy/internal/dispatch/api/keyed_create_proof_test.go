@@ -962,8 +962,6 @@ func createProofCompanionBound(t *testing.T, database *store.Store, row createPr
 	return linked
 }
 
-// createProofRepairBound binds a version in which Dispatch repaired a block of the version before it,
-// which the answer names. Its block.repaired event names this version.
 func createProofRepairBound(t *testing.T, row createProofRow, created []createProofRow, committed []createProofEvent, has func(any) bool) bool {
 	t.Helper()
 	number, _ := row.Body["number"].(float64)
