@@ -569,6 +569,119 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     ]);
   });
 
+  test.each([
+    { fixture: "no window push", pushAtEnd: false },
+    { fixture: "only a push at the exclusive end", pushAtEnd: true },
+  ])("keeps a measure with a covered baseline and $fixture", async ({ pushAtEnd }) => {
+    using model = routeModel();
+    const end = day.from + 2 * hour;
+    const rows = listed([
+      grade("primary-before", day.from - hour, 5, 3),
+      grade("primary-inside", day.from + hour, 9, 4),
+      grade("primary-at-end", end, 81, 17),
+      { ...grade("second-before", day.from - hour, 26, 13), measure: "second" },
+      ...(pushAtEnd ? [{ ...grade("second-at-end", end, 91, 42), measure: "second" }] : []),
+    ]);
+    await publish(
+      model.db,
+      standIn((params) => [
+        ...rows(params),
+        ...(Number(params.until) <= day.from ? [coverage({ measure: "second" })] : []),
+      ])
+    );
+    const response = await answer(model, launch, undefined, project, {
+      from: window.from,
+      to: new Date(end).toISOString(),
+    });
+    expect(response.status).toBe(200);
+    expect(response.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        runs: [{ commit: "primary-inside" }],
+        added: { functions: 4, points: 1, coversWindow: true },
+        reason: null,
+      },
+      {
+        measure: "second",
+        coverage: [],
+        before: { commit: "second-before", functions: 26, points: 13 },
+        runs: null,
+        added: null,
+      },
+    ]);
+    expect(response.graded?.measures?.[0]?.runs?.map(({ commit }) => commit)).toEqual([
+      "primary-inside",
+    ]);
+    expect(response.graded?.measures?.[1]?.reason?.trim()).toBeTruthy();
+  });
+
+  test("keeps the known attempt's measures when the window listing has no rows", async () => {
+    using model = routeModel();
+    await publish(
+      model.db,
+      standIn((params) =>
+        Number(params.until) <= day.from
+          ? [
+              coverage(),
+              grade("primary-before", day.from - hour, 5, 3),
+              coverage({ measure: "second" }),
+              { ...grade("second-before", day.from - hour, 26, 13), measure: "second" },
+            ]
+          : []
+      )
+    );
+    const response = await answer(model, launch, undefined, project);
+    expect(response.status).toBe(200);
+    expect(response.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: { commit: "primary-before", functions: 5, points: 3 },
+        coverage: [],
+        runs: null,
+        added: null,
+      },
+      {
+        measure: "second",
+        before: { commit: "second-before", functions: 26, points: 13 },
+        coverage: [],
+        runs: null,
+        added: null,
+      },
+    ]);
+    for (const measure of response.graded?.measures ?? []) {
+      expect(measure.reason?.trim()).toBeTruthy();
+    }
+  });
+
+  test("reports conflicting attempts even when their known pushes miss the exact window", async () => {
+    using model = routeModel();
+    const split = day.from + 2 * hour;
+    await publish(
+      model.db,
+      standIn((params) =>
+        Number(params.until) <= split
+          ? [grade("prior-attempt", split - hour, 5, 3)]
+          : [{ ...grade("current-attempt", split + hour, 9, 4), run_key: "new-attempt" }]
+      ),
+      "g",
+      observe,
+      2_000,
+      { ...cut, from: split }
+    );
+    const wider = await answer(model, launch, undefined, project);
+    const trimmed = await answer(model, launch, undefined, project, {
+      from: new Date(split - 1).toISOString(),
+      to: new Date(split + 1).toISOString(),
+    });
+    expect([wider.status, trimmed.status]).toEqual([200, 200]);
+    expect(wider.graded?.measures).toBeUndefined();
+    expect(trimmed.graded?.measures).toBeUndefined();
+    const conflict = wider.graded?.reason;
+    expect(conflict?.trim()).toBeTruthy();
+    expect(trimmed.graded?.reason).toBe(conflict);
+    expect(trimmed.source?.reason).toBe(conflict);
+  });
+
   test("keeps separate prior and current listing refusals in the single-measure answer", async () => {
     using model = routeModel();
     const priorReason = "The prior fixture listing was refused.";
@@ -597,6 +710,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
           ? [
               coverage({ run_key: "different-attempt" }),
               { ...grade("foreign", day.from - hour, 19, 14), run_key: "different-attempt" },
+              coverage({ run_key: "different-attempt", measure: "retired" }),
             ]
           : listed([
               grade("first", day.from + hour, 7, 5),
@@ -700,6 +814,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
           : [
               coverage({ covered_from: day.from + 1000, covered_until: day.from + 1002 }),
               grade("first-covered-point", day.from + 1000, 9, 1),
+              grade("primary-before-first-point", day.from + 999, 87, 22),
               { ...grade("out-of-window", day.from + 999, 20, 3), measure: "second" },
               coverage({
                 measure: "empty-outside-window",
@@ -713,10 +828,25 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       from: "2026-12-26T00:00:00.999999999Z",
       to: "2026-12-26T00:00:01.001000001Z",
     });
-    expect(response.graded?.repositories[0]?.grades.map(({ commit }) => commit)).toEqual([
+    expect(response.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        coverage: [
+          {
+            coveredFrom: "2026-12-26T00:00:01.000Z",
+            coveredUntil: "2026-12-26T00:00:01.002Z",
+          },
+        ],
+        runs: [{ commit: "first-covered-point" }],
+      },
+      { measure: "empty-outside-window", coverage: [], runs: null, added: null },
+      { measure: "second", coverage: [], runs: null, added: null },
+    ]);
+    expect(response.graded?.measures?.[0]?.runs?.map(({ commit }) => commit)).toEqual([
       "first-covered-point",
     ]);
-    expect(response.graded?.measures).toMatchObject([{ measure: "boot" }]);
+    expect(response.graded?.measures?.[1]?.reason?.trim()).toBeTruthy();
+    expect(response.graded?.measures?.[2]?.reason?.trim()).toBeTruthy();
   });
 
   test("reports an in-window grade under its own measure even without coverage", async () => {
@@ -753,14 +883,18 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       to: "2026-12-27T00:00:00.000Z",
     });
     expect(response.graded).toMatchObject({
-      repositories: [{ before: { commit: "outside" }, grades: [], added: null }],
+      repositories: [],
       functionsAdded: null,
       pointsAdded: null,
       coversWindow: false,
       reason: expect.stringMatching(/\S/),
+      measures: [
+        { measure: "boot", before: { commit: "outside" }, runs: [], added: null },
+        { measure: "outside", coverage: [], before: null, runs: null, added: null },
+      ],
     });
     expect(response.source?.observedAt).toBe(new Date(observe).toISOString());
-    expect(response.graded?.measures).toMatchObject([{ measure: "boot", runs: [] }]);
+    expect(response.graded?.measures?.[1]?.reason?.trim()).toBeTruthy();
   });
 
   test("exposes only the checked counts supported by each grade's evidence and state", async () => {

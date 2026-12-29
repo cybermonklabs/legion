@@ -31,13 +31,14 @@ function unknown(reason: string): GradeSummary {
 }
 
 interface Listing {
-  runKey: string | null;
+  runKeys: Set<string>;
   coverage: MeasureGrades["coverage"];
   runs: Run[];
   reason: string | null;
 }
 
 const outsideWindow = "the scoped grade read does not cover the window";
+const competingAttempts = "the scoped grade read names more than one saved attempt";
 
 function instant(value: number | null | undefined): string | null {
   return value == null ? null : iso(value);
@@ -132,10 +133,28 @@ function listing(
     if (!hasCoverage) reason ??= "the scoped grade read has no coverage listing";
     cursor = Math.max(cursor, partTo);
   }
-  if (keys.size > 1) reason = "the scoped grade read names more than one saved attempt";
-  const runKey = keys.size === 1 ? (keys.values().next().value ?? null) : null;
-  if (runKey === null || cursor < to) reason ??= outsideWindow;
-  return { runKey, coverage, runs: runs.sort(compareRuns), reason };
+  if (keys.size > 1) reason = competingAttempts;
+  if (keys.size !== 1 || cursor < to) reason ??= outsideWindow;
+  return { runKeys: keys, coverage, runs: runs.sort(compareRuns), reason };
+}
+
+function onlyAttempt(keys: ReadonlySet<string>) {
+  return keys.size === 1 ? (keys.values().next().value ?? null) : null;
+}
+
+function selectedAttempts(
+  pieces: readonly Piece[],
+  window: Bounds,
+  earlier: Bounds,
+  current: Listing
+) {
+  if (current.runKeys.size > 0) return current.runKeys;
+  const keys = new Set<string>();
+  for (const piece of pieces) {
+    if (piece.until <= window.from || piece.since >= window.to) continue;
+    for (const { run_key } of piece.rows) keys.add(run_key);
+  }
+  return keys.size > 0 ? keys : listing(pieces, earlier).runKeys;
 }
 
 function compareRuns(a: Run, b: Run): number {
@@ -316,13 +335,16 @@ function readMeasure(
   pieces: readonly Piece[],
   window: Bounds,
   earlier: Bounds,
-  measure: string
+  measure: string,
+  attempt: string
 ): MeasureRead {
   const current = listing(pieces, window, measure);
   const priorListing = listing(pieces, earlier, measure);
   const beforeProblem =
     priorListing.reason ??
-    (current.runKey !== priorListing.runKey ? "the prior listing names a different attempt" : null);
+    (attempt !== onlyAttempt(priorListing.runKeys)
+      ? "the prior listing names a different attempt"
+      : null);
   const prior = beforeProblem === null ? priorListing.runs : [];
   const runs = current.runs;
   const priorRun = prior.filter(({ state }) => state === "graded").at(-1);
@@ -464,11 +486,11 @@ export function readGraded(
   const coverageFrom = from === to ? from - 1 : from;
   const earlier = { from: from - gradeBaselineMs, to: from };
   const pieces = db
-    .query<{ since: number; until: number; rows: string }, [string, string, number, number]>(
+    .query<{ since: number; until: number; rows: string }, [string, string]>(
       `SELECT since, until, rows FROM experiment_scoped_grade_pieces
-       WHERE project = ?1 AND experiment_id = ?2 AND until > ?3 AND since < ?4 ORDER BY since`
+       WHERE project = ?1 AND experiment_id = ?2 ORDER BY since`
     )
-    .all(project, id.experimentId, earlier.from, to)
+    .all(project, id.experimentId)
     .map((piece) => ({ ...piece, rows: JSON.parse(piece.rows) as GradeFact[] }));
   const observedAt =
     preparation.observedAt !== null &&
@@ -483,23 +505,26 @@ export function readGraded(
     publication !== null && publishedAt === null
       ? "the scoped grade listing has no publication time"
       : null;
-  const measures = new Set<string>();
-  for (const piece of pieces) {
-    if (piece.until <= coverageFrom || piece.since >= to) continue;
-    for (const row of piece.rows) {
-      if (inWindow(row, coverageFrom, to, from)) measures.add(row.measure);
-    }
-  }
-  if (measures.size === 0) {
-    const reason = reasons(refreshReason, listing(pieces, currentBounds).reason, missingTimestamp);
+  const current = listing(pieces, currentBounds);
+  const attempts = selectedAttempts(pieces, currentBounds, earlier, current);
+  const attempt = onlyAttempt(attempts);
+  if (attempt === null) {
+    const problem = attempts.size > 1 ? competingAttempts : current.reason;
+    const reason = reasons(refreshReason, problem, missingTimestamp);
     return {
       graded: unknown(reason ?? notRead),
       source: gradeSource(reason, observedAt, publishedAt, failure),
     };
   }
+  const measures = new Set<string>();
+  for (const piece of pieces) {
+    for (const row of piece.rows) {
+      if (row.run_key === attempt) measures.add(row.measure);
+    }
+  }
   const results = [...measures]
     .sort()
-    .map((measure) => readMeasure(pieces, currentBounds, earlier, measure));
+    .map((measure) => readMeasure(pieces, currentBounds, earlier, measure, attempt));
   const globalReason = reasons(refreshReason, missingTimestamp);
   const sourceReason = reasons(globalReason, ...results.map(({ problem }) => problem));
   const summary =
