@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -221,8 +223,12 @@ func TestDoubtALibraryThatIsFoundFirst(t *testing.T) {
 
 func needsRights(t *testing.T) {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("this user may open everything")
+	at := filepath.Join(t.TempDir(), "closed")
+	if err := os.WriteFile(at, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(at); err == nil {
+		t.Skip("UNKNOWN: this user can read a file that nobody may read, so nothing about rights shows here")
 	}
 }
 
@@ -304,24 +310,41 @@ func TestDoubtAFileThatIsMissingForAnotherReason(t *testing.T) {
 // Number 44: the test reads by a whole path that a file gives it. In a second checkout with the same store that path
 // still leads into the first one, whose file is another by now.
 func TestDoubtAWholePathIntoAnotherCheckout(t *testing.T) {
-	doubt{
-		files: map[string]string{
-			"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestWhole(t *testing.T) {\n\tat, err := os.ReadFile(\"where.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif data, err := os.ReadFile(string(at)); string(data) != \"one\" {\n\t\tt.Fatal(string(data), err)\n\t}\n}\n",
-			"data.txt":  "one",
-		},
-		make:   func(h *host) { h.write("where.txt", filepath.Join(h.root, "data.txt")) },
-		test:   "TestWhole",
-		engine: true,
-		sees:   writing("data.txt", "two"),
-		miss: func(h *host) {
-			second := h.t.TempDir()
-			if err := os.CopyFS(second, os.DirFS(h.root)); err != nil {
-				h.t.Fatal(err)
-			}
-			h.write("data.txt", "two")
-			h.root = second
-		},
-	}.run(t)
+	const raw = `path, here := append(at, 0), -100
+	n, _, _ := syscall.Syscall6(syscall.SYS_OPENAT, uintptr(here), uintptr(unsafe.Pointer(&path[0])), 0, 0, 0, 0)
+	fd := int(n)`
+	const read = `
+	data := make([]byte, 9)
+	size, err := syscall.Read(fd, data)
+	data = data[:max(size, 0)]`
+	for _, way := range []struct{ name, imports, read string }{
+		{"os", "", `data, err := os.ReadFile(string(at))`},
+		{"syscall", `"syscall"`, `fd, _ := syscall.Open(string(at), syscall.O_RDONLY, 0)` + read},
+		{"raw", "\"syscall\"\n\t\"unsafe\"", raw + read},
+		{"program", `"os/exec"`, `data, err := exec.Command("cat", string(at)).Output()`},
+		{"script", `"os/exec"`, `data, err := exec.Command("sh", "-c", "cat $(cat where.txt)", string(at[:0])).Output()`},
+	} {
+		t.Run(way.name, func(t *testing.T) {
+			doubt{
+				files: map[string]string{
+					"p_test.go": fmt.Sprintf("package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n\t%s\n)\n\nfunc TestWhole(t *testing.T) {\n\tat, err := os.ReadFile(\"where.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\t%s\n\tif string(data) != \"one\" {\n\t\tt.Fatal(string(data), err)\n\t}\n}\n", way.imports, way.read),
+					"data.txt":  "one",
+				},
+				make:   func(h *host) { h.write("where.txt", filepath.Join(h.root, "data.txt")) },
+				test:   "TestWhole",
+				engine: true,
+				sees:   writing("data.txt", "two"),
+				miss: func(h *host) {
+					second := h.t.TempDir()
+					if err := os.CopyFS(second, os.DirFS(h.root)); err != nil {
+						h.t.Fatal(err)
+					}
+					h.write("data.txt", "two")
+					h.root = second
+				},
+			}.run(t)
+		})
+	}
 }
 
 // meanwhile makes a script run once in the next build, after the analysis of the test binary and before it is compiled:
@@ -465,5 +488,155 @@ func TestATestThatTookAnotherWayRunsForAnEditOfTheOther(t *testing.T) {
 	h.edit("p.go", before+"() int { return 1 }", before+"() int { return 2 }")
 	if ran, _ := h.engine(engine, store); len(ran) != 1 {
 		t.Errorf("its last run took way %s and the one before it way %s, and an edit of %s ran nothing", last, before, before)
+	}
+}
+
+// otherWays are tests that reach a file of their own, in/<name>.txt, by another way than its name. Each fails where it holds "two".
+const otherWays = `package project
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func wants(t *testing.T, name string) {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("%q, %v", data, err)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// below reads a file by the number of its open directory.
+func below(t *testing.T, form, name string) {
+	dir, err := os.Open("in")
+	must(t, err)
+	defer dir.Close()
+	wants(t, fmt.Sprintf(form, dir.Fd())+"/"+name)
+}
+
+func run(t *testing.T, args ...string) {
+	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func root(t *testing.T) *os.Root {
+	r, err := os.OpenRoot("in")
+	must(t, err)
+	t.Cleanup(func() { r.Close() })
+	return r
+}
+
+func TestOther(t *testing.T) { wants(t, "other.txt") }
+
+func TestFd(t *testing.T)     { below(t, "/proc/self/fd/%d", "Fd.txt") }
+func TestDevFd(t *testing.T)  { below(t, "/dev/fd/%d", "DevFd.txt") }
+func TestThread(t *testing.T) { below(t, "/proc/thread-self/fd/%d", "Thread.txt") }
+func TestCwd(t *testing.T)    { wants(t, "/proc/self/cwd/in/Cwd.txt") }
+
+func TestProcRoot(t *testing.T) {
+	at, err := filepath.Abs("in/ProcRoot.txt")
+	must(t, err)
+	wants(t, "/proc/self/root"+at)
+}
+
+func TestLink(t *testing.T) {
+	made := filepath.Join(t.TempDir(), "made")
+	must(t, os.Link("in/Link.txt", made))
+	wants(t, made)
+}
+
+func TestRename(t *testing.T) {
+	made := filepath.Join(t.TempDir(), "made")
+	must(t, os.Rename("in/Rename.txt", made))
+	defer os.Rename(made, "in/Rename.txt")
+	wants(t, made)
+}
+
+func TestRootOpen(t *testing.T) {
+	data, err := root(t).ReadFile("RootOpen.txt")
+	if err != nil || string(data) != "one" {
+		t.Fatalf("%q, %v", data, err)
+	}
+}
+
+func TestRootLink(t *testing.T) {
+	r := root(t)
+	must(t, r.Link("RootLink.txt", "made-link"))
+	defer r.Remove("made-link")
+	wants(t, "in/made-link")
+}
+
+func TestRootRename(t *testing.T) {
+	r := root(t)
+	must(t, r.Rename("RootRename.txt", "made-rename"))
+	defer r.Rename("made-rename", "RootRename.txt")
+	wants(t, "in/made-rename")
+}
+
+func TestCopyFS(t *testing.T) {
+	made := t.TempDir()
+	must(t, os.CopyFS(made, os.DirFS("copy")))
+	wants(t, filepath.Join(made, "CopyFS.txt"))
+}
+
+func TestLn(t *testing.T) {
+	made := filepath.Join(t.TempDir(), "made")
+	run(t, "ln", "in/Ln.txt", made)
+	wants(t, made)
+}
+
+func TestMv(t *testing.T) {
+	made := filepath.Join(t.TempDir(), "made")
+	run(t, "mv", "in/Mv.txt", made)
+	defer os.Rename(made, "in/Mv.txt")
+	wants(t, made)
+}
+`
+
+// TestAFileReachedByAnotherWayThanItsName: cases 47 and 48 of the contract.
+func TestAFileReachedByAnotherWayThanItsName(t *testing.T) {
+	files := map[string]string{"p_test.go": otherWays, "other.txt": "one"}
+	at := map[string]string{}
+	for _, one := range regexp.MustCompile(`(?m)^func Test(\w+)`).FindAllStringSubmatch(otherWays, -1) {
+		if name := one[1]; name != "Other" {
+			at["Test"+name] = cmp.Or(map[string]string{"CopyFS": "copy/"}[name], "in/") + name + ".txt"
+			files[at["Test"+name]] = "one"
+		}
+	}
+	w := watch(t, files)
+	var before map[string]string
+	for range 4 {
+		before = w.run()
+	}
+	t.Logf("with no edit:\n%s", strings.Join(w.words(before), "\n"))
+	for _, name := range at {
+		w.write(name, "two")
+	}
+	lines, _, _ := w.try("run", w.program, w.store)
+	after := byTest(lines)
+	t.Logf("after the edit:\n%s", strings.Join(w.words(after), "\n"))
+	for test := range at {
+		if now := w.goTest(test); now != "FAIL" {
+			t.Errorf("UNKNOWN: go test says %s of %s after the edit, so it shows nothing", now, test)
+		}
+		if said := after[test]; said == "" || strings.HasPrefix(said, "kept ") {
+			t.Errorf("WRONG KEEP: %s fails now, and the engine says %q", test, said)
+		}
+	}
+	if said := after["TestOther"]; !strings.HasPrefix(said, "kept ") {
+		t.Errorf("the test of another file is not kept: %q", said)
 	}
 }

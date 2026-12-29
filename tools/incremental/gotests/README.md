@@ -17,13 +17,14 @@ A version may keep tests after these steps, also where only the last number chan
    For a version such as 1.28, `api/go1.28.txt` in Go's own directory lists every new name.
    Add each new way to `TestEachWayToAskTheRuntimeIsTold`, and to `told` where nothing there reports it.
    The number of the machine's processors (`numCPUStartup`) needs the same care: name each file that uses it in the list, and report each way in which a test can see it.
+   Add each new system call that takes a path to `legionPaths` (`asked/runtime.go.txt`).
 3. Write the list again, from the `src` directory of the new version: `sha256sum` of the same files, in the same order.
    For a version such as 1.28, change `knownGo` as well, and the name of the list.
 4. Run the tests with the new version as the `go` command.
-   These five decide:
+   These seven decide:
 
    ```sh
-   go test -count=1 -run 'TestEachWayToAskTheRuntimeIsTold|TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone|TestOnlyATestThatCanSeeTheProcessorsOfTheMachineAsksForThem|TestWithOneLineOfTheRuntimeChangedNoTestIsKept|TestEachFileOfTheRuntimeThatUsesTheProcessorsOfTheMachineIsKnown' ./incremental/gotests
+   go test -count=1 -run 'TestEachWayToAskTheRuntimeIsTold|TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone|TestOnlyATestThatCanSeeTheProcessorsOfTheMachineAsksForThem|TestWithOneLineOfTheRuntimeChangedNoTestIsKept|TestEachFileOfTheRuntimeThatUsesTheProcessorsOfTheMachineIsKnown|TestInAnotherCheckout' ./incremental/gotests
    ```
 
 The list is of one version.
@@ -68,10 +69,13 @@ A way that none of these runs took is not known, and an edit there keeps the tes
 
 A result counts in another checkout too, since a record names each file by its path from the root.
 A test that knows where the project is can still look into the first checkout from there.
-So a test rests on the place of the project if it gave Go's `os` package a whole path that leads below the root, or asked for `PWD`, as `os.Getwd` does.
-It then runs once in each checkout.
+So a test rests on the place of the project, and runs once in each checkout, if it did one of these:
 
-This misses a test that has the whole path from a file and hands it only to `syscall` or to a program that it starts.
+- It gave Go's `os` or `syscall` package a whole path that leads below the root.
+- It asked for `PWD`, as `os.Getwd` does.
+- It started a program. Nobody can tell what whole path the program got, or read from a file.
+
+All tests of a process rest on the place if somebody else can have used a whole path there: C code of the project or of a module is in the binary, or code gave the kernel a whole path past those two packages, as `golang.org/x/sys` does.
 
 ## What a test can see and no record shows
 

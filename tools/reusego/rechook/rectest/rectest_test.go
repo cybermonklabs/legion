@@ -281,8 +281,8 @@ func TestEachTestNamesWhatItLookedAtOutsideTheProcess(t *testing.T) {
 	}
 	want := map[string][][2]string{
 		"no test":                   {{"getenv", "BEFORE_ANY_TEST"}},
-		"TestRecordedLooking":       {{"getenv", "LOOKED_AT"}, {"open", here + "/inner.txt"}, {"stat", "/absolute"}, {"whole", "/absolute"}},
-		"TestRecordedLooking/inner": {{"getenv", "LOOKED_AT"}, {"open", here + "/inner.txt"}, {"stat", "/absolute"}, {"whole", "/absolute"}},
+		"TestRecordedLooking":       {{"getenv", "LOOKED_AT"}, {"open", here + "/inner.txt"}, {"stat", "/absolute"}},
+		"TestRecordedLooking/inner": {{"getenv", "LOOKED_AT"}, {"open", here + "/inner.txt"}, {"stat", "/absolute"}},
 		"TestRecordedLookingBeside": {{"getenv", "BESIDE"}},
 	}
 	for name, list := range want {

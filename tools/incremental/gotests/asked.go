@@ -29,9 +29,10 @@ import (
 //	amount how much memory or time something took
 //	total  the processors of the machine, and "mask" those that the process may use
 //	child  a program was started, which can ask for anything of the machine
+//	whole  a whole path that the os package or the syscall package gave to the kernel, and "raw" where somebody else gave it one
 //
-// Of text and amount the test depends on the whole binary (kindWhole), and of the last three on the processors of the
-// machine (kindTotal).
+// Of text and amount the test depends on the whole binary (kindWhole), and of total, mask and child on the processors of the
+// machine (kindTotal). For child, whole and raw see knowsPlace.
 //
 //go:embed asked
 var askedFiles embed.FS
@@ -90,7 +91,8 @@ var told = []struct{ file, call, functions string }{
 	{"runtime/symtab.go", `legionFileLine(f, pc); defer func() { legionAsked("place", file, line) }()`, `Func.FileLine`},
 	{"runtime/symtab.go", `defer func() { legionAsked("place", frame.File, frame.Line) }()`, `Frames.Next`},
 	{"syscall/exec_unix.go", `runtime.LegionAsked("child")`, `forkExec Exec`},
-	{"syscall/syscall_linux.go", `if trap == SYS_SCHED_GETAFFINITY { runtime.LegionMask() }`, `RawSyscall6`},
+	{"syscall/syscall.go", `legionWhole(s)`, `ByteSliceFromString`},
+	{"syscall/syscall_linux.go", `if trap == SYS_SCHED_GETAFFINITY { runtime.LegionMask() }; runtime.LegionCall(trap, a1, a2, a3, a4, a5)`, `RawSyscall6`},
 }
 
 // opening matches the line that opens a function, whose calls go to the end of it: so no line of the file moves.
@@ -130,7 +132,7 @@ func tellAll(goroot, work string, replace map[string]string) error {
 		}
 		replace[file] = name
 	}
-	for file, place := range map[string]string{"runtime.go.txt": "runtime/legion.go", "early.go.txt": "0legionearly/told.go", "hook.go.txt": hook + "/told.go"} {
+	for file, place := range map[string]string{"runtime.go.txt": "runtime/legion.go", "syscall.go.txt": "syscall/legion.go", "early.go.txt": "0legionearly/told.go", "hook.go.txt": hook + "/told.go"} {
 		data, err := askedFiles.ReadFile("asked/" + file)
 		if err != nil {
 			return err
@@ -249,12 +251,18 @@ func leadsBelow(root, path string) bool {
 	}
 }
 
-// knowsPlace says whether these looks show that a test knows where the project is. The record names what it read there by the
-// path from the root, and in another checkout that is another file.
+// knowsPlace says whether these looks show that a test can know where the project is. The record names what it read there by the
+// path from the root, and in another checkout that is another file. Nobody can tell what a started program or a raw call did
+// with a whole path, so those count without one.
 func knowsPlace(root string, looks []marks.Seen) bool {
 	return slices.ContainsFunc(looks, func(one marks.Seen) bool {
-		// os.Getwd looks at the variable.
-		return one == marks.Seen{"getenv", "PWD"} || one[0] == "whole" && leadsBelow(root, one[1])
+		switch one[0] {
+		case "child", "raw":
+			return true
+		case "getenv":
+			return one[1] == "PWD"
+		}
+		return one[0] == "whole" && leadsBelow(root, one[1])
 	})
 }
 

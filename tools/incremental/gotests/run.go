@@ -290,6 +290,10 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		}
 		return out
 	}
+	// C can open any path, and it tells nobody here.
+	if foreignC(b) {
+		shared.Asked = append(shared.Asked, f.number(question{kind: "place"}, p.root))
+	}
 	shared.Asked = append(shared.Asked, of(stands.asked(p.marks.SharedSeen))...)
 	shared.Asked = append(shared.Asked, place(p.marks.SharedSeen)...)
 	shared.Asked = append(shared.Asked, of(stands.readers(run.Shared))...)

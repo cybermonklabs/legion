@@ -63,5 +63,10 @@ func beforeGo(program string) (string, error) {
 // holdsC says whether C code that is not Go's own is in the binary, the race detector's included. No recorder sees it ask how
 // many processors the machine has. The C of Go's own packages asks nothing of the kind (README.md).
 func holdsC(b *analysis.Binary, race bool) bool {
-	return race || slices.ContainsFunc(b.Packages, func(p *analysis.Package) bool { return !p.Std && len(p.CgoFiles) > 0 })
+	return race || foreignC(b)
+}
+
+// foreignC says whether C code of the project or of a module is in the binary.
+func foreignC(b *analysis.Binary) bool {
+	return slices.ContainsFunc(b.Packages, func(p *analysis.Package) bool { return !p.Std && len(p.CgoFiles) > 0 })
 }

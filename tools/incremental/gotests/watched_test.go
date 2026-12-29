@@ -31,8 +31,13 @@ func watch(t *testing.T, files map[string]string) *watching {
 // run gives each test with the line that the engine says of it.
 func (w *watching) run() map[string]string {
 	w.t.Helper()
-	out := map[string]string{}
 	lines, _ := w.lines(w.program, w.store)
+	return byTest(lines)
+}
+
+// byTest gives what these lines of the engine say of each test of the root package.
+func byTest(lines []string) map[string]string {
+	out := map[string]string{}
 	for _, line := range lines {
 		word, rest, _ := strings.Cut(line, " ")
 		_, rest, _ = strings.Cut(rest, root)
