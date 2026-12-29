@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
 @@ -170,7 +170,7 @@
- 		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, p.validityNow())) != nil
+ 		read, login.Refused = p.paths.Serves, p.hubRefuses(answer, asked)
  	}
  	stored, differs := p.storedPath(ctx, answer, login, read)
 -	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place

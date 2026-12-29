@@ -9,6 +9,6 @@
  	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
 -	if asks == servedPath && notASession == nil {
 +	if asks == servedPath {
- 		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, p.validityNow())) != nil
+ 		read, login.Refused = p.paths.Serves, p.hubRefuses(answer, asked)
  	}
  	stored, differs := p.storedPath(ctx, answer, login, read)

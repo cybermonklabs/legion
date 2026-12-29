@@ -841,6 +841,7 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 		token  func(*oauthstore.MintedGrant)
 		person func(*holdDispatch)
 		ahead  time.Duration
+		took   time.Duration
 		serves bool
 		reads  bool
 		ended  bool
@@ -851,6 +852,8 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 		{name: "a-held-person", person: func(d *holdDispatch) { d.hold(person) }},
 		{name: "a-passed-deadline", person: func(d *holdDispatch) { d.standIn.SetNotHeldUntil(person, time.Now().Add(-time.Hour)) }},
 		{name: "within-a-second-of-its-end", ahead: time.Hour - 500*time.Millisecond},
+		{name: "a-lookup-as-long-as-its-answer-holds", ahead: time.Hour - 7*time.Second, took: 6 * time.Second},
+		{name: "a-lookup-shorter-than-its-answer-holds", ahead: time.Hour - 7*time.Second, took: time.Second, serves: true},
 		{name: "a-name-that-is-no-subject-token", suffix: ".box"},
 		{name: "told-native", token: told("native", "")},
 		{name: "told-to-try-again", token: told("", "try_again")},
@@ -863,9 +866,17 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			paths := tablePaths{rules: sessionpath.Rules{Offer: sessionpath.Offered}}
+			lookedUp := false
 			f := newExchangeFixture(t, func(c *oauth.Config) {
 				paths.configure(c)
-				c.IntrospectionNow = func() time.Time { return time.Now().Add(row.ahead) }
+				c.IntrospectionNow = func() time.Time {
+					now := time.Now().Add(row.ahead)
+					if !lookedUp {
+						lookedUp = true
+						return now.Add(-row.took)
+					}
+					return now
+				}
 				if row.person != nil {
 					d := newHoldDispatch(t, nil, person)
 					d.configure(c)
@@ -894,6 +905,7 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 						if err != nil {
 							t.Fatalf("mint the token: %v", err)
 						}
+						lookedUp = false
 						answer, err := f.provider.IntrospectServedPathAs(t.Context(), token, testReader)
 						if err != nil || answer.Active == row.ended {
 							t.Fatalf("the listener is told %+v, %v; want a token that is live: %t", answer, err, !row.ended)
