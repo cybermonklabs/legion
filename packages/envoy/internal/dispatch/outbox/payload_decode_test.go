@@ -1,0 +1,187 @@
+package outbox
+
+import (
+	"encoding/json"
+	"log/slog"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+)
+
+func TestUndecodedPayloadPublishesOnlyToOwner(t *testing.T) {
+	key := "TEST-1"
+	event := model.Event{ID: 42, Type: "issue.updated", IssueKey: &key, Project: "TEST", Notify: true,
+		Payload: model.UndecodedEventPayload(`{"title":7,"parent":"PRIVATE-1","thread_logins":["person@example.com"],"future":1e400}`)}
+	item, err := envelope(event, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := &batchEvent{pendingEvent: pendingEvent{event: event, routing: routing{route: new("session:router"), claimant: "claimant"}}, item: item}
+	selected, err := eventDestinations(batch, &lookups{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, destination := range selected.list {
+		got = append(got, destination.subject)
+	}
+	want := []string{"notifications.dispatch.issue.TEST-1.issue.updated", "notifications.dispatch.issue.TEST.TEST-1.issue.updated"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("undecoded destinations = %q, want only %q", got, want)
+	}
+}
+
+func TestUndecodedPayloadWithholdsTheSameMembersAsDecoded(t *testing.T) {
+	key := "TEST-1"
+	for _, undecoded := range []bool{false, true} {
+		raw := json.RawMessage(`{"title":7,"parent":"PRIVATE-1","blocked_by":["PRIVATE-2","TEST-2"],"thread_logins":["person@example.com"],"future":{"kept":true}}`)
+		var payload any
+		if undecoded {
+			payload = model.UndecodedEventPayload(raw)
+		} else if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		item, err := envelope(model.Event{ID: 42, Type: "issue.updated", IssueKey: &key, Project: "TEST", Payload: payload}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var published struct {
+			Payload json.RawMessage `json:"payload"`
+			Quiet   bool            `json:"quiet"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &published); err != nil {
+			t.Fatal(err)
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(published.Payload, &members); err != nil {
+			t.Fatal(err)
+		}
+		if _, leaked := members["thread_logins"]; leaked {
+			t.Fatalf("undecoded=%v: leaked routing logins", undecoded)
+		}
+		projected, err := contracts.ProjectableDispatchEvent("issue.updated").Apply(published.Payload, members, "TEST", func(project string) bool { return project == "TEST" }, func() bool { return false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(projected, &members); err != nil {
+			t.Fatal(err)
+		}
+		if string(members["parent"]) != "null" || string(members["blocked_by"]) != `["TEST-2"]` || string(members["future"]) != `{"kept":true}` {
+			t.Fatalf("undecoded=%v: projected payload = %s", undecoded, projected)
+		}
+	}
+}
+
+func TestUndecodedPayloadUsesUnknownShapeQuiet(t *testing.T) {
+	key := "TEST-1"
+	for _, tc := range []struct {
+		kind  string
+		raw   string
+		quiet bool
+	}{
+		{"ask.resolved", `{"quiet":true,"id":42}`, false},
+		{"artifact.version", `{"version":{"named":true},"artifact_id":42}`, true},
+		{"deploy.written", `{"repo":42}`, true},
+	} {
+		item, err := envelope(model.Event{ID: 42, Type: tc.kind, IssueKey: &key, Payload: model.UndecodedEventPayload(tc.raw)}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var published struct {
+			Quiet bool `json:"quiet"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &published); err != nil {
+			t.Fatal(err)
+		}
+		if published.Quiet != tc.quiet {
+			t.Errorf("%s quiet = %v, want unknown-shape %v", tc.kind, published.Quiet, tc.quiet)
+		}
+	}
+}
+
+func TestPayloadDecodeFailurePublishesAndAdvancesItsOwner(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "TT-1", new("session:router"))
+	first := appendEvent(t, database, broker, model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"title": "before"}})
+	if _, err := database.Pool.Exec(t.Context(), `update events set payload = '{"title":7,"parent":"PRIVATE-1","thread_logins":["person@example.com"],"future":1e400}'::jsonb where id = $1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	next := appendEvent(t, database, broker, model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "session", ID: "writer"},
+		Payload: map[string]any{"title": "next"}})
+	recorder := &logtest.Recorder{}
+	publisher := &recordingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher, Logger: slog.New(recorder)}
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatal(err)
+	}
+	found := map[int64]int{}
+	for _, item := range publisher.all() {
+		var event struct {
+			ID      int64                      `json:"id"`
+			Payload map[string]json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+			t.Fatal(err)
+		}
+		found[event.ID]++
+		if event.ID == first.ID {
+			if strings.Contains(item.Topic, "router") {
+				t.Fatalf("undecoded payload went to the owner's route: %s", item.Topic)
+			}
+			if _, leaked := event.Payload["thread_logins"]; leaked {
+				t.Fatal("undecoded payload exposed thread_logins")
+			}
+			if string(event.Payload["title"]) != "7" || len(event.Payload["future"]) == 0 {
+				t.Fatalf("undecoded payload was replaced: %s", item.Payload)
+			}
+		}
+	}
+	if found[first.ID] != 2 || found[next.ID] != 2 {
+		t.Fatalf("published event copies = %v, want both owner subjects for %d and %d", found, first.ID, next.ID)
+	}
+	var done bool
+	var attempts int
+	if err := database.Pool.QueryRow(t.Context(), `select published_at is not null, attempt_count from events where id = $1`, first.ID).Scan(&done, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if !done || attempts != 0 {
+		t.Fatalf("undecoded event published=%v attempts=%d, want published without back-off", done, attempts)
+	}
+	lines := 0
+	for _, record := range recorder.Records() {
+		if record.Message != "dispatch outbox: decode event payload" {
+			continue
+		}
+		lines++
+		fields := map[string]any{}
+		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+		if fields["event_id"] != first.ID || fields["event_type"] != "issue.updated" {
+			t.Errorf("decode log fields = %v", fields)
+		}
+	}
+	if lines != 1 {
+		t.Errorf("decode log lines = %d, want one", lines)
+	}
+}
+
+func TestWriteRecipientAnswerForUndecodablePayloadStillFailsItsRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "TT-1", new("session:router"))
+	event := appendEvent(t, database, events.NewBroker(), model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}})
+	if _, err := database.Pool.Exec(t.Context(), `update events set payload = '{"future":1e400}'::jsonb where id = $1`, event.ID); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := SelectWriteDestinations(t.Context(), Deps{Store: database}, []int64{event.ID}); err == nil || answer != nil {
+		t.Fatalf("write recipients = %+v (%v), want the unchanged read failure", answer, err)
+	}
+}

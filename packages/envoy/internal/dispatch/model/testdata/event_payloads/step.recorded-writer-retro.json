@@ -1,0 +1,39 @@
+{
+  "type": "step.recorded",
+  "payload": {
+    "plan_document": null,
+    "id": "80000000-0000-4000-8000-000000000002",
+    "issue": "ACME-1",
+    "task": "default",
+    "step": 0,
+    "kind": "retro",
+    "role": "retro",
+    "type": "",
+    "agent": "omp",
+    "session": "example-session-2",
+    "model": "example/model-a",
+    "set_model": "example/model-a",
+    "answers": [],
+    "profile": "rebuilt",
+    "generation": 1,
+    "attempt": 1,
+    "started_at": "2026-12-29T13:00:00Z",
+    "ended_at": "2026-12-29T13:02:00Z",
+    "result": "stopped",
+    "returned_to": 0,
+    "report": null,
+    "rating": 4,
+    "rating_reason": "The plan separated implementation and independent review.",
+    "experiment": null,
+    "variant": null,
+    "start_commit": null,
+    "end_commit": null,
+    "fix_check": null,
+    "repo": null,
+    "pull_request": null,
+    "changed": [
+      "rating",
+      "rating_reason"
+    ]
+  }
+}
