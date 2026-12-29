@@ -66,6 +66,10 @@ func conversationNodeWithdrawn(alias string) string {
 			then ` + conversationNodeSeen(alias) + ` and ` + conversationWithdrawn(alias) + ` else false end)`
 }
 
+func conversationRetracted(ask string) string {
+	return `coalesce((` + asks.NodeResolutionOf(ask) + `)->>'kind' = '` + askRetracted + `', false)`
+}
+
 func conversationWithdrawn(alias string) string {
 	return `coalesce((select s.to_id = '` + graphstore.StateGone + `' and ` + conversationSameWriter(alias+`.made_by`, `s.who`) + `
 		from graph_tuples s
@@ -190,8 +194,10 @@ var conversationWalk = `with recursive owned as materialized (
 			m.deleted_at is not null and ` + refs.VisibleKind("message", "m.id::text", "$2") + `
 		from messages m where m.id = ` + conversationPost("w.kind", "w.id", "message") + `
 		union all
-		select a.created_at, ` + refs.VisibleKind("ask", "a.id::text", "$2") + `, false
-		from asks a where a.id = ` + conversationPost("w.kind", "w.id", "ask") + `
+		select a.created_at, gate.seen and not gate.retracted, gate.seen and gate.retracted
+		from asks a
+		cross join lateral (select ` + refs.VisibleKind("ask", "a.id::text", "$2") + ` as seen, ` + conversationRetracted("a") + ` as retracted) gate
+		where a.id = ` + conversationPost("w.kind", "w.id", "ask") + `
 		union all
 		select n.made_at, ` + conversationNodeShown("n") + `, ` + conversationNodeWithdrawn("n") + `
 		from graph_nodes n
@@ -218,6 +224,7 @@ left join facts f on true`
 var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(c.body, m.body, a.question, held.stated->>'` + graphstore.AttributeText + `', ` + refs.StandingTextSQL("n", "$5") + `, ''),
 	coalesce(n.supertag, k.kind), case when c.deleted_at is not null or m.deleted_at is not null then '` + stateDeleted + `'
+		when retraction.retracted then '` + stateWithdrawn + `'
 		when n.state = '` + graphstore.StateGone + `' then
 			case when ` + conversationWithdrawn("n") + ` then '` + stateWithdrawn + `' else '` + stateRejected + `' end
 		else coalesce(n.state, 'live') end,
@@ -231,7 +238,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(above.words, ''), above.author,
 	c.anchor is not null, coalesce(c.anchor->>'quote', ''), document.issue_key, document.project_key, document.session_id,
 	document.slug, document.kind, document.is_primary, document.seen, document.gone,
-	removal.who, removal.at,
+	coalesce(removal.who, retraction.who), coalesce(removal.at, retraction.at),
 	coalesce(c.deleted_at, m.deleted_at), coalesce(c.deleted_by, m.deleted_by)
 	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality k(kind, id, above_kind, above_id, position)
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
@@ -244,6 +251,11 @@ var conversationBodies = `select k.position, k.kind, k.id,
 			and s.kind = '` + graphstore.AttributeState + `' and s.to_kind = '` + graphstore.KindValue + `'
 		order by s.seq desc limit 1
 	) removal on true
+	left join lateral (
+		select true as retracted, r.resolution->'actor' as who, (r.resolution->>'at')::timestamptz as at
+		from (select (` + asks.NodeResolutionOf("a") + `) as resolution) r
+		where a.id is not null and r.resolution->>'kind' = '` + askRetracted + `'
+	) retraction on true
 	left join lateral (
 		select d.issue_key, coalesce(d.project_key, '') as project_key, d.session_id, d.slug, d.kind, d.is_primary,
 			` + refs.VisibleKind("artifact", "d.ref_key", "$5") + ` and ` + access.DocumentClause("d", "$6") + ` as seen,
@@ -290,6 +302,7 @@ const (
 	stateRejected  = "rejected"
 	stateWithdrawn = "withdrawn"
 	stateDeleted   = "deleted"
+	askRetracted   = "retracted"
 )
 
 type conversationRow struct {
@@ -323,10 +336,11 @@ type ConversationProjection func(author model.Actor, text string) string
 // listed requirement or check of the issue stands under, found upward from the issue's
 // requirements and checks. Below a node stand the asks, comments, messages, requirements and
 // checks its current part_of names, and its replies by reply_to, answers, ask_id and in_reply_to.
-// A requirement or a check its own writer withdrew and a comment or a message that was deleted
-// are listed while a listed node stands under them, and left out with nothing under them. The
-// roots, and the children of each node, stand in one order: by the rank of each where its writer
-// gave it a place, and by when it was made where it has none, compared byte by byte.
+// A requirement or a check its own writer withdrew, an ask that was retracted and a comment or a
+// message that was deleted are listed while a listed node stands under them, and left out with
+// nothing under them. The roots, and the children of each node, stand in one order: by the rank
+// of each where its writer gave it a place, and by when it was made where it has none, compared
+// byte by byte.
 func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.IssueTreeEnd, limit int, project ConversationProjection) (ConversationPage, error) {
 	rows, err := s.q.Query(ctx, conversationWalk, s.issue, s.actor, s.viewer)
 	if err != nil {

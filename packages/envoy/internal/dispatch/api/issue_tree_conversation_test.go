@@ -988,6 +988,68 @@ func TestConversationKeepsADeletedPostWhileWordsStandUnderIt(t *testing.T) {
 	}
 }
 
+func TestConversationKeepsARetractedQuestionWhileWordsStandUnderIt(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVRET", "Retracted questions")
+	ids := map[string]string{}
+	ask := func(name, question string, minute int) model.Ask {
+		asked := c.ask(question, cvAt(minute), "Yes", "No")
+		ids[name] = asked.ID
+		c.place(graphstore.KindAsk, asked.ID, graphstore.KindIssue, c.issue)
+		return asked
+	}
+	ask("bare", "Should the export skip empty days?", 1)
+	ask("placed", "Should the export write a header row?", 2)
+	ids["placed-c"] = c.comment(cvPerson, "Yes, a header row helps the reporting job.", cvAt(3), "")
+	c.place(graphstore.KindComment, ids["placed-c"], graphstore.KindAsk, ids["placed"])
+	ask("replied", "Should the export compress its files?", 4)
+	ids["replied-r"] = c.askReply(cvPerson, "No, the reporting job reads plain files.", cvAt(5), ids["replied"])
+	answerPartAsk(t, c.handler, ask("answered", "Should the export run on weekends?", 6), "alice", []string{"Yes"}, "")
+	ask("resolved", "Should the export keep a log?", 7)
+	settle := func(name, kind string) *httptest.ResponseRecorder {
+		return sessionRequest(t, c.handler, http.MethodPost, "/api/v1/asks/"+ids[name]+"/resolve",
+			map[string]any{"kind": kind, "reason": "No longer needed.", "actor": sessionActor()})
+	}
+	for name, kind := range map[string]string{"bare": "retracted", "placed": "retracted", "replied": "retracted", "resolved": "resolved"} {
+		if response := settle(name, kind); response.Code != http.StatusOK {
+			t.Fatalf("close %s as %s: status=%d body=%s", name, kind, response.Code, response.Body.String())
+		}
+	}
+	if response := settle("answered", "retracted"); response.Code == http.StatusOK || !strings.Contains(response.Body.String(), "already answered") {
+		t.Fatalf("retract the answered question: status=%d body=%s, want it refused as already answered", response.Code, response.Body.String())
+	}
+
+	page := c.read("alice", "", false)
+	order := []string{"placed", "placed-c", "replied", "replied-r", "answered", "resolved"}
+	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
+		t.Fatalf("alice reads %v, want %v: a retracted question with nothing under it is not in the read", cvNames(ids, got), order)
+	}
+	byName := map[string]displaymodel.IssueTreeNode{}
+	for index, name := range order {
+		byName[name] = page.Nodes[index]
+	}
+	for name, question := range map[string]string{"placed": "Should the export write a header row?", "replied": "Should the export compress its files?"} {
+		node := byName[name]
+		if node.State != "withdrawn" || node.WithdrawnBy == nil || node.WithdrawnBy.Kind != "session" || node.WithdrawnBy.ID != "session-0123456789abcdef" ||
+			node.WithdrawnAt == nil || node.WithdrawnAt.IsZero() || node.RejectedBy != nil || node.Text != question || node.Under != "dispatch://"+c.issue {
+			t.Errorf("%s reads as %s, withdrawn by %+v at %v, with text %q and under %q; want withdrawn by the session that retracted it, its question and the issue",
+				name, node.State, node.WithdrawnBy, node.WithdrawnAt, node.Text, node.Under)
+		}
+	}
+	if node := byName["placed-c"]; node.Parent == nil || node.Parent.ID != ids["placed"] || node.Under != "dispatch://"+c.issue+"/ask/"+ids["placed"] {
+		t.Errorf("the comment placed under the retracted question stands under %+v with under %q, want the question", node.Parent, node.Under)
+	}
+	if node := byName["replied-r"]; node.Parent == nil || node.Parent.ID != ids["replied"] || node.Under != "" {
+		t.Errorf("the reply to the retracted question stands under %+v with under %q, want the question and no under", node.Parent, node.Under)
+	}
+	if node := byName["answered"]; node.State == "withdrawn" || node.WithdrawnBy != nil || node.Answer == nil {
+		t.Errorf("the answered question reads as %s, withdrawn by %+v, with answer %+v; want it with its answer", node.State, node.WithdrawnBy, node.Answer)
+	}
+	if node := byName["resolved"]; node.State == "withdrawn" || node.WithdrawnBy != nil {
+		t.Errorf("the resolved question reads as %s, withdrawn by %+v; a resolve is no withdrawal", node.State, node.WithdrawnBy)
+	}
+}
+
 func TestAThreadOnADocumentsTextStandsInTheReadOnlyWhileARequirementStandsInIt(t *testing.T) {
 	t.Parallel()
 	c := newCVSeed(t, "CVTXT", "Threads on a document's text")
