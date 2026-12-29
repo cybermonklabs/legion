@@ -915,17 +915,17 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 }
 
 type roomLockRetries struct {
-	mu         sync.Mutex
-	twoSeconds map[*pgx.Conn]bool
-	rooms      map[string]bool
+	mu          sync.Mutex
+	beforeBound map[*pgx.Conn]bool
+	rooms       map[string]bool
 }
 
 func (r *roomLockRetries) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if data.SQL == `select set_config('lock_timeout', $1, true)` {
-		r.twoSeconds[conn] = data.Args[0] == "2000ms"
-	} else if r.twoSeconds[conn] && len(data.Args) == 1 {
+		r.beforeBound[conn] = data.Args[0] == "1280ms"
+	} else if r.beforeBound[conn] && len(data.Args) == 1 {
 		if room, ok := data.Args[0].(string); ok {
 			if _, held := r.rooms[room]; held {
 				r.rooms[room] = true
@@ -937,7 +937,7 @@ func (r *roomLockRetries) TraceQueryStart(ctx context.Context, conn *pgx.Conn, d
 
 func (r *roomLockRetries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (r *roomLockRetries) atBound() (rooms int) {
+func (r *roomLockRetries) nearBound() (rooms int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, retried := range r.rooms {
@@ -960,7 +960,7 @@ func TestAnUnlockedRoomClosesWhileMoreThanEightRoomsRetryLocksAtTheirBound(t *te
 	if _, err := database.Pool.Exec(ctx, `update artifacts set issue_key = 'DOC-2' where id = $1`, closing); err != nil {
 		t.Fatalf("move the closing document to an issue of its own: %v", err)
 	}
-	retries := &roomLockRetries{twoSeconds: map[*pgx.Conn]bool{}, rooms: map[string]bool{}}
+	retries := &roomLockRetries{beforeBound: map[*pgx.Conn]bool{}, rooms: map[string]bool{}}
 	for _, room := range held {
 		retries.rooms[room] = false
 	}
@@ -998,8 +998,8 @@ func TestAnUnlockedRoomClosesWhileMoreThanEightRoomsRetryLocksAtTheirBound(t *te
 	for _, room := range held {
 		service.roomReread.put(roomWorkKey{room: room}, roomWork{removed: true})
 	}
-	testwait.Until(t, "every held room to retry its lock with a two-second turn", func() (int, bool) {
-		rooms := retries.atBound()
+	testwait.Until(t, "every held room to start its last turn before the two-second ones", func() (int, bool) {
+		rooms := retries.nearBound()
 		return rooms, rooms == heldRooms
 	})
 

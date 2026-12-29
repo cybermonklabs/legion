@@ -266,6 +266,27 @@ func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowled
 	}
 }
 
+func TestAnUnacknowledgedPublishEndsAtTheServersOwnFiveSecondsWithoutATestClock(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	thaw := server.Freeze(t)
+	defer thaw()
+	answered := client.WindowUntil(nil).PublishAsync(numberedEnvelope(orderedStreamTopic, 0))
+	err = testwait.Receive(t, "the publish to be answered", answered)
+	if !errors.Is(err, bus.ErrNotAcknowledged) || !errors.Is(err, natsgo.ErrAsyncPublishTimeout) || errors.Is(err, bus.ErrUnavailable) {
+		t.Fatalf("a publish never acknowledged on a current connection answered %v, want ErrNotAcknowledged wrapping nats.ErrAsyncPublishTimeout, not ErrUnavailable", err)
+	}
+	if !client.Connected() {
+		t.Fatal("the client lost its connection while frozen; the test proves nothing about a current one")
+	}
+}
+
 func TestAWindowSendAnotherStreamWouldStoreIsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	client, js := windowWithAnotherStream(t, orderedStreamTopic)
