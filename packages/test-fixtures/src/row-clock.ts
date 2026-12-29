@@ -18,7 +18,7 @@ interface Clock {
 type ClockScope = {
   readonly parent: ClockScope | undefined;
   ended: boolean;
-} & ((Clock & { readonly bounded: true }) | { readonly bounded: false });
+} & Clock;
 
 const callbackClocks = new AsyncLocalStorage<ClockScope>();
 let fileClock: Clock | undefined;
@@ -26,14 +26,10 @@ let fileClock: Clock | undefined;
 function currentClock(): Clock | undefined {
   let scope = callbackClocks.getStore();
   while (scope?.ended) scope = scope.parent;
-  if (scope === undefined) return fileClock;
-  return scope.bounded ? scope : undefined;
+  return scope ?? fileClock;
 }
 
-const stated = new Map<string, number>();
-
 export function fileLimit(limitMs: number): number {
-  stated.set(Bun.main, limitMs);
   beforeEach(() => {
     fileClock = { started: performance.now(), limitMs, of: `its row's limit of ${limitMs} ms` };
   });
@@ -43,45 +39,16 @@ export function fileLimit(limitMs: number): number {
   return limitMs;
 }
 
-export function fileHookLimit(): number | undefined {
-  const limit = stated.get(Bun.main);
-  return limit !== undefined && Number.isInteger(limit) && limit > 0 && limit < 2 ** 32
-    ? limit
-    : undefined;
-}
-
 export async function onRowClock<T>(limitMs: number, run: () => T | Promise<T>): Promise<T> {
   const found = currentClock();
   useRowGuard(limitMs);
   const scope: ClockScope = {
-    bounded: true,
     started: found?.started ?? performance.now(),
     limitMs,
     of: `its row's limit of ${limitMs} ms`,
     parent: callbackClocks.getStore(),
     ended: false,
   };
-  try {
-    return await callbackClocks.run(scope, run);
-  } finally {
-    scope.ended = true;
-  }
-}
-
-export async function onHookClock<T>(run: () => Promise<T>): Promise<T> {
-  const parent = callbackClocks.getStore();
-  const limitMs = fileHookLimit();
-  const scope: ClockScope =
-    limitMs === undefined
-      ? { bounded: false, parent, ended: false }
-      : {
-          bounded: true,
-          started: performance.now(),
-          limitMs,
-          of: `the file's limit of ${limitMs} ms`,
-          parent,
-          ended: false,
-        };
   try {
     return await callbackClocks.run(scope, run);
   } finally {

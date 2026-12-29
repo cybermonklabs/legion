@@ -10,7 +10,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileHookLimit, onHookClock, spawnWithinAsync } from "./row-clock";
 import { frameLocation } from "./timer-record";
 
 export type TemporaryDirectoriesOptions = {
@@ -31,7 +30,6 @@ export function temporaryDirectories(
   options: TemporaryDirectoriesOptions = {}
 ): TemporaryDirectoryMaker {
   const root = resolve(options.root ?? tmpdir());
-  const hookLimit = fileHookLimit();
   const made: Made[] = [];
   const removed: Made[] = [];
   let rowsEnded = 0;
@@ -40,7 +38,7 @@ export function temporaryDirectories(
     const removing = made.splice(0);
     await removeEvery(removing.map(({ directory }) => directory));
     removed.push(...removing);
-  }, hookLimit);
+  }, 5_000);
   afterAll(async () => {
     const back = removed.splice(0).filter(({ directory }) => present(directory));
     const unremoved =
@@ -65,7 +63,7 @@ export function temporaryDirectories(
     throw new Error(
       `temporaryDirectories("${prefix}") found what a row left behind:\n  ${found.join("\n  ")}${refused}`
     );
-  }, hookLimit);
+  }, 5_000);
   return (suffix) => {
     const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
     made.push({ directory, madeAt: madeAt() });
@@ -140,13 +138,12 @@ export function temporaryDirectory(
     parent,
     `${nameTemplate(prefix, undefined)}${randomBytes(4).toString("hex")}`
   );
-  const hookLimit = fileHookLimit();
   beforeAll(() => {
     mkdirSync(directory, { mode: 0o700 });
-  }, hookLimit);
+  }, 5_000);
   afterAll(async () => {
     await removeEvery([directory]);
-  }, hookLimit);
+  }, 5_000);
   return directory;
 }
 
@@ -162,17 +159,21 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
   const part = `the removal of ${directories.join(", ")}`;
-  const run = (part: string, command: string[]) =>
-    spawnWithinAsync({ part, boundMs: Number.POSITIVE_INFINITY }, command, {
+  const run = async (command: string[]) => {
+    const child = Bun.spawn(command, {
       cwd: import.meta.dir,
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
     });
-  const removal = await onHookClock(async () => {
-    const first = await run(`${part} by /bin/rm`, ["/bin/rm", "-rf", "--", ...directories]).catch(
-      notStarted
-    );
-    if (first?.exitCode === 0) return first;
-    return await run(part, [process.execPath, REMOVAL_SCRIPT, ...directories]);
-  });
+    const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    // Bun signals the child when the hook expires.
+    if (child.signalCode !== null) throw new Error(`${part} was interrupted by ${child.signalCode}`);
+    return { exitCode, stderr };
+  };
+  const first = await run(["/bin/rm", "-rf", "--", ...directories]).catch(notStarted);
+  if (first?.exitCode === 0) return;
+  const removal = await run([process.execPath, REMOVAL_SCRIPT, ...directories]);
   if (removal.exitCode !== 0) {
     const said = removal.stderr.trim();
     throw new Error(said === "" ? `${part} exited ${removal.exitCode}` : said);
