@@ -91,6 +91,7 @@ class Listener(Protocol):
 
 class _Here(threading.local):
     is_quiet = False
+    folder: int | None = None  # the open directory from which it opens a path
 
 
 listener: Listener | None = None
@@ -121,6 +122,7 @@ def install(host: tuple[str, ...]) -> None:
     sys.addaudithook(_hear)
     for name in ("stat", "lstat", "access", "readlink"):
         _put_before(name)
+    _put_before_open()
     _put_before_modules()
     _put_before_variables()
 
@@ -128,6 +130,9 @@ def install(host: tuple[str, ...]) -> None:
 def listening() -> Listener | None:
     """Who is told what this thread does now."""
     return None if _here.is_quiet else listener
+
+
+_PASSED_ON = (*STANDARD_LIBRARY, listening.__code__.co_filename)
 
 
 class quiet:
@@ -158,9 +163,9 @@ def caller(depth: int) -> types.FrameType:
 
 
 def _asker(depth: int = 2) -> str:
-    """The file of the code that asks, without Python's own library."""
+    """The file of the code that asks, without Python's own library and what stands before it."""
     frame: types.FrameType | None = caller(depth)
-    while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
+    while frame is not None and frame.f_code.co_filename.startswith(_PASSED_ON):
         frame = frame.f_back
     return "" if frame is None else frame.f_code.co_filename
 
@@ -300,7 +305,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             path, _, flags = given
             if path is None or type(path) is int:
                 return
-            path = whole(path)
+            path = _whole_from(_here.folder, path)
             if not told.hears_all:
                 if path.endswith(_SOURCES) and _is_import():
                     if is_of_project(path) and not _is_import_of_code():
@@ -320,7 +325,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         elif event in {"os.listdir", "os.scandir"}:
             path = given[0]
             if type(path) is int:
-                return
+                path = posix.readlink(f"/proc/self/fd/{path}")
             if told.hears_all or not (_is_import() or _asker().startswith(own)):
                 if told.hears_all or not _is_for_packages():
                     told.list(whole(path or "."))
@@ -364,6 +369,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             if _is_for_a_line():
                 told.line_number()
         elif event in _STARTS:
+            if event == "subprocess.Popen":
+                given = _with_words(given)
             program = _program(given[0]) if given else "a process that it forked"
             if event == "subprocess.Popen" and "/" not in program:
                 told.search(program)
@@ -401,16 +408,17 @@ def _fails_for(path: str, flags: int) -> str | None:
 def _hear_text(told: Listener, given: tuple[Any, ...]) -> None:
     """A started program does not say which variables it takes, but its command or script does."""
     program, words, folder, variables = given
-    if isinstance(words, str | bytes | os.PathLike):
+    if isinstance(words, str | bytes):
         words = [words]
     with quiet():
         try:
-            text = _texts.look(
-                _program(program),
-                [_program(word) for word in words],
-                whole(folder or "."),
-                variables,
-            )
+            here = "." if folder is None else _text(folder)
+            texts = [_text(word) for word in words]
+            words = [word for word in texts if word is not None]
+            if here is None or _text(program) is None or len(words) < len(texts):
+                text = _texts.Text(set(), None, "a word of its command is an object of the project")
+            else:
+                text = _texts.look(_program(program), words, whole(here), variables)
         except Exception as error:  # what is wrong with the command, Python says itself
             text = _texts.Text(set(), None, repr(error))
     if text.file is not None:
@@ -421,8 +429,31 @@ def _hear_text(told: Listener, given: tuple[Any, ...]) -> None:
         told.unread(_program(program), text.missed)
 
 
+def _with_words(given: tuple[Any, ...]) -> tuple[Any, ...]:
+    """What `subprocess` starts, with text for each path in the command. It has a list of its own of
+    the words and asks each for its path once, which is done here in its place: a program can see how
+    often its objects are asked."""
+    program, words, *others = given
+    first = words[0] if words else None
+    for at, word in enumerate(words):
+        if isinstance(word, os.PathLike):
+            words[at] = os.fspath(word)
+    return words[0] if program is first else program, words, *others
+
+
+def _text(given: Any) -> str | None:
+    """A path as text. None where only code of the project can say it."""
+    kind = type(given)
+    is_plain = issubclass(kind, str | bytes | os.DirEntry) or (
+        issubclass(kind, pathlib.PurePath)
+        and kind.__fspath__ is pathlib.PurePath.__fspath__
+        and kind.__str__ is pathlib.PurePath.__str__
+    )
+    return os.fsdecode(given) if is_plain else None
+
+
 def _program(given: object) -> str:
-    return os.fsdecode(given) if isinstance(given, str | bytes | os.PathLike) else str(given)
+    return _text(given) or f"what an object of the type {type(given).__name__} names"
 
 
 def _looked_for() -> str | None:
@@ -433,7 +464,8 @@ def _looked_for() -> str | None:
         if frame.f_code.co_name == "get_exec_path":
             return ""
         if frame.f_code.co_name == "which":
-            return os.path.basename(os.fsdecode(frame.f_locals["cmd"]))
+            program = _text(frame.f_locals["cmd"])
+            return None if program is None else os.path.basename(program)
         frame = frame.f_back
     return None
 
@@ -488,8 +520,35 @@ def _put_before(name: str) -> None:
             return answer
         finally:
             if place is not None:
-                told.found(place, _number(place, answer))
+                try:
+                    told.found(place, _number(place, answer))
+                except Exception as error:
+                    told.failed(error)
 
+    _stand_in(name, real, look)
+
+
+def _put_before_open() -> None:
+    """What Python says of an open leaves out from which open directory the path goes."""
+    real = os.open
+
+    @functools.wraps(real)
+    def look(path: Any, *args: Any, **named: Any) -> int:
+        folder = named.get("dir_fd")
+        if type(folder) is not int:
+            return real(path, *args, **named)
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        _here.folder = folder
+        try:
+            return real(path, *args, **named)
+        finally:
+            _here.folder = None
+
+    _stand_in("open", real, look)
+
+
+def _stand_in(name: str, real: Callable[..., Any], look: Callable[..., Any]) -> None:
     look.__module__ = "os"  # where pickle finds it
     setattr(os, name, look)
     _looks[name] = look

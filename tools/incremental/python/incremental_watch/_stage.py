@@ -786,7 +786,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
 
 
 def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, str | None]]:
-    asked = {*seen.links, *_earlier.links}
+    """Of a path that was read, only whether it was not there: else its content is the answer."""
+    is_read = set(files)
     for path in (*files, *links):
         # A look of which nobody knows what it found can have found something else.
         looks = [one for one in (seen, _earlier) if path in one.links or path in one.reads]
@@ -801,7 +802,7 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
             continue
         if what == _hooks.NOTHING:
             yield path, None
-        elif now is not None and now.st_ino == what and path in asked:
+        elif now is not None and now.st_ino == what and path not in is_read:
             if stat.S_ISDIR(now.st_mode) or stat.S_ISREG(now.st_mode):
                 yield path, "directory" if stat.S_ISDIR(now.st_mode) else "file"
 
