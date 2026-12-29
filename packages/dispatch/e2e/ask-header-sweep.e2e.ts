@@ -206,17 +206,17 @@ async function cardHoldsNarrow(
   card: Locator,
   issueKey: string,
   what: string,
-  state: "answered" | "open" = "open"
+  without: readonly string[] = []
 ): Promise<void> {
   const head = card.locator("[data-ask-card-head]").first();
-  await expect(
-    head.locator("[data-ask-head-priority]"),
-    `${what}: the head's priority`
-  ).toBeVisible();
+  if (!without.includes("priority")) {
+    await expect(
+      head.locator("[data-ask-head-priority]"),
+      `${what}: the head's priority`
+    ).toBeVisible();
+  }
   const drawn = await frameHead(card, issueKey, what);
-  const fields = Object.entries(drawn.fields).filter(
-    ([name]) => state === "open" || name !== "urgency"
-  );
+  const fields = Object.entries(drawn.fields).filter(([name]) => !without.includes(name));
   await holdsAt(
     head,
     { ...drawn, fields: Object.fromEntries(fields) },
@@ -304,7 +304,11 @@ test("the Inbox card's narrow header holds its layout, whoever's turn it is and 
     const card = await pressChangeAnswer(page, answered.id);
     await expect(card.getByRole("button", { name: "Save answer" })).toBeVisible();
     const what = "the Inbox card, answered, while the answer changes";
-    await cardHoldsNarrow(card, issue.key, what, "answered");
+    await cardHoldsNarrow(card, issue.key, what, ["urgency", "priority"]);
+    await expect(
+      card.locator("[data-ask-card-head] [data-ask-head-priority]"),
+      `${what}: Done's head draws the answers row's issue facts, which hold no priority`
+    ).toHaveCount(0);
     const live = card
       .locator("[data-ask-byline] [data-byline-name]")
       .getByRole("link", { exact: true, name: planner.title });
@@ -657,9 +661,24 @@ type PartBoxes = Record<string, { height: number; left: number; top: number; wid
 
 function headParts(head: Locator, drawn: Drawn): Promise<PartBoxes> {
   return head.evaluate((band, fields) => {
-    const own = band.getBoundingClientRect();
+    const lines =
+      getComputedStyle(band).display === "contents"
+        ? [...band.children]
+            .map((line) => line.getBoundingClientRect())
+            .filter((rect) => rect.width > 0 || rect.height > 0)
+        : [band.getBoundingClientRect()];
+    if (lines.length === 0) throw new Error("the head band draws no line");
+    const own = {
+      left: Math.min(...lines.map((line) => line.left)),
+      top: Math.min(...lines.map((line) => line.top)),
+    };
     const read: PartBoxes = {
-      band: { height: own.height, left: 0, top: 0, width: own.width },
+      band: {
+        height: Math.max(...lines.map((line) => line.bottom)) - own.top,
+        left: 0,
+        top: 0,
+        width: Math.max(...lines.map((line) => line.right)) - own.left,
+      },
     };
     for (const [name, selector] of Object.entries(fields)) {
       const part = band.querySelector(selector);

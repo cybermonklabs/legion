@@ -275,8 +275,21 @@ async function readFirstLine(
       Number.parseFloat(style.paddingLeft) -
       Number.parseFloat(style.paddingRight);
     const box = (node: Element): Box => {
-      const rect = node.getBoundingClientRect();
-      return { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
+      const rects =
+        getComputedStyle(node).display === "contents"
+          ? [...node.children]
+              .map((line) => line.getBoundingClientRect())
+              .filter((rect) => rect.width > 0 || rect.height > 0)
+          : [node.getBoundingClientRect()];
+      if (rects.length === 0) throw new Error("a part drawn as its lines draws no line");
+      const left = Math.min(...rects.map((rect) => rect.left));
+      const top = Math.min(...rects.map((rect) => rect.top));
+      return {
+        height: Math.max(...rects.map((rect) => rect.bottom)) - top,
+        width: Math.max(...rects.map((rect) => rect.right)) - left,
+        x: left,
+        y: top,
+      };
     };
     return {
       first: { bottom: line.bottom, right: line.right, top: line.top },
@@ -394,10 +407,10 @@ async function expectRow(body: Locator, question: string, author: string | Locat
 async function expectCardRow(
   card: Locator,
   question: string,
-  author: string | Locator
+  author: string | Locator,
+  head = card.locator("[data-ask-card-head]").first()
 ): Promise<void> {
   const body = card.locator(BODY);
-  const head = card.locator("[data-ask-card-head]").first();
   const kind = head.locator("[data-ask-kind]");
   const byline = body.locator("[data-ask-byline]").first();
   const asker =
@@ -571,7 +584,7 @@ interface LineSurface {
     page: Page,
     seed: AskTodaySeed,
     long: string
-  ): Promise<{ asker?: string; card: Locator; question: string }>;
+  ): Promise<{ asker?: string; card: Locator; head?: Locator; question: string }>;
 }
 
 function askerBesideTheTime(body: Locator, framed = false): Locator {
@@ -630,10 +643,13 @@ const LINE_SURFACES: readonly LineSurface[] = [
       if (!isPhone(page)) await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
-      const row = drawer(page).locator(inboxRow(page, replyRowId(seed.records.thread)));
+      const thread = drawer(page)
+        .locator(inboxRow(page, replyRowId(seed.records.thread)))
+        .locator("[data-inbox-thread-card]");
       return {
         asker: seed.plannerName,
-        card: ask(row.locator("[data-inbox-thread-card]"), seed.records.thread),
+        card: ask(thread, seed.records.thread),
+        head: thread.locator("[data-ask-card-head]").first(),
         question: THREAD_QUESTION,
       };
     },
@@ -721,10 +737,10 @@ test("the first line stands above the question on every surface @phone", async (
         await expect(surface.framed ? asker : body.locator("[data-ask-card-asked]")).toContainText(
           "(for carol)"
         );
-        if (surface.framed) await expectCardRow(shown.card, shown.question, asker);
+        if (surface.framed) await expectCardRow(shown.card, shown.question, asker, shown.head);
         else await expectRow(body, shown.question, asker);
       } else if (surface.framed) {
-        await expectCardRow(shown.card, shown.question, shown.asker);
+        await expectCardRow(shown.card, shown.question, shown.asker, shown.head);
       } else {
         await expectRow(body, shown.question, shown.asker);
       }
@@ -744,8 +760,8 @@ test("the first line of an answered ask stands above it in change mode @phone", 
   const card = await openChangeAnswer(page, data.records.changed);
   const body = card.locator(BODY);
   await expect(body).toHaveCount(1);
-  await expectRow(body, "Which batch should run first?", data.plannerName);
-  await expectWholeColumn(body, "Which batch should run first?");
+  await expectCardRow(card, "Which batch should run first?", data.plannerName);
+  await expectWholeColumn(body, "Which batch should run first?", true);
 });
 
 // SLOW(>=2s): seed the real records and read the untouched answer field on each surface.
@@ -1031,7 +1047,9 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   await expect(settled.locator(BODY)).toHaveCount(1);
 
   await page.goto(DONE);
-  const edit = (await openChangeAnswer(page, id)).locator(BODY);
+  const changing = await openChangeAnswer(page, id);
+  await expect(changing.locator(BODY)).toHaveCount(1);
+  const edit = changing.locator("[data-held-foot]");
   await expect(edit.locator(ANSWER)).toHaveValue(answer);
   const save = button(edit, "Save answer");
   const cancel = button(edit, "Cancel");
