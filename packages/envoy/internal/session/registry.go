@@ -28,21 +28,21 @@ var ErrWriteConflict = errors.New("the session registration changed under every 
 var ErrEntryUnbound = errors.New("the session record is not the registration of its key")
 
 type SessionEntry struct {
-	SessionID      string     `json:"session_id,omitempty"`
-	Port           int        `json:"port"`
-	MachineID      string     `json:"machine_id"`
-	Dir            string     `json:"dir"`
-	Title          string     `json:"title"`
-	Capabilities   []string   `json:"capabilities"`
-	UpdatedAt      int64      `json:"updated_at"`
-	SelfSubscribed bool       `json:"self_subscribed,omitempty"`
-	AdmissionToken string     `json:"admission_token,omitempty"`
-	WrittenAt      int64      `json:"written_at,omitempty"`
-	Host           string     `json:"host,omitempty"`
-	MachineLabel   string     `json:"machine_label,omitempty"`
-	TmuxPlace      *TmuxPlace `json:"tmux_place,omitempty"`
-	Delivery       string     `json:"delivery,omitempty"`
-	Epoch          string     `json:"epoch,omitempty"`
+	SessionID        string               `json:"session_id,omitempty"`
+	Port             int                  `json:"port"`
+	MachineID        string               `json:"machine_id"`
+	Dir              string               `json:"dir"`
+	Title            string               `json:"title"`
+	Capabilities     []string             `json:"capabilities"`
+	UpdatedAt        int64                `json:"updated_at"`
+	SelfSubscribed   bool                 `json:"self_subscribed,omitempty"`
+	AdmissionToken   string               `json:"admission_token,omitempty"`
+	WrittenAt        int64                `json:"written_at,omitempty"`
+	Host             string               `json:"host,omitempty"`
+	MachineLabel     string               `json:"machine_label,omitempty"`
+	TmuxPlace        *TmuxPlace           `json:"tmux_place,omitempty"`
+	Delivery         string               `json:"delivery,omitempty"`
+	Epoch            string               `json:"epoch,omitempty"`
 	ConsumerStart    uint64               `json:"consumer_start,omitempty"`
 	Plugin           string               `json:"plugin,omitempty"`
 	PluginVersion    string               `json:"plugin_version,omitempty"`
@@ -53,7 +53,7 @@ type SessionEntry struct {
 	Receiving        *ReceivingCredential `json:"receiving_credential,omitempty"`
 	RepositoryGap    string               `json:"repository_gap,omitempty"`
 	ToldResumeGap    *ToldResumePoint     `json:"told_resume_gap,omitempty"`
-	ConfirmsGap      bool                `json:"confirms_gap,omitempty"`
+	ConfirmsGap      bool                 `json:"confirms_gap,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
