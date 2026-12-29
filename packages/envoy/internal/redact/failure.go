@@ -18,7 +18,7 @@ func Class(err error) error {
 	text := class(err, "the server")
 	var worded *classified
 	var re *oauth2.RetrieveError
-	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) {
+	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) && !Cut(re.Body) {
 		text += " " + re.ErrorCode
 	}
 	return &classified{text, err}
@@ -54,7 +54,7 @@ func Answered(status int, body []byte) string {
 	var answer struct {
 		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(body, &answer) != nil || len(answer.Error) == 0 {
+	if Cut(body) || json.Unmarshal(body, &answer) != nil || len(answer.Error) == 0 {
 		return text
 	}
 	var code string
