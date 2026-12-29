@@ -31,6 +31,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(myAnswerV2{}):           "MyAnswerRowAnswer",
 	reflect.TypeOf(myReplyV2{}):            "MyAnswerRowReply",
 	reflect.TypeOf(myAgreementV2{}):        "MyAnswerAgreement",
+	reflect.TypeOf(issueWorkflowRead{}):    "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(acceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(acceptedDelivery{}):         "AcceptedMessageDelivery",
