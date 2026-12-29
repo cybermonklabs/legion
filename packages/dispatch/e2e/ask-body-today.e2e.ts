@@ -125,6 +125,8 @@ interface Surface {
   readonly id: (seed: AskTodaySeed) => string;
   readonly block?: boolean;
   readonly changing?: boolean;
+  /** The Inbox's accepted card: a head band, then a byline above the question (card-map.md). */
+  readonly framed?: boolean;
   readonly multiple?: boolean;
   readonly question: string;
   open(page: Page, seed: AskTodaySeed): Promise<Locator>;
@@ -134,6 +136,7 @@ const INBOX_PHONE_SURFACE = `Inbox reading view at ${PHONE_LAYOUT_WIDTH} px`;
 
 const SURFACES: readonly Surface[] = [
   {
+    framed: true,
     id: (seed) => seed.asks.byOption.id,
     name: "Inbox beside the reading pane at 1440 px",
     question: ASK_TODAY.optionQuestion,
@@ -144,6 +147,7 @@ const SURFACES: readonly Surface[] = [
     },
   },
   {
+    framed: true,
     id: (seed) => seed.asks.byOption.id,
     name: INBOX_PHONE_SURFACE,
     question: ASK_TODAY.optionQuestion,
@@ -160,6 +164,7 @@ const SURFACES: readonly Surface[] = [
     },
   },
   {
+    framed: true,
     id: (seed) => seed.asks.byOption.id,
     name: "Inbox drawer",
     question: ASK_TODAY.optionQuestion,
@@ -171,6 +176,7 @@ const SURFACES: readonly Surface[] = [
     },
   },
   {
+    framed: true,
     id: (seed) => seed.records.thread,
     multiple: true,
     name: "ThreadBody",
@@ -183,6 +189,7 @@ const SURFACES: readonly Surface[] = [
     },
   },
   {
+    framed: true,
     id: (seed) => seed.records.anchored,
     name: "reading pane for an anchored ask",
     question: "How should the reader order these items?",
@@ -385,12 +392,67 @@ async function expectRow(body: Locator, question: string, author: string | Locat
   }
 }
 
-async function expectWholeColumn(body: Locator, question: string): Promise<void> {
+/** The first lines of the Inbox's accepted card, in place of the shared header row: the head band
+ *  with the kind at its right stands above the byline; the byline names the asker, then the
+ *  time, on one line, above the question's first line; the question takes the body's whole width;
+ *  Copy reference stands in the head's More; the old header row is not drawn. */
+async function expectCardRow(
+  card: Locator,
+  question: string,
+  author: string | Locator
+): Promise<void> {
+  const body = card.locator(BODY);
+  const head = card.locator("[data-ask-card-head]").first();
+  const kind = head.locator("[data-ask-kind]");
+  const byline = body.locator("[data-ask-byline]").first();
+  const asker =
+    typeof author === "string" ? byline.getByText(author, { exact: true }).first() : author;
+  const time = byline.locator("[data-byline-time] time");
+  const words = body.getByText(question, { exact: true }).first();
+  const column = body.locator("[data-ask-card-words]").first();
+  for (const part of [head, kind, byline, asker, time, words, column]) {
+    await expect(part).toBeVisible();
+  }
+  await expect(head.locator("[data-ask-more-menu] [data-copy-ref]")).toHaveCount(1);
+  await expect(body.locator("[data-ask-card-row], [data-ask-card-asked]")).toHaveCount(0);
+  const {
+    first,
+    parts: [headBox, kindBox, bylineBox, askerBox, timeBox, columnBox],
+  } = await readFirstLine(words, [head, kind, byline, asker, time, column]);
+  expect(headBox.y + headBox.height, "the head band stands above the byline").toBeLessThanOrEqual(
+    bylineBox.y + 1
+  );
+  expect(kindBox.x, "the kind stands in the right half of the head band").toBeGreaterThanOrEqual(
+    headBox.x + headBox.width / 2
+  );
+  expect(kindBox.x + kindBox.width, "the kind runs past the head band").toBeLessThanOrEqual(
+    headBox.x + headBox.width + 1
+  );
+  expect(
+    bylineBox.y + bylineBox.height,
+    "the byline stands beside or under the question's first line"
+  ).toBeLessThanOrEqual(first.top + 1);
+  expect(
+    askerBox.y < timeBox.y + timeBox.height && timeBox.y < askerBox.y + askerBox.height,
+    "the asker and the time do not share the byline's line"
+  ).toBe(true);
+  expect(timeBox.x, "the time precedes the asker").toBeGreaterThanOrEqual(
+    askerBox.x + askerBox.width - 1
+  );
+  expect(
+    Math.abs(columnBox.width - bylineBox.width),
+    "the question does not take the body's whole width"
+  ).toBeLessThanOrEqual(1);
+}
+
+/** The question takes the whole column: beside the bullet in today's card, and the whole body in
+ *  the Inbox's accepted card, which draws no bullet. */
+async function expectWholeColumn(body: Locator, question: string, framed = false): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
-  const place = await words.evaluate((node) => {
+  const place = await words.evaluate((node, framed) => {
     const root = node.closest("[data-ask-body]");
-    const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling;
+    const column = framed ? root : root?.querySelector("[data-ask-bullet]")?.nextElementSibling;
     const hasHandOn = root?.querySelector("[data-ask-hand-on]") != null;
     const own = node.getBoundingClientRect();
     const box = column?.getBoundingClientRect();
@@ -399,8 +461,12 @@ async function expectWholeColumn(body: Locator, question: string): Promise<void>
       hasHandOn,
       words: { left: own.left, right: own.right },
     };
-  });
-  if (place.column === null) throw new Error("the ask body draws no column beside its bullet");
+  }, framed);
+  if (place.column === null) {
+    throw new Error(
+      framed ? "the words stand in no ask body" : "the ask body draws no column beside its bullet"
+    );
+  }
   expect(
     Math.abs(place.words.left - place.column.left),
     "the words do not start at the column's left edge"
@@ -450,6 +516,8 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         await expect(
           block(documentEditor(page)).getByRole("img", { name: ASK_TODAY.picture })
         ).toBeVisible();
+      } else if (surface.framed) {
+        await expectCardRow(card, surface.question, data.plannerName);
       } else {
         await expectRow(body, surface.question, data.plannerName);
       }
@@ -462,17 +530,20 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       await expect(body.locator(OPTION)).toHaveCount(options.length);
       const other = body.getByRole(role, { exact: true, name: "Other" });
       await expect(other).not.toHaveAttribute("data-ask-option");
+      // The Inbox card draws the answer box, its buttons and an ask's thread under the body, the
+      // box and buttons in the foot held at the column's bottom.
+      const below = surface.framed ? card : body;
       await expectOrdered([
         ...(surface.block ? [] : [body.getByText(surface.question, { exact: true }).first()]),
         ...options,
         other,
-        body.locator(ANSWER),
-        button(body, surface.changing ? "Save answer" : "Ask back"),
-        button(body, surface.changing ? "Cancel" : "More actions"),
+        below.locator(ANSWER),
+        button(below, surface.changing ? "Save answer" : "Ask back"),
+        button(below, surface.changing ? "Cancel" : "More actions"),
       ]);
 
       if (surface.multiple) {
-        const thread = body.getByTestId(`thread-${surface.id(data)}`);
+        const thread = below.getByTestId(`thread-${surface.id(data)}`);
         await expect(thread).toHaveCount(1);
         await expect(thread).toContainText(ASK_TODAY.reply);
         await expectOrdered([
@@ -480,7 +551,7 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
           ...options,
           other,
           thread,
-          body.locator(ANSWER),
+          below.locator(ANSWER),
         ]);
       }
     });
@@ -503,6 +574,8 @@ async function askAsCarol(key: string): Promise<string> {
 }
 
 interface LineSurface {
+  /** The Inbox's accepted card: a head band, then a byline above the question (card-map.md). */
+  readonly framed?: boolean;
   readonly name: string;
   open(
     page: Page,
@@ -511,12 +584,15 @@ interface LineSurface {
   ): Promise<{ asker?: string; card: Locator; question: string }>;
 }
 
-function askerBesideTheTime(body: Locator): Locator {
-  return body.locator("[data-ask-card-asked] [data-ask-asker-name]").first();
+function askerBesideTheTime(body: Locator, framed = false): Locator {
+  return framed
+    ? body.locator("[data-ask-byline] [data-byline-name]").first()
+    : body.locator("[data-ask-card-asked] [data-ask-asker-name]").first();
 }
 
 const LINE_SURFACES: readonly LineSurface[] = [
   {
+    framed: true,
     name: "Inbox reading pane, or its reading view on a phone",
     async open(page, _seed, long) {
       if (isPhone(page)) {
@@ -530,6 +606,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    framed: true,
     name: "Inbox drawer",
     async open(page, _seed, long) {
       if (!isPhone(page)) await wide(page);
@@ -557,6 +634,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    framed: true,
     name: "the Inbox drawer's reply-thread card",
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
@@ -571,6 +649,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    framed: true,
     name: "the Inbox's reply-thread card",
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
@@ -648,13 +727,18 @@ test("the first line stands above the question on every surface @phone", async (
       const body = shown.card.locator(BODY);
       await expect(body).toHaveCount(1);
       if (shown.asker === undefined) {
-        const asker = askerBesideTheTime(body);
-        await expect(body.locator("[data-ask-card-asked]")).toContainText("(for carol)");
-        await expectRow(body, shown.question, asker);
+        const asker = askerBesideTheTime(body, surface.framed);
+        await expect(surface.framed ? asker : body.locator("[data-ask-card-asked]")).toContainText(
+          "(for carol)"
+        );
+        if (surface.framed) await expectCardRow(shown.card, shown.question, asker);
+        else await expectRow(body, shown.question, asker);
+      } else if (surface.framed) {
+        await expectCardRow(shown.card, shown.question, shown.asker);
       } else {
         await expectRow(body, shown.question, shown.asker);
       }
-      await expectWholeColumn(body, shown.question);
+      await expectWholeColumn(body, shown.question, surface.framed);
     });
   }
 });
@@ -788,13 +872,14 @@ test("the reading pane keeps its approval view and the block draws the body with
   await wide(page);
   await page.goto(inboxAt(data.asks.approval.id));
   const pane = inboxPane(page);
-  await expect(pane.getByTestId("pane-approval-question")).toBeVisible();
+  const approvalCard = ask(pane, data.asks.approval.id);
+  await expect(approvalCard.locator(`${BODY} [data-ask-question]`)).toBeVisible();
   await expect(
-    pane.getByRole("region", { name: `Document version ${data.asks.approval.version}` })
+    approvalCard.getByRole("region", { name: `Document version ${data.asks.approval.version}` })
   ).toBeVisible();
-  await expect(button(pane.locator("header"), "Approve")).toBeVisible();
-  await expect(pane.getByTestId(`ask-${data.asks.approval.id}`)).toHaveCount(0);
-  await expect(pane.locator(BODY)).toHaveCount(0);
+  await expect(button(approvalCard.locator("[data-held-foot]"), "Approve")).toBeVisible();
+  await expect(pane.locator("article[data-ask-card]")).toHaveCount(1);
+  await expect(pane.locator(BODY)).toHaveCount(1);
 
   for (const id of [data.asks.byOption.id, data.records.anchored, data.records.questionShaped]) {
     await selectRow(page, id);
@@ -803,13 +888,23 @@ test("the reading pane keeps its approval view and the block draws the body with
   await selectRow(page, data.records.block);
   const frame = block(pane);
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
-  await expect(frame.locator("[data-dispatch-ask-pill]")).toHaveText("High");
-  const body = ask(frame, data.records.block).locator(BODY);
-  await expect(body).toBeVisible();
-  await expect(body).not.toContainText(ASK_TODAY.blockQuestion);
-  await expect(body.getByText(KIND)).toHaveCount(0);
-  await expect(body.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
-  await expect(body.locator("time").first()).toHaveAttribute("datetime", /.+/);
+  // The pane's card draws the block's urgency in its head, in place of the block's pill.
+  const urgency = pane.locator("[data-ask-card-head] [data-ask-head-urgency]");
+  await expect(urgency).toHaveAttribute("data-ask-urgency", "high");
+  await expect(urgency).toHaveText("High");
+  // The card draws the ask's body (byline, question, choices) at its top, under the head; the block
+  // in the document draws its question once and no second body.
+  await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toHaveCount(1);
+  await expect(frame.locator(BODY)).toHaveCount(0);
+  const card = ask(pane, data.records.block);
+  await expect(card).toHaveAttribute("data-ask-card", data.records.block);
+  const words = card.locator("[data-ask-card-words]").first();
+  await expect(words.getByText(ASK_TODAY.blockQuestion, { exact: true })).toHaveCount(1);
+  await expect(words.getByText(KIND)).toHaveCount(0);
+  const byline = card.locator(`${BODY} [data-ask-byline]`).first();
+  await expect(byline.getByText(KIND)).toHaveCount(0);
+  await expect(byline.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
+  await expect(byline.locator("time").first()).toHaveAttribute("datetime", /.+/);
   await page.goto("/agents");
   await peekTrigger(page).click();
   const approval = ask(drawer(page), data.asks.approval.id).locator(BODY);

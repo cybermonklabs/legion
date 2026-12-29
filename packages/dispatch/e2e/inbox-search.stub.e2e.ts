@@ -24,7 +24,7 @@ import {
   pickAssignee,
   searchInbox,
 } from "./inbox-filter";
-import { inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import { inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import {
   AUDITOR,
   emptyState,
@@ -124,6 +124,18 @@ test.describe("inbox search", () => {
     await searchInbox(page, "bob lease");
     await expect(rows(page)).toHaveCount(1);
     await expect(inboxRow(page, scene.leaseAskId)).toBeVisible();
+
+    // The reading column follows the one row left, and its card reads the asker's state and
+    // the issue's subscribers (Reaches). The row ends once both answers are drawn, so the run
+    // that records it holds both reads: a recording that ended at the line above dropped them
+    // while they were in flight, and the replay, which draws the card at once, found them
+    // unanswered.
+    const card = inboxPane(page).getByTestId(`ask-${scene.leaseAskId}`);
+    await expect(card.locator("[data-ask-byline] [data-agent-name]")).toHaveAttribute(
+      "data-agent-state",
+      "not-running"
+    );
+    await expect(card.getByRole("button", { name: /^Reaches \d+$/ })).toBeVisible();
   });
 
   test("the row last clicked and the row under the pointer drop with the rest", async ({

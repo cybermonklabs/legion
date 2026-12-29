@@ -168,6 +168,10 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   await hand.grab();
   await page.keyboard.press("Shift+R");
   await expectOpenAboveQuestion(hand);
+  await expect(
+    page.getByText("Enter sends · Esc closes", { exact: true }),
+    "the box draws no line of keys"
+  ).toHaveCount(0);
   await field.fill("draft");
   await page.keyboard.press("Escape");
   await expect(box).toHaveCount(0);
@@ -180,6 +184,9 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   await expect(item).toHaveAttribute("data-ask-menu-item", "rewrite-with-instructions");
   await expect(item).toContainText("Rewrite with instructions…");
   await expect(item.locator("kbd")).toHaveText("⇧R");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-ask-menu]"), "Escape closes the menu").toHaveCount(0);
+  await hand.card.locator("[data-ask-menu-button]").click();
   await item.click();
   await expectOpenAboveQuestion(hand);
   await expect(field).toHaveValue("draft");
@@ -240,6 +247,10 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   );
   await expectRuleLine(page, hand, LABEL_RULE);
   await expect(hand.question).toContainText(BY_SHORTER);
+  await expect(
+    hand.card.locator("p", { hasText: /^Edited / }),
+    "the failed run leaves the card's one edit record"
+  ).toHaveCount(1);
   await badge.click();
   await expectOpenAboveQuestion(hand);
   await expect(field).toHaveValue(RELABEL);

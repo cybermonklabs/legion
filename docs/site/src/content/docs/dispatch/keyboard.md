@@ -94,7 +94,7 @@ Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other l
 
 | Keys | Action |
 | --- | --- |
-| `1` – `9`, `0` | Pick a numbered option, including **Other** |
+| `1` – `9`, `0` | Pick the option at that place in the list, including **Other** |
 | `Enter` | Put the cursor in the answer box |
 | `r` | Rewrite the question |
 | `Shift+R` | Rewrite the question with your instructions: open the box above the question |

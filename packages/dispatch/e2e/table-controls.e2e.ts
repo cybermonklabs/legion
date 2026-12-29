@@ -49,7 +49,7 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { CONTROL_HEIGHT } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
@@ -952,11 +952,19 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
   ).toBeFocused();
-  const readingMore = view.getByRole("button", { exact: true, name: "More" });
-  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  const readingMore = readingViewOf(page, ledger.id).locator(
+    "[data-ask-card-head] [data-ask-more]"
+  );
+  await expect(readingMore, "the card head draws Snooze itself: h opens no More").toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
   await page.keyboard.press("Escape");
-  await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
-  await expect(readingMore).toHaveAttribute("aria-expanded", "false");
+  await expect(
+    paneScroller(page),
+    "Escape leaves the head's Snooze for the reading column's body"
+  ).toBeFocused();
+  await expect(readingViewOf(page, ledger.id)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");
@@ -3941,12 +3949,12 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     await page.goto("/");
     await expect(inboxRow(page, ask.id)).toBeVisible();
     const card = await askCard(page, ask.id);
-    const heading = (await openAskRecipients(card)).getByRole("heading", {
+    const reaches = (await openCardRecipients(card)).getByRole("button", {
       name: /^(?:Reaches|Recipients)\b/u,
     });
-    await expect(heading).toBeVisible();
+    await expect(reaches).toBeVisible();
     await expect.poll(() => held.length).toBeGreaterThan(0);
-    const whileOut = (await heading.textContent()) ?? "";
+    const whileOut = (await reaches.textContent()) ?? "";
     wrong.push(
       ...[whileOut]
         .filter((label) => /^Reaches \d/u.test(label))
@@ -3957,7 +3965,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     );
     holding = false;
     for (const route of held.splice(0)) await route.continue();
-    await expect(heading).toHaveText(/^Reaches 3\b/u);
+    await expect(reaches).toHaveText(/^Reaches 3\b/u);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });

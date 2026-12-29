@@ -27,7 +27,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
-import { openAskRecipients, pressMenuItem } from "./ask-card";
+import { openCardRecipients, pressMenuItem } from "./ask-card";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -1392,10 +1392,12 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
     await expect
       .poll(() =>
         page.evaluate((id) => {
+          // The record of the closed ask keeps its test id; its card's head says the state.
           const shown = document.querySelector(`[data-testid="ask-${id}"]`);
-          return (
-            shown === null || shown.querySelector('[data-testid="ask-resolution-badge"]') !== null
-          );
+          const head = shown
+            ?.closest(`[data-ask-card="${id}"]`)
+            ?.querySelector("[data-ask-card-head]");
+          return shown === null || head?.querySelector("[data-ask-state]") != null;
         }, withdrawn)
       )
       .toBe(true);
@@ -1840,7 +1842,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const [personWord, person] = step === 0 ? ["bo", "bob"] : ["car", "carol"];
   const [repositoryWord, repositoryLeft, repositoryPicked] =
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
-  const paneHead = inboxPane(page).or(readingView(page).locator("[data-inbox-more-menu]"));
+  const paneHead = inboxPane(page).or(readingView(page).locator("[data-ask-more-menu]"));
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
   const rowSnooze = listTrigger(paneHead, /^Snooze /);
   const bulkSnooze = listTrigger(
@@ -3442,9 +3444,9 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
       const card = await askCard(page, ask.id);
-      const inCard = `[data-testid="ask-${ask.id}"], [role="dialog"]:has([aria-label="Recipients"])`;
-      const recipients = await openAskRecipients(card);
-      await expect(recipients.getByRole("heading", { name: /^Reaches/ })).toHaveText(/^Reaches 3/);
+      const inCard = `[data-testid="ask-${ask.id}"]`;
+      const recipients = await openCardRecipients(card);
+      await expect(recipients.getByRole("button", { name: /^Reaches/ })).toHaveText(/^Reaches 3/);
       const chip = recipients
         .getByRole("listitem")
         .filter({ has: page.locator(`[title="${who}"]`) });

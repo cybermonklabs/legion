@@ -131,10 +131,15 @@ test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
     new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
   );
 
-  await expect(listTrigger(head, /^Snooze /)).toBeVisible();
+  const snooze = head.getByRole("button", {
+    exact: true,
+    name: `Snooze ${issue.key}: Ship the lease handover?`,
+  });
+  await expect(snooze).toBeVisible();
   expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
-  const copy = `Copy reference dispatch://${issue.key}/ask/${ask.id}`;
-  await expectHandoff(head.getByRole("button", { exact: true, name: copy }), copy);
+  // The card's head keeps Copy reference in its shut More menu, so the control that now stands
+  // where Un-snooze stood, the head's Snooze, takes the focus.
+  await expectHandoff(snooze, `Snooze ${issue.key}`);
 });
 
 test("Assign to me in the Unassigned view hands the focus on once its write lands", async ({
@@ -400,22 +405,26 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const { ask } = withOpenedAsk(await requestApproval(artifact, {}, asSession()));
       await page.goto("/");
       const head = await askControls(page, ask.id);
+      // Request changes sits in the card's held foot and opens its reason box there, not a
+      // dialog; the foot's Send request for changes sends it as the ask's answer.
       await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
-      const dialog = page.getByRole("dialog", { name: "Request changes" });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("textbox").fill("Name the rollback step.");
-      const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
+      const reason = head.getByRole("textbox", { exact: true, name: "Reason (required)" });
+      await expect(reason).toBeVisible();
+      await reason.fill("Name the rollback step.");
+      const submit = head.getByRole("button", { exact: true, name: "Send request for changes" });
       const read =
         width === PHONE_LAYOUT_WIDTH && !another
           ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
           : undefined;
       try {
-        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
         if (read === undefined) {
-          await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
+          await expectInboxLanding(page, ask.id, next?.ask.id, width);
         } else {
           await expect.poll(read.count).toBeGreaterThan(0);
-          await expect(dialog).toHaveCount(0);
+          await expect(
+            page.getByRole("textbox", { exact: true, name: "Reason (required)" })
+          ).toHaveCount(0);
           await expect(readingView(page)).toHaveCount(0);
           await expect(
             inboxRow(page, ask.id),
@@ -538,6 +547,10 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const approve = head
         .getByRole("button", { exact: true, name: "Approve" })
         .and(head.locator("[data-approval-request-approve]"));
+      // The held foot draws Approve held (aria-disabled) while the request's documents load, and
+      // the live Approve once they have: the reader presses the live one.
+      await expect(approve).toBeVisible();
+      await expect(approve).not.toHaveAttribute("aria-disabled", "true");
       await pressAndRelease(approve, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
 
       await expectInboxLanding(page, ask.id, next?.ask.id, width);

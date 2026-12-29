@@ -29,6 +29,7 @@ import {
   inboxList,
   inboxPane,
   inboxRow,
+  openCardMore,
   paneScroller,
   readingView,
   selectedRow,
@@ -44,7 +45,6 @@ import {
   expectTwoColumns,
   INBOX,
   inboxAt,
-  OPEN_BEFORE_HEADING,
   OPEN_PROJECT,
   OPEN_RUNBOOK_HEADING,
   OPEN_SPEC_HEADING,
@@ -117,7 +117,9 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       expect(placed.block).toBeGreaterThan(placed.columnBottom);
     }
 
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { name: "Skip to the answer" })
+      .click();
     await expect
       .poll(async () => {
         const offsets = await paneOffsets(page, DECISION_BLOCK);
@@ -125,8 +127,8 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       })
       .toBe(true);
 
-    const card = block.locator("article[data-testid^=ask-]");
-    const answerBox = card.locator("[data-ask-answer]");
+    const card = pane.getByTestId(`ask-${seed.decisionAskId}`);
+    const answerBox = card.locator("[data-held-foot] [data-ask-answer]");
     await expect(answerBox).toHaveValue("");
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await expect(answerBox).toHaveValue("");
@@ -154,7 +156,9 @@ test("the reading pane approves a version and marks what changed since the last 
     await page.goto(inboxAt(seed.approvalAskId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
 
-    const approve = pane.locator("header").getByRole("button", { exact: true, name: "Approve" });
+    const approve = pane
+      .locator("[data-held-foot]")
+      .getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
 
@@ -219,8 +223,9 @@ async function openQuestionInColumns(context: BrowserContext, askId: string) {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(inboxAt(askId));
   const card = inboxPane(page).getByTestId(`ask-${askId}`);
+  const frame = inboxPane(page).locator(`article[data-ask-card="${askId}"]`);
   const row = inboxList(page).locator(`[data-inbox-row="${askId}"]`);
-  return { card, page, row };
+  return { card, frame, page, row };
 }
 
 function omitsAsk(body: unknown, askId: string): boolean {
@@ -250,7 +255,7 @@ test("a question the server withdraws leaves the list at once and the next row i
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
     await expect(page).toHaveURL(inboxAt(seed.approvalAskId));
     await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
+      pane.locator("[data-held-foot]").getByRole("button", { exact: true, name: "Approve" })
     ).toBeVisible();
     await expect(pane.getByTestId(`ask-${seed.decisionAskId}`)).toHaveCount(0);
   } finally {
@@ -344,20 +349,20 @@ test("a withdrawn question the reader was answering keeps its text in the column
   const alice = await asUser(browser, "alice");
   const typed = "Only on a cold start, and only back to the last lease.";
   try {
-    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    const { card, frame, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
     await expect(card).toContainText(ANCHORED_QUESTION);
 
     await card.locator("[data-ask-answer]").fill(typed);
     await retractQuestion(seed.anchoredAskId, "Answered on another issue.");
 
-    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
-    await expect(card.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
-    await expect(card.locator("[data-ask-answer]")).toHaveCount(0);
+    await expect(frame.locator("[data-ask-card-head] [data-ask-state]")).toHaveText("Retracted");
+    await expect(frame.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
+    await expect(frame.locator("[data-ask-answer]")).toHaveCount(0);
     await expect.poll(() => paneHoldsText(page, typed)).toBe(true);
 
     await page.keyboard.press("j");
     await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
-    await expect(card).toHaveCount(0);
+    await expect(frame).toHaveCount(0);
     await expect(row).toHaveCount(0);
   } finally {
     await alice.close();
@@ -368,7 +373,7 @@ test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ 
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
   try {
-    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    const { card, frame, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
     await card.locator("[data-ask-answer]").fill("Keep the last lease.");
     await row.focus();
     await expect(row).toBeFocused();
@@ -379,7 +384,7 @@ test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ 
     });
     await retractQuestion(seed.anchoredAskId);
     await inboxAfterRetraction;
-    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
+    await expect(frame.locator("[data-ask-card-head] [data-ask-state]")).toHaveText("Retracted");
     await expect(row).toBeFocused();
 
     await page.keyboard.press("j");
@@ -449,8 +454,10 @@ test("an options-only answer the server refuses keeps its question in the column
 
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
-    const card = block.locator("article[data-testid^=ask-]");
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { name: "Skip to the answer" })
+      .click();
+    const card = pane.getByTestId(`ask-${seed.decisionAskId}`);
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
 
@@ -477,10 +484,8 @@ test("Enter puts the focus in the selected decision block's answer field", async
     const pane = inboxPane(page);
     await page.goto(INBOX);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
-    const card = pane
-      .locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`)
-      .locator("article[data-testid^=ask-]");
-    const answerBox = card.locator("[data-ask-answer]");
+    const card = pane.getByTestId(`ask-${seed.decisionAskId}`);
+    const answerBox = card.locator("[data-held-foot] [data-ask-answer]");
     await expect(answerBox).toBeVisible();
     await expect(answerBox).not.toBeFocused();
 
@@ -488,7 +493,9 @@ test("Enter puts the focus in the selected decision block's answer field", async
     await expect(answerBox).toBeFocused();
 
     await page.keyboard.type("Ledger first, for the lease.");
-    await expect(card.locator("[data-ask-answer]")).toHaveValue("Ledger first, for the lease.");
+    await expect(card.locator("[data-held-foot] [data-ask-answer]")).toHaveValue(
+      "Ledger first, for the lease."
+    );
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
   } finally {
     await alice.close();
@@ -526,7 +533,9 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     await expect.poll(() => held.sent.length).toBe(1);
     const renamedAt = Date.now();
     await patchIssue(issue.key, { title: renamed });
-    await expect(page.locator("[data-inbox-reading-title]").getByText(renamed)).toBeVisible();
+    await expect(
+      (await headControls(page)).locator(`a[data-issue-unit="${issue.key}"]`)
+    ).toHaveAccessibleName(`${issue.key} ${renamed}`);
     held.release();
     await savesEnded(page, held);
 
@@ -710,19 +719,36 @@ test("Open page opens the document of the question, at its section, for each kin
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const pane = inboxPane(page);
-    const openPage = pane.getByRole("link", { name: "Open page" });
+    const openPage = pane
+      .locator("[data-ask-card-head]")
+      .first()
+      .getByRole("menuitem", { exact: true, includeHidden: true, name: "Open page" });
     const showsTalk = () => expect(pane).toContainText(OPEN_TALK_HEADING);
     const issue = `/issues/${seed.issueKey}`;
+    const askPage = (id: string) => `${issue}/asks/${id}`;
     const talk = `${issue}/artifacts/${seed.talkSlug}`;
     const talkSection = `#b-${seed.headings.talk}`;
-    const talkDecision = { fragment: talkSection, path: talk, row: seed.talkDecision };
+    const specBlock = (await getAsk(seed.specDecision)).ask.block_id;
+    const talkDecision = {
+      href: askPage(seed.talkDecision),
+      lands: `${talk}#b-${OPEN_TALK_DECISION}`,
+      row: seed.talkDecision,
+    };
     const specDecision = {
-      fragment: `#b-${seed.headings.spec}`,
-      path: `${issue}/spec`,
+      href: askPage(seed.specDecision),
+      lands: `${issue}/spec#b-${specBlock}`,
       row: seed.specDecision,
     };
-    const approval = { fragment: "", path: talk, row: seed.approval };
-    const thread = { fragment: talkSection, path: talk, row: seed.answeredThread };
+    const approval = {
+      href: askPage(seed.approval),
+      lands: `${talk}?ask=${seed.approval}`,
+      row: seed.approval,
+    };
+    const thread = {
+      href: `${talk}${talkSection}`,
+      lands: `${talk}${talkSection}`,
+      row: seed.answeredThread,
+    };
     const items = [
       { ...talkDecision, shows: showsTalk },
       { ...specDecision, shows: () => expect(pane).toContainText(OPEN_SPEC_HEADING) },
@@ -734,26 +760,22 @@ test("Open page opens the document of the question, at its section, for each kin
           ).toContainText(OPEN_TALK_HEADING),
       },
       {
-        fragment: `#b-${seed.quotedBlockId}`,
-        path: talk,
+        href: askPage(seed.quoted),
         row: seed.quoted,
         shows: () => expect(pane.getByTestId(`ask-${seed.quoted}`)).toBeVisible(),
       },
       {
-        fragment: "",
-        path: issue,
+        href: askPage(seed.plain),
         row: seed.plain,
         shows: () => expect(pane.getByTestId(`ask-${seed.plain}`)).toBeVisible(),
       },
       {
-        fragment: `#b-${seed.headings.runbook}`,
-        path: `/projects/${OPEN_PROJECT}/documents/${seed.runbookSlug}`,
+        href: `/projects/${OPEN_PROJECT}/documents/${seed.runbookSlug}?ask=${seed.runbookDecision}`,
         row: seed.runbookDecision,
         shows: () => expect(pane).toContainText(OPEN_RUNBOOK_HEADING),
       },
       {
-        fragment: `#b-${OPEN_BEFORE_HEADING}`,
-        path: talk,
+        href: askPage(seed.beforeHeading),
         row: seed.beforeHeading,
         shows: showsTalk,
       },
@@ -770,7 +792,7 @@ test("Open page opens the document of the question, at its section, for each kin
       await item.shows();
       await expect
         .soft(openPage, `item ${index + 1}'s Open page`)
-        .toHaveAttribute("href", `${item.path}${item.fragment}`);
+        .toHaveAttribute("href", item.href);
     }
 
     for (const [item, holds, lacks] of [
@@ -779,12 +801,13 @@ test("Open page opens the document of the question, at its section, for each kin
       [approval, OPEN_TALK_HEADING, OPEN_SPEC_HEADING],
       [thread, OPEN_TALK_HEADING, OPEN_SPEC_HEADING],
     ] as const) {
-      const address = `${item.path}${item.fragment}`;
       await navigateInApp(page, inboxAt(item.row));
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item.row);
-      await expect(openPage).toHaveAttribute("href", address);
-      await openPage.click();
-      await expect(page).toHaveURL(address);
+      await expect(openPage).toHaveAttribute("href", item.href);
+      await (await openCardMore(await headControls(page)))
+        .getByRole("menuitem", { exact: true, name: "Open page" })
+        .click();
+      await expect(page).toHaveURL(item.lands);
       await expect(documentEditor(page)).toContainText(holds);
       await expect(documentEditor(page)).not.toContainText(lacks);
       await page.goBack();
@@ -793,10 +816,10 @@ test("Open page opens the document of the question, at its section, for each kin
 
     await selectRow(page, thread.row);
     await page.mouse.move(0, 0);
-    await expect(openPage).toHaveAttribute("href", `${thread.path}${thread.fragment}`);
+    await expect(openPage).toHaveAttribute("href", thread.href);
     await page.locator("body").focus();
     await page.keyboard.press("o");
-    await expect(page).toHaveURL(`${thread.path}${thread.fragment}`);
+    await expect(page).toHaveURL(thread.lands);
   } finally {
     await alice.close();
   }
@@ -965,8 +988,7 @@ test("an option key's pick whose decision block draws after a live update took a
     const block = inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block, "the block drew before its document was read").toHaveCount(0);
 
-    await view.getByRole("button", { exact: true, name: "More" }).click();
-    const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
+    const unsnooze = (await headControls(page)).getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();
     await unsnoozeAsk(seed.decisionAskId);
@@ -979,7 +1001,9 @@ test("an option key's pick whose decision block draws after a live update took a
 
     await held.continue();
     await expect(block).toContainText(DECISION_QUESTION);
-    const option = block.getByRole("radio", { exact: true, name: "Ledger first" });
+    const option = inboxPane(page)
+      .getByTestId(`ask-${seed.decisionAskId}`)
+      .getByRole("radio", { exact: true, name: "Ledger first" });
     await expect(option).toBeAttached();
     await expectStillOnBody(page, offsets, before, "the block drew");
     await expect(option, "the pick pressed the option once the block drew").not.toBeChecked();
@@ -1105,7 +1129,7 @@ function readStripKey(bar: Element): { headCut: boolean; ellipsisFits: boolean }
 }
 
 // SLOW(>=2s): a project, its issue with a spec, and one approval request are seeded.
-test("on a phone an approval of one document draws its chip in the item, which opens the document's reviews @phone @phone-only", async ({
+test("on a phone an approval of one document opens the document's reviews from More, then Reviews, in the card head @phone @phone-only", async ({
   browser,
 }) => {
   const project = "SOLODOCS";
@@ -1125,11 +1149,8 @@ test("on a phone an approval of one document draws its chip in the item, which o
     await page.goto(INBOX);
     await selectRow(page, askId);
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
-    const chip = approvalItem(page).locator('button[aria-haspopup="dialog"]');
-    await expect(chip, "at 390 px the item has no approval chip under the question").toBeVisible();
-    await expect(chip, "at 390 px the item's chip does not read Awaiting approval").toHaveText(
-      "Awaiting approval"
-    );
+    const more = readingView(page).locator("[data-ask-card-head] [data-ask-more]");
+    await expect(more, "at 390 px the card head's More is not visible").toBeVisible();
     await expect(
       strip.locator('button[aria-haspopup="dialog"]'),
       "at 390 px the strip holds an approval chip"
@@ -1140,11 +1161,10 @@ test("on a phone an approval of one document draws its chip in the item, which o
     ).toHaveCount(0);
 
     await page.setViewportSize({ height: 664, width: 320 });
-    const more = strip.locator("[data-inbox-more]");
-    await expect(more, "at 320 px More is not visible in the strip").toBeVisible();
+    await expect(more, "at 320 px the card head's More is not visible").toBeVisible();
     const moreRight = await more.evaluate((button) => button.getBoundingClientRect().right);
     expect
-      .soft(moreRight, "at 320 px the strip's More ends past the screen")
+      .soft(moreRight, "at 320 px the card head's More ends past the screen")
       .toBeLessThanOrEqual(320 + 0.5);
     const label = await strip.evaluate(readDrawnText, { allowEllipsis: true, width: 320 });
     expect
@@ -1157,10 +1177,13 @@ test("on a phone an approval of one document draws its chip in the item, which o
     expect
       .soft(keyFit.ellipsisFits, "at 320 px the strip cuts the key without its ellipsis")
       .toBe(true);
-    await chip.click();
+    await more.click();
+    const reviewsItem = readingView(page).getByRole("menuitem", { name: "Reviews" });
+    await expect(reviewsItem, "More does not list Reviews").toBeVisible();
+    await reviewsItem.click();
     await expect(
       page.getByRole("dialog", { name: "Reviews" }),
-      "the item's approval chip does not open the Reviews dialog"
+      "More's Reviews does not open the Reviews dialog"
     ).toBeVisible();
   } finally {
     await alice.close();
@@ -1291,10 +1314,12 @@ test("an approval whose Verification changed since its request is approved from 
         "the strip holds an approval chip"
       ).toHaveCount(0);
       await expect(strip, "the strip reads the request as approved").not.toContainText("Approved");
-      const more = strip.locator("[data-inbox-more]");
-      await expect(more, "the strip's More is not visible").toBeVisible();
+      const more = readingView(page).locator("[data-ask-card-head] [data-ask-more]");
+      await expect(more, "the card head's More is not visible").toBeVisible();
       const moreRight = await more.evaluate((button) => button.getBoundingClientRect().right);
-      expect(moreRight, "the strip's More ends past the screen").toBeLessThanOrEqual(width + 0.5);
+      expect(moreRight, "the card head's More ends past the screen").toBeLessThanOrEqual(
+        width + 0.5
+      );
 
       const specChip = head.locator('button[aria-haspopup="dialog"]');
       await expect(specChip, "More does not show the approved spec's chip").toHaveText(

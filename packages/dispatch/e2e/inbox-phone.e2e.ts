@@ -22,6 +22,7 @@ import {
   headControls,
   inboxPane,
   inboxRow,
+  openCardMore,
   paneScroller,
   readingView,
   selectRow,
@@ -369,7 +370,7 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await expect(more).toHaveAttribute("aria-expanded", "true");
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     await page.keyboard.press("Tab");
-    await expect(view.locator("[data-inbox-more-menu]")).toBeVisible();
+    await expect(view.locator("[data-ask-more-menu]")).toBeVisible();
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
   } finally {
     await alice.close();
@@ -402,7 +403,7 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();
-    await expect(view.locator("[data-inbox-more-menu]")).toBeHidden();
+    await expect(view.locator("[data-ask-more-menu]")).toBeHidden();
     await page.keyboard.press("h");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
@@ -480,7 +481,7 @@ test("on a phone Escape in Request changes opened from More closes the dialog al
       "aria-expanded",
       "true"
     );
-    await expect(readingView(page).locator("[data-inbox-more-menu]")).toBeVisible();
+    await expect(readingView(page).locator("[data-ask-more-menu]")).toBeVisible();
     await expect(request, "the dialog's Escape left the focus off Request changes").toBeFocused();
   } finally {
     await alice.close();
@@ -569,13 +570,25 @@ test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @f
     await page.setViewportSize(SHORT_PHONE_SCREEN);
     await selectRow(page, seed.shortId);
     const controls = await headControls(page);
-    const menu = readingView(page).locator("[data-inbox-more-menu]");
+    const menu = await openCardMore(controls);
     await expect(menu, "More's panel is not drawn").toBeVisible();
     await expect(
-      controls.getByRole("link", { exact: true, name: "Open page" }),
+      menu.getByRole("menuitem", { exact: true, name: "Open page" }),
       "More's panel does not hold the question's controls"
     ).toHaveCount(1);
-    await expectRunsPast(menu, "More's panel at 320 by 180", { axis: "y" });
+    expect(
+      await menu.evaluate((panel) => {
+        const column = panel.closest('[data-testid="inbox-pane-scroller"]');
+        return (
+          column !== null &&
+          panel.getBoundingClientRect().bottom > column.getBoundingClientRect().bottom
+        );
+      }),
+      "More's panel at 320 by 180 is not taller than the room the reading column gives it"
+    ).toBe(true);
+    await expectRunsPast(paneScroller(page), "the reading column with More open at 320 by 180", {
+      axis: "y",
+    });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "phone Inbox More at 320 by 180": stops });

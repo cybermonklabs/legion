@@ -31,7 +31,7 @@ import {
   snoozeAsk,
   syncArchitectureSource,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
 import { openBoardPages } from "./board-seed";
 import { blockId } from "./editor";
 import {
@@ -593,11 +593,12 @@ for (const label of ["Reply box"] as const) {
     );
     await page.goto("/");
     await selectRow(page, replyRowId(id));
-    const thread = inboxPane(page).getByTestId(`thread-${id}`);
-    const box = thread.getByRole("textbox", { name: "Reply" });
+    // The card holds a settled ask's reply box in its foot, outside the thread's list.
+    const foot = inboxPane(page).locator("[data-held-foot]");
+    const box = foot.getByRole("textbox", { name: "Reply" });
     await box.fill("The last hour is right.");
     await checkPress(box, label, /Replying/, "POST", issueURL(issue.key, "/comments"), {
-      busyIn: button(thread, "Replying…"),
+      busyIn: button(foot, "Replying…"),
       key: modEnter,
     });
   });
@@ -686,7 +687,8 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
     }
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const recipients = await openAskRecipients(card);
+    // The card lists its recipients from the foot's Reaches, not from a dialog.
+    const recipients = await openCardRecipients(card);
     await expect(recipients, `${label}: the recipient and asker are listed`).toContainText(
       "Reaches 2"
     );

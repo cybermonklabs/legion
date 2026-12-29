@@ -394,13 +394,19 @@ async function expectTheColumnStop(
     "data-testid",
     "inbox-pane-scroller"
   );
-  const followsHead = await scroller.evaluate((stop) => {
-    const head = stop.closest('[data-testid="inbox-pane"]')?.querySelector(":scope > header");
+  // The pane draws no <header> of its own: the card's head (`[data-ask-card-head]`) opens the
+  // column's stop, the card's own scroller, and scrolls with the card's words.
+  const opensWithHead = await scroller.evaluate((stop) => {
+    const card = stop.closest("article[data-ask-card], article[data-inbox-thread-card]");
+    const head = stop.querySelector("[data-ask-card-head]");
+    const first = stop.querySelector("[data-inbox-pane-content]")?.firstElementChild;
     return (
-      head != null && (head.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      card?.closest('[data-testid="inbox-pane"]') != null &&
+      head != null &&
+      first?.contains(head) === true
     );
   });
-  expect(followsHead, "the focused pane scroller follows the pane head").toBe(true);
+  expect(opensWithHead, "the focused pane scroller opens with its card's head").toBe(true);
   await expect(selectedRow(page)).toHaveCount(1);
   const next = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
   expect(next, "the row the Inbox selected next").not.toBe(left);

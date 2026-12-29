@@ -753,7 +753,7 @@ No field marks a probe account or a synthetic session, so the figures depend on 
 The record names no login other than the configured one.
 
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
-On the Inbox it times the first visible paint of the list or the open row's owner line.
+On the Inbox it times the first visible paint of the list or, in the open card's head band, its issue or project document link.
 The credential requests heading supplies the target only when requests are the sole settled content, including beside a refused-thread line.
 It supplies no target beside rows, held rows, a loading skeleton, an empty state or an open pane.
 A load that settles on failure lines alone ends its watch without a measured mark or an over-bound mark.

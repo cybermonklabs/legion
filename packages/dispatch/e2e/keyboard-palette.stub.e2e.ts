@@ -128,7 +128,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/1b9f83dd-92f6-4447-a479-9afd56fd7b04",
+    request: "GET //stub/api/v1/asks/3988f01b-d4bd-4e64-809c-5afaec860464",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {

@@ -558,10 +558,15 @@ for (const layout of ["reading column", "phone reading view"] as const) {
       }
       await opened();
       const pane = inboxPane(page);
-      await expect(
-        pane.getByTestId("ask-resolution-badge"),
-        "SETUP: the column shows the withdrawn ask's record"
-      ).toHaveText("Withdrawn");
+      // The card's head says how the ask closed: its status holds the state word, drawn only while
+      // the ask is not open (the old record's resolution badge is not drawn in Inbox cards).
+      const stateWord = pane.locator(
+        "[data-ask-card-head] [data-ask-head-status] [data-ask-state]"
+      );
+      await expect(stateWord, "SETUP: the column shows the withdrawn ask's record").toHaveText(
+        "Withdrawn"
+      );
+      await expect(stateWord).toHaveAttribute("data-ask-state", "resolved");
       const box = pane.getByRole("textbox", { name: "Reply" });
       await box.fill(REPLY);
       const reply = pane.getByRole("button", { name: /^(Reply|Replying…)$/ });
@@ -582,7 +587,7 @@ for (const layout of ["reading column", "phone reading view"] as const) {
           box,
           "SETUP: the reopened ask takes no reply, so its Reply form went"
         ).toHaveCount(0);
-        await expect(pane.getByTestId("ask-resolution-badge")).toHaveCount(0);
+        await expect(stateWord, "the reopened ask's head draws no state word").toHaveCount(0);
         await expect(pane).toContainText(question);
         await opened();
         const { rows } = await listMyReplies({ kind: ["reply"], state: "inbox" });

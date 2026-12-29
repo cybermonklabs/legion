@@ -7,7 +7,14 @@ import { type Browser, expect, test } from "@playwright/test";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import {
+  headControls,
+  inboxList,
+  inboxPane,
+  openCardMore,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import {
   ANCHORED_LINE,
   APPROVAL_FOOT,
@@ -175,10 +182,11 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     }
     if (run === "thread") {
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      await expect(pane.getByRole("link", { name: "Open page" })).toHaveAttribute(
-        "href",
-        new RegExp(`#b-${heading}$`)
-      );
+      const openPage = pane
+        .locator("[data-ask-card-head]")
+        .first()
+        .getByRole("menuitem", { includeHidden: true, name: "Open page" });
+      await expect(openPage).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 
     const added = await addRowAbove();
@@ -424,7 +432,9 @@ test("Next change moves the column to the next changed block", async ({ browser 
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
     await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
-    await pane.locator("header").getByRole("button", { exact: true, name: "Next change" }).click();
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { exact: true, name: "Next change" })
+      .click();
     await expect.poll(() => offsetInColumn(page, ".dispatch-change-block")).toBeLessThanOrEqual(8);
     expect(await offsetInColumn(page, ".dispatch-change-block")).toBeGreaterThan(-8);
     expect((await restingColumn(page)).top).toBeGreaterThan(200);
@@ -451,7 +461,19 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
       QUESTION
     );
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
+    // The head's More sits inside the held column, so a pointer press or a key on it releases the
+    // placement before Skip runs. Clicks with no press before them (as assistive technology can
+    // send) leave the release to Skip alone: the test fails if Skip leaves the placement holding.
+    const head = (await headControls(page)).locator("[data-ask-card-head]").first();
+    const more = head.locator("[data-ask-more]");
+    await more.dispatchEvent("click");
+    await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
+    const skip = head
+      .locator("[data-ask-more-menu]")
+      .getByRole("menuitem", { name: "Skip to the answer" });
+    await expect(skip).toBeVisible();
+    await skip.dispatchEvent("click");
+    await expect(more, "Skip shuts More").toHaveAttribute("aria-expanded", "false");
 
     await rewordBelow(seed.artifactId);
     await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);
@@ -511,7 +533,9 @@ test("an approval whose answers carry no reading still marks what changed", asyn
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
     await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Next change" })
+      pane
+        .locator("[data-approval-marking]")
+        .getByRole("button", { exact: true, name: "Next change" })
     ).toBeEnabled();
     await expect(pane.getByText("Could not load this document version.")).toHaveCount(0);
   } finally {

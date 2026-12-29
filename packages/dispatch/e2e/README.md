@@ -371,7 +371,8 @@ none: `--project=stub --ui` opens as it is.
 menu and Quote reply specs in Chromium and the iPhone project against the real stack. CI runs
 these rows in the full lane's `chromium` and `iphone` projects.
 
-An ask card's header follows these rules, which `e2e/ask-header-sweep.e2e.ts` checks.
+The shared ask header - the compact card's, the margin card's, a decision block's and a record's - follows these rules, which `e2e/ask-header-sweep.e2e.ts` checks.
+An open ask's Inbox card draws no shared header: the same spec sweeps its head band (`web/src/features/inbox/AskFrameHead.tsx`) and its byline at the same widths (`e2e/ask-header-rows.ts`).
 Below 32rem of ask body, kind/state/copy occupy the first line and provenance starts below them, even without a badge.
 From 32rem, provenance starts below that first group too wherever one line cannot hold the kind, who asked and when at its least width, the widest state of the badge with its margin, and the label/copy group, each at the size the page draws it.
 The touch floor's 44 px boxes do not grow with the font, so they take more of a 32rem body at a small default font than at a large one.
@@ -414,19 +415,6 @@ Run it against an already built dashboard from `packages/dispatch`:
 ```bash
 bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 e2e/model-aid-latency.e2e.ts
 ```
-
-Rewrite with instructions laid beside its approved preview (check c-card of
-dispatch://INFRA-8756) is `e2e/rewrite-instructions-pictures.e2e.ts`, which runs
-in the `visual` Playwright project and only where `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW`
-names the agreed preview's single file, the file `rewrite-instructions-demo.html`
-of INFRA-8756; a file built again from the prototype branch holds other bytes.
-It walks the same screens in the preview and in the build at 1280 px and
-390 px, each window tall enough for the whole card, the preview's PANE-5 ask
-seeded into the stack, and compares each card picture twice: as the preview
-draws it, and with the preview's line "Enter sends · Esc closes" taken out of
-its layout, the one line the build leaves out. A matching picture may differ by
-0.01% of its pixels; three runs measured 0. Both pictures come from the same
-browser, so no font setup is needed.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack

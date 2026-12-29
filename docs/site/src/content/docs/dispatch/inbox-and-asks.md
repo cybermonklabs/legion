@@ -56,9 +56,10 @@ it back where it started. Dispatch keeps the width you leave it at, in this brow
 What the right column shows follows the row:
 
 - A question an agent wrote as an ask block opens as its own document, at the section the block
-  sits in. **Skip to the answer** brings the block itself into view.
-- A request to approve a document opens as that document's latest version, with **Approve** and
-  **Request changes** at the head of the column.
+  sits in. **Skip to the answer**, in the card head's **More** (⋯), brings the block itself into view.
+- A request to approve a document opens as a card: the request, its conversation, then that
+  document's latest version, with **Approve** and **Request changes** in the card's foot, which
+  stays at the bottom of the column.
 - A question anchored on a quote, and a question on no document, open as the card described in
   [Answering an ask](#answering-an-ask).
 - A thread opens whole — every message in it, and the box to reply at the end. A thread anchored
@@ -83,7 +84,7 @@ stands rather than disappearing under you.
 
 In a window narrower than 1024 px the Inbox page lists the same short rows, and opens nothing by
 itself. Click a row, or focus it and press `Enter`, to open its question, document or thread in
-place of the list. **More** on the reading strip opens the item's controls.
+place of the list. The card's head band holds the item's controls, with the rest under **More** (⋯).
 
 **←** on the reading strip, the browser's **Back**, and `Escape` from the reading view go back
 to the list at the row you opened. A screen reader names the strip button "Back to the Inbox
@@ -482,9 +483,11 @@ row.
 
 ![An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.](/legion/media/dispatch/ask-card.png)
 
-1. Read the question. The line above it shows the kind of ask, who asked, and when, and the
-   question uses the full width of the card. The copy button at the end of that line copies the
-   ask's `dispatch://` reference.
+1. Read the question. In the Inbox, the head band above it holds the issue, the ask's state and
+   the card's actions, with the kind of ask at its right and **Copy reference** in its **More**
+   (⋯); the line under the band says who asked and when. In a document, that one line above the
+   question holds the kind of ask, who asked and when, and the copy button at its end copies the
+   ask's `dispatch://` reference. The question uses the full width of the card.
    Where the turn is not yours, a line under the question says whose it is.
 2. Pick an option. When the ask allows more than one, the options are checkboxes. To answer in your
    own words, pick **Other** and type your answer; Other needs text.
@@ -535,7 +538,7 @@ Inside the answer box they type text.
 
 **Rewrite** asks Dispatch to write an open question again, for you, from what Dispatch holds on its issue.
 When the session that asked has not ended and its host takes side questions, Dispatch first asks it one side question and waits up to a minute for the answer.
-A badge after the time in the card header reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
+A badge after the time reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
 Press the badge, or `w`, to see the agent's own wording in place; the badge then reads **Original**, and a second press shows the rewrite again.
 
 Dispatch keeps the agent's wording whenever a rewrite would lose what the question needs: its options, their order, a link, a picture or more than two thirds of its words.
@@ -632,19 +635,19 @@ before you send it, the card shows your text where the reply box was, for you to
 
 An agent can ask you to approve a document at a specific version.
 
-In the right column the Inbox opens the document's latest version. The head of the column lists
-each document in the request and its version. It shows **Approved** or **Awaiting approval** once it
+In the right column the Inbox opens the request as a card holding the document's latest version.
+The card lists each document in the request and its version. It shows **Approved** or **Awaiting approval** once it
 knows the document's state. One press of **Approve** answers the whole request at the revision
-shown. It approves each document at its listed version. The first document's approval chip has
-its own **Request changes** button.
+shown. It approves each document at its listed version. **Request changes**, beside **Approve**
+in the card's foot, answers the whole request too, with a reason.
 
 If a document gets a new version after the column shows the request, Dispatch refuses the answer.
 The column says nothing was approved. It offers the request again with the new versions.
 
-For other refusals from Dispatch, you see Dispatch's reason. If Dispatch refuses **Approve**
-because of the form of The Spec, the reason appears only once. While the first document awaits
-this request, the reason appears below its header chip. In that case, **Request changes** opens
-with Dispatch's reason filled in. Otherwise, the reason appears in the column.
+For other refusals from Dispatch, you see Dispatch's reason in the card's foot, beside
+**Approve**. If Dispatch refuses **Approve** because of the form of The Spec, the reason appears
+only once: where the document's own approval chip already shows it, the foot leaves it out. In
+that case, **Request changes** opens with Dispatch's reason filled in.
 
 Where you approved the document before, every block that changed since the version you approved is
 marked, and **Next change** moves the column to the next one.
@@ -675,9 +678,9 @@ a later version does to an approval.
 
 ## How an ask reaches its agents
 
-The asking agent's name in the card header opens a panel.
-The panel copies the session's ID, and its title and tmux target where it has them.
-It also holds **Reaches N**: every agent session that receives this ask's answer and replies, in two groups:
+On an Inbox card the asking agent's name opens its live view, **More** (⋯) in the card's head copies the session's ID, and its title and tmux target where it has them, and **Reaches N** stands in the card's foot.
+On a card in a document the agent's name opens a panel that holds all three.
+**Reaches N** lists every agent session that receives this ask's answer and replies, in two groups:
 
 - **Followers.** The session that opened the ask, every session that replied to it, and any session
   someone added. Each follower receives the answer, edits, resolution, and every reply directly.
@@ -743,17 +746,18 @@ first line and shows the first two lines of the question under its issue or docu
 thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it.
-One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More), which opens the item's controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and **Request changes** for an approval.
+One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, and **‹** and **›** to the previous and the next item.
+The item's own controls are in its card: **Priority**, **Assign to me**, **Snooze** and **Dismiss** in the head band, **Open page**, **Reviews** and the copy button in the head's **⋯** (More), and **Approve** and **Request changes** in the foot of an approval.
 Swipe left across an open item to read the next one, or right to read the previous one.
-An open question's card shows its urgency on its coloured edge alone, with no label in the strip.
-The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it; it stays while **⋯** is open.
+An open question's card shows its urgency as a word in its head band, with no label in the strip.
+The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it.
 The item's words start right under the strip, also while the keyboard is up.
-`h` and `y` open **More** on the reading strip. To search, go back to the list and press `f`.
+`h` moves the focus to **Snooze** in the card's head band, and `y` copies the ask's reference from its card. To search, go back to the list and press `f`.
 
 Under the question of an opened approval, the item shows the name and version of the one
 document known to await you, or a count if several documents wait.
-A request for one document shows its approval chip there; once every document in a larger
-request is approved at its listed version, the item shows the lead document's chip instead.
+The card's approval line shows the request's state as a pill — **Awaiting approval**, or
+**Approved** with its version — and **Reviews**, in the head's **⋯** (More), opens the document's reviews.
 
 The strip's controls always fit on the screen, down to 320 px, and no letter is drawn cut.
 Where the line has no room for everything, the item's issue gives way: its title, then
@@ -767,8 +771,8 @@ While rows are ticked, the 44 px selection bar replaces the Inbox's bar or the o
 strip at the top of the window, not at the foot.
 The bar shows the selection count or **Every row selected**, and **✕** clears the selection.
 On the list, **Snooze** and **Dismiss** are in the bar's line.
-Over an opened item, the bar keeps **←**, **‹**, **›** and **⋯**, so you can still move to the
-next item with rows ticked. Its **Snooze** and **Dismiss** actions are under **More selection
+Over an opened item, the bar keeps **←**, **‹** and **›**, so you can still move to the
+next item with rows ticked; the item's own controls stay in its card. Its **Snooze** and **Dismiss** actions are under **More selection
 actions**. When an ask is ticked, `h` opens that menu at **Snooze**.
 Choose **Select all** in **More selection actions** to tick every loaded row. The menu then
 no longer offers **Select all**. On the list it disappears unless it has a **Snooze** notice.

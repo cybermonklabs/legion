@@ -85,7 +85,10 @@ test("approval-ask-question: an approval's question in the reading column draws 
 
   await page.goto("/");
   await selectRow(page, approval.ask.id);
-  const question = inboxPane(page).getByTestId("pane-approval-question");
+  // The card draws the request as its own words; the document it holds draws a question block
+  // of its own, which is `inBlock` and so carries no `data-ask-card-words`.
+  const question = inboxPane(page).locator("[data-ask-card-words][data-ask-question]");
+  await expect(question).toHaveCount(1);
   await expectReadsReferences(question, world, "link");
 });
 

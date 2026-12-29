@@ -1,7 +1,7 @@
 /** @stack stub
  *  One thread order everywhere, in the surface the Inbox draws itself over one fixed
- *  answer: an ask's own thread in the reading pane, with the fold and the reply box the chosen
- *  order places.
+ *  answer: an ask's own thread in the reading pane, with the fold the chosen order places and
+ *  the reply box the card holds in its foot in either order.
  *
  *  Every row reads what the page draws over one fixed answer, the order being the reader's own
  *  choice kept in their browser, so each runs against a recording rather than against a harness
@@ -68,7 +68,25 @@ askTest("an ask's thread folds and places its box by the chosen order", async ({
     await row.locator("time").first().click();
     const thread = inboxPane(page).getByTestId(`thread-${scene.askId}`);
     await expect(thread, order).toBeVisible();
-    expect(await verticalOrder(foldParts(thread, 4)), order).toEqual(expected);
+    // The card holds the reply box in its foot, held at the column's bottom in both orders
+    // (as `inbox-thread-order.e2e.ts` reads it): the thread orders its fold and its replies by
+    // the chosen order, holds no box of its own, and the card's one Reply box stands in
+    // `[data-held-foot]`.
+    const { box: threadBox, ...threadParts } = foldParts(thread, 4);
+    expect(await verticalOrder(threadParts), order).toEqual(
+      expected.filter((part) => part !== "box")
+    );
+    await expect(threadBox, `${order}: a Reply box in the thread`).toHaveCount(0);
+    const box = inboxPane(page)
+      .locator("article[data-ask-card]")
+      .filter({ has: page.getByTestId(`thread-${scene.askId}`) })
+      .getByRole("textbox", { name: "Reply" });
+    await expect(box, `${order}: the card's Reply boxes`).toHaveCount(1);
+    await expect(box, order).toBeVisible();
+    expect(
+      await box.evaluate((held) => held.closest("[data-held-foot]") !== null),
+      `${order}: its box stands in the foot held at the column's bottom`
+    ).toBe(true);
   }
 });
 

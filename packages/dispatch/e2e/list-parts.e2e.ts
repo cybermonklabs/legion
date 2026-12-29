@@ -265,9 +265,14 @@ function inheritedWords(seeded: Seeded): string {
   return `P0, from ${seeded.parent.key}`;
 }
 
-async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
+async function expectPriorityControl(
+  scope: Locator,
+  seeded: Seeded,
+  side: Side,
+  form: "control" | "design" = "control"
+): Promise<void> {
   const key = seeded.issues[side].key;
-  const control = listForm(scope, "priority", "control");
+  const control = listForm(scope, "priority", form);
   const trigger = control.locator("[data-issue-priority]");
   await expect(trigger).toHaveRole("button");
   if (side === "own") {
@@ -334,13 +339,15 @@ async function expectStatusPill(scope: Locator, words: string): Promise<void> {
   await expectDecorative(pill.locator("> span").first());
 }
 
+// The card's frame draws no urgency accent: its head says the urgency in a word, the
+// list part's "head" form.
 async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promise<Locator> {
-  const card = listForm(scope, "urgency", "accent").and(
-    scope.locator(`[data-ask-card="${seeded.asks[side].id}"]`)
-  );
+  const card = scope.locator(`[data-ask-card="${seeded.asks[side].id}"]`);
   await expect(card).toHaveRole("article");
   await expect(card).toHaveAccessibleName("Urgency: High");
-  await expect(card).toHaveClass(/(^| )border-l-ink-disabled( |$)/);
+  const word = listForm(card.locator("[data-ask-card-head]"), "urgency", "head");
+  await expect(word).toHaveAttribute("data-ask-urgency", "high");
+  await expectExposed(word, [`- 'img "Urgency: High"': High`]);
   await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   return card;
 }
@@ -358,10 +365,16 @@ async function expectRecordNotch(
   const header = record.locator("[data-ask-header]");
   await expect(header).toHaveAttribute("data-ask-state", seeded.state);
   await expect(header).toHaveAttribute("data-ask-urgency", seeded.urgency);
+  // The framed record's row shows the answer time; the card's byline beside it shows the asked
+  // age in its short form.
   await expectAge(
-    listForm(record.locator("[data-ask-record-row]"), "age", "relative").first(),
+    listForm(
+      record.locator("xpath=..").locator("[data-ask-byline] [data-byline-time]"),
+      "age",
+      "relative"
+    ),
     seeded.ask.created_at,
-    expectedAgeWords(seeded.ask.created_at, clock, "long"),
+    expectedAgeWords(seeded.ask.created_at, clock, "short"),
     true
   );
   const notch = listForm(strip ?? record, "urgency", "notch");
@@ -375,7 +388,7 @@ async function expectRecordNotch(
     await expect
       .poll(() =>
         notch.evaluate((mark) => {
-          const frame = mark.closest("[data-ask-record]")?.getBoundingClientRect();
+          const frame = mark.closest("[data-ask-card]")?.getBoundingClientRect();
           const bounds = mark.getBoundingClientRect();
           return frame !== undefined && bounds.top < frame.top && bounds.bottom > frame.top;
         })
@@ -392,7 +405,7 @@ async function expectAskHeaderAge(
 ): Promise<void> {
   const at = seeded.asks[side].created_at;
   await expectAge(
-    listForm(card.locator("[data-ask-card-asked]"), "age", "relative"),
+    listForm(card.locator("[data-ask-byline] [data-byline-time]"), "age", "relative"),
     at,
     expectedAgeWords(at, seeded.clock, form),
     true
@@ -626,8 +639,7 @@ test("Inbox drawer ask cards draw the priority control, the urgency badge and ac
     const inbox = await openDrawer(page);
     for (const side of SIDES) {
       const row = rowFrame(inboxListFrame(inbox), seeded.asks[side].id);
-      await expectExposed(listForm(row, "urgency", "badge"), ["- text: High"]);
-      await expectPriorityControl(row, seeded, side);
+      await expectPriorityControl(row, seeded, side, "design");
       const card = await expectAskCard(row, seeded, side);
       await expectAskHeaderAge(card, seeded, side, "short");
       await expect(row.locator("time")).toHaveCount(1);
@@ -651,7 +663,7 @@ test("Inbox drawer thread cards draw the priority tag and the relative ages @pho
       const card = rowFrame(inboxListFrame(inbox), replyRowId(root.id)).locator(
         "[data-inbox-thread-card]"
       );
-      await expectPriorityTag(card, seeded, side);
+      await expectPriorityControl(card, seeded, side, "design");
       const ages = listForm(card, "age", "relative");
       await expect(ages).toHaveCount(3);
       for (const [index, at] of [reply.created_at, root.created_at, reply.created_at].entries()) {
@@ -686,7 +698,7 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
       } else {
         await expect(listForm(readingView(page), "urgency", "notch")).toHaveCount(0);
       }
-      await expectPriorityControl(await headControls(page), seeded, side);
+      await expectPriorityControl(await headControls(page), seeded, side, "design");
       await expect(listForm(inboxPane(page), "urgency", "badge")).toHaveCount(0);
       if (isPhone(page)) {
         await page.keyboard.press("Escape");
@@ -744,6 +756,10 @@ test("Inbox reading pane and phone strip draw decorative urgency notches for com
         : undefined;
       if (strip !== undefined) await expect(strip).toBeVisible();
       await expectRecordNotch(frame, record, seeded.clock, strip);
+      await expect(
+        listForm(strip ?? frame, "urgency", "notch"),
+        "the urgency notch stands wholly in view, not cut off by the pane"
+      ).toBeInViewport({ ratio: 1 });
     }
   } finally {
     await alice.close();
@@ -826,7 +842,7 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
 
     await patchIssue(seeded.issues.own.key, { priority: 0 }, { login: "bob" });
     await expect(
-      listForm(row, "priority", "control").locator("[data-issue-priority]")
+      listForm(row, "priority", "design").locator("[data-issue-priority]")
     ).toHaveAccessibleName(`Priority of ${seeded.issues.own.key} P0`);
     await expect(row).toHaveAttribute("data-inbox-group", "P1");
     await expect(answer).toHaveValue("Ship after the audit");

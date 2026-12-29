@@ -691,10 +691,11 @@ const PHONE_WINDOWS = [
 /** The most of the window's top that may stand above the opened item's card. */
 const CARD_AT_MOST = 128;
 
-/** The opened item's card, whatever its kind: a question's card or record, an approval's
- *  question, or a thread. */
-const ITEM_CARD =
-  ":is([data-ask-card], [data-ask-record], [data-inbox-approval-question], [data-inbox-thread])";
+/** The opened item's card, whatever its kind: a question's or an approval's card frame (with its
+ *  head band inside it), a record, or a thread's card frame. The thread's `[data-inbox-thread]`
+ *  is its reply list inside the frame, under the head and the approval lines, so it is not the
+ *  card. */
+const ITEM_CARD = ":is(article[data-ask-card], [data-ask-record], article[data-inbox-thread-card])";
 
 /** How the reader presses a row: the mouse clicks it and a finger taps it. */
 type Press = "click" | "tap";
@@ -878,18 +879,22 @@ interface CardParts {
   readonly question: { readonly top: number; readonly width: number } | null;
 }
 
-/** The card of `askId` and the pane it stands in (`CardParts`), or null where neither is drawn. */
+/** The card frame of `askId` and the pane it stands in (`CardParts`), or null where neither is
+ *  drawn. The card holds the pane's scroller and its `[data-inbox-pane-content]`, so the pane the
+ *  card stands in is the Inbox pane around the frame; the asker's line is the card's byline. */
 function cardParts(page: Page, askId: string): Promise<CardParts | null> {
   return page.evaluate((id): CardParts | null => {
-    const card = [...document.querySelectorAll(`[data-ask-card="${id}"]`)].find(
+    const card = [...document.querySelectorAll(`article[data-ask-card="${id}"]`)].find(
       (element) => element.getClientRects().length > 0
     );
-    const content = card?.closest("[data-inbox-pane-content]");
+    const content = card?.closest('[data-testid="inbox-pane"]');
     if (card === undefined || content === null || content === undefined) return null;
     const style = getComputedStyle(content);
     const box = content.getBoundingClientRect();
     const question = card.querySelector("[data-ask-question]")?.getBoundingClientRect();
-    const asker = card.querySelector("[data-ask-asker-name]")?.getBoundingClientRect();
+    const asker = card
+      .querySelector("[data-ask-byline] [data-byline-name]")
+      ?.getBoundingClientRect();
     const cardBox = card.getBoundingClientRect();
     return {
       askerBottom: asker === undefined ? null : Math.round(asker.bottom),
@@ -1091,7 +1096,8 @@ async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<
   if (width === 1440) {
     const fault = await more.evaluateHandle((button) => {
       const style = document.createElement("style");
-      style.textContent = '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
+      style.textContent =
+        '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
       button.ownerDocument.head.append(style);
       return style;
     });

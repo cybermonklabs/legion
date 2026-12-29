@@ -503,3 +503,12 @@ export async function openAskRecipients(card: Locator): Promise<Locator> {
   await card.locator('[data-control="panel-trigger"]').click();
   return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });
 }
+
+/** The Inbox card draws who its question reaches in its foot: the `Reaches N` button there
+ *  opens the recipients in place, inside the card, not in the asker's popover. */
+export async function openCardRecipients(card: Locator): Promise<Locator> {
+  const reaches = card.locator("[data-ask-reaches]");
+  await reaches.click();
+  await expect(reaches).toHaveAttribute("aria-expanded", "true");
+  return card.getByRole("region", { name: "Recipients" });
+}

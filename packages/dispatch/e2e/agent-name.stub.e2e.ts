@@ -76,22 +76,24 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
 }) => {
   await page.goto("/");
   const card = await askCard(page, scene.runAsk);
-  const asker = card.getByRole("button", { expanded: false, name: /Running agent \(current\)/ });
-  const live = card.getByRole("link", {
-    exact: true,
-    name: `Open live conversation with ${runCurrent}`,
-  });
-  await expect(asker).toBeVisible();
+  // The accepted card draws the asker as one link to the live conversation in its byline, and
+  // keeps the session's copy handles in its head's More, as `inbox.e2e.ts` reads them there.
+  const live = card
+    .locator("[data-ask-byline] [data-byline-name]")
+    .getByRole("link", { exact: true, name: runCurrent });
+  const more = card.locator("[data-ask-card-head] [data-ask-more]");
   await expect(live).toBeVisible();
-  const [askerBox, liveBox] = await Promise.all([asker.boundingBox(), live.boundingBox()]);
-  if (askerBox === null || liveBox === null) {
-    throw new Error("the asker button or the live link has no box");
+  await expect(more).toBeVisible();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  const [moreBox, liveBox] = await Promise.all([more.boundingBox(), live.boundingBox()]);
+  if (moreBox === null || liveBox === null) {
+    throw new Error("the head's More or the asker's live link has no box");
   }
   const overlaps =
-    askerBox.x < liveBox.x + liveBox.width &&
-    liveBox.x < askerBox.x + askerBox.width &&
-    askerBox.y < liveBox.y + liveBox.height &&
-    liveBox.y < askerBox.y + askerBox.height;
+    moreBox.x < liveBox.x + liveBox.width &&
+    liveBox.x < moreBox.x + moreBox.width &&
+    moreBox.y < liveBox.y + liveBox.height &&
+    liveBox.y < moreBox.y + moreBox.height;
   expect(overlaps).toBe(false);
   expect(liveBox.height).toBeGreaterThanOrEqual(44);
   const widths = await page.evaluate(() => ({
@@ -100,13 +102,14 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
   }));
   expect(widths.scroll).toBe(widths.client);
 
-  await asker.tap();
-  const handles = page.getByRole("dialog");
+  await more.tap();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  const handles = card.locator("[data-ask-card-head] [data-ask-more-menu]");
   await expect(
-    handles.getByRole("button", { name: `Copy session ID ${runId}`, exact: true })
+    handles.getByRole("menuitem", { name: `Copy session ID ${runId}`, exact: true })
   ).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(handles).toHaveCount(0);
+  await expect(handles).toBeHidden();
   await live.tap();
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });

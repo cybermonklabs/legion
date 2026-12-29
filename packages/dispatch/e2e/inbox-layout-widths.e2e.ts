@@ -15,7 +15,7 @@ import { inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
 import { asUser, signIn } from "./users";
 
@@ -39,6 +39,14 @@ async function expectOpen(page: Page, id: string, what: string): Promise<void> {
   await expect
     .poll(() => new URL(page.url()).searchParams.get("item"), { message: `${what}: the address` })
     .toBe(id);
+}
+
+/** The card's answer box. The card holds the column now: its box stands in the held foot, in the
+ *  slot under the pane's scroller (`[data-held-foot-slot]`), not inside the scroller. */
+function answerBox(page: Page): Locator {
+  return inboxPane(page)
+    .locator("[data-held-foot]")
+    .getByRole("textbox", { exact: true, name: "Your answer" });
 }
 
 // Review Focus 3: an item the reader opened stays open when the window crosses the split width
@@ -189,7 +197,7 @@ test("resizing across the split preserves the draft, focus and selected answer t
   if (item === undefined) throw new Error("the Inbox needs a seeded question");
   await page.setViewportSize({ height: 768, width: SPLIT_WIDTH - 1 });
   await page.goto(`/?item=${item}`);
-  const answer = paneScroller(page).getByRole("textbox", { name: "Your answer", exact: true });
+  const answer = answerBox(page);
   await answer.fill("Keep the ledger open.");
   await answer.press("Home");
   await answer.press("ArrowRight");
@@ -224,7 +232,7 @@ test("a draft started in the automatic first pane stays open when the phone fold
   await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBeNull();
   await page.setViewportSize({ height: 768, width: SPLIT_WIDTH });
   await expectOpen(page, id, "the automatic first item after widening");
-  const answer = paneScroller(page).getByRole("textbox", { name: "Your answer", exact: true });
+  const answer = answerBox(page);
   await answer.click();
   await page.keyboard.type("Keep this");
   await expect(answer).toHaveValue("Keep this");
@@ -612,9 +620,11 @@ test.describe("the middle-width Inbox", () => {
       const toolbar = size.width < SPLIT_WIDTH ? "[data-inbox-phone-bar]" : "[data-inbox-head]";
       expect(await designFindings(page, toolbar, "presses"), `${size.width}px toolbar`).toEqual([]);
       await first.locator("time").first().tap();
-      const scroller = paneScroller(page);
-      const card = scroller
-        .locator(":is([data-ask-card], [data-ask-record], [data-inbox-approval-question])")
+      // The card holds the column now: its frame stands around the pane's scroller, not inside it.
+      const card = inboxPane(page)
+        .locator(
+          ":is(article[data-ask-card], article[data-inbox-thread-card], [data-ask-record], [data-inbox-approval-question])"
+        )
         .filter({ visible: true })
         .first();
       await expect(card).toBeVisible();

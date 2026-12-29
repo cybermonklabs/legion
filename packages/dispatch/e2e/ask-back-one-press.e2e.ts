@@ -192,10 +192,12 @@ for (const width of WIDTHS) {
       const page = await alice.newPage();
       await page.setViewportSize({ height: 900, width });
       await page.goto(`/?item=${request.ask.id}`);
-      const replies = inboxPane(page).getByRole("region", { name: "Replies" });
-      const send = replies.getByRole("button", { exact: true, name: "Reply" });
+      // The card holds the approval's reply box in its foot, named for the note it sends, with the
+      // Reply button beside it; there is no Replies region until the ask has a reply.
+      const foot = inboxPane(page).locator("[data-held-foot]");
+      const send = foot.getByRole("button", { exact: true, name: "Reply" });
       await expect(send).toBeDisabled();
-      await replies.getByRole("textbox", { name: "Reply" }).fill("Which section changed?");
+      await foot.getByRole("textbox", { name: "Note (optional)" }).fill("Which section changed?");
       await expect(send).toBeEnabled();
       await send.click();
       await expectAskedBack(request.ask.id, "Which section changed?");

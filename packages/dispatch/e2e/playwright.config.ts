@@ -136,7 +136,7 @@ const multiprocessProjects = [
 const readersPlaceRows =
   /a long message arriving above the reader|a reader who scrolls while a long body|Jump to latest keeps a newest long turn/;
 
-const visualSpecs = /(?:visual|rewrite-instructions-pictures)\.e2e\.ts$/;
+const visualSpecs = /visual\.e2e\.ts$/;
 
 const parallelProjects = [
   {

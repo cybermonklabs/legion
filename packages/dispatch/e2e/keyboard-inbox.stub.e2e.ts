@@ -36,15 +36,19 @@ import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+// The approval's document read is sent only at some speeds: the pane reads the approval on the
+// first row when it opens there before the row moves on. The seed mints the document at each
+// recording, so each entry names its id as `{uuid}`; the fixed ids written here before went stale
+// at the next recording.
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/fc4e6d62-2541-4e77-a3a0-22784b1090b0",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
     row: "j from inside the reading pane leaves the focus on a row, not on the body",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/359c3a9d-c33a-4952-9f0e-fcc25af8ac75",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
     row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
   }
 );
@@ -401,8 +405,13 @@ paneTest(
     await goToRow(page, 1);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.cardAskId);
 
+    // The card is the scroller's frame: the row's card holds the pane's one scroller, and the
+    // question stands in that scroller, which `l` focuses.
     const scroller = paneScroller(page);
-    await expect(scroller.getByTestId(`ask-${scene.cardAskId}`)).toContainText(RETRY_QUESTION);
+    const card = inboxPane(page).getByTestId(`ask-${scene.cardAskId}`);
+    await expect(scroller).toHaveCount(1);
+    await expect(card.getByTestId("inbox-pane-scroller")).toHaveCount(1);
+    await expect(scroller.locator("[data-ask-question]")).toContainText(RETRY_QUESTION);
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     await expect(inboxPane(page).getByRole("region", { name: "Question body" })).toBeFocused();
