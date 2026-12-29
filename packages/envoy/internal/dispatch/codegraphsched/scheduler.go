@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 type Scheduler struct {
@@ -246,6 +248,11 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, job Job, 
 		return s.settle(ctx, attempt, nil, "disabled", now, ownsLease)
 	}
 	if exists {
+		if attempt.jobCreated == nil {
+			if err := s.ports.AdoptJob(ctx, attempt.request); err != nil {
+				return s.submissionError(ctx, attempt, err, now, ownsLease)
+			}
+		}
 		if err := s.markJobCreated(ctx, attempt, now); err != nil || !job.Finished {
 			return err
 		}
@@ -311,10 +318,7 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 			return err
 		}
 	}
-	if err := ownsLease(); err != nil {
-		return err
-	}
-	if err := s.ports.CreateJob(ctx, request); err != nil {
+	if err := s.ports.CreateJob(ctx, request, ownsLease); err != nil {
 		return s.submissionError(ctx, attempt, err, now, ownsLease)
 	}
 	return s.markJobCreated(ctx, attempt, now)
@@ -389,6 +393,8 @@ func (s *Scheduler) markJobCreated(ctx context.Context, attempt attemptRow, now 
 	if attempt.jobCreated != nil {
 		return nil
 	}
-	_, err := s.db.Exec(ctx, `update codegraph_attempts set job_created_at = $2 where job_name = $1 and job_created_at is null and finished_at is null`, attempt.request.Name, now)
-	return err
+	return duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update codegraph_attempts set job_created_at = $2 where job_name = $1 and job_created_at is null and finished_at is null`, attempt.request.Name, now)
+		return err
+	})
 }

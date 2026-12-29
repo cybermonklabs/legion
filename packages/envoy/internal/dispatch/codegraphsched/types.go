@@ -189,14 +189,17 @@ type Result struct {
 }
 
 // Ports keeps repository, object store and Kubernetes access outside the scheduler's transactions.
-// CreateJob verifies ownership on AlreadyExists and returns ErrJobRefused only for a terminal refusal.
+// CreateJob checks ownership at submission and verifies the existing spec on AlreadyExists.
+// AdoptJob verifies the spec of a Job found before its attempt was marked created.
+// Both return ErrJobRefused for a terminal refusal.
 // RunResult returns nil, nil only after proving absence in both buckets.
 type Ports interface {
 	Head(context.Context, Source) (string, error)
 	ReadState(context.Context, Chain) ([2]BucketState, error)
 	ListJobs(context.Context) (map[string]Job, error)
 	PrepareProbe(context.Context, JobRequest) (JobRequest, error)
-	CreateJob(context.Context, JobRequest) error
+	CreateJob(context.Context, JobRequest, func() error) error
+	AdoptJob(context.Context, JobRequest) error
 	RunResult(context.Context, JobRequest) (*Result, error)
 	ObserveLag(context.Context, Chain, string, [2]BucketState) error
 	ObserveFailure(Chain, string)

@@ -427,6 +427,110 @@ func TestCodegraphSourceBundleStorageReusesAnUncertainCreateAndDeletesByGenerati
 	}
 }
 
+func TestCodegraphLegacyBundleKeyIsOnlyUsableForExistingJobs(t *testing.T) {
+	const legacyObject = "codegraph-source/attempts/337fa45b-1e6b-4f13-bff3-797125a40002/2.bundle"
+	values := bundleFixtureSettings()
+	values["SOURCE_BUNDLE_BUCKET"], values["SOURCE_BUNDLE_FALLBACK"] = bundleFixtureBucket, bundleFixtureRepo
+	cfg, problems := bundleFixtureConfig(t, values)
+	if err := problems.first(); err != nil {
+		t.Fatal(err)
+	}
+	request := bundleFixtureRequest()
+	request.Bundle = &codegraphsched.SourceBundle{Bucket: bundleFixtureBucket, Object: legacyObject}
+	backend := codegraphBackend{config: cfg}
+	if _, err := backend.PrepareBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrJobRefused) {
+		t.Fatalf("PrepareBundle accepted a legacy object key: %v", err)
+	}
+	if err := backend.CreateJob(t.Context(), request, func() error { return nil }); !errors.Is(err, codegraphsched.ErrJobRefused) {
+		t.Fatalf("CreateJob accepted a legacy object key: %v", err)
+	}
+	job, err := backend.render(request, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args := job.Spec.Template.Spec.Containers[0].Args; len(args) < 4 || !strings.Contains(args[3], legacyObject) {
+		t.Fatalf("cannot compare an existing Job with the recorded legacy key: %v", args)
+	}
+}
+
+func TestCodegraphSourceBundleDistinguishesAmbiguousAndRejectedUploads(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		uncertain bool
+	}{
+		{name: "temporarily unavailable", status: http.StatusServiceUnavailable, uncertain: true},
+		{name: "upload forbidden", status: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var lists, uploads int
+			request := bundleFixtureRequest()
+			request.Bundle = &codegraphsched.SourceBundle{Bucket: bundleFixtureBucket, Object: bundleFixtureObject}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method {
+				case http.MethodPost:
+					uploads++
+					if r.URL.Query().Get("ifGenerationMatch") != "0" {
+						t.Errorf("upload was not create-only: %s", r.URL)
+					}
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":"fixture upload response"}}`, tc.status)
+				case http.MethodGet:
+					lists++
+					if r.URL.Query().Get("prefix") != bundleFixtureObject {
+						t.Errorf("looked up the wrong object: %s", r.URL)
+					}
+					if lists < 3 || !tc.uncertain {
+						_, _ = io.WriteString(w, `{"items":[]}`)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{{
+						"bucket": bundleFixtureBucket, "name": bundleFixtureObject, "generation": "17",
+						"size": "9", "crc32c": "4waSgw==", "contentType": "application/x-git-bundle",
+						"metadata": map[string]string{"repo": bundleFixtureRepo, "commit": request.Target, "size": "9", "crc32c": "3808858755"},
+					}}})
+				default:
+					t.Errorf("unexpected storage request: %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			backend := codegraphBackend{
+				store:  codegraphbases.Store{Client: bundleFixtureStorage(t, server.URL)},
+				config: codegraphConfig{sourceBundleBucket: bundleFixtureBucket},
+			}
+			path := filepath.Join(t.TempDir(), "payload.bundle")
+			if err := os.WriteFile(path, []byte("123456789"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := backend.ensureSourceBundle(t.Context(), request, func(context.Context) (string, error) { return path, nil })
+			if err == nil || !strings.Contains(err.Error(), "fixture upload response") ||
+				errors.Is(err, codegraphsched.ErrSourceBundleWriteUnconfirmed) != tc.uncertain {
+				t.Errorf("upload returned %v, want an error with uncertain=%t", err, tc.uncertain)
+			}
+			if tc.uncertain {
+				if generation, err := backend.InspectBundle(t.Context(), request); err != nil || generation != 17 {
+					t.Errorf("the late create at the same key returned generation=%d error=%v", generation, err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			wantLists := 2
+			if tc.uncertain {
+				wantLists++
+			}
+			if lists != wantLists || uploads != 1 {
+				t.Fatalf("saw %d listings and %d uploads, want %d and 1", lists, uploads, wantLists)
+			}
+		})
+	}
+}
+
 func TestCodegraphSourceBundleListRequiresEveryPage(t *testing.T) {
 	for _, test := range []struct {
 		name      string

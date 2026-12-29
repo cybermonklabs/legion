@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -304,7 +305,10 @@ func (b *codegraphBackend) ListJobs(ctx context.Context) (map[string]codegraphsc
 	}
 }
 
-func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched.JobRequest) error {
+func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) error {
+	if request.HasLegacySourceBundle() {
+		return fmt.Errorf("%w: creating a Job requires a source bundle key tied to the pinned inputs", codegraphsched.ErrJobRefused)
+	}
 	job, err := b.render(request, false)
 	if err != nil {
 		return err
@@ -316,18 +320,130 @@ func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched
 			return fmt.Errorf("verify test buckets before creating %s: %w", request.Name, err)
 		}
 	}
+	if err := ownsLease(); err != nil {
+		return err
+	}
 	_, err = b.jobs.Create(create, job, metav1.CreateOptions{})
 	if !apierrors.IsAlreadyExists(err) {
 		return err
 	}
-	existing, err := b.jobs.Get(create, job.Name, metav1.GetOptions{})
+	return b.adoptJob(create, job)
+}
+
+func (b *codegraphBackend) AdoptJob(ctx context.Context, request codegraphsched.JobRequest) error {
+	job, err := b.render(request, false)
 	if err != nil {
 		return err
 	}
-	if existing.Labels[jobspec.ChainLabel] != job.Labels[jobspec.ChainLabel] ||
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	return b.adoptJob(read, job)
+}
+
+func (b *codegraphBackend) adoptJob(ctx context.Context, job *batchv1.Job) error {
+	existing, err := b.jobs.Get(ctx, job.Name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if existing.Name != job.Name || existing.Namespace != job.Namespace ||
+		existing.Labels[jobspec.ChainLabel] != job.Labels[jobspec.ChainLabel] ||
 		existing.Labels[jobspec.AttemptLabel] != job.Labels[jobspec.AttemptLabel] ||
 		existing.Spec.Template.Spec.ServiceAccountName != b.config.serviceAccount {
 		return fmt.Errorf("%w: Job %s exists with another owner", codegraphsched.ErrJobRefused, job.Name)
 	}
+	want, err := codegraphJobSpecHash(job)
+	if err != nil {
+		return err
+	}
+	found, err := codegraphJobSpecHash(existing)
+	if err != nil {
+		return err
+	}
+	if found != want {
+		return fmt.Errorf("%w: Job %s exists with a different spec", codegraphsched.ErrJobRefused, job.Name)
+	}
 	return nil
+}
+
+func codegraphJobSpecHash(job *batchv1.Job) ([sha256.Size]byte, error) {
+	spec := job.Spec.DeepCopy()
+	if spec.ManagedBy != nil && *spec.ManagedBy == "kueue.x-k8s.io/multikueue" {
+		spec.ManagedBy = nil
+	}
+	spec.Suspend = nil
+	if spec.Completions == nil && spec.Parallelism == nil {
+		spec.Completions = new(int32(1))
+	}
+	if spec.Parallelism == nil {
+		spec.Parallelism = new(int32(1))
+	}
+	if spec.CompletionMode == nil {
+		spec.CompletionMode = new(batchv1.NonIndexedCompletion)
+	}
+	if spec.ManualSelector == nil || !*spec.ManualSelector {
+		spec.ManualSelector = nil
+		if job.UID != "" {
+			if spec.Selector != nil && len(spec.Selector.MatchExpressions) == 0 &&
+				len(spec.Selector.MatchLabels) == 1 && spec.Selector.MatchLabels[batchv1.ControllerUidLabel] == string(job.UID) {
+				spec.Selector = nil
+			}
+			for _, label := range []string{"controller-uid", batchv1.ControllerUidLabel} {
+				if spec.Template.Labels[label] == string(job.UID) {
+					delete(spec.Template.Labels, label)
+				}
+			}
+			for _, label := range []string{"job-name", batchv1.JobNameLabel} {
+				if spec.Template.Labels[label] == job.Name {
+					delete(spec.Template.Labels, label)
+				}
+			}
+		}
+	}
+	pod := &spec.Template.Spec
+	if pod.ServiceAccountName == "" {
+		pod.ServiceAccountName = pod.DeprecatedServiceAccount
+	}
+	pod.DeprecatedServiceAccount = ""
+	if pod.DNSPolicy == "" {
+		pod.DNSPolicy = corev1.DNSClusterFirst
+	}
+	if pod.SecurityContext == nil {
+		pod.SecurityContext = &corev1.PodSecurityContext{}
+	}
+	if pod.SchedulerName == "" {
+		pod.SchedulerName = corev1.DefaultSchedulerName
+	}
+	for i := range pod.Containers {
+		fillCodegraphContainerDefaults(&pod.Containers[i])
+	}
+	body, err := json.Marshal(struct {
+		Queue string
+		Spec  *batchv1.JobSpec
+	}{job.Labels["kueue.x-k8s.io/queue-name"], spec})
+	if err != nil {
+		return [sha256.Size]byte{}, fmt.Errorf("encode Job %s spec: %w", job.Name, err)
+	}
+	return sha256.Sum256(body), nil
+}
+
+func fillCodegraphContainerDefaults(container *corev1.Container) {
+	if container.ImagePullPolicy == "" {
+		image, _, digest := strings.Cut(container.Image, "@")
+		tag := image[strings.LastIndexByte(image, '/')+1:]
+		container.ImagePullPolicy = corev1.PullIfNotPresent
+		if strings.HasSuffix(tag, ":latest") || !digest && !strings.Contains(tag, ":") {
+			container.ImagePullPolicy = corev1.PullAlways
+		}
+	}
+	if container.TerminationMessagePath == "" {
+		container.TerminationMessagePath = corev1.TerminationMessagePathDefault
+	}
+	if container.TerminationMessagePolicy == "" {
+		container.TerminationMessagePolicy = corev1.TerminationMessageReadFile
+	}
+	for i := range container.Env {
+		if value := container.Env[i].ValueFrom; value != nil && value.FieldRef != nil && value.FieldRef.APIVersion == "" {
+			value.FieldRef.APIVersion = "v1"
+		}
+	}
 }

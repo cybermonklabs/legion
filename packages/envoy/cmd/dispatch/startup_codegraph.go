@@ -168,43 +168,37 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 	ticker := time.NewTicker(codegraphsched.TickInterval)
 	defer ticker.Stop()
 	for due := time.Now(); ctx.Err() == nil; {
-		if config.sourceBundleBucket == "" {
-			duty.Exclusive(ctx, nil, leases, codegraphLease, due, codegraphsched.TickInterval, func(caller context.Context) {
-				pass(caller, nil)
-			})
-		} else {
-			duty.ExclusiveWatched(ctx, nil, leases, database, codegraphLease, due, codegraphsched.TickInterval,
-				func(caller context.Context, checkOwner func(context.Context) error) time.Time {
-					defer func() {
-						if scheduler != nil {
-							scheduler.StopBundleStage()
-						}
-					}()
-					served := due
-					var notified <-chan struct{}
-					for checkOwner(caller) == nil {
-						pass(caller, checkOwner)
-						if scheduler == nil {
-							return served
-						}
-						done := scheduler.BundleStageDone()
-						if done == nil {
-							return served
-						}
-						if done == notified {
-							done = nil
-						}
-						select {
-						case served = <-ticker.C:
-						case <-done:
-							notified = done
-						case <-caller.Done():
-							return served
-						}
+		duty.ExclusiveWatched(ctx, nil, leases, database, codegraphLease, due, codegraphsched.TickInterval,
+			func(caller context.Context, checkOwner func(context.Context) error) time.Time {
+				defer func() {
+					if scheduler != nil {
+						scheduler.StopBundleStage()
 					}
-					return served
-				})
-		}
+				}()
+				served := due
+				var notified <-chan struct{}
+				for checkOwner(caller) == nil {
+					pass(caller, checkOwner)
+					if scheduler == nil {
+						return served
+					}
+					done := scheduler.BundleStageDone()
+					if done == nil {
+						return served
+					}
+					if done == notified {
+						done = nil
+					}
+					select {
+					case served = <-ticker.C:
+					case <-done:
+						notified = done
+					case <-caller.Done():
+						return served
+					}
+				}
+				return served
+			})
 		select {
 		case due = <-ticker.C:
 		case <-ctx.Done():

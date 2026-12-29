@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"google.golang.org/api/option"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
 	"k8s.io/client-go/rest"
 )
@@ -59,8 +61,27 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == jobsURL+"/"+jobName:
 			reads++
 			job := created.DeepCopy()
-			if reads > 1 {
+			switch reads {
+			case 1:
+				job.UID = "proof-controller"
+				job.Spec.Completions, job.Spec.Parallelism = new(int32(1)), new(int32(1))
+				job.Spec.CompletionMode, job.Spec.ManualSelector = new(batchv1.NonIndexedCompletion), new(false)
+				job.Spec.Suspend, job.Spec.ManagedBy = new(true), new("kueue.x-k8s.io/multikueue")
+				job.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"batch.kubernetes.io/controller-uid": string(job.UID)}}
+				job.Spec.Template.Labels["batch.kubernetes.io/job-name"] = job.Name
+				job.Spec.Template.Labels["batch.kubernetes.io/controller-uid"] = string(job.UID)
+				pod := &job.Spec.Template.Spec
+				pod.DNSPolicy, pod.SchedulerName = corev1.DNSClusterFirst, corev1.DefaultSchedulerName
+				pod.DeprecatedServiceAccount, pod.SecurityContext = pod.ServiceAccountName, &corev1.PodSecurityContext{}
+				pod.Containers[0].ImagePullPolicy = corev1.PullIfNotPresent
+				pod.Containers[0].TerminationMessagePath = corev1.TerminationMessagePathDefault
+				pod.Containers[0].TerminationMessagePolicy = corev1.TerminationMessageReadFile
+			case 2:
 				job.Spec.Template.Spec.ServiceAccountName = "other-builder"
+			case 3, 5:
+				job.Spec.Template.Spec.Containers[0].Image = "example.com/proof-builder:stale-configuration"
+			case 6:
+				job.Spec.ManagedBy = new("example.com/other-controller")
 			}
 			_ = json.NewEncoder(w).Encode(job)
 		default:
@@ -118,23 +139,42 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 		Target: strings.Repeat("a", 40), Predecessor: "8c92662d-a303-4295-af44-628e453293fb",
 		List: codegraphsched.SourceList{Revision: 9},
 	}
-	if err := backend.CreateJob(t.Context(), request); err == nil || !strings.Contains(err.Error(), `has role "production"`) {
+	leaseLost := errors.New("the checked owner no longer holds its lease")
+	leaseErr := leaseLost
+	ownsLease := func() error { return leaseErr }
+	if err := backend.CreateJob(t.Context(), request, ownsLease); err == nil || !strings.Contains(err.Error(), `has role "production"`) {
 		t.Fatalf("test Job against a bucket marked production: %v, want marker refusal", err)
 	}
 	productionMarker.Store(false)
-	if err := backend.CreateJob(t.Context(), request); err != nil {
+	if err := backend.CreateJob(t.Context(), request, ownsLease); !errors.Is(err, leaseLost) {
+		t.Fatalf("submitting after the lease ended: %v, want lease loss", err)
+	}
+	leaseErr = nil
+	if err := backend.CreateJob(t.Context(), request, ownsLease); err != nil {
 		t.Fatalf("submit update: %v", err)
 	}
-	if err := backend.CreateJob(t.Context(), request); err != nil {
+	if err := backend.CreateJob(t.Context(), request, ownsLease); err != nil {
 		t.Fatalf("adopt matching Job after conflict: %v", err)
 	}
-	if err := backend.CreateJob(t.Context(), request); !errors.Is(err, codegraphsched.ErrJobRefused) {
+	if err := backend.CreateJob(t.Context(), request, ownsLease); !errors.Is(err, codegraphsched.ErrJobRefused) {
 		t.Fatalf("Job with another builder account: %v, want refusal", err)
+	}
+	if err := backend.CreateJob(t.Context(), request, ownsLease); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "spec") {
+		t.Fatalf("adopted Job with matching owner labels but a different image: %v", err)
+	}
+	if err := backend.AdoptJob(t.Context(), request); err != nil {
+		t.Fatalf("adopt matching Job found on the manager: %v", err)
+	}
+	if err := backend.AdoptJob(t.Context(), request); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "spec") {
+		t.Fatalf("adopted a different Job found on the manager: %v", err)
+	}
+	if err := backend.AdoptJob(t.Context(), request); !errors.Is(err, codegraphsched.ErrJobRefused) || !strings.Contains(err.Error(), "spec") {
+		t.Fatalf("adopted a Job assigned to an unexpected controller: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if posts != 3 || reads != 2 {
-		t.Fatalf("manager saw %d creates and %d reads, want 3 and 2", posts, reads)
+	if posts != 4 || reads != 6 {
+		t.Fatalf("manager saw %d creates and %d reads, want 4 and 6", posts, reads)
 	}
 	job := created
 	if job.Name != jobName || job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != 2700 {

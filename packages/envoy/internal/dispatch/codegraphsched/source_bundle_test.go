@@ -6,9 +6,64 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
+
+func TestSourceBundleLegacyAttemptCanFinishOrRetryWithoutRestagingItsKey(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		submitted bool
+		outcome   string
+	}{
+		{name: "unsubmitted", outcome: "source"},
+		{name: "already submitted", submitted: true, outcome: "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.add(true, engineA)
+			bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject)}
+			scheduler := f.scheduler().WithSourceBundles(bundles)
+			t.Cleanup(scheduler.StopBundleStage)
+			f.tick()
+			awaitSourceBundleSignal(t, scheduler.BundleStageDone())
+			request := onlyStagedSourceBundle(t, bundles)
+			scheduler.StopBundleStage()
+			delete(bundles.objects, *request.Bundle)
+			legacy := SourceBundle{Bucket: fixtureSourceBucket, Object: "codegraph-source/attempts/" + request.RunID + "/1.bundle"}
+			request.Bundle = &legacy
+			bundles.objects[legacy] = BundleObject{SourceBundle: legacy, Generation: 19, Created: f.now}
+			_, err := f.db.Exec(f.ctx, `update codegraph_attempts set request = $2 where job_name = $1`, request.Name, request)
+			requireOK(t, err)
+			if tc.submitted {
+				f.ports.jobs[request.Name] = Job{Finished: true}
+				f.ports.results[request.Name] = regionalSuccess()
+			}
+
+			_ = scheduler.Tick(f.ctx)
+			var finished *time.Time
+			var outcome string
+			requireOK(t, f.db.QueryRow(f.ctx, `select outcome, finished_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&outcome, &finished))
+			if outcome != tc.outcome || finished == nil || !finished.Equal(f.now) || len(bundles.stagedRequests()) != 1 || len(f.ports.builds()) != 0 {
+				t.Fatalf("legacy attempt outcome=%q (want %q) finished=%v stages=%d Jobs=%+v", outcome, tc.outcome, finished, len(bundles.stagedRequests()), f.ports.builds())
+			}
+			if !tc.submitted {
+				f.now = f.now.Add(time.Minute)
+				f.tick()
+				awaitSourceBundleSignal(t, scheduler.BundleStageDone())
+				stages := bundles.stagedRequests()
+				if len(stages) != 2 || stages[1].Bundle == nil || *stages[1].Bundle == legacy || stages[1].Target != request.Target || stages[1].Attempt != 2 {
+					t.Fatalf("next attempt did not stage its pinned bundle at a fresh key: %+v", stages)
+				}
+			}
+		})
+	}
+}
 
 const fixtureSourceBucket = "example-codegraph-source"
 
@@ -586,6 +641,97 @@ func TestSourceBundleIncompleteInspectionAndLostOwnerPreserveAttempt(t *testing.
 				t.Fatalf("reconciliation staged %d times, want one", staged)
 			}
 		})
+	}
+}
+
+type explicitSettlementCheck struct{}
+
+type settlementRow func(...any) error
+
+func (read settlementRow) Scan(dest ...any) error { return read(dest...) }
+
+type settlementLeaseReader struct {
+	db      duty.LeaseReader
+	initial atomic.Bool
+	release chan struct{}
+}
+
+func (r *settlementLeaseReader) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if r.initial.CompareAndSwap(false, true) || ctx.Value(explicitSettlementCheck{}) != nil {
+		return r.db.QueryRow(ctx, sql, args...)
+	}
+	return settlementRow(func(dest ...any) error {
+		select {
+		case <-r.release:
+			return r.db.QueryRow(ctx, sql, args...).Scan(dest...)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+}
+
+func TestSourceBundleCannotCloseAfterTheCheckedOwnerDies(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	stageErr := errors.New("staging failed without writing the object")
+	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject), stageErr: stageErr}
+	scheduler := f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(scheduler.StopBundleStage)
+	f.tick()
+	awaitSourceBundleSignal(t, scheduler.BundleStageDone())
+	request := onlyStagedSourceBundle(t, bundles)
+	const name = "codegraph-close-on-owner"
+	leases, ok := f.db.(duty.Leases)
+	if !ok {
+		t.Fatal("scheduler fixture does not provide real PostgreSQL sessions")
+	}
+	reader := &settlementLeaseReader{db: f.db, release: make(chan struct{})}
+	lost := false
+	duty.ExclusiveWatched(f.ctx, nil, leases, reader, name, f.now, 0,
+		func(ctx context.Context, checkOwner func(context.Context) error) time.Time {
+			defer close(reader.release)
+			var owner int32
+			requireOK(t, f.db.QueryRow(ctx, `
+				select pid from pg_catalog.pg_locks where granted and locktype = 'advisory'
+				and classid = $1::oid and objid = hashtext($2)::oid and objsubid = 2
+				and database = (select oid from pg_catalog.pg_database where datname = current_database())`,
+				duty.LeaseNamespace, name).Scan(&owner))
+			checkBeforeClosure := func(ctx context.Context) error {
+				if lost {
+					return errStop
+				}
+				if err := checkOwner(context.WithValue(ctx, explicitSettlementCheck{}, true)); err != nil {
+					return err
+				}
+				requireOK(t, f.db.QueryRow(ctx, `select pg_terminate_backend($1, 4000)`, owner).Scan(&lost))
+				if !lost || ctx.Err() != nil {
+					t.Fatalf("did not terminate the exact owner with the watcher gated: lost=%t context=%v", lost, ctx.Err())
+				}
+				return nil
+			}
+			if err := scheduler.TickOwned(ctx, checkBeforeClosure); !errors.Is(err, stageErr) {
+				t.Errorf("lost the staging result: %v", err)
+			}
+			assertSourceBundleUnsubmitted(t, f, request.Name)
+			return time.Time{}
+		})
+	if !lost {
+		t.Fatal("the Tick did not reach the ownership check before closure")
+	}
+	if !duty.ExclusiveWatched(f.ctx, nil, leases, f.db, name, f.now, 0,
+		func(ctx context.Context, checkOwner func(context.Context) error) time.Time {
+			if err := scheduler.TickOwned(ctx, checkOwner); !errors.Is(err, stageErr) {
+				t.Fatalf("successor lost the staging result: %v", err)
+			}
+			return f.now
+		}) {
+		t.Fatal("the successor did not complete the Tick")
+	}
+	var outcome string
+	var finished *time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome, finished_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&outcome, &finished))
+	if outcome != "source" || finished == nil || !finished.Equal(f.now) || len(f.ports.builds()) != 0 {
+		t.Fatalf("successor left outcome=%q finished=%v Jobs=%+v", outcome, finished, f.ports.builds())
 	}
 }
 

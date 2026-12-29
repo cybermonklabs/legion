@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/procgroup"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 )
 
@@ -82,8 +84,9 @@ func (b *codegraphBackend) validateSourceBundle(request codegraphsched.JobReques
 
 func (b *codegraphBackend) validateSourceBundleAddress(request codegraphsched.JobRequest) error {
 	object := codegraphsched.SourceBundleObjectName(request)
-	if request.Bundle == nil || b.config.validateSourceBundleBucket() != nil || object == "" ||
-		request.Bundle.Bucket != b.config.sourceBundleBucket || request.Bundle.Object != object ||
+	if request.Bundle == nil || b.config.validateSourceBundleBucket() != nil ||
+		request.Bundle.Bucket != b.config.sourceBundleBucket ||
+		(!request.HasLegacySourceBundle() && (object == "" || request.Bundle.Object != object)) ||
 		!validCodegraphBundleRepo(request.Source.Repo) || !codegraphSourceCommit.MatchString(request.Target) {
 		return fmt.Errorf("%w: source bundle must match the dedicated bucket and pinned attempt", codegraphsched.ErrJobRefused)
 	}
@@ -91,6 +94,9 @@ func (b *codegraphBackend) validateSourceBundleAddress(request codegraphsched.Jo
 }
 
 func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphsched.JobRequest) (func(context.Context) error, error) {
+	if request.HasLegacySourceBundle() {
+		return nil, fmt.Errorf("%w: staging requires a source bundle key tied to the pinned inputs", codegraphsched.ErrJobRefused)
+	}
 	if err := b.validateSourceBundle(request); err != nil {
 		return nil, err
 	}
@@ -223,6 +229,9 @@ func (b *codegraphBackend) ensureSourceBundle(ctx context.Context, request codeg
 			return fmt.Errorf("confirm created source bundle: %w", errors.Join(codegraphsched.ErrSourceBundleWriteUnconfirmed, writeErr, err))
 		}
 		if attrs == nil {
+			if !sourceBundleCreateRejected(writeErr) {
+				writeErr = errors.Join(codegraphsched.ErrSourceBundleWriteUnconfirmed, writeErr)
+			}
 			return fmt.Errorf("create source bundle: %w", writeErr)
 		}
 	}
@@ -233,6 +242,19 @@ func (b *codegraphBackend) ensureSourceBundle(ctx context.Context, request codeg
 		return errors.New("staged source bundle size or checksum differs from the uploaded bundle")
 	}
 	return nil
+}
+
+func sourceBundleCreateRejected(err error) bool {
+	var response *googleapi.Error
+	if !errors.As(err, &response) {
+		return false
+	}
+	switch response.Code {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return true
+	default:
+		return false
+	}
 }
 
 func (b *codegraphBackend) createSourceBundle(ctx context.Context, request codegraphsched.JobRequest, body io.Reader, size int64, crc uint32) (*storage.ObjectAttrs, error) {

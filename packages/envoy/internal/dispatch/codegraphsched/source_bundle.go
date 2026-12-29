@@ -91,6 +91,16 @@ func sourceBundleAttempt(name string) (string, int, bool) {
 	return run, int(attempt), ok
 }
 
+// HasLegacySourceBundle identifies an attempt recorded before bundle keys bound their inputs.
+func (request JobRequest) HasLegacySourceBundle() bool {
+	if request.Bundle == nil {
+		return false
+	}
+	run, attempt, ok := sourceBundleAttempt(request.Bundle.Object)
+	return ok && run == request.RunID && attempt == request.Attempt &&
+		request.Bundle.Object == fmt.Sprintf("%s%s/%d.bundle", SourceBundlePrefix, run, attempt)
+}
+
 func (request *JobRequest) setSourceBundle(bucket string) error {
 	if bucket == "" {
 		return nil
@@ -190,7 +200,7 @@ func (s *Scheduler) inspectSourceBundle(ctx context.Context, request JobRequest)
 	if s.bundles == nil {
 		return 0, fmt.Errorf("source-bundle storage is unavailable for sealed attempt %s", request.Name)
 	}
-	if object := SourceBundleObjectName(request); object == "" || object != request.Bundle.Object {
+	if object := SourceBundleObjectName(request); !request.HasLegacySourceBundle() && (object == "" || object != request.Bundle.Object) {
 		return 0, errors.New("attempt has an invalid source bundle address")
 	}
 	generation, err := s.bundles.InspectBundle(ctx, request)
@@ -215,6 +225,10 @@ func (s *Scheduler) stageBundleIfNeeded(ctx context.Context, attempt attemptRow,
 	}
 	if err != nil {
 		return false, err
+	}
+	if request.HasLegacySourceBundle() {
+		failure := errors.New("staging requires a source bundle key tied to the pinned inputs")
+		return false, s.settleBundleFailure(ctx, attempt, failure, now, ownsLease)
 	}
 	if generation > 0 {
 		s.cancelBundleStage(request.Name)

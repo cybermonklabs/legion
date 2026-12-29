@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 var retryWait = [...]time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}
@@ -80,14 +82,15 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 			outcome = "withdrawal pending"
 		}
 	}
-	if request.Bundle != nil {
-		if err := ownsLease(); err != nil {
-			return err
-		}
+	if err := ownsLease(); err != nil {
+		return err
 	}
 	var failed *Chain
 	closed := false
-	err := writeTenant(ctx, s.db, request.Test, func(tx pgx.Tx) error {
+	err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		if err := lockTenant(ctx, tx, request.Test); err != nil {
+			return err
+		}
 		updated, err := tx.Exec(ctx, `
 			update codegraph_attempts set finished_at = $2, outcome = $3, result = $4
 			where job_name = $1 and finished_at is null`, request.Name, now, outcome, result)

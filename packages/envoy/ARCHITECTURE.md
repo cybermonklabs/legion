@@ -78,8 +78,11 @@ The three share one module, which pins their dependency versions, and one image;
   The scheduler submits builder Jobs only after every Job kind passes a server-side admission dry run.
   The workers that process GitHub pushes mark matching chains due in Postgres, and the scheduler repairs missed pushes by reading branch tips and usable bases.
   It commits an attempt and its Job name before submitting to Kubernetes, so a restart adopts that same Job or reads its stored result.
+  The scheduler marks creation and closes attempts in transactions on the session that owns the advisory lock, with the current lease generation checked in the transaction.
+  It checks ownership again just before sending the Kubernetes create.
+  A lease lost after that check can still submit one identical Job, and a successor adopts it only when the owner and Job specification match.
   Private-source Jobs normally fetch from GitHub with a repository-scoped token from the broker.
-  With bundle fallback enabled for a repository, the scheduler seals the object address in the attempt and stages the pinned source in a dedicated bucket using a repository-scoped GitHub App token.
+  With bundle fallback enabled for a repository, the scheduler seals an object address derived from the repository, commit, engine and bundle format, and stages the pinned source in a dedicated bucket using a repository-scoped GitHub App token.
   One staging task can run while the lease holder continues reconciliation, and lease loss cancels that task.
   The holder verifies the staged object before submitting the builder Job or closing the attempt, and the builder reads the bundle using its own storage identity.
 

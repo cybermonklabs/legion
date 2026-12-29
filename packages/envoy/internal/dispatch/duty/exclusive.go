@@ -121,7 +121,7 @@ func ExclusiveWatched(ctx context.Context, logger *slog.Logger, leases Leases, o
 		reportFailure(logger, name, "dispatch duty: verify the lease owner", errors.New("no lease observer"))
 		return false
 	}
-	return runExclusive(ctx, clock.Real(), logger, leases, name, due, period, false, observer, pass)
+	return runExclusive(ctx, clock.Real(), logger, leases, name, due, period, true, observer, pass)
 }
 
 func runExclusive(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, fenced bool, observer LeaseReader, pass func(context.Context, func(context.Context) error) time.Time) bool {
@@ -202,6 +202,7 @@ func runExclusive(ctx context.Context, c clock.Clock, logger *slog.Logger, lease
 			reportFailure(logger, name, "dispatch duty: read the lease session", err)
 			return false
 		}
+		passCtx = context.WithValue(passCtx, watchedLeaseKey{}, watchedLease{conn: conn, owner: owner, name: name})
 		run = func() time.Time { return owner.runWatched(passCtx, logger, observer, name, pass) }
 	}
 	var lastServed time.Time
@@ -261,6 +262,36 @@ var errLeaseOwnerLost = errors.New("the lease session no longer holds its adviso
 type leaseOwner struct {
 	pid     int32
 	started time.Time
+}
+
+type watchedLeaseKey struct{}
+
+type watchedLease struct {
+	conn  *pgxpool.Conn
+	owner leaseOwner
+	name  string
+}
+
+// WatchedLeaseTransaction changes state on the session that holds the watched lease.
+// Its transaction checks the owner and holds its generation until it commits.
+// A caller outside a watched pass uses the supplied ordinary writer.
+func WatchedLeaseTransaction(ctx context.Context, db Writer, change func(pgx.Tx) error) error {
+	lease, ok := ctx.Value(watchedLeaseKey{}).(watchedLease)
+	if !ok {
+		return pgx.BeginTxFunc(ctx, db, pgx.TxOptions{}, change)
+	}
+	tx, err := BeginFenced(ctx, lease.conn, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer rollback(ctx, tx)
+	if err := lease.owner.check(ctx, tx, lease.name); err != nil {
+		return err
+	}
+	if err := change(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (owner leaseOwner) check(ctx context.Context, observer LeaseReader, name string) error {

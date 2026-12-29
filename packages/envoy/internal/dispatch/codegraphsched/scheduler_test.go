@@ -47,6 +47,7 @@ type fakePorts struct {
 	probePrepareCalls int
 	probePrepareErr   error
 	probeCreateErr    error
+	adoptErr          error
 	beforeCreate      func(JobRequest)
 }
 
@@ -90,6 +91,8 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 
 func (f *fakePorts) ListJobs(context.Context) (map[string]Job, error) { return f.jobs, nil }
 
+func (f *fakePorts) AdoptJob(context.Context, JobRequest) error { return f.adoptErr }
+
 func (f *fakePorts) PrepareProbe(ctx context.Context, request JobRequest) (JobRequest, error) {
 	f.probePrepareCalls++
 	if f.probePrepareErr != nil {
@@ -105,7 +108,10 @@ func (f *fakePorts) PrepareProbe(ctx context.Context, request JobRequest) (JobRe
 	return request, err
 }
 
-func (f *fakePorts) CreateJob(_ context.Context, request JobRequest) error {
+func (f *fakePorts) CreateJob(_ context.Context, request JobRequest, ownsLease func() error) error {
+	if err := ownsLease(); err != nil {
+		return err
+	}
 	if f.beforeCreate != nil {
 		f.beforeCreate(request)
 	}
@@ -130,6 +136,27 @@ func (f *fakePorts) CreateJob(_ context.Context, request JobRequest) error {
 		return errStop
 	}
 	return nil
+}
+
+func TestListedJobWithWrongSpecDoesNotMarkAttemptCreated(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.stop = "after-create"
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
+		t.Fatalf("did not reproduce a create whose response was lost: %v", err)
+	}
+	job := f.latest()
+	f.restart()
+	f.ports.adoptErr = fmt.Errorf("%w: Job has a different spec", ErrJobRefused)
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, f.ports.adoptErr) {
+		t.Fatalf("the listed Job's spec refusal was lost: %v", err)
+	}
+	var created, finished *time.Time
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select job_created_at, finished_at, outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&created, &finished, &outcome))
+	if created != nil || finished == nil || outcome != "refused" || len(f.ports.builds()) != 1 {
+		t.Fatalf("wrong Job was adopted: created=%v finished=%v outcome=%q builds=%+v", created, finished, outcome, f.ports.builds())
+	}
 }
 
 func (f *fakePorts) RunResult(_ context.Context, job JobRequest) (*Result, error) {
