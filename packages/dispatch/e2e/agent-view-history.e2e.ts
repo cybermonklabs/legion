@@ -941,9 +941,14 @@ test("a picture in a person's message shows from its pieces, read through the hi
       .toBe(320);
     await expect(message).not.toContainText("[image]");
     expect(pieces).toEqual(["picture-1", "picture-2"]);
-    await page.screenshot({
-      path: testInfo.outputPath(`agent-picture-${testInfo.project.name}.png`),
-    });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect(picture).toBeVisible();
+      await page.screenshot({
+        path: testInfo.outputPath(`agent-picture-${testInfo.project.name}-${colorScheme}.png`),
+      });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
   } finally {
     await context.close();
   }
