@@ -3,7 +3,7 @@ import {
   inboxThreadRow,
 } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   INBOX_MUTE_PATH,
@@ -44,6 +44,21 @@ export interface InboxDismissRow {
   readonly id: string;
   readonly seen: InboxDismissSeen;
   readonly muted?: boolean;
+}
+
+/** A mute Dispatch refused, named for the card heads of the threads it covers: each draws the
+ *  note in its own head (`DismissControl`), and the Inbox says it under the bar where no head
+ *  took it. */
+export interface MuteRefusal {
+  readonly ids: readonly string[];
+  readonly note: string;
+  readonly retry: () => void;
+}
+
+interface RefusedMute {
+  readonly ids: readonly string[];
+  readonly input: Extract<InboxDismissInput, { mute: true }>;
+  readonly note: string;
 }
 
 export function dismissThreadRow(thread: MyReplyRow): InboxDismissRow {
@@ -223,6 +238,7 @@ export interface PendingDismiss {
 
 export interface InboxDismiss {
   readonly canSubmitRows: (rows: readonly InboxDismissRow[]) => boolean;
+  readonly muteRefusal: MuteRefusal | undefined;
   readonly pending: ReadonlyMap<string, PendingDismiss>;
   readonly refusal: string | undefined;
   readonly kept: KeptNote<(() => void) | undefined> | undefined;
@@ -240,6 +256,8 @@ export function useInboxDismiss({
   const [pending, setPending] = useState<ReadonlyMap<string, PendingDismiss>>(() => new Map());
   const pendingNow = useRef(pending);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
+  const [muteRefused, setMuteRefused] = useState<RefusedMute | undefined>(undefined);
+  const submitNow = useRef<(input: InboxDismissInput) => void>(() => {});
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
   const countKey = myRepliesCountQuery().queryKey;
@@ -272,7 +290,11 @@ export function useInboxDismiss({
       const named = "rows" in input ? input.rows.length : undefined;
       if (muting(input)) {
         if (!(error instanceof SendStoppedError)) {
-          setRefusal(`Could not mute ${threadsOf(input.rows.length)}: ${error.message}.`);
+          setMuteRefused({
+            ids: input.rows.map(({ id }) => id),
+            input,
+            note: `Could not mute ${threadsOf(input.rows.length)}: ${error.message}.`,
+          });
         }
       } else {
         setRefusal(
@@ -303,6 +325,7 @@ export function useInboxDismiss({
     },
     onMutate: async (input) => {
       setRefusal(undefined);
+      setMuteRefused(undefined);
       await Promise.all(
         [inboxKey, dismissedKey, countKey].map((queryKey) =>
           queryClient.cancelQueries({ queryKey })
@@ -365,6 +388,33 @@ export function useInboxDismiss({
   });
   const { kept } = write;
   const expiredMute = kept !== undefined && isExpiredInboxMute(kept.path, kept.refusal);
+  const muteRefusal = useMemo<MuteRefusal | undefined>(
+    () =>
+      muteRefused === undefined
+        ? undefined
+        : {
+            ids: muteRefused.ids,
+            note: muteRefused.note,
+            retry: () => submitNow.current(muteRefused.input),
+          },
+    [muteRefused]
+  );
+  const submit = (input: InboxDismissInput) => {
+    if ("rows" in input) {
+      if (!canSubmitRows(input.rows)) return;
+      const press: PendingDismiss = muting(input)
+        ? { action: "mute", takesRow: !input.fromDismissed }
+        : { action: input.restore === true ? "restore" : "dismiss", takesRow: true };
+      live(
+        input.rows.map(({ id }) => id),
+        press
+      );
+    }
+    write.mutate(input);
+  };
+  useLayoutEffect(() => {
+    submitNow.current = submit;
+  });
 
   return {
     canSubmitRows,
@@ -387,20 +437,9 @@ export function useInboxDismiss({
                 : dismissKeptText(kept.body as Partial<InboxDismissRequest> | undefined, kept),
             retry: expiredMute ? undefined : kept.retry,
           },
+    muteRefusal,
     pending,
     refusal,
-    submit: (input) => {
-      if ("rows" in input) {
-        if (!canSubmitRows(input.rows)) return;
-        const press: PendingDismiss = muting(input)
-          ? { action: "mute", takesRow: !input.fromDismissed }
-          : { action: input.restore === true ? "restore" : "dismiss", takesRow: true };
-        live(
-          input.rows.map(({ id }) => id),
-          press
-        );
-      }
-      write.mutate(input);
-    },
+    submit,
   };
 }

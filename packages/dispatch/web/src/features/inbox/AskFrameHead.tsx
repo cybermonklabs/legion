@@ -274,6 +274,8 @@ export function AskFrameHead({
                   : undefined,
               sessionAuthor: sessionHandles(ask.author),
             },
+            mute:
+              actions?.dismissThread === undefined ? undefined : { inMenu: assignInMenu },
             snooze:
               actions?.snoozes !== true || state !== "open"
                 ? undefined
