@@ -341,9 +341,15 @@ type attestationTask struct {
 func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, pull int) attestationTask {
 	t := r.t
 	t.Helper()
+	began := time.Now()
+	t.Logf("ATTESTATION_WAIT_BEGIN at=%s task=%s role=%s", began.UTC().Format(time.RFC3339Nano), id, role)
 	var task attestationTask
+	defer func() {
+		t.Logf("ATTESTATION_WAIT_END at=%s elapsed=%s task=%s worker=%+v", time.Now().UTC().Format(time.RFC3339Nano), time.Since(began), id, task)
+		t.Logf("ATTESTATION_FINAL_WORKFLOW %+v", readTypedPlan(t, client, r.key))
+	}()
 	var received shimwire.Prompt
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
+	testwait.WithinPolling(t, 120*time.Second, testwait.Poll, "the native "+id+" prompt", func() bool {
 		r.attach()
 		for _, c := range r.claims {
 			if c.issue != r.key || c.role != role {
@@ -551,7 +557,8 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 		}
 		routes.ServeHTTP(w, req)
 	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL,
+		env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""

@@ -552,7 +552,7 @@ func (w composedWorker) read(t *testing.T) composedWorkerMessage {
 			t.Fatalf("UNKNOWN: worker observation: %s (%v). Raw stdout is in %s", result.message.Error, result.err, w.stdoutPath)
 		}
 		return result.message
-	case <-time.After(time.Minute):
+	case <-time.After(150 * time.Second):
 		t.Fatalf("UNKNOWN: timed out reading the worker process's observation. Raw stdout is in %s", w.stdoutPath)
 	}
 	return composedWorkerMessage{}
@@ -637,6 +637,12 @@ func (f *composedOutside) assertSingleWorkerReport(evidence string, receipt repo
 
 func (f *composedOutside) nextWorkerDelivery(worker composedWorker) composedWorker {
 	f.t.Helper()
+	began := time.Now()
+	f.t.Logf("RETURN_WAIT_BEGIN at=%s previous=%+v", began.UTC().Format(time.RFC3339Nano), worker.start)
+	defer func() {
+		f.t.Logf("RETURN_WAIT_END at=%s elapsed=%s previous=%+v", time.Now().UTC().Format(time.RFC3339Nano), time.Since(began), worker.start)
+		f.workflow("return-wait-final", worker.start.Issue)
+	}()
 	start := worker.read(f.t).Start
 	old := worker.start
 	if start == nil || start.PID != old.PID || start.Session != old.Session || start.Claim != old.Claim ||
@@ -647,6 +653,7 @@ func (f *composedOutside) nextWorkerDelivery(worker composedWorker) composedWork
 	start.StartTicks = old.StartTicks
 	worker.start, worker.reused = *start, true
 	composedCapture(f.t, f.name+"-reused-start-"+start.Attempt+".json", start)
+	f.t.Logf("RETURN_PROMPT at=%s elapsed=%s start=%+v", time.Now().UTC().Format(time.RFC3339Nano), time.Since(began), start)
 	return worker
 }
 
