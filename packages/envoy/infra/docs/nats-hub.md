@@ -1144,7 +1144,7 @@ answer has `did_create`. If another client makes the same bucket after the run's
 loses no create answer, it prints `<bucket> present at <n> copies with its own configuration, made
 by another client after the read: left as it is`. If the cluster answers without `did_create`
 after a lost create answer, the run reports the bucket as present without saying who made it.
-A standalone server cannot tell the two successful creates apart, so the run prints
+A standalone server's answer does not say whether it made the bucket, so there the run prints
 `created <bucket> (<n> copies), unless another client created it at the same moment`.
 
 An operator who holds no such user's seed creates each missing bucket with

@@ -9,9 +9,11 @@ body: |-
   the row and what it waits for, and `--fixture-capacity` gives it a byte limit on a fixture hub.
   `apply` stamps each store with the table's version and the digest of its inputs, the session
   bucket's age from `ENVOY_SESSION_MAX_AGE`. It keeps each store's `envoy_stream_id`, its
-  `envoy_recovery.` records and `dispatch.stream-generation`, gives `ENVOY_NOTIFICATIONS` and
-  `KV_envoy_presence` a fresh `envoy_stream_id` where it makes them or where they hold none, and
-  makes a consumer of more than one copy only once its stream's replicas are assigned and current.
+  `envoy_recovery.` records and `dispatch.stream-generation`, gives each store it makes a fresh
+  `envoy_stream_id`, and `ENVOY_NOTIFICATIONS` and `KV_envoy_presence` one also where they are there
+  without it, and makes a consumer of more than one copy only once its stream's replicas are
+  assigned and current. `envoy-infra buckets create` gives each bucket it makes a fresh
+  `envoy_stream_id` too, and does not refuse a bucket for the identity or recovery records it holds.
   `check` reports the captures and fast batches that only the held streams update sets, and a store
   whose byte limit is owed, as owed, and exits 0 when every difference is owed.
 time: 2026-12-24T06:30:00Z

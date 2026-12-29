@@ -176,9 +176,9 @@ It changes nothing when the hub matches the table and never deletes a store or c
 It never adds a keyed lane to a stream that exists, nor turns on fast batch
 publishes, which only the held streams update sets, and keeps each one a stream holds; it prints a
 `left stream <name>: <key> is <held>, declared <row>: owed, <reason>` line for each owed key.
-It gives `ENVOY_NOTIFICATIONS` and `KV_envoy_presence` a fresh `envoy_stream_id` where it makes
-them, and once, in place, where such a store holds none, before it makes the store's
-consumers; the store keeps its other settings and stored keys.
+It gives each store it makes a fresh `envoy_stream_id`. It gives `ENVOY_NOTIFICATIONS` and
+`KV_envoy_presence` one also where they are there without it, once, in place, before it makes the
+store's consumers; the store keeps its other settings and stored keys.
 Before it makes a consumer of more than one copy, it waits until its stream's assignment has a
 leader, no desired placement and every replica current.
 It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.

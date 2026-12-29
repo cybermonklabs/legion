@@ -866,16 +866,16 @@ func TestFanoutReadersArePullDurablesOfEveryPartition(t *testing.T) {
 	}
 }
 
-func TestOnlyThePresenceBucketAndTheNotificationStreamCarryAStreamID(t *testing.T) {
+func TestOnlyThePresenceBucketAndTheNotificationStreamAdoptAStreamID(t *testing.T) {
 	t.Parallel()
-	var carrying []string
+	var adopting []string
 	for _, store := range topology.Declared() {
-		if store.CarriesStreamID() {
-			carrying = append(carrying, store.Name())
+		if store.AdoptsStreamID() {
+			adopting = append(adopting, store.Name())
 		}
 	}
-	if want := []string{topology.Stream, "KV_" + topology.PresenceBucket}; !slices.Equal(carrying, want) {
-		t.Fatalf("the stores that carry a stream id are %v, want %v", carrying, want)
+	if want := []string{topology.Stream, "KV_" + topology.PresenceBucket}; !slices.Equal(adopting, want) {
+		t.Fatalf("the stores that are given a stream id where they hold none are %v, want %v", adopting, want)
 	}
 }
 

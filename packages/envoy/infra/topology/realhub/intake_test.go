@@ -154,6 +154,8 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	appliedConfig.Metadata = maps.Clone(applied.Config.Metadata)
 	delete(appliedConfig.Metadata, topology.VersionMetadataKey)
 	delete(appliedConfig.Metadata, topology.InputsMetadataKey)
+	require.Regexp(t, "^[0-9a-f]{32}$", appliedConfig.Metadata[topology.StreamIDMetadataKey], "the identity apply gives a stream it makes")
+	delete(appliedConfig.Metadata, topology.StreamIDMetadataKey)
 	require.Equal(t, clientMade.Config, appliedConfig)
 	require.NoError(t, js.DeleteStream(bodyStream))
 	apply(writerToken).wantWithheld(t, "made stream "+bodyStream)

@@ -95,7 +95,9 @@ can run again:
   hub holds.
 
 For each absent bucket, the run sends a create with no writer proof
-(`bus.CreateMissingCopiedBucket`). Where a JetStream cluster answers it with `did_create`, the run
+(`bus.CreateMissingCopiedBucket`). The create gives the bucket a fresh identity, `envoy_stream_id`
+in its metadata. A run that finds the bucket there leaves out of its comparison the identity and the
+`envoy_recovery.` records that the bucket holds. Where a JetStream cluster answers it with `did_create`, the run
 prints `created <bucket> (<n> copies)`. A successful cluster reply without `did_create` includes
 the existing stream's configuration. The run compares that configuration without another request.
 If it matches, the run exits 0; if it differs, it exits 1 and names each difference. With no lost
@@ -103,8 +105,9 @@ create answer, the present line is `<bucket>
 present at <n> copies with its own configuration, made by another client after the read: left as
 it is`. After a lost create answer, the run does not say who made the bucket: its own create may
 have made it. The run reads the configuration separately when the create's own lookup finds it,
-or when the server answers "stream name already in use". A standalone server answers two equal
-creates the same, so there the run prints
+or when the server answers "stream name already in use", as it does where another client made the
+bucket under another identity. A standalone server's answer does not say whether it made the bucket,
+so there the run prints
 `created <bucket> (<n> copies), unless another client created it at the same moment`.
 
 The create never raises or changes a bucket. It sends no stream update even when the server

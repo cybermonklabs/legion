@@ -204,10 +204,10 @@ func unansweredWrite(err error, changes ...Change) error {
 // a normal stream with its stored messages when an update removes it (configUpdateCheckLocked,
 // server/stream.go:2591-2592).
 //
-// A store that carries a stream identity (topology.Store.CarriesStreamID) is made with a fresh one,
-// and an existing such store that holds none, such as a KV_envoy_presence another table made, is
-// given a fresh one in its update, once, in place, its other settings and its stored keys kept, and
-// before its declared consumers are made. A store whose byte limit is unresolved
+// Each store is made with a fresh stream identity. An existing store whose readers need one
+// (topology.Store.AdoptsStreamID) and that holds none, such as a KV_envoy_presence another table
+// made, is given a fresh one in its update, once, in place, its other settings and its stored keys
+// kept, and before its declared consumers are made. A store whose byte limit is unresolved
 // (topology.Store.Unresolved) is never made: Apply returns a change that names it and its owed
 // inputs (Change.Owed), and makes none of its consumers; such a store the hub holds keeps its byte
 // limit. A bucket a listener copies (topology.Store.Copied) is never made either: Apply returns a
@@ -374,12 +374,10 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, optio
 
 func createConfig(store topology.Store) topology.WireConfig {
 	config := store.CreateConfig()
-	if store.CarriesStreamID() {
-		if config.Metadata == nil {
-			config.Metadata = map[string]string{}
-		}
-		config.Metadata[topology.StreamIDMetadataKey] = id.New()
+	if config.Metadata == nil {
+		config.Metadata = map[string]string{}
 	}
+	config.Metadata[topology.StreamIDMetadataKey] = id.New()
 	return config
 }
 

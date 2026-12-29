@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -441,8 +444,12 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return stopped(ctx, stderr)
 		}
 		announce(bucket)
+		// Each send of this create carries the one identity, so the server knows a repeat for the same
+		// create.
+		metadata := maps.Clone(table[bucket].metadata)
+		metadata[topology.StreamIDMetadataKey] = id.New()
 		kv, err := untilGranted(ctx, clk, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
-			return bus.CreateMissingCopiedBucket(ctx, conn, js, table[bucket].config, table[bucket].metadata)
+			return bus.CreateMissingCopiedBucket(ctx, conn, js, table[bucket].config, metadata)
 		})
 		if err == nil {
 			if kv.CreateConfirmedByServer() {
@@ -602,9 +609,9 @@ func judgeMadeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, dea
 }
 
 // bucketDifferences compares a bucket that is there with the stream create would make of its row,
-// its byte limit and the topology stamps left out: the topology Job's apply raises the one and sets
-// the others, and a bucket an older create made holds neither, which a create run again must leave
-// as it is.
+// its byte limit, the topology stamps and the metadata no row declares (reconcile.KeptStreamMetadata)
+// left out: the topology Job's apply raises the first and sets the stamps, and a bucket an older
+// create made holds no limit, stamp or identity, which a create run again must leave as it is.
 func bucketDifferences(bucket string, have, want jetstream.StreamConfig) []string {
 	if bucket == bus.SessionBucket {
 		have.MaxAge = want.MaxAge
@@ -655,12 +662,10 @@ var differenceNames = []struct{ field, name string }{
 	{"RePublish", "republish"},
 }
 
-const serverMetadataPrefix = "_nats."
-
 func comparedMetadata(metadata map[string]string) map[string]string {
 	kept := map[string]string{}
 	for key, value := range metadata {
-		if !strings.HasPrefix(key, serverMetadataPrefix) && key != topology.VersionMetadataKey && key != topology.InputsMetadataKey {
+		if !reconcile.KeptStreamMetadata(key) && key != topology.VersionMetadataKey && key != topology.InputsMetadataKey {
 			kept[key] = value
 		}
 	}

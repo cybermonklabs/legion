@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
@@ -78,6 +79,12 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stream create --break-glass made: %v", err)
 	}
+	identity := created.Config.Metadata[topology.StreamIDMetadataKey]
+	if identity == "" || identity == normal.Config.Metadata[topology.StreamIDMetadataKey] {
+		t.Fatalf("create --break-glass made %s with the identity %q, want one of its own", stream, identity)
+	}
+	delete(created.Config.Metadata, topology.StreamIDMetadataKey)
+	delete(normal.Config.Metadata, topology.StreamIDMetadataKey)
 	if !reflect.DeepEqual(created.Config, normal.Config) {
 		t.Fatalf("create --break-glass made %+v\nthe normal path makes %+v", created.Config, normal.Config)
 	}
