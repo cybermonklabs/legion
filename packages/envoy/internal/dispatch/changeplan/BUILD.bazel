@@ -28,6 +28,7 @@ go_test(
     srcs = [
         "conversation_test.go",
         "faults_test.go",
+        "messages_test.go",
         "operations_test.go",
         "planner_test.go",
         "requests_test.go",
