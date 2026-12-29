@@ -9,7 +9,7 @@ import (
 )
 
 var routeDeleteV1CommentsId = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
 	Method:     http.MethodDelete,
 	Pattern:    "/api/v1/comments/{id}",
 	Caller:     callerRule{Kind: callerSignedIn},

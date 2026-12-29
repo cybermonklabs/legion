@@ -10,7 +10,7 @@ import (
 
 var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerRecordsReachedSession, store.OwnerStatesDerivedGraph, store.OwnerAnswersReceivedMessage},
 		Method:     http.MethodPost, Pattern: "/messages/{id}/replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "The targeted session's answer to one delivery attempt of a message, " +

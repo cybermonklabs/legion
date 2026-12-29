@@ -308,8 +308,9 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 // lock on projects, so none waits behind the reads of the release that still serves while this
 // one rolls, which hold projects almost always. The database is production's
 // (openBeforeTheRankOrderSetting, first false), holding projects; the holder takes its lock before
-// Migrate, as the next release's boot runs, and still holds it once Migrate has recorded the three
-// versions. The first text of 20261201141645, an ALTER TABLE of projects, waits on the holder
+// the next release's migrations run, up to beforeRequestRoles, since a later one locks projects by
+// design, and still holds it once the three versions are recorded. The first text of
+// 20261201141645, an ALTER TABLE of projects, waits on the holder
 // instead, and fails here, as would a widening of a check on projects.
 func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *testing.T) {
 	t.Parallel()
@@ -336,7 +337,7 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	if err := database.MigrateThrough(bounded, readerGrantVersion); err != nil {
 		t.Fatalf("migrate while session %d holds projects in EXCLUSIVE mode, within %s: %v", holder, deadline, err)
 	}
-	t.Logf("Migrate applied the three migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)
+	t.Logf("MigrateThrough applied the three migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)
 	requireRankOrderVersionsRecorded(t, database)
 
 	var held bool

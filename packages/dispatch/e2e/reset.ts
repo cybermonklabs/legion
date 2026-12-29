@@ -132,6 +132,7 @@ const tables = [
   "session_owners",
   "session_projects",
   "session_reached_projects",
+  "session_tuple_marks",
   "route_roster",
   "access_groups",
   "machine_login_revocations",
@@ -342,6 +343,18 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_fields_fill: keptRetiredFill,
   priority_members_order_fill: keptRetiredFill,
   issue_resolved_fill: keptRetiredFill,
+  key_fill_control:
+    "the key fill's one row (migration 20261227022148), whether an operator has paused it and the pace it keeps to, which its migration inserts: without it the fill stops for good and never reads done (store.ErrKeyFillsGone)",
+  row_security_switch:
+    "whether an operator has turned the row policies on (migration 20261225163007), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
+  key_fills:
+    "how far the key fill has come in each table (migration 20261225163050), which the fill writes after a boot: emptied, the server would take every session without a record for one from before the fill (sessionFillEnded, internal/dispatch/api/seen_sessions.go)",
+  agent_sessions:
+    "the record of each session's first use (migration 20261225163100), which a live server writes once and then remembers (sessionRecords, internal/dispatch/api/broker_token.go): emptied, a session that a later scenario uses again would have no record",
+  session_history_complete:
+    "from when the record of every session's use is complete (migration 20261225193553): a fact of the deployment, which no scenario writes",
+  question_document_removals:
+    "the proof that a document was removed (migration 20261226000502), which the reset's own delete of artifacts writes: question_document_revisions is kept and names such documents, and a write of its rows reads the proof",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill: keptRetiredFill,

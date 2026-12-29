@@ -1,6 +1,8 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//packages/envoy/cmd/dispatch:content_cutover_builds.bzl", "content_cutover_fixture")  # keep
 load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # keep
+load(":row_security_tests.bzl", "ROW_SECURITY_TESTS", "row_security_tests")  # keep
 
 workspace_sources(name = "tree")
 
@@ -21,6 +23,7 @@ filegroup(
 )
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags requestroletiming
 
 go_library(
     name = "api",
@@ -112,6 +115,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/privacyanswer",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/refs",
@@ -262,6 +266,7 @@ go_test(
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
+            ROW_SECURITY_TESTS +
             _TEST_MEMBERSHIP["board_telemetry"] +
             _TEST_MEMBERSHIP["contracts"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
@@ -292,6 +297,8 @@ go_test(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
+        "//packages/envoy/cmd/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
@@ -383,6 +390,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/agentframetest",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/dispatch/api/answertreetest",
@@ -482,7 +490,6 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
@@ -526,6 +533,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
@@ -540,11 +548,13 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
@@ -629,6 +639,9 @@ go_test_part(
 
 # keep
 request_role_tests(tags = _API_PART_TAGS)
+
+# keep
+row_security_tests(tags = _API_PART_TAGS)
 
 # keep
 [
@@ -1159,4 +1172,19 @@ filegroup(
 exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+content_cutover_fixture(
+    name = "api_content_cutover_fixture_inner",
+    of = "api_issue_list_filters_test",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# keep
+go_tagged_inner(
+    name = "api_request_role_timing_inner",
+    of = "api_issue_list_filters_test",
+    standalone = True,
+    tag = "requestroletiming",
 )

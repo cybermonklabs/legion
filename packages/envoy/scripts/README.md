@@ -1045,7 +1045,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
 `database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox, with the pinned jq (`:pinned_jq`, in the check's data) first on `PATH`, as `backend-count-check.sh` does.
-`required-cases-check.sh`, the check of the API's issue-list targets, puts the same pinned jq first on `PATH`, refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
+`required-cases-check.sh`, the check of the API's issue-list targets and of Dispatch's content comparison, puts the same pinned jq first on `PATH`, refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set, and the tests of `test_membership/on_request` (below) as skips unless their variables are set; give the same names to `-skip`, as `api_test` does, to leave them out.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
@@ -3227,7 +3227,8 @@ Times the coverage counts' recount (`CountsDeps.recount`, the statements of the 
 first over counts that hold nothing and then in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
 and judges it against the bound the counts loop holds it to:
 four times the longest whole recount at the largest scale must stay within `coverageRecountTimeout`.
-The route reads the kept counts and never `main`'s coverage statement, so the test does not time that statement as the route's.
+The route reads the kept counts only when every project is public and its caller is unrestricted; otherwise it counts the caller's visible rows.
+The test times that filtered count in each state and fails if it exceeds `coverageStatementTimeout` at production's size or smaller.
 It runs `TestCoverageStatementScale` (`internal/dispatch/embedqueue`), which builds a synthetic corpus in a database of its own at each scale:
 `testdata/coverage_corpus.sql`, production's counts and proportions of 2026-11-17 times the scale
 (11,151 issues, 216,414 document versions and 984,012 window rows at scale 1),
@@ -3251,6 +3252,7 @@ and the `embedder` state unless the identity step dropped a vector; it logs how 
 Each recount runs under a bound of 3 hours rather than its own, so it is timed to its end, on a pool whose statements a tracer times, so each group statement's time is read too:
 the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
 After the recount of each state it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
+It also times the filtered count for a caller who sees every project while one is private, and compares its answer with `main`'s statement in that snapshot.
 It drops the database before the next scale.
 `bazel run //packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements` runs the same test from Bazel against the server `DISPATCH_COVERAGE_SCALE_URL` names in the shell; it is no test target, and `embedqueue_test` leaves the test out with `-test.skip` (`go_test_by_hand`, `docs/testing/bazel-test-tools.md`).
 
@@ -3278,8 +3280,8 @@ It prints the server's version and the settings the times depend on
 (`shared_buffers`, `work_mem`, `maintenance_work_mem`, `jit`, `max_parallel_workers_per_gather`, `effective_cache_size`),
 then the test's output: for each scale the corpus's counts, each window index's build time and size, the initial recount's time, the report kind by kind and the items;
 and for each state how many vectors its embedder change dropped, how many pages of `embeddings` the statistics record as all-visible and that share, the database's size,
-and the whole recount's time with each of its statements'.
-Each scale ends with a line that starts `coverage-scale: scale`, which names its items, the initial recount and each state's whole recount, each with its statements' times.
+and the whole recount's time with each of its statements', followed by the filtered count's time.
+Each scale ends with a line that starts `coverage-scale: scale`, which names its items, the initial recount, each state's whole recount with its statements' times, and the filtered count's time.
 Read the result from the last line that starts `coverage-scale:`, which the script prints again, after every scale's line, as its last line.
 It names the scales and S, the largest of them, with its items;
 the longest whole recount at S, its state (`initial` for the initial recount), and four times it against `coverageRecountTimeout`;
@@ -3289,7 +3291,8 @@ and the item count at which the whole recount would reach `coverageRecountTimeou
 with the smaller of the two as a multiple of the 1 × corpus's items.
 It ends with the slowest state, the one with the smallest multiple, with the corpus size in items at which its whole recount would reach `coverageRecountTimeout` and that size's multiple,
 or the states where the recount did not grow between the two scales and no fit is defined.
-`pass` means four times the longest whole recount at S is within `coverageRecountTimeout`, and `FAIL` that it is not.
+`pass` means four times the longest whole recount at S is within `coverageRecountTimeout`, and each filtered count at production's size or smaller is within `coverageStatementTimeout`.
+`FAIL` means one of those bounds is exceeded.
 The script exits with the test's own status, and with 1 when the test printed no `coverage-scale:` line.
 CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
 

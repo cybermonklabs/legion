@@ -45,16 +45,27 @@ function threadReads(
   };
 }
 
+<<<<<<< base
 export default function DashboardTab({
   active = true,
   issueKey,
   page,
 }: DashboardTabProps): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
+||||||| f6f9f244
+export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
+  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
+=======
+export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
+  // The new page's header and tree hold the full reads, so the tab shares them and sends none.
+  const full = page === "new";
+  const issue = useQuery({ ...issueQuery(issueKey, full), ...EVENT_FRESH });
+>>>>>>> source
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
+<<<<<<< base
   const results = useQuery({
     ...standingResultsQuery(issueKey, false),
     ...EVENT_FRESH,
@@ -64,6 +75,16 @@ export default function DashboardTab({
   const trees = page === "new";
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
   const { items, loaded } = useWaitingItems(issueKey, { trees });
+||||||| f6f9f244
+  const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
+  const trees = page === "new";
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
+  const { items, loaded } = useWaitingItems(issueKey, { trees });
+=======
+  const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, full), ...EVENT_FRESH });
+  const { items, loaded } = useWaitingItems(issueKey, { fullIssue: full, trees: full });
+>>>>>>> source
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
     active: page === "new",

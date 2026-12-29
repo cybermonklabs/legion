@@ -9,7 +9,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/{id}/reviews",
 	Caller:      callerRule{Kind: callerPersonApprove},

@@ -267,6 +267,24 @@ func compatibilityCommandSignIn(tour *routeTour) func() {
 	return func() { tour.served.deps.Identity = previous }
 }
 
+func compatibilityCommandPerson(t *testing.T, tour *routeTour) tourCaller {
+	t.Helper()
+	person := fmt.Sprintf("compatibility-command-%d@example.com", tour.keys.Add(1))
+	people := peoplestore.NewPgPeopleStore(tour.database.Pool, testSigningKey, nil)
+	if err := people.SignIn(t.Context(), person, "fixture-refresh-token", person); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := peoplestore.NewPgSessionStore(tour.database.Pool).EnsureSession(t.Context(), person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, generation, testSigningKey, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tourCaller{Cookie: cookie}
+}
+
 func compatibilityCommandRun(ended bool) func(*testing.T, *routeTour) tourRequest {
 	return func(t *testing.T, tour *routeTour) tourRequest {
 		t.Helper()
@@ -280,26 +298,21 @@ func compatibilityCommandRun(ended bool) func(*testing.T, *routeTour) tourReques
 		if _, err := held.Exec(t.Context(), `select id from going_runs where state in ('queued', 'working') for update`); err != nil {
 			t.Fatalf("hold earlier command runs while leasing this fixture: %v", err)
 		}
-		restore := compatibilityCommandSignIn(tour)
-		defer restore()
-		person := fmt.Sprintf("compatibility-command-%d@example.com", tour.keys.Add(1))
-		people := peoplestore.NewPgPeopleStore(tour.database.Pool, testSigningKey, nil)
-		if err := people.SignIn(t.Context(), person, "fixture-refresh-token", person); err != nil {
-			t.Fatal(err)
-		}
-		sessions := peoplestore.NewPgSessionStore(tour.database.Pool)
-		generation, err := sessions.EnsureSession(t.Context(), person)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, generation, testSigningKey, false))
-		if err != nil {
-			t.Fatal(err)
+		// The server that answers an exported request knows a person by the header, and a run is its own person's alone.
+		caller := tourPerson("alice")
+		if !tour.exported {
+			restore := compatibilityCommandSignIn(tour)
+			defer restore()
+			caller = compatibilityCommandPerson(t, tour)
 		}
 		w := commandWitness{
-			db: tour.database, handler: tour.handler, server: tour.served, aliceCookie: cookie,
+			db: tour.database, handler: tour.handler, server: tour.served, aliceCookie: caller.Cookie,
 			alice: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r.AddCookie(cookie)
+				if caller.Cookie == nil {
+					r.Header.Set(identity.UserHeader, caller.Login)
+				} else {
+					r.AddCookie(caller.Cookie)
+				}
 				tour.handler.ServeHTTP(w, r.WithContext(t.Context()))
 			}),
 		}
@@ -308,7 +321,7 @@ func compatibilityCommandRun(ended bool) func(*testing.T, *routeTour) tourReques
 		ticked := true
 		request := tourRequest{
 			Path: map[string]string{"id": plan.Run},
-			As:   tourCaller{Cookie: cookie},
+			As:   caller,
 			Body: goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 				Rows: []goingplan.Tick{{Row: 0, Tick: &ticked}}},
 		}
