@@ -257,6 +257,13 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not queue the role publication; try the ready again")
 		return
 	}
+	var retry supervise.ControllerReadyRetry
+	if errors.As(err, &retry) {
+		s.log.Warn("api: the controller's Cipher GitHub authorization needs another ready request", "claim", req.ClaimToken, "error", err)
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(retry.RetryAfter()/time.Second), 10))
+		s.refuse(w, r, http.StatusServiceUnavailable, "temporary Cipher GitHub authorization failure; try the ready again")
+		return
+	}
 	if err != nil {
 		s.claimFailure(w, r, "ready", req.ClaimToken, err)
 		return

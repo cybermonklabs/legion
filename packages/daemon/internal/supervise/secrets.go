@@ -312,6 +312,13 @@ const gitHubRoleRetryDelay = 5 * time.Second
 var errGitHubEnrollmentPending = errors.New("the worker's Cipher enrollment is still pending")
 var errGitHubConnectionPending = errors.New("the worker's connection for its Cipher GitHub session is still pending")
 
+// ControllerReadyRetry asks the registered controller to retry its ready request.
+type ControllerReadyRetry struct{ cause error }
+
+func (e ControllerReadyRetry) Error() string             { return e.cause.Error() }
+func (e ControllerReadyRetry) Unwrap() error             { return e.cause }
+func (e ControllerReadyRetry) RetryAfter() time.Duration { return gitHubRoleRetryDelay }
+
 func (m *Machine) clearGitHubRetry(step string) {
 	if m.githubRoleRetry == step {
 		m.githubRoleRetry = ""
@@ -333,6 +340,9 @@ func (m *Machine) githubRoleStartFailed(ctx context.Context, step, enrollment st
 	}
 	m.stopGitHubFallback(ctx, step, enrollment)
 	if retry {
+		if m.claim.Role == claim.RoleController && m.claim.State == StateRegistered {
+			return ControllerReadyRetry{cause: err}
+		}
 		m.githubRoleRetry = step
 		m.arm(TimerGitHubRole, gitHubRoleRetryDelay, step)
 	}
@@ -373,6 +383,11 @@ func (m *Machine) restoreGitHubRole(ctx context.Context, reconnect bool) error {
 func (m *Machine) startControllerGitHub(ctx context.Context) error {
 	if m.claim.Role != claim.RoleController || !m.hasGitHubEnrollmentRoute() {
 		return nil
+	}
+	if m.claim.State == StateRegistered && !m.enrollmentSent {
+		if err := m.ensureEnrolled(ctx); err != nil {
+			return err
+		}
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {

@@ -787,7 +787,7 @@ func fillTable(t *builder) {
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
-	t.row(onGitHubRoleTimer, "retry the Cipher GitHub session and resume readiness or task delivery", retryGitHubRole,
+	t.row(onGitHubRoleTimer, "retry the current Cipher GitHub session or task delivery", retryGitHubRole,
 		[]ClaimState{StateReady, StateWorking}, StateRegistered, StateReady, StateIdle)
 	t.row(onGitHubRoleTimer, "retry the current delivery's Cipher GitHub session", retryGitHubRole, nil, StateLaunching, StateShimConnected, StateWorking)
 	t.ignore(onGitHubRoleTimer, noProcess, processless...)
@@ -1087,14 +1087,14 @@ func reconnected(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func retryGitHubRole(m *Machine, ctx context.Context, ev Event) error {
+	if m.claim.State == StateRegistered && m.claim.Role == claim.RoleController {
+		return nil
+	}
 	if err := m.ensureEnrolled(ctx); err != nil {
 		if step := m.githubRoleRetry; step != "" {
 			m.arm(TimerGitHubRole, gitHubRoleRetryDelay, step)
 		}
 		return err
-	}
-	if m.claim.State == StateRegistered && m.claim.Role == claim.RoleController {
-		return ready(m, ctx, ev)
 	}
 	if p := m.claim.Pending; p != nil && p.ID == m.githubRoleRetry && p.ConfirmedAt.IsZero() &&
 		(m.claim.State == StateReady || m.claim.State == StateIdle) && m.send == nil && m.asked.delivery != p.ID {
