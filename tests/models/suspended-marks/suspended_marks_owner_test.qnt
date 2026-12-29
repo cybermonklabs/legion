@@ -333,8 +333,9 @@ module suspended_marks_owner_test {
     .expect(w.mail.get("a").st == "waits")
     .then(asks("P", "mark")).then(asks("P", "mark")).then(answers("F")).then(asks("P", "mark"))
     .expect(isAtRest(w.records.get("a")) and w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
-  // The record comes back from before the suspend. The answers are newer.
-  run noSuspendBesideAnAnswerTest = from(asleep).then(do({ ...w, marks: w.marks.set("a", NO_MARK), records: w.records.set("a", ready.records.get("a")) }))
+  // The record comes back from before the suspend, and the agent runs again. The answers are newer.
+  pure def forgotten(x: World): World = { ...x, sleeping: x.sleeping.exclude(Set("a")), records: x.records.set("a", ready.records.get("a")) }
+  run noSuspendBesideAnAnswerTest = from(asleep).then(do({ ...forgotten(w), marks: w.marks.set("a", NO_MARK) }))
     .then(do(suspend(w, "P"))).then(asks("P", "mark"))
     .expect(w.records.get("a").st == "running" and w.marks.get("a").st == "missing")
     .then(asks("P", "mark")).then(answers("F")).then(asks("P", "mark")).then(marks("P"))
@@ -390,9 +391,9 @@ module suspended_marks_owner_test {
   run operatorEndsTwiceTest = from(asleep).then(goesDown).then(whole(operatorEnds(w, "a"), "O")).then(whole(operatorEnds(w, "a"), "O"))
     .then(answers("F"))
     .expect(w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
-  // The record comes back from before the suspend. Its owner's end over the operator's still ends the mark that the
-  // answers name.
-  run operatorsEndKeepsItsMarkTest = from(asleep).then(do({ ...w, records: w.records.set("a", ready.records.get("a")) }))
+  // The record comes back from before the suspend, and the agent runs again. Its owner's end over the operator's still ends
+  // the mark that the answers name.
+  run operatorsEndKeepsItsMarkTest = from(asleep).then(do(forgotten(w)))
     .then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark")).then(answers("F"))
     .expect(w.marks.get("a").word == 0 and w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
   // The operator ends a suspend that has no mark yet: before any process has looked, and while one has its first mark to write.
