@@ -402,7 +402,10 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				order by x.launch desc
 				limit 1
 			) latest_launch on r.id is null
-			where r.id is not null or latest_launch.session <> ''
+			where r.id is not null or exists (
+				select 1 from workflow_run_launches x
+				where x.issue_key = a.issue_key and x.run_id = a.id and x.kind = 'task' and x.session <> ''
+			)
 		), records as (
 			select coalesce(n.issue_key, a.issue_key) as issue_key,
 				n.kind, coalesce(n.id, a.id) as id, n.attributes, n.made_by, n.made_at, a.facts
