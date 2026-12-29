@@ -177,8 +177,8 @@ type testParentStore struct {
 	download func(context.Context, string, string) (int64, error)
 }
 
-func (s testParentStore) ReadIndex(_ context.Context, bucket, _ string, _ int64, _ string) (codegraphbases.Index, int64, error) {
-	return s.indexes[bucket], 1, nil
+func (s testParentStore) ReadParentCandidates(_ context.Context, bucket, _ string, _ int64, _ string) (codegraphbases.Index, error) {
+	return s.indexes[bucket], nil
 }
 
 func (s testParentStore) Download(ctx context.Context, bucket, _ string, _ int64, _ string, _ codegraphbases.Entry, stage string) (int64, error) {
