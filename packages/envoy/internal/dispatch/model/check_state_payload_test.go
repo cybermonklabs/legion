@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var checkStateChangedFixturePath = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events", "check-state-changed.json")
+var checkStateChangedFixturePath = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events", "check-state-changed-with-pull-refs.json")
 
 type checkStateChangedFixture struct {
 	Type      string                        `json:"type"`

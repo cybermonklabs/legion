@@ -64,6 +64,7 @@ bun_test(
         "fixtures/launcher/*.json",
         "testdata/entry-fixture-examples/**",
     ]) + [
+        "fixtures/dispatch-events/check-state-changed-with-pull-refs.json",
         "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/subject-project.json",
@@ -456,9 +457,16 @@ exports_files(
 )
 
 # keep
+exports_files(
+    ["fixtures/dispatch-events/check-state-changed-with-pull-refs.json"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
+)
+
+# keep
 filegroup(
     name = "check_state_contract",
     srcs = [
+        "fixtures/dispatch-events/check-state-changed-with-pull-refs.json",
         "fixtures/dispatch-events/check-state-changed.json",
         "src/dispatch-api-issues.ts",
     ],

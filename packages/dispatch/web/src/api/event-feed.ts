@@ -75,10 +75,6 @@ const INBOX_FOCUS_WAIT_MS = BATCH_WINDOW_MS * 2;
 
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
 
-const GITHUB_CARD_TARGETS = ["github-link", "github-link-checks", "github"].map<RefreshTarget>(
-  (name) => ({ queryKey: [name], match: (query) => query.isActive() })
-);
-
 export function markAskThreadsSeededByAnInFlightInbox(
   queryClient: QueryClient,
   targets: readonly RefreshTarget[],
@@ -192,7 +188,11 @@ export function useEventFeed({
         if (missedReplay) {
           refreshEverything();
         } else if (afterGap) {
-          queueRefresh(GITHUB_CARD_TARGETS);
+          const cards = queryClient.getQueryCache().findAll({
+            type: "active",
+            predicate: (query) => query.meta?.github === true,
+          });
+          queueRefresh(cards.map(({ queryKey }) => ({ queryKey, exact: true })));
         }
         if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);

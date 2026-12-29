@@ -24,12 +24,11 @@ import {
 const SOURCE = import.meta.dir;
 
 describe("check.state_changed as Go writes it", () => {
-  const fixture = JSON.parse(
-    readFileSync(
-      path.join(SOURCE, "..", "fixtures", "dispatch-events", "check-state-changed.json"),
-      "utf8"
-    )
-  ) as { check_form: unknown; set_form: unknown };
+  const readFixture = (name: string) =>
+    JSON.parse(
+      readFileSync(path.join(SOURCE, "..", "fixtures", "dispatch-events", name), "utf8")
+    ) as { check_form: unknown; set_form: unknown };
+  const fixture = readFixture("check-state-changed-with-pull-refs.json");
 
   for (const form of ["check_form", "set_form"] as const) {
     test(`the schema reads the ${form} as Go wrote it`, () => {
@@ -39,8 +38,7 @@ describe("check.state_changed as Go writes it", () => {
   }
 
   test("the schema still reads events written without pull request refs", () => {
-    const payload = { ...(fixture.check_form as Record<string, unknown>) };
-    delete payload.pull_request_refs;
+    const payload = readFixture("check-state-changed.json").check_form;
     expect(CheckStateChangedEventPayloadSchema.parse(payload)).toEqual(payload);
   });
 

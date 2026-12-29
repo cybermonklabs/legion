@@ -25,13 +25,7 @@
       "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
     ],
     "ci_case": "",
-    "serial": 1,
-    "pull_request_refs": [
-      {
-        "repo": "acme/widgets",
-        "number": 70
-      }
-    ]
+    "serial": 1
   },
   "set_form": {
     "issue": "ACME-2",
@@ -49,12 +43,6 @@
     "roles": [],
     "results": [],
     "ci_case": "",
-    "serial": 1,
-    "pull_request_refs": [
-      {
-        "repo": "acme/widgets",
-        "number": 71
-      }
-    ]
+    "serial": 1
   }
 }

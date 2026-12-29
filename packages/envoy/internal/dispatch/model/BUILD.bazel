@@ -54,7 +54,7 @@ go_test(
     data = [
         "testdata/cases/ask-answer-lines.json",
         "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
-        "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/check-state-changed-with-pull-refs.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
