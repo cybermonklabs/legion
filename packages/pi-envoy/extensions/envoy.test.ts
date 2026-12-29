@@ -61,6 +61,7 @@ import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatc
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
+import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -132,7 +133,6 @@ import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
-import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import { IDENTITY_FIELDS, type Reads, readsSince, storedSession } from "../test/cold-session";
 import { peer } from "../test/consumer-delivery-session";
 import { contextTimeout } from "../test/context-timer";
@@ -4170,7 +4170,7 @@ describe("envoy OMP extension", () => {
               body: {
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
-                body: age < 60_000 ? `${body}\n\n\`\`\`\nfresh\n\`\`\`` : SHELL_COMMAND_LATE_REPLY,
+                body: age < 60_000 ? `${body}\n\n\`\`\`\nfresh\n\`\`\`` : COMMAND_LATE_REPLY,
                 command_outcome: age < 60_000 ? "ran" : "not_sent",
               },
             },
@@ -4234,7 +4234,7 @@ describe("envoy OMP extension", () => {
             body: {
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
-              body: "The command was not run: it did not return to this session before the 60-second deadline.",
+              body: COMMAND_LATE_REPLY,
               command_outcome: "not_sent",
             },
           },
@@ -4312,7 +4312,7 @@ describe("envoy OMP extension", () => {
 
       expect(replies.map((reply) => reply.body)).toEqual(
         [
-          SHELL_COMMAND_LATE_REPLY,
+          COMMAND_LATE_REPLY,
           "Dispatch refused the command report: the command report was refused",
         ].map((report) => ({
           actor: { id: "ses_delivery", kind: "session" },
@@ -4376,7 +4376,7 @@ describe("envoy OMP extension", () => {
         state === "refuse"
           ? "The message was not sent: this session closed before the command ran."
           : state === "shell-too-late"
-            ? SHELL_COMMAND_LATE_REPLY
+            ? COMMAND_LATE_REPLY
             : "The shell command was not run.";
       expect(replies.map((reply) => reply.body)).toEqual([
         {
@@ -17808,7 +17808,9 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", `typed-input-no-reply-${name}-1`));
           await delivered(1);
           agent.push(
-            directDispatchEnvelope("steer", `typed-input-no-reply-${name}-2`, { attempt: 2 })
+            directDispatchEnvelope("steer", `typed-input-no-reply-${name}-2`, {
+              messageID: NEXT_MESSAGE_ID,
+            })
           );
           await delivered(2);
           await replied(1);
@@ -17817,11 +17819,11 @@ describe("envoy OMP extension", () => {
             {
               body: {
                 actor: { id: "ses_delivery", kind: "session" },
-                attempt: 2,
+                attempt: 1,
                 body: "/new runs only in the session's own terminal; nothing was sent.",
                 command_outcome: "refused",
               },
-              path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+              path: `/api/v1/messages/${NEXT_MESSAGE_ID}/reply`,
             },
           ]);
         });

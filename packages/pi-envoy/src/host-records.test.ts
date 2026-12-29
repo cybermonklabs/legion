@@ -6,6 +6,7 @@ import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity";
+import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery";
 import {
   type ConfirmedHostRecords,
   type HostRecord,
@@ -22,6 +23,7 @@ import {
   MOVED_COMMAND_REFUSAL,
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
+import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { STOP_NOT_SAVED, STOP_NOT_SAVED_COMMAND, STOP_NOTICES } from "@legion/pi-shared/stop-told";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
@@ -382,7 +384,6 @@ describe("a delivery is answered after what it did is saved", () => {
   };
   const AT_DISPATCH: Readonly<Record<string, HeldMail>> = {
     "a person's message": { ...MAIL["a person's message"], part: "/accept" },
-    "a person's command": { ...MAIL["a person's command"], part: "/accept" },
     "a person's comment with a picture": {
       raw: () => issueComment(RECORDED_MESSAGE, PICTURED),
       words: WORDS,
@@ -508,6 +509,53 @@ describe("a delivery is answered after what it did is saved", () => {
           expect(reached(words)).toBe(1);
         });
       })()
+  );
+
+  test(
+    "a command accepted before a minute-long store outage does not run once the store answers, and its person is told so",
+    inRow(async () => {
+      const { host, journal, reached } = await bootCounted("command-outage-late", "confirms");
+      const held = holdRequest(host.dispatch, "/accept");
+      await onPassClock(async (clock) => {
+        const first = host.relay(1, MAIL["a person's command"].raw());
+        await clock.wait("the command to wait for Dispatch", held.isAsked);
+        journal.fail(new Error("the journal's store did not answer"));
+        const next = host.relay(
+          2,
+          personMail({
+            message: "55555555-5555-4555-8555-555555555555",
+            event: "dispatch-next",
+            body: "Is the build green?",
+          })
+        );
+        await clock.steppingUntil(
+          "the next message's save to be refused",
+          () => journal.refusals() > 1,
+          MINUTE,
+          100
+        );
+        held.letGo();
+        await clock.steps(MINUTE, 1_000);
+        expect(reached(undefined)).toBe(0);
+        expect([first, next].map(host.settled)).toEqual([[], []]);
+        journal.fail(undefined);
+        await clock.steppingUntil(
+          "both messages to settle",
+          () => [first, next].every((inbox) => host.settled(inbox).length > 0),
+          2 * MINUTE,
+          1_000
+        );
+        expect([first, next].map(host.settled)).toEqual([["done"], ["done"]]);
+        expect(reached(undefined)).toBe(0);
+        expect(host.dispatch.replies.map(({ body }) => body)).toEqual([
+          expect.objectContaining({
+            attempt: 1,
+            body: COMMAND_LATE_REPLY,
+            command_outcome: "not_sent",
+          }),
+        ]);
+      });
+    })
   );
 
   test(
@@ -1332,7 +1380,104 @@ describe("a handled message stays handled while its conversation lasts", () => {
   );
 });
 
+const WORDS = "Where is the dashboard?";
+const RUNLINE = "!echo run >> runs";
+const runsIn = (cwd: string): string =>
+  existsSync(join(cwd, "runs")) ? readFileSync(join(cwd, "runs"), "utf8") : "";
+const pictured = (name: string): string =>
+  personMail({
+    body: `see ${name}\n\n![${name}.png](dispatch://LEGION-1/artifact/${name}@v1)`,
+    message: randomUUID(),
+    event: `pictured-${name}`,
+  });
+const commandWaits = (journal: ConfirmedJournal): boolean =>
+  journal.rows.some((row) => names(row, '"state":"queued"'));
+
 describe("a person's shell command runs at most once", () => {
+  test.each([
+    { copy: "corrected copy", said: RUNLINE },
+    { copy: "corrected copy, whose text only Dispatch knows as a command,", said: WORDS },
+  ])(
+    "a $copy that waits behind a picture until the first one has run does not run",
+    async ({ said }) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const label = `command-corrected-${said.length}`;
+        const host = await bootRecordedHost(label, new ConfirmedJournal(), { cwd });
+        const { dispatch } = host;
+        const one = holdRequest(dispatch, "first-shot");
+        const two = holdRequest(dispatch, "second-shot");
+        const relay = (sequence: number, mail: PersonMail): string => {
+          const inbox = host.relay(sequence, personMail({ post: true, body: said, ...mail }));
+          dispatch.stores(personMail({ post: true, body: RUNLINE }));
+          return inbox;
+        };
+        host.relay(1, pictured("first-shot"));
+        await until("the first picture to be asked for", rowProbe(one.isAsked));
+        const first = relay(2, {});
+        await until(
+          "the command to wait behind it",
+          rowProbe(() => commandWaits(host.journal()))
+        );
+        host.relay(3, pictured("second-shot"));
+        const reads = dispatch.reads.length;
+        const copy = relay(4, { event: "corrected", editedAt: new Date().toISOString() });
+        await until(
+          "Dispatch to be read for the copy",
+          rowProbe(() => dispatch.reads.length > reads)
+        );
+        for (let step = 0; step < 20; step += 1) await settle();
+
+        one.letGo();
+        await settlement(host, first);
+        expect(runsIn(cwd)).toBe("run\n");
+        two.letGo();
+        await settlement(host, copy);
+        expect([first, copy].map(host.settled)).toEqual([["done"], ["done"]]);
+        expect(runsIn(cwd)).toBe("run\n");
+        expect(dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+      })()
+  );
+
+  test(
+    "a copy for another recipient that comes after a kill does not run, and its person is told that the result is not known",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const raw = personMail({ post: true, body: COMMAND });
+      const host = await bootRecordedHost("command-elsewhere", new ConfirmedJournal(), { cwd });
+      host.relay(1, raw);
+      await until(
+        "the command to run",
+        rowProbe(() => runsIn(cwd) === "run\n")
+      );
+      const kept = host.journal().reopened();
+      const dispatch = new RecordedDispatch(host.dispatch);
+      host.journal().leave();
+
+      const back = await bootRecordedHost("command-elsewhere-back", kept, { cwd, dispatch });
+      const mail = JSON.parse(raw);
+      const payload = JSON.parse(mail.payload);
+      payload.delivery.target = "session:ses_elsewhere";
+      dispatch.stores = () => undefined;
+      const copy = back.relay(
+        2,
+        JSON.stringify({
+          ...mail,
+          event_id: "elsewhere",
+          dedupe_key: `agent.${RECORDED_SESSION}.elsewhere:steer`,
+          payload: JSON.stringify(payload),
+        })
+      );
+      await settlement(back, copy);
+      expect(back.settled(copy)).toEqual(["done"]);
+      expect(runsIn(cwd)).toBe("run\n");
+      expect(dispatch.replies).toHaveLength(1);
+      expect(["ran", "refused", "not_sent"]).not.toContain(
+        dispatch.replies[0]?.body.command_outcome
+      );
+    })
+  );
+
   const expectToldNotKnown = (dispatch: RecordedDispatch): void => {
     expect(dispatch.replies.map(({ path }) => path)).toEqual([
       `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
@@ -1582,6 +1727,187 @@ describe("a person's shell command runs at most once", () => {
       })()
   );
 
+  const KINDS = [
+    { kind: "shell", body: RUNLINE },
+    { kind: "slash", body: "/compact" },
+  ] as const;
+  const IN_TIME = 59_000;
+  const TOO_LATE = 61_000;
+  const passTime = (ms: number): void => {
+    setSystemTime(new Date(Date.now() + ms));
+  };
+  const runsOf = (host: RecordedTestHost, cwd: string, body: string): number =>
+    runsIn(cwd).split("run\n").length - 1 + host.typed.filter(({ text }) => text === body).length;
+  const TOLD_LATE = [{ attempt: 1, body: COMMAND_LATE_REPLY, command_outcome: "not_sent" }];
+  const expectOneEnd = (
+    host: RecordedTestHost,
+    cwd: string,
+    body: string,
+    isInTime: boolean
+  ): void => {
+    expect(runsOf(host, cwd, body)).toBe(isInTime ? 1 : 0);
+    const reports = host.shown(body);
+    if (isInTime && body.startsWith("!")) {
+      expect(reports).toHaveLength(1);
+      expect(reports[0]?.content).toContain("A person ran this shell command");
+    } else expect(reports).toEqual([]);
+    const late = host.dispatch.replies.filter((reply) => reply.body.command_outcome !== "ran");
+    expect(late.map((reply) => reply.body)).toEqual(
+      isInTime ? [] : TOLD_LATE.map((told) => expect.objectContaining(told))
+    );
+  };
+
+  test.each(
+    KINDS.flatMap(({ kind, body }) => [
+      { kind, body, age: IN_TIME, end: "runs" },
+      { kind, body, age: TOO_LATE, end: "does not run, and its person is told so" },
+    ])
+  )(
+    "a $kind command that had not started when the process ended and comes back $age ms after its accept $end",
+    async ({ kind, body, age }) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const label = `command-late-${kind}-${age}`;
+        const raw = personMail({ body });
+        const host = await bootRecordedHost(label, new ConfirmedJournal(), { cwd });
+        const picture = holdRequest(host.dispatch, "first-shot");
+        host.relay(1, pictured("first-shot"));
+        await until("the picture to be asked for", rowProbe(picture.isAsked));
+        host.relay(2, raw);
+        await until(
+          "the command to wait behind it",
+          rowProbe(() => commandWaits(host.journal()))
+        );
+        const kept = host.journal().reopened();
+        const dispatch = new RecordedDispatch(host.dispatch);
+        host.journal().leave();
+        passTime(age);
+
+        const back = await bootRecordedHost(`${label}-back`, kept, { cwd, dispatch });
+        const again = back.relay(2, raw, { delivered: 2 });
+        await settlement(back, again);
+        expect(back.settled(again)).toEqual(["done"]);
+        expectOneEnd(back, cwd, body, age === IN_TIME);
+      })()
+  );
+
+  test.each(
+    KINDS.flatMap(({ kind, body }) =>
+      ["acceptance-attempt", '"state":"queued"', '"state":"started"'].flatMap((record) => [
+        { kind, body, record, silence: IN_TIME, end: "runs" },
+        { kind, body, record, silence: TOO_LATE, end: "does not run, and its person is told so" },
+      ])
+    )
+  )(
+    "a $kind command whose record $record waits $silence ms for a silent store $end",
+    async ({ kind, body, record, silence }) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const journal = new ConfirmedJournal();
+        const label = `command-silent-${kind}-${record.length}-${silence}`;
+        const host = await bootRecordedHost(label, journal, { cwd });
+        const silent = new Error("the journal's store did not answer");
+        journal.fail(silent, (row) => JSON.stringify(row).includes(record));
+        const inbox = host.relay(1, personMail({ body }));
+        await until(
+          "the record to wait for the store",
+          rowProbe(() => journal.refusals() > 0)
+        );
+        passTime(silence);
+        journal.fail(undefined);
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        expectOneEnd(host, cwd, body, silence === IN_TIME);
+      })()
+  );
+
+  test.each(KINDS)(
+    "a $kind command that waits too long behind a message which a silent store holds up does not run, and its person is told so",
+    async ({ kind, body }) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(`command-behind-silent-${kind}`, journal, { cwd });
+        const picture = holdRequest(host.dispatch, "first-shot");
+        host.relay(1, pictured("first-shot"));
+        await until("the picture to be asked for", rowProbe(picture.isAsked));
+        const inbox = host.relay(2, personMail({ body }));
+        await until(
+          "the command to wait behind it",
+          rowProbe(() => commandWaits(journal))
+        );
+        journal.failReads(() => true);
+        host.relay(3, sessionMail("later"));
+        await until(
+          "the store to be asked",
+          rowProbe(() => journal.refusals() > 0)
+        );
+        passTime(TOO_LATE);
+        journal.failReads(undefined);
+        picture.letGo();
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        expectOneEnd(host, cwd, body, false);
+      })()
+  );
+
+  test.each(KINDS)(
+    "a $kind command that waits ten minutes behind another message's picture still runs, though the store failed for a moment",
+    async ({ kind, body }) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(`command-behind-${kind}`, journal, { cwd });
+        const picture = holdRequest(host.dispatch, "first-shot");
+        host.relay(1, pictured("first-shot"));
+        await until("the picture to be asked for", rowProbe(picture.isAsked));
+        const inbox = host.relay(2, personMail({ body }));
+        await until(
+          "the command to wait behind it",
+          rowProbe(() => commandWaits(host.journal()))
+        );
+        let unavailable = true;
+        let recovered = false;
+        journal.failReads(() => {
+          if (!unavailable) recovered = true;
+          return unavailable;
+        });
+        host.relay(3, sessionMail("later"));
+        await until(
+          "the store to be asked",
+          rowProbe(() => journal.refusals() > 0)
+        );
+        unavailable = false;
+        await until("the store to answer again", rowProbe(() => recovered));
+        journal.failReads(undefined);
+        passTime(10 * MINUTE);
+        picture.letGo();
+        await settlement(host, inbox);
+        expectOneEnd(host, cwd, body, true);
+      })()
+  );
+
+  test(
+    "a slash command that waits ten minutes for the running turn still runs",
+    inRow(async () => {
+      const body = "/compact";
+      const cwd = workDirectory();
+      const host = await bootRecordedHost("command-behind-turn", new ConfirmedJournal(), { cwd });
+      await host.startTurn();
+      const inbox = host.relay(1, personMail({ body }));
+      await until(
+        "Oh My Pi to queue the command",
+        rowProbe(() => host.queued(RECORDED_MESSAGE))
+      );
+      passTime(10 * MINUTE);
+      expect(typedRows(host.journal())).toEqual([]);
+      await host.endTurn();
+      await settlement(host, inbox);
+      expect(typedRows(host.journal())).toHaveLength(1);
+      expectOneEnd(host, cwd, body, true);
+    })
+  );
+
   const KILLS = [
     ["before Dispatch stored its take", "nothing", undefined, 0],
     ["before Dispatch said that it stored the take", "stored", undefined, 1],
@@ -1773,7 +2099,6 @@ interface StoppedHost {
   stopAnswers(): readonly unknown[];
 }
 
-const WORDS = "Where is the dashboard?";
 const PICTURED = `${WORDS}\n\n![shot.png](dispatch://LEGION-1/artifact/shot@v1)`;
 
 function recorded(journal: ConfirmedJournal, attempt = 1, id = RECORDED_MESSAGE) {
@@ -2535,12 +2860,112 @@ describe("a Stop says only what it knows", () => {
       })()
   );
 
+  const BEHIND = "behind another message's picture";
+  const FOUND_LATE = "behind a picture, and that only Dispatch knows as a command,";
+  const READ = "for the read of its whole text";
+  const CHECKED = "for a controller's check of who sent it";
+  test.each([BEHIND, FOUND_LATE, READ, CHECKED])(
+    "a shell command that waits %s is taken back by a Stop, a corrected copy of it does not run either, and only its Retry runs",
+    async (place) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const journal = new ConfirmedJournal();
+        const dispatch = new RecordedDispatch();
+        const label = `stop-command-waits-${place.length}`;
+        const host = await bootRecordedHost(label, journal, { cwd, dispatch });
+        await host.startTurn();
+        const isRead = place === READ || place === CHECKED;
+        envoyPluginInterface().roleClaim.controllerProcess = place === CHECKED;
+        const held = holdRequest(dispatch, isRead ? RECORDED_MESSAGE : "first-shot");
+        if (!isRead) {
+          host.relay(1, pictured("first-shot"));
+          await until("the picture to be asked for", rowProbe(held.isAsked));
+        }
+        const raw = personMail({ body: place === FOUND_LATE ? WORDS : RUNLINE });
+        const inbox = host.relay(2, place === READ ? cutShort(raw) : raw);
+        dispatch.stores(personMail({ body: RUNLINE }));
+        await until(
+          "the command to wait",
+          rowProbe(() => (isRead ? held.isAsked() : commandWaits(journal)))
+        );
+        await settle();
+
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        await until(
+          "the Stop to name the command",
+          rowProbe(() => withdrawn().includes(RECORDED_MESSAGE))
+        );
+        held.letGo();
+        await settlement(host, inbox);
+        await settle();
+        expect(host.settled(inbox)).toEqual(["done"]);
+        expect(recorded(journal)).toBe("withdrawn");
+        const editedAt = new Date().toISOString();
+        const copy = host.relay(8, personMail({ body: RUNLINE, editedAt, event: "corrected" }));
+        await settlement(host, copy);
+        expect(host.settled(copy)).toEqual(["done"]);
+        expect(runsIn(cwd)).toBe("");
+        expect(dispatch.replies).toEqual([]);
+
+        const retry = host.relay(9, personMail({ attempt: 2, body: RUNLINE }));
+        await settlement(host, retry);
+        expect(host.settled(retry)).toEqual(["done"]);
+        expect(runsIn(cwd)).toBe("run\n");
+      })()
+  );
+
+  test.each([
+    { end: "accepts it", isKilled: false, told: [] },
+    { end: "is still asked when the process is killed", isKilled: true, told: [1] },
+  ])(
+    "a shell command that Dispatch is asked for when a Stop comes does not run where Dispatch $end, and only its Retry runs",
+    async ({ isKilled, told }) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const raw = personMail({ body: RUNLINE });
+        const dispatch = new RecordedDispatch();
+        const label = `stop-command-asked-${isKilled}`;
+        const host = await bootRecordedHost(label, new ConfirmedJournal(), { cwd, dispatch });
+        await host.startTurn();
+        const held = holdRequest(dispatch, "/accept");
+        const inbox = host.relay(1, raw);
+        await until("Dispatch to be asked for the command", rowProbe(held.isAsked));
+
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        expect(host.stopAnswers()).toEqual([]);
+        const later = isKilled ? new RecordedDispatch(dispatch) : dispatch;
+        const kept = host.journal().reopened();
+        if (isKilled) host.journal().leave();
+        const at = isKilled
+          ? await bootRecordedHost(`${label}-back`, kept, { cwd, dispatch: later })
+          : host;
+        if (!isKilled) {
+          held.letGo();
+          await until(
+            "the Stop to name the command",
+            rowProbe(() => withdrawn().length > 0)
+          );
+          expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
+        }
+        const last = isKilled ? at.relay(1, raw, { delivered: 2 }) : inbox;
+        await settlement(at, last);
+        expect(at.settled(last)).toEqual(["done"]);
+        expect(runsIn(cwd)).toBe("");
+        expect(at.dispatch.replies.map(({ body: { attempt } }) => attempt)).toEqual([...told]);
+
+        const retry = at.relay(9, personMail({ attempt: 2, body: RUNLINE }));
+        await settlement(at, retry);
+        expect(runsIn(cwd)).toBe("run\n");
+      })()
+  );
+
   test(
-    "a shell command whose start is being saved is not run after a Stop, and its person is told that it was not sent",
+    "a shell command whose start is being saved when a Stop comes does not run, its Retry runs unless a kill hides that nothing started, and its person hears of it later where the Stop's answer is lost",
     inRow(async () => {
       const cwd = workDirectory();
-      const runs = join(cwd, "runs");
-      const raw = personMail({ body: "!echo run >> runs" });
+      const raw = personMail({ body: RUNLINE });
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("stop-command-starting", journal, { cwd });
       await host.startTurn();
@@ -2553,46 +2978,50 @@ describe("a Stop says only what it knows", () => {
 
       const withdrawn = await host.pressStop();
       await host.abortTurn();
-      await until(
-        "the Stop's answer",
-        rowProbe(() => host.stopAnswers().length > 0)
-      );
-      expect(withdrawn()).toEqual([]);
       expect(host.settled(inbox)).toEqual([]);
-      expect(host.dispatch.replies).toEqual([]);
-
       journal.hold((row) => names(row, '"kind":"completion"'));
       await until(
-        "the person to be told once the store answers",
-        rowProbe(() => host.dispatch.replies.length > 0)
+        "the Stop's end of the command to be on its way to the store",
+        rowProbe(() => withdrawnIn(journal.waiting()).length > 0)
       );
       const killed = journal.reopened();
       journal.release();
       await settlement(host, inbox);
+      await until(
+        "the Stop to name the command",
+        rowProbe(() => withdrawn().length > 0)
+      );
+      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
       expect(host.settled(inbox)).toEqual(["done"]);
-      expect(existsSync(runs)).toBe(false);
-      expect(recorded(journal)).toBe("refused");
-      expect(host.dispatch.replies.map(({ body }) => body)).toEqual([
-        expect.objectContaining({
-          attempt: 1,
-          body: expect.stringContaining("The command was not run"),
-          command_outcome: "not_sent",
-        }),
-      ]);
-      const kept = journal.reopened();
+      expect(recorded(journal)).toBe("withdrawn");
+      expect(host.dispatch.replies).toEqual([]);
+      expect(runsIn(cwd)).toBe("");
+      const saved = journal.reopened();
       await host.kill();
 
-      for (const [label, left] of [
-        ["saved", kept],
-        ["killed", killed],
-      ] as const) {
+      for (const { left, label, runs, told } of [
+        {
+          left: killed,
+          label: "killed",
+          runs: "",
+          told: { body: expect.stringContaining("cannot tell") },
+        },
+        { left: saved, label: "saved", runs: "run\n", told: { error: STOP_NOT_SAVED_COMMAND } },
+      ]) {
         const dispatch = new RecordedDispatch(host.dispatch);
-        const restarted = await bootRecordedHost(`stop-command-${label}`, left, { cwd, dispatch });
-        const again = restarted.relay(1, raw, { delivered: 2 });
-        await settlement(restarted, again);
-        expect(restarted.settled(again)).toEqual(["done"]);
-        expect(existsSync(runs)).toBe(false);
-        await restarted.kill();
+        const back = await bootRecordedHost(`stop-command-${label}`, left, { cwd, dispatch });
+        const again = back.relay(1, raw, { delivered: 2 });
+        await settlement(back, again);
+        expect(back.settled(again)).toEqual(["done"]);
+        expect(runsIn(cwd)).toBe("");
+        expect(dispatch.replies.map(({ body }) => body)).toEqual([
+          expect.objectContaining({ attempt: 1, ...told }),
+        ]);
+        const retry = back.relay(2, personMail({ attempt: 2, body: RUNLINE }));
+        await settlement(back, retry);
+        expect(back.settled(retry)).toEqual(["done"]);
+        expect(runsIn(cwd)).toBe(runs);
+        await back.kill();
       }
     })
   );
@@ -2726,13 +3155,17 @@ describe("a Stop says only what it knows", () => {
       const withdrawn = await host.pressStop();
       await host.abortTurn();
       await settlement(host, inbox);
-      await until(
-        "the Stop's answer",
-        rowProbe(() => host.stopAnswers().length > 0)
-      );
-      expect(withdrawn()).toEqual([]);
+      expect(host.stopAnswers()).toEqual([]);
 
       accept.lose();
+      await until(
+        "the Stop's answer",
+        rowProbe(() => {
+          passStopLimit();
+          return host.stopAnswers().length > 0;
+        })
+      );
+      expect(withdrawn()).toEqual([]);
       await settlement(host, retry);
       expect(host.settled(retry)).toEqual(["done"]);
       expect(host.shown(body)).toHaveLength(1);

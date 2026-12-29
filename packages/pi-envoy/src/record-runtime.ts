@@ -98,8 +98,11 @@ export interface RecordRuntime {
   saveEntry(customType: string, data: object): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
   answering(): boolean;
+  /** For how long, in all, the store was seen not to answer. */
+  silentMs(): number;
   untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
+  takeBack(work: DeliveryWork<unknown>): boolean;
   showCard(
     identity: HandledIdentity,
     message: CardMessage,
@@ -167,12 +170,21 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await pause(STORE_RETRY_MS, cardLifetime.signal);
   };
+  let silentBefore = 0;
+  let silentFrom: number | undefined;
+  const silentMs = (): number =>
+    silentBefore + (silentFrom === undefined ? 0 : Date.now() - silentFrom);
   const hold = createStoreHold({
     awaitRetry: waitOut,
     refused: (answer) => {
+      silentFrom ??= Date.now();
       if (cardsOut.size === 0) options.outage.refused(answer, RECORDS_PLACE);
     },
-    answered: options.outage.answered,
+    answered: () => {
+      silentBefore = silentMs();
+      silentFrom = undefined;
+      options.outage.answered();
+    },
   });
   const opening = createStoreHold({
     awaitRetry: (reason) => Promise.reject(new Error(reason)),
@@ -338,6 +350,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     save,
     complete,
     answering: () => !hold.waiting(),
+    silentMs,
     untilAnswering,
     deliver(request) {
       const closing =
@@ -355,6 +368,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       void work.effect.then(settle, settle);
       return work;
     },
+    takeBack: (work) => coordinator.takeBack(work),
     showCard,
     shown,
     async saveEntry(customType, data) {

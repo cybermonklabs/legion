@@ -306,6 +306,11 @@ meanwhile, so it holds up no other message. A read, lookup, append or confirmati
 handling pending rather than throwing into the relay's three-failure path. The relay continues
 progress while it waits.
 
+A command starts through `begin(text)`, which `effect` gets, or through `withStart`'s `reserve`. It
+reads the records again, saves the start, and rejects with a `StartRefusedError` where a copy of the
+message has started or a Stop took this one back (`isTakenBack`). `takeBack(work)` is what a host's
+Stop asks for each message: `true` means that no start was saved, and that none is from then on.
+
 `recordsOutage({show, stopping})` is the one line that a host shows its agent while the records do
 not answer: after more than a minute, only where a message waits or a start cannot open the
 records, once for each outage, and once more when they answer again.
@@ -330,7 +335,7 @@ An identity of a comment says `direct` where the comment is a direct post, which
 a message, and not a mention.
 A different attempt with the same eligible key is suppressed for 72 hours after a shown effect
 or answered side question, unless its words were corrected since. A durably started or answered command never launches again, and no
-other text of its attempt launches either.
+other copy of its message does, whatever its words, mode, attempt or recipient.
 Refused, withdrawn, failed and passed-over deliveries record no shown effect. A `withdrawn` one says
 `knownToDispatch` where Dispatch itself told of the withdrawal, so no later start asks about it.
 

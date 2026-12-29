@@ -156,6 +156,55 @@ export type CommandDecision =
   | { readonly kind: "answered"; readonly command: Extract<CommandPayload, { state: "answered" }> }
   | { readonly kind: "result-not-known"; readonly command?: CommandPayload };
 
+function startedCopy(
+  view: RecordView,
+  { person }: HandledIdentity,
+  attempt: number | undefined
+): CommandPayload | undefined {
+  if (person === undefined) return undefined;
+  for (const command of view.commands.values()) {
+    if (
+      command.state !== "queued" &&
+      command.identity.person?.id === person.id &&
+      (attempt === undefined || command.identity.person.attempt === attempt)
+    )
+      return command;
+  }
+  return undefined;
+}
+
+/** Whether any copy of this message has started, whatever words, mode, attempt or recipient it named. */
+export function hasStarted(view: RecordView, identity: HandledIdentity): boolean {
+  return startedCopy(view, identity, undefined) !== undefined;
+}
+
+function isSameAttempt({ person }: HandledIdentity, other: HandledIdentity): boolean {
+  return (
+    person !== undefined &&
+    person.id === other.person?.id &&
+    person.attempt === other.person.attempt
+  );
+}
+
+/** Whether a Stop took back a copy of this attempt, one that waits or one that the records hold. */
+export function wasTakenBack(
+  view: RecordView | undefined,
+  waiting: Iterable<HandledIdentity>,
+  identity: HandledIdentity
+): boolean {
+  for (const copy of waiting) {
+    if (isSameAttempt(copy, identity)) return true;
+  }
+  for (const completion of view?.completions ?? []) {
+    if (
+      (completion.outcome.kind === "withdrawn" || completion.outcome.kind === "stop-not-known") &&
+      isSameAttempt(completion.identity, identity)
+    )
+      return true;
+  }
+  return false;
+}
+
 export function decideCommand(
   view: RecordView,
   identity: HandledIdentity,
@@ -167,12 +216,13 @@ export function decideCommand(
   if (command?.state === "answered") return { kind: "answered", command };
   if (command !== undefined && command.state !== "queued")
     return { kind: "result-not-known", command };
-  const isTaken = namesOf(identity).some(({ rule, text }) => {
+  const hasSameKey = namesOf(identity).some(({ rule, text }) => {
     if (rule !== "attempt" && rule !== "later-attempt") return false;
     const taken = commandAt(view.commandsByName.get(text)?.key);
     return taken !== undefined && taken.state !== "queued";
   });
-  if (isTaken) return { kind: "result-not-known" };
+  const hasAttemptStarted = startedCopy(view, identity, identity.person?.attempt) !== undefined;
+  if (hasSameKey || hasAttemptStarted) return { kind: "result-not-known" };
   const boundary = view.initialization?.firstUpgradedAt;
   if (
     boundary === undefined ||
