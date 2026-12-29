@@ -513,7 +513,7 @@ test("a check written in the tree carries how it could fail, and a check with no
       if (found === null) throw new Error("a check line offers no Fails when field");
       return found;
     });
-    expect(fails.placeholder).toBe(TREE_WORDS.failsWhen);
+    expect(fails.placeholder, "the field names itself and says nothing more").toBe("Fails when");
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(fails);
     await user.keyboard("A row is left out and the map still says it is whole.{Enter}");
@@ -811,5 +811,65 @@ test("a refusal the tree shows gives the server's words without the op it counte
     expect(said.textContent).toBe(
       "a before_merge check needs a negative_control: how its run is shown able to fail"
     );
+  });
+});
+
+test("the Enter that picks the kind of a new row stays in its words, and the Enter after the words goes on to Fails when", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithBareCheck(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Enter opened no row");
+      return found;
+    });
+    await user.keyboard("#check ");
+    await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
+    const words = line.querySelector("textarea");
+    const fails = line.querySelector<HTMLInputElement>("[data-tree-negative]");
+    if (words === null || fails === null) throw new Error("the check line holds one field only");
+
+    /** The person presses Enter to pick the kind: the caret stays where the words go. */
+    await user.keyboard("{Enter}");
+    expect(document.activeElement, "the kind's Enter kept the caret in the words").toBe(words);
+    await user.keyboard("The map holds every row.");
+    expect(words.value.trim(), "the words land in the row, not in Fails when").toBe(
+      "The map holds every row."
+    );
+    expect(fails.value).toBe("");
+
+    await user.keyboard("{Enter}");
+    expect(document.activeElement, "the Enter after the words goes on to Fails when").toBe(fails);
+  });
+});
+
+test("a row opened under a requirement that holds a check opens after the check, and is sent to stand there", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Enter opened no row");
+      return found;
+    });
+    const key = line.getAttribute("data-tree-row") ?? "";
+    const order = drawnRows();
+    expect(
+      order.indexOf(key),
+      `the row opened above the check: ${order.join(", ")}`
+    ).toBeGreaterThan(order.indexOf(`check/${IDS.c2}`));
+
+    await user.keyboard("A thought under the rule.{Escape}");
+    await waitFor(() => expect(store.sent.length).toBeGreaterThan(0));
+    expect(store.sent.at(-1)?.body).toMatchObject({
+      after: `dispatch://check/${IDS.c2}`,
+      under: `dispatch://requirement/${IDS.r3}`,
+    });
   });
 });

@@ -1731,3 +1731,51 @@ test("a block's row whose excerpt tree looks like the task form reads its commen
   await waitFor(() => expect(drawnRows()).toContain(`Comment blocks: ${COMMENT} quoted CHARLIE`));
   expect(tree, "the excerpt's tree reads as it did before").toEqual(before);
 });
+
+test("the rows of the tree the writer is in stand before what search finds", async () => {
+  const user = userOnFakeClock();
+  const stuck: readonly RefPickerRow[] = [
+    {
+      detail: "Requirement",
+      id: "tree-row-stuck-rule",
+      kind: "requirement",
+      label: "A stuck reader says so",
+      reference: "dispatch://requirement/stuck-rule",
+    },
+    {
+      detail: "Check",
+      id: "tree-row-stuck-check",
+      kind: "check",
+      label: "A stuck reader is read as stuck",
+      reference: "dispatch://check/stuck-check",
+    },
+  ];
+  const hits: SearchResult[] = [
+    {
+      href: "/issues/CORE-2#comment-stuck",
+      id: "comment-stuck",
+      kind: "comment",
+      owner: { key: "CORE-2", kind: "issue", status: "open", title: "A reader that is stuck" },
+      rank: 0.9,
+      snippet: "the reader was <mark>stuck</mark> behind the",
+    },
+    {
+      href: "/issues/CORE-3",
+      id: "issue-stuck",
+      kind: "issue",
+      owner: { key: "CORE-3", kind: "issue", status: "open", title: "Stuck" },
+      rank: 0.8,
+      snippet: "a <mark>stuck</mark> reader",
+    },
+  ];
+  renderHost({ extraRows: stuck, searchAnswer: async () => searchResponse(hits) });
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}stuck`);
+  await waitFor(() => expect(drawnRows()).toContain("Requirements: A stuck reader says so"));
+  await waitFor(() => expect(drawnRows().length).toBeGreaterThan(2));
+  expect(drawnRows().slice(0, 2)).toEqual([
+    "Requirements: A stuck reader says so",
+    "Checks: A stuck reader is read as stuck",
+  ]);
+});

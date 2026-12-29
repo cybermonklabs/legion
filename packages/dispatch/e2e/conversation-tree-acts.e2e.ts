@@ -692,6 +692,11 @@ async function brokenWords(line: Locator): Promise<readonly string[]> {
     while (walk.nextNode() !== null) {
       const node = walk.currentNode;
       const words = node.textContent ?? "";
+      const owner = node.parentElement;
+      const where =
+        owner === null
+          ? "?"
+          : `${owner.tagName.toLowerCase()}${owner.className === "" ? "" : `.${String(owner.className).split(" ").join(".")}`}`;
       for (const found of words.matchAll(/\S+/gu)) {
         const at = found.index;
         const range = document.createRange();
@@ -702,7 +707,7 @@ async function brokenWords(line: Locator): Promise<readonly string[]> {
             .filter((box) => box.width > 0.5)
             .map((box) => Math.round(box.top))
         );
-        if (tops.size > 1) broken.push(found[0]);
+        if (tops.size > 1) broken.push(`${found[0]} in ${where}`);
       }
     }
     return broken;
@@ -747,4 +752,14 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
     await expect(line).toContainText("Waiting on me first");
     expect(await brokenWords(line), `${width} px: words drawn in two pieces`).toEqual([]);
   }
+  /** The strip beside the chosen options is narrow at some widths and wide at others: no width
+      between a phone's and a wide window's draws a word of the note in two pieces. */
+  const answer = rowOf(page, `ask/${id}/answer`).locator("[data-tree-answer-line]");
+  const broken: string[] = [];
+  for (let width = 380; width <= 1440; width += 6) {
+    await page.setViewportSize({ height: 900, width });
+    const words = await brokenWords(answer);
+    if (words.length > 0) broken.push(`${width} px: ${words.join(" ")}`);
+  }
+  expect(broken, "widths where a word of the note is drawn in two pieces").toEqual([]);
 });

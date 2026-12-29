@@ -33,7 +33,7 @@ export const TREE_WORDS = {
     unsaved: "Not saved yet; trying again.",
   },
   crumbs: "Where this zoom stands",
-  failsWhen: "Fails when… (how this check could fail)",
+  failsWhen: "Fails when",
   needsFailsWhen: "needs Fails when",
   noFailsWhen: "not written yet: e adds it",
   wholeTree: "Whole tree",

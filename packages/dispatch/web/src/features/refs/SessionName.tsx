@@ -230,12 +230,16 @@ export function SessionAgentName({
       <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
       {named}
       {attribution === "" ? null : (
-        <span
-          data-agent-attribution=""
-          {...(fallbackMark === undefined ? undefined : page?.authorText)}
-        >
-          {attribution}
-        </span>
+        <>
+          {/* The space stands outside the part a narrow line drops, so the name keeps its spacing
+              where a reader hears both. */}{" "}
+          <span
+            data-agent-attribution=""
+            {...(fallbackMark === undefined ? undefined : page?.authorText)}
+          >
+            {attribution.trimStart()}
+          </span>
+        </>
       )}
       {liveLink}
     </span>

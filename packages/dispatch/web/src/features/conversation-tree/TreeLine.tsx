@@ -150,7 +150,7 @@ function TreeLineView({
               const down = event.key === "ArrowDown";
               /** A check is not written until it says how its run is shown able to fail, so at the
                   end of its words Enter goes on to that field, where Enter ends the check. */
-              const on = event.key === "Enter" && !event.shiftKey;
+              const on = event.key === "Enter" && !event.shiftKey && line.text.trim() !== "";
               if (line.kind === "check" && (down || on) && endOf(event)) {
                 event.preventDefault();
                 negative.current?.focus();

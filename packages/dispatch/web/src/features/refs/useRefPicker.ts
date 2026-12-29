@@ -440,18 +440,26 @@ export function useRefPicker({
         ];
       });
     }
-    return rankPickerRows(
-      [
-        ...(searching
-          ? searchRows(search.data?.results ?? []).map((row) =>
-              holdingSearchRows ? { ...row, held: true } : row
-            )
-          : []),
-        ...[...extraRows, ...listed].filter((row) => matchesQuery(row, query)),
-      ].filter((row) => matchesPickerDoor(row.kind, door)),
-      query,
-      componentProject
+    /** The rows the caller offers are the ones the writer is looking at: the tree's own
+        requirements and checks stand before what search finds, which ranks after them. */
+    const beside = extraRows.filter(
+      (row) => matchesQuery(row, query) && matchesPickerDoor(row.kind, door)
     );
+    return [
+      ...beside,
+      ...rankPickerRows(
+        [
+          ...(searching
+            ? searchRows(search.data?.results ?? []).map((row) =>
+                holdingSearchRows ? { ...row, held: true } : row
+              )
+            : []),
+          ...listed.filter((row) => matchesQuery(row, query)),
+        ].filter((row) => matchesPickerDoor(row.kind, door)),
+        query,
+        componentProject
+      ),
+    ];
   }, [
     componentProject,
     door,

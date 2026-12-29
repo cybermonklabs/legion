@@ -137,47 +137,52 @@ test("rows that arrive above the row being written leave it in its place in the 
 });
 
 // SLOW(>=2s): a page load at 800 px, a tree taller than the window, and three rows written by a
-// session while the person's own row stands empty.
+// session while the person's own row stands open and empty.
 test("an empty row the person has opened holds nothing still: what arrives above it leaves the person's own post where it is", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 700, width: 800 });
+  await page.setViewportSize({ height: 900, width: 800 });
   await createProject({ key: "EMPTYROW", name: "A row with no words" });
   const key = (await createIssue({ project: "EMPTYROW", title: "An empty row holds nothing" })).key;
-  const first = await comment(key, `dispatch://${key}`, "A first post at the top.", false);
-  for (let filler = 0; filler < 12; filler += 1) {
-    await comment(key, `dispatch://${key}`, `A post of the person, number ${filler + 1}.`, false);
+  for (let at = 0; at < 10; at += 1) {
+    await comment(key, `dispatch://${key}`, `A post above, the ${at + 1} of them.`, true);
   }
-  const last = await comment(key, `dispatch://${key}`, "The post the person wrote last.", false);
+  const mine = await comment(key, `dispatch://${key}`, "The post the person wrote.", false);
+  const last = await comment(key, `dispatch://${key}`, "The post at the end of the tree.", false);
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const mine = page.locator(`[data-tree-row="comment/${last}"]`);
-  await expect(mine).toBeVisible();
-  await mine.scrollIntoViewIfNeeded();
-  await mine.focus();
+  const post = page.locator(`[data-tree-row="comment/${mine}"]`);
+  const end = page.locator(`[data-tree-row="comment/${last}"]`);
+  await expect(end).toBeVisible();
+  await end.focus();
   await page.keyboard.press("Enter");
   await expect(liveField(page)).toBeFocused();
   await expect(liveField(page)).toHaveValue("");
   const line = treeOf(page).locator("[data-tree-line]");
-  const before = await topOf(mine);
+  const before = await topOf(post);
   const lineBefore = await topOf(line);
-  const firstRef = `dispatch://${key}/comment/${first}`;
+  expect(
+    before,
+    "the person's own post stands on the screen before anything arrives"
+  ).toBeGreaterThan(0);
+  const mineRef = `dispatch://${key}/comment/${mine}`;
   const replies: string[] = [];
   for (const words of ["A reply above.", "Another reply above.", "A third reply above."]) {
-    replies.push(await comment(key, firstRef, words, true));
+    replies.push(await comment(key, mineRef, words, true));
   }
   for (const reply of replies) {
     await expect(page.locator(`[data-tree-row="comment/${reply}"]`)).toBeVisible();
   }
   await page.waitForTimeout(300);
-  const after = await topOf(mine);
+  const after = await topOf(post);
   expect(
     Math.abs(after - before),
     `the person's own post moved from ${before} to ${after}`
   ).toBeLessThan(1);
   expect(after, "the person's own post is still on the screen").toBeGreaterThan(0);
-  expect(await topOf(line), "the empty row did not pull the page up").toBeGreaterThanOrEqual(
-    lineBefore
-  );
+  expect(
+    await topOf(line),
+    "the empty row moved down with the rows that arrived above it"
+  ).toBeGreaterThan(lineBefore);
   await expect(liveField(page), "the empty row keeps the focus").toBeFocused();
 });
 

@@ -709,11 +709,15 @@ export default function ConversationTreeTab({
           return after;
         });
       }
-      const key = lines.open({ after: null, parent: at });
+      /** A check stands before the words under its requirement, so a row opened there opens after
+          the checks: it is drawn where the store will keep it, and nothing moves when it saves. */
+      const children = at === null ? [] : (tree.rows.get(at)?.children ?? []);
+      const checks = children.filter((id) => tree.rows.get(id)?.kind === "check");
+      const key = lines.open({ after: checks.at(-1) ?? null, parent: at });
       if (words !== undefined && words !== "") lines.type(key, words);
       setSelected(key);
     },
-    [kindsAt, lines, mayWrite, placeFor]
+    [kindsAt, lines, mayWrite, placeFor, tree.rows]
   );
 
   const enter = useCallback(() => {

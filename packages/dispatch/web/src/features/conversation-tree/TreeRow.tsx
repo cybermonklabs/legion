@@ -640,8 +640,9 @@ function Words({
   readonly near: boolean;
   readonly onQuote?: ((blocks: readonly string[]) => void) | undefined;
   /** True where the words wrap beside the options an answer chose. There the line is a narrow
-   *  strip, and anywhere would break a word in two rather than take the whole word below the
-   *  options; break-word takes the word down and breaks only one that no line holds. */
+   *  strip, and a word the strip cannot hold must go below the options whole: both anywhere and
+   *  break-word (the class the drawn markdown carries) draw it in two pieces there, so the words
+   *  beside the options wrap as words, markdown and all. */
   readonly beside?: boolean;
 }): ReactNode {
   const quiet = isRemoved(row.state);
@@ -658,7 +659,7 @@ function Words({
   return (
     <QuotableText onQuote={onQuote}>
       <div
-        className={`min-w-0 ${beside ? "[overflow-wrap:break-word]" : "[overflow-wrap:anywhere]"} ${tone}`}
+        className={`min-w-0 ${beside ? "[overflow-wrap:normal] [&_.dispatch-markdown]:[overflow-wrap:normal]" : "[overflow-wrap:anywhere]"} ${tone}`}
       >
         {near ? (
           <MarkdownBody
