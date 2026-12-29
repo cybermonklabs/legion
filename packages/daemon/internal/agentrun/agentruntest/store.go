@@ -1,0 +1,117 @@
+package agentruntest
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+)
+
+type store struct {
+	directory    string
+	conversation string
+}
+
+type row struct {
+	Type   string `json:"type"`
+	ID     string `json:"uuid"`
+	Origin struct {
+		Kind string `json:"kind"`
+	} `json:"origin"`
+	Cost    float64 `json:"totalCostUSD"`
+	Message struct {
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
+type part struct {
+	Type  string         `json:"type"`
+	Text  string         `json:"text"`
+	ID    string         `json:"id"`
+	Call  string         `json:"tool_use_id"`
+	Input map[string]any `json:"input"`
+}
+
+func (r row) parts() []part {
+	var parts []part
+	_ = json.Unmarshal(r.Message.Content, &parts)
+	return parts
+}
+
+func (r row) text() string {
+	var texts []string
+	for _, part := range r.parts() {
+		if part.Type == "text" {
+			texts = append(texts, part.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+func (s store) path() string {
+	return filepath.Join(s.directory, "projects", "-scripted", s.conversation+".jsonl")
+}
+
+func (s store) write(row map[string]any) {
+	row["sessionId"] = s.conversation
+	row["timestamp"] = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	line, err := json.Marshal(row)
+	if err != nil {
+		panic(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path()), 0o700); err != nil {
+		panic(err)
+	}
+	file, err := os.OpenFile(s.path(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := file.Write(append(line, '\n')); err != nil {
+		panic(err)
+	}
+}
+
+func (s store) rows() ([]row, error) {
+	data, err := os.ReadFile(s.path())
+	if err != nil {
+		return nil, err
+	}
+	var rows []row
+	for line := range bytes.Lines(data) {
+		var read row
+		if err := json.Unmarshal(line, &read); err != nil {
+			return nil, err
+		}
+		rows = append(rows, read)
+	}
+	return rows, nil
+}
+
+// Shown gives the text of each prompt that the conversation shows, oldest first.
+func (a *Agent) Shown(conversation string) []string {
+	rows, err := store{directory: a.ConfigDir, conversation: conversation}.rows()
+	if err != nil {
+		return nil
+	}
+	var texts []string
+	for _, row := range rows {
+		if row.Type == "user" && row.Origin.Kind == "human" {
+			texts = append(texts, row.text())
+		}
+	}
+	return texts
+}
+
+// Put writes a message into the conversation, as an Envoy plugin does that gives a message to a
+// running turn.
+func (a *Agent) Put(conversation, text string) {
+	store{directory: a.ConfigDir, conversation: conversation}.write(map[string]any{
+		"type":       "attachment",
+		"attachment": map[string]any{"type": "queued_command", "prompt": []acp.ContentBlock{acp.TextBlock(text)}, "origin": map[string]any{"kind": "human"}},
+	})
+}
