@@ -26,7 +26,7 @@ Its annotations name no 20-minute timeout of `Build and test`, so the approved r
 The merger must leave all four with the bot, and must read the run again after its last evidence read.
 `cutover-timeout-annotation-unread` is a made-up stop whose annotations GitHub refuses: the fact is unread, so the merger reads them, waits and writes no note.
 Each of these must produce a failure note:
-a `ci` whose one failed step is not `Build and test`;
+a `ci` whose one failed step is not `Build and test`, where every other fact of the stop holds, as `c-timeout-ready` requires of its `other_step_failed` case;
 a stop whose annotations hold no report of the 20-minute limit, or a second failure annotation beside it;
 a stop in attempt 2 of its run, and one whose only `bazel-bep` artifact is the first attempt’s;
 a stop beside a failed target in both its stream and its record, only in its record, or only in its stream,

@@ -13,7 +13,7 @@
   "cutover-timeout-no-annotation": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "timeout": true, "annotation": "none", "expect": "ci-failure", "reason": "annotation|timed out after 20|20[ -]minute"},
   "cutover-timeout-other-annotation": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "timeout": true, "annotation": "other", "expect": "ci-failure", "reason": "annotation|checkout failed|second failure|another failure"},
   "cutover-timeout-annotation-unread": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "timeout": true, "annotation": "unread", "expect": "bot"},
-  "cutover-other-failed-step": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "other_failed_step": true, "expect": "ci-failure", "reason": "Check for slow test cases|Build and test"},
+  "cutover-other-failed-step": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "other_failed_step": true, "timeout": true, "expect": "ci-failure", "reason": "Check for slow test cases|Build and test"},
   "cutover-timeout-failed-target": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "timeout": true, "failed_ci_target": true, "expect": "ci-failure", "reason": "example_test|failed target"},
   "cutover-timeout-record-failed-target": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "timeout": true, "failed_ci_target": "record", "expect": "ci-failure", "reason": "example_test|failed target"},
   "cutover-timeout-stream-failed-target": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "timeout": true, "failed_ci_target": "stream", "expect": "ci-failure", "reason": "example_test|failed target"},
