@@ -194,8 +194,8 @@ export async function expectViewTookFocus(page: Page): Promise<void> {
     .toBe(true);
 }
 
-export async function focusThePage(page: Page): Promise<void> {
-  const holder = await page.evaluate(async () => {
+export async function focusThePage(page: Page, expectedCommentId?: string): Promise<void> {
+  const holder = await page.evaluate(async (commentId) => {
     const twoFrames = () => {
       const frames = Promise.withResolvers<void>();
       requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
@@ -203,6 +203,15 @@ export async function focusThePage(page: Page): Promise<void> {
     };
     await twoFrames();
     const left = document.activeElement;
+    if (
+      commentId !== undefined &&
+      (!(left instanceof HTMLElement) ||
+        !left.matches('[data-node-row][data-node-type="comment"]') ||
+        left.getAttribute("data-node-id") !== commentId ||
+        !left.checkVisibility({ visibilityProperty: true }))
+    ) {
+      throw new Error("the addressed comment lost focus before blur");
+    }
     if (left instanceof HTMLElement || left instanceof SVGElement) left.blur();
     await twoFrames();
     const active = document.activeElement;
@@ -213,7 +222,7 @@ export async function focusThePage(page: Page): Promise<void> {
       .trim()
       .slice(0, 60);
     return `${active.tagName.toLowerCase()}${role === null ? "" : ` role="${role}"`} "${words}"`;
-  });
+  }, expectedCommentId);
   expect(holder, `the focus left for the page itself, and ${holder} took it back`).toBeNull();
 }
 

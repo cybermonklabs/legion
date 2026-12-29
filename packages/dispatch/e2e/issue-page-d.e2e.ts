@@ -109,7 +109,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
     const inbox = await holdInboxCode(page);
-    try {
+    await inbox.whileHeld(async () => {
       await gotoIssue(page, `/issues/${key}/conversation`);
 
       await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
@@ -161,9 +161,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       await expect(page).toHaveURL(addressOf(key, "conversation"));
       await issueRead(page);
       await expectOpeningLanded(page, { timeout: 15_000 });
-    } finally {
-      await inbox.release();
-    }
+    });
 
     const columnWidth = (await boxOf(issuePage(page), "the page")).width;
 
@@ -356,12 +354,31 @@ async function holdInboxCode(page: Page) {
   const code = Promise.withResolvers<void>();
   const calls: Promise<void>[] = [];
   let request: Request | undefined;
+  let continueFailure: { error: unknown } | undefined;
   const hold = (route: Route) => {
     request ??= route.request();
-    const call = code.promise.then(() => route.continue());
+    const call = code.promise
+      .then(() => route.continue())
+      .catch((error: unknown) => {
+        // Removing the last route can let Playwright handle the request first.
+        if (error instanceof Error && error.message === "route.continue: Route is already handled!") {
+          return;
+        }
+        continueFailure ??= { error };
+      });
     calls.push(call);
     return call;
   };
+  async function release(): Promise<void> {
+    try {
+      await page.unroute(INBOX_CODE, hold);
+    } finally {
+      code.resolve();
+      await Promise.all(calls);
+    }
+    if (continueFailure !== undefined) throw continueFailure.error;
+  }
+
   await page.route(INBOX_CODE, hold);
   return {
     async expectFallback() {
@@ -373,17 +390,21 @@ async function holdInboxCode(page: Page) {
         "the shell did not show its fallback while the Inbox code was held"
       ).toBeVisible();
     },
-    async release() {
-      code.resolve();
-      await Promise.all(calls);
-      await page.unroute(INBOX_CODE, hold);
+    async whileHeld(assertions: () => Promise<void>) {
+      try {
+        await assertions();
+      } catch (error) {
+        await release().catch(() => {});
+        throw error;
+      }
+      await release();
     },
     async expectLoaded() {
       const response = await request?.response();
       expect(response?.ok(), "the released Inbox code did not respond").toBe(true);
       expect(await response?.finished(), "the released Inbox response did not finish").toBeNull();
       const url = request?.url();
-      expect(url, "Inbox code was not held").toBeDefined();
+      if (url === undefined) throw new Error("Inbox code was not held");
       await page.evaluate(async (module) => {
         await import(module);
       }, url);
@@ -395,66 +416,72 @@ async function holdInboxCode(page: Page) {
 test("Back from the loading Inbox refocuses the addressed comment @phone", async ({
   browser,
 }, info) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "FRM", name: "Frame" });
-      const { key } = await createIssue({ project: "FRM", title: "A conversation to return to" });
-      await createComment(key, { body: "The first comment." });
-      const comment = await createComment(key, { body: "The comment to return to." });
-      return { key, commentId: comment.id };
-    },
-    async (page, { key, commentId }) => {
-      const phone = info.project.name === "iphone";
-      const width = phone ? 390 : 1440;
-      await page.setViewportSize(viewportAt(width));
-      const inbox = await holdInboxCode(page);
-      try {
-        await gotoIssue(page, `${presetPath(key, "conversation")}?comment=${commentId}`);
-        expect(await page.evaluate(() => window.innerWidth)).toBe(width);
-        await expect.poll(() => focusedNodeId(page)).toBe(commentId);
-        const issueUrl = page.url();
-        await tree(page).evaluate((outline) => Reflect.set(window, "outlineBeforeBack", outline));
+  const widths = info.project.name === "iphone" ? [390] : [390, 1440];
+  for (const width of widths) {
+    await test.step(`${width} px`, async () => {
+      await phase(
+        browser,
+        async () => {
+          await createProject({ key: "FRM", name: "Frame" });
+          const { key } = await createIssue({ project: "FRM", title: "A conversation to return to" });
+          await createComment(key, { body: "The first comment." });
+          const comment = await createComment(key, { body: "The comment to return to." });
+          return { key, commentId: comment.id };
+        },
+        async (page, { key, commentId }) => {
+          await page.setViewportSize(viewportAt(width));
+          const inbox = await holdInboxCode(page);
+          await inbox.whileHeld(async () => {
+            await gotoIssue(page, `${presetPath(key, "conversation")}?comment=${commentId}`);
+            expect(await page.evaluate(() => window.innerWidth)).toBe(width);
+            await expect.poll(() => focusedNodeId(page)).toBe(commentId);
+            const issueUrl = page.url();
+            await tree(page).evaluate(
+              (outline) => Reflect.set(window, "outlineBeforeBack", outline)
+            );
 
-        if (phone) {
-          await page
-            .locator("[data-issue-header]")
-            .getByRole("button", { exact: true, name: "Open navigation" })
-            .click();
+            if (width === 390) {
+              await page
+                .locator("[data-issue-header]")
+                .getByRole("button", { exact: true, name: "Open navigation" })
+                .click();
+            }
+            const navigation =
+              width === 390
+                ? page.getByRole("dialog", { exact: true, name: "Navigation" })
+                : iconRail(page);
+            await navigation.getByRole("link", { exact: true, name: "Dispatch" }).click();
+            await expect(page).toHaveURL((url) => url.pathname === "/");
+            await inbox.expectFallback();
+            await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
+
+            await page.goBack();
+            await expect(page).toHaveURL(issueUrl);
+            await issueRead(page);
+            expect(
+              await tree(page).evaluate(
+                (outline) => Reflect.get(window, "outlineBeforeBack") === outline
+              ),
+              "Back drew the issue page again rather than revealing the one the shell kept"
+            ).toBe(true);
+            await expect
+              .poll(() => focusedNodeId(page), {
+                message: "Back did not return focus to the addressed comment",
+                timeout: 15_000,
+              })
+              .toBe(commentId);
+          });
+          await inbox.expectLoaded();
+          await nextFrames(page);
+          expect(await focusedNodeId(page), "the released Inbox code took the issue's focus").toBe(
+            commentId
+          );
+          await page.keyboard.press("Shift");
+          await focusThePage(page, commentId);
         }
-        const navigation = phone
-          ? page.getByRole("dialog", { exact: true, name: "Navigation" })
-          : iconRail(page);
-        await navigation.getByRole("link", { exact: true, name: "Dispatch" }).click();
-        await expect(page).toHaveURL((url) => url.pathname === "/");
-        await inbox.expectFallback();
-        await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
-
-        await page.goBack();
-        await expect(page).toHaveURL(issueUrl);
-        await issueRead(page);
-        expect(
-          await tree(page).evaluate(
-            (outline) => Reflect.get(window, "outlineBeforeBack") === outline
-          ),
-          "Back drew the issue page again rather than revealing the one the shell kept"
-        ).toBe(true);
-        await expect
-          .poll(() => focusedNodeId(page), {
-            message: "Back did not return focus to the addressed comment",
-            timeout: 15_000,
-          })
-          .toBe(commentId);
-      } finally {
-        await inbox.release();
-      }
-      await inbox.expectLoaded();
-      await nextFrames(page);
-      expect(await focusedNodeId(page), "the released Inbox code took the issue's focus").toBe(
-        commentId
       );
-    }
-  );
+    });
+  }
 });
 
 function addressOf(key: string, view: Preset): RegExp {
