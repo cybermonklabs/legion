@@ -2344,6 +2344,7 @@ function installChannelSetup<Host extends object, Mod>(
 
   let gapEpoch = 0
   let gapAckPending: { readonly epoch: number; readonly relay: typeof vars.relay } | undefined
+  let pendingGapContent: string | undefined
 
   const displayPendingGap = (): void => {
     if (
@@ -2353,24 +2354,28 @@ function installChannelSetup<Host extends object, Mod>(
       gapAckPending.relay !== undefined
     ) {
       gapAckPending.relay.delivery.gapDisplayed()
-    } else if (vars.relay !== undefined) {
-      const snap = vars.relay.delivery.snapshot()
-      if (snap.gap_pending === true && snap.gap_floor !== undefined) {
-        vars.relay.delivery.gapDisplayed()
-      }
     }
     gapAckPending = undefined
+    if (pendingGapContent !== undefined && vars.relay !== undefined) {
+      const content = pendingGapContent
+      const relay = vars.relay
+      pendingGapContent = undefined
+      showStatus(content, undefined, true).then(
+        () => {
+          if (vars.relay === relay) relay.delivery.gapDisplayed()
+        },
+        () => {
+          // showStatus failed — it sets deferredGapStatus internally.
+          // gapPending stays true; next turn-start or enqueue retries.
+        }
+      )
+    }
   }
 
   const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
     if (notice.kind === "retention_gap") {
-      const epoch = ++gapEpoch
-      const relay = vars.relay
-      return showStatus(gapNoticeText(notice), undefined, true).then(() => {
-        if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
-          gapAckPending = { epoch, relay }
-        }
-      })
+      pendingGapContent = gapNoticeText(notice)
+      return Promise.resolve()
     }
     return showNotice(gapNoticeText(notice)).catch((error: unknown) => {
       sessionStderr(

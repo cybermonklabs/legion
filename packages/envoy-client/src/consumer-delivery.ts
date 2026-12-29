@@ -817,30 +817,26 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             gapRestored = true;
           }
         } else if (!replacedTold && repeated && gapRestored) {
-          if (gapFloor === undefined) {
-            const epoch = ++gapGeneration;
-            const retell = tellGap(
-              "retention_gap",
-              () => {
-                if (gapGeneration === epoch) {
-                  gapRestored = false;
-                  persist();
-                }
-              },
-              () => {
-                if (gapGeneration === epoch) {
-                  gapRestored = true;
-                }
+          const epoch = ++gapGeneration;
+          const retell = tellGap(
+            "retention_gap",
+            () => {
+              if (gapGeneration === epoch) {
+                gapRestored = false;
+                persist();
               }
-            );
-            if (retell === "accepted") {
-              gapPending = false;
-              gapRestored = false;
-              persist();
-            } else if (retell === "pending") {
-              gapRestored = false;
+            },
+            () => {
+              if (gapGeneration === epoch) {
+                gapRestored = true;
+              }
             }
-          } else {
+          );
+          if (retell === "accepted") {
+            gapPending = false;
+            gapRestored = false;
+            persist();
+          } else if (retell === "pending") {
             gapRestored = false;
           }
         }
@@ -848,21 +844,17 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       } else {
         pendingFloor = undefined;
         if (gapRestored && gapPending) {
-          if (gapFloor === undefined) {
-            const retell = tellGap(
-              "retention_gap",
-              undefined,
-              () => {
-                gapRestored = true;
-              }
-            );
-            if (retell === "accepted") {
-              gapPending = false;
-              gapRestored = false;
-            } else if (retell === "pending") {
-              gapRestored = false;
+          const retell = tellGap(
+            "retention_gap",
+            undefined,
+            () => {
+              gapRestored = true;
             }
-          } else {
+          );
+          if (retell === "accepted") {
+            gapPending = false;
+            gapRestored = false;
+          } else if (retell === "pending") {
             gapRestored = false;
           }
         }
