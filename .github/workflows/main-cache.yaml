@@ -273,7 +273,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-            echo 'Full selection checks the test inventory.'
+            echo 'Main cache checks the test inventory on pushes to main.'
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"

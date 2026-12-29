@@ -15,9 +15,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Remove a label from `KNOWN_FAILURES` with its repair.
   For a package in `LARGER_REQUIRED`, the required check also runs that package's larger non-manual tests, so a break in them blocks the change that caused it.
   A package goes on that list once its larger tests pass on `main` and fit the job's time, and comes off it with the reason.
-  The separate `Full CI` workflow checks the test inventory, builds the affected targets and runs their small tests without these omissions.
-  It also runs the changed packages' larger tests in a separate job without these omissions.
-  Neither of its jobs blocks merging.
+  The separate `Full CI` workflow runs the changed packages' larger tests without these omissions.
+  It does not block merging.
+  After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
@@ -25,7 +25,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
   The job checks out the merge in `source/`, so it refuses a pull request whose merge tracks a top-level `source`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
-  Bazel-diff selects the affected targets for `Full CI` and the merge bot.
+  Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
