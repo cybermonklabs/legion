@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -85,7 +84,6 @@ func eventCreated(id int64, at time.Time) *batchEvent {
 }
 
 type heldSender struct {
-	bustest.NoBatches
 	mu      sync.Mutex
 	pending map[string]chan error
 	refuse  map[string]bool
