@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -31,12 +32,15 @@ func TestTheRouteProjectsRecordedGitHubBodies(t *testing.T) {
 			raw := githubFixtureBody(t, "recorded/"+row.fixture)
 			publisher := &bodyPublisher{maxPayload: 1 << 20}
 			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
-			if rec := serveSigned(handler, row.event, uuid.NewString(), raw, "", ""); rec.Code != http.StatusOK || len(publisher.published) != 1 {
-				t.Fatalf("status = %d %q, published %d envelopes, want 200 and one envelope", rec.Code, rec.Body.String(), len(publisher.published))
+			if rec := serveSigned(handler, row.event, uuid.NewString(), raw, "", ""); rec.Code != http.StatusOK || len(publisher.published) != 2 {
+				t.Fatalf("status = %d %q, published %d envelopes, want 200, the delivery's envelope and its body copy", rec.Code, rec.Body.String(), len(publisher.published))
 			}
-			item := publisher.published[0]
+			item, copied := publisher.published[0], publisher.published[1]
 			if item.GithubEvent != row.event || item.GithubBody == "" || item.GithubBodyOmitted != nil {
 				t.Fatalf("event = %q, body = %d bytes, marker = %v", item.GithubEvent, len(item.GithubBody), item.GithubBodyOmitted)
+			}
+			if !strings.HasSuffix(copied.Topic, ".body") || copied.GithubBody != item.GithubBody || copied.GithubEvent != row.event {
+				t.Fatalf("the last envelope is on %s with %d bytes of %q, want the body subject with the same projection", copied.Topic, len(copied.GithubBody), copied.GithubEvent)
 			}
 			decode := func(envelope contracts.Envelope) any {
 				t.Helper()
@@ -85,8 +89,13 @@ func TestTheRouteProjectsRecordedGitHubBodies(t *testing.T) {
 				t.Error("the projection retains repository.url, which no decoder reads")
 			}
 			lines := bodyLines(logged.String())
-			if len(lines) != 1 || !slices.Contains(lines[0], "body=projected") || !slices.Contains(lines[0], "body_projection_bytes="+strconv.Itoa(len(item.GithubBody))) {
-				t.Errorf("github published lines = %q, want one that reports the projection's size", lines)
+			if len(lines) != 2 {
+				t.Fatalf("github published lines = %q, want the delivery's and its body copy's", lines)
+			}
+			for _, line := range lines {
+				if !slices.Contains(line, "body=projected") || !slices.Contains(line, "body_projection_bytes="+strconv.Itoa(len(item.GithubBody))) {
+					t.Errorf("github published line %q, want one that reports the projection's size", line)
+				}
 			}
 		})
 	}
@@ -124,8 +133,16 @@ func TestTheProjectionPreservesRepositoryFallbackAndFoldedKeys(t *testing.T) {
 			publisher := &bodyPublisher{}
 			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
 			rec := serveSigned(handler, row.event, uuid.NewString(), []byte(row.raw), "", "")
-			if rec.Code != http.StatusOK || len(publisher.published) != 1 {
-				t.Fatalf("status = %d, published %d envelopes, want 200 and one envelope", rec.Code, len(publisher.published))
+			if rec.Code != http.StatusOK || len(publisher.published) != 2 {
+				t.Fatalf("status = %d, published %d envelopes, want 200, the delivery's envelope and its body copy", rec.Code, len(publisher.published))
+			}
+			bodyCopy := publisher.published[1]
+			if want := "notifications.github.acme.widgets." + contracts.GithubBodyKind; bodyCopy.Topic != want {
+				t.Errorf("the body copy went to %s, want %s", bodyCopy.Topic, want)
+			}
+			bodyCopy.Topic = publisher.published[0].Topic
+			if !reflect.DeepEqual(bodyCopy, publisher.published[0]) {
+				t.Errorf("the body copy differs from the delivery's envelope beyond its subject:\n copy %+v\n own  %+v", bodyCopy, publisher.published[0])
 			}
 			decode := func(item contracts.Envelope) (any, error) {
 				body, err := githubbody.Of(item)
@@ -157,8 +174,8 @@ func TestTheRouteProjectsABranchPushWithoutChangingRawCommits(t *testing.T) {
 		"pushed_at":1700000000,"url":"unused"},"sender":{"login":"octocat","id":123}}`)
 	publisher := &bodyPublisher{}
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
-	if rec := serveSigned(handler, "push", uuid.NewString(), raw, "", ""); rec.Code != http.StatusOK || len(publisher.published) != 1 {
-		t.Fatalf("status = %d %q, published %d envelopes, want 200 and one envelope", rec.Code, rec.Body.String(), len(publisher.published))
+	if rec := serveSigned(handler, "push", uuid.NewString(), raw, "", ""); rec.Code != http.StatusOK || len(publisher.published) != 2 {
+		t.Fatalf("status = %d %q, published %d envelopes, want 200, the push's envelope and its body copy", rec.Code, rec.Body.String(), len(publisher.published))
 	}
 	item := publisher.published[0]
 	fields := bodyObject(t, []byte(item.GithubBody))

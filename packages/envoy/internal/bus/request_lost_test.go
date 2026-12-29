@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -54,7 +55,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	t.Cleanup(consumers.Close)
 	conn := consumers.client.Connection()
 
-	relay.Arm(1)
+	relay.Arm(3)
 	answers := testnats.AnswerOn(t, conn, func(ctx context.Context) error {
 		_, err := consumers.Info(ctx, session)
 		return err
@@ -862,6 +863,128 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			got := testwait.Receive(t, "the request's answer", answers)
 			if got != nil {
 				t.Fatalf("a request whose answer was in its inbox when its connection dropped before its flush answered %v (the loss: %t, unsent: %t), want the server's answer", got, errors.Is(got, ErrRequestLostWithConnection), RequestUnsent(got))
+			}
+		})
+	}
+}
+
+type tryEndsClock struct{ clock.Clock }
+
+func (tryEndsClock) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	ended, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
+	return &endsOnceRead{Context: ended}, cancel
+}
+
+type endsOnceRead struct {
+	context.Context
+	read bool
+}
+
+func (c *endsOnceRead) Err() error {
+	if !c.read {
+		c.read = true
+		return nil
+	}
+	return c.Context.Err()
+}
+
+func TestAReadIsAskedAgainOnlyWhereItsTryEndedTheWait(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before func(t *testing.T, conn *nats.Conn, inbox string)
+		want   error
+		again  bool
+	}{
+		{name: "no answer came", before: func(*testing.T, *nats.Conn, string) {}, want: context.DeadlineExceeded, again: true},
+		{name: "the connection closed", before: func(_ *testing.T, conn *nats.Conn, _ string) { conn.Close() }, want: nats.ErrConnectionClosed},
+		{name: "nobody serves the subject", before: func(t *testing.T, conn *nats.Conn, inbox string) {
+			if err := conn.PublishRequest("notifications.test.nobody-serves", inbox, nil); err != nil {
+				t.Fatalf("ask a subject nobody serves: %v", err)
+			}
+			flushConn(t, "the request", conn)
+		}, want: nats.ErrNoResponders},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := testnats.Connect(t, testnats.URL(t))
+			t.Cleanup(conn.Close)
+			inbox := conn.NewInbox()
+			replies, err := conn.SubscribeSync(inbox)
+			if err != nil {
+				t.Fatalf("subscribe the inbox: %v", err)
+			}
+			row.before(t, conn, inbox)
+			client := &Client{clock: tryEndsClock{clock.Real()}}
+			if reply, again, err := client.nextReply(testnats.Context(t), replies, time.Second); reply != nil || again != row.again || !errors.Is(err, row.want) {
+				t.Fatalf("a wait whose try ended right after it answered = %v, asked again %t, %v; want %t, %v", reply, again, err, row.again, row.want)
+			}
+		})
+	}
+}
+
+func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer *nats.Msg
+		want   error
+	}{
+		{name: "answered", answer: &nats.Msg{Data: []byte("answer")}},
+		{name: "answered by no responder", answer: &nats.Msg{Header: nats.Header{"Status": []string{"503"}}}, want: nats.ErrNoResponders},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			subject := fmt.Sprintf("notifications.test.resend-fails.%d", len(row.answer.Data))
+			responder := testnats.Connect(t, testnats.URL(t))
+			t.Cleanup(responder.Close)
+			asked, err := responder.SubscribeSync(subject)
+			if err != nil {
+				t.Fatalf("subscribe the responder: %v", err)
+			}
+			flushConn(t, "the responder's subscription", responder)
+			clk := clocktest.New(time.Now())
+			client := testServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+			type ownRequest struct{}
+			ctx, end := context.WithCancel(context.WithValue(testnats.Context(t), ownRequest{}, true))
+			defer end()
+			sends := 0
+			before := func(requestCtx context.Context) {
+				if requestCtx.Value(ownRequest{}) == nil {
+					return
+				}
+				if sends++; sends != 2 {
+					return
+				}
+				first, err := asked.NextMsgWithContext(testnats.Context(t))
+				if err != nil {
+					t.Fatalf("take the first request: %v", err)
+				}
+				if err := first.RespondMsg(row.answer); err != nil {
+					t.Fatalf("answer the first request: %v", err)
+				}
+				flushConn(t, "the responder's answer", responder)
+				flushConn(t, "the client's connection once the answer came", client.Connection())
+				end()
+			}
+			client.beforeConfirmedPublish.Store(&before)
+			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
+
+			type ended struct {
+				reply *nats.Msg
+				err   error
+			}
+			ends := make(chan ended, 1)
+			began := clk.Now()
+			go func() {
+				reply, err := client.requestRead(ctx, subject, nil, time.Second)
+				ends <- ended{reply, err}
+			}()
+			clk.AwaitArmedAt(t, "the read's wait before it asks again", began.Add(time.Second))
+			clk.Advance(time.Second)
+			got := testwait.Receive(t, "the read to end", ends)
+			if !errors.Is(got.err, row.want) || (got.err == nil) != (row.want == nil) || (got.err == nil && string(got.reply.Data) != "answer") {
+				t.Fatalf("a read whose first request was %s before its second failed (%d sends) answered %v, want what the first request was answered (%v)", row.name, sends, got.err, row.want)
 			}
 		})
 	}

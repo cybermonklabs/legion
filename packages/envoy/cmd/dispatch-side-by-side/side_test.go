@@ -439,6 +439,38 @@ func TestTheWorldsRunsAreNumberedThroughAsOne(t *testing.T) {
 	}
 }
 
+// Both sides agree about a part of the server that neither has, so the report names each part that no
+// world which sent a request turns on.
+func TestAPartOfTheServerThatNoWorldTurnsOnIsNotCovered(t *testing.T) {
+	t.Parallel()
+	world := func(requests int, unset ...string) worldRun {
+		log := newRunLog(nil)
+		log.Requests, log.Unset = make([]sidebyside.Request, requests), unset
+		return worldRun{log: log}
+	}
+	for _, tc := range []struct {
+		name  string
+		runs  []worldRun
+		named string
+	}{
+		{"off in each world", []worldRun{world(1, "SpecForm", "Answerer", "IssueCreateScope"), world(2, "Answerer", "SpecForm")}, "Answerer, SpecForm"},
+		{"a world that sent nothing turns nothing on", []worldRun{world(0), world(1, "SpecForm")}, "SpecForm"},
+		{"each on in some world", []worldRun{world(1, "SpecForm"), world(1, "Answerer")}, ""},
+	} {
+		whole := joinRuns(tc.runs)
+		found := newReport(nil, whole.tables, whole.log, scope{})
+		var why []string
+		for _, left := range found.NotCovered {
+			if left.What == "what a part of the server does that no world turns on" {
+				why = append(why, left.Why)
+			}
+		}
+		if named := strings.Join(why, "; "); (named == "") != (tc.named == "") || !strings.HasSuffix(named, tc.named) {
+			t.Errorf("%s: the report names %q as unset, want %q", tc.name, named, tc.named)
+		}
+	}
+}
+
 // Two empty lists that agree show nothing where the recorder's held items, whatever emptied them, so
 // the run names the request and exits 2. It names the outermost list that is empty on both sides, and
 // no list that one side filled, or that held nothing on the recorder.

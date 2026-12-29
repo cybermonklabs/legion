@@ -17,6 +17,10 @@ import (
 // serve it.
 const apiPackage = "./internal/dispatch/api"
 
+// hooksTag turns on the test hooks, without which package api's test binary holds no world, no tour
+// and no recorder.
+const hooksTag = "-tags=testhooks"
+
 // apiDir is the directory the test binary runs in, as go test runs it, so that it finds its
 // testdata.
 func apiDir(root string) string {
@@ -36,7 +40,7 @@ func buildServer(ctx context.Context, root, binary, overlay string, log io.Write
 }
 
 func buildArgs(binary, overlay string) []string {
-	args := []string{"test", "-c", "-o", binary}
+	args := []string{"test", hooksTag, "-c", "-o", binary}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
 	}

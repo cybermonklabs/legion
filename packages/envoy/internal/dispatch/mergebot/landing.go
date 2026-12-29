@@ -300,22 +300,27 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
+	// Before its first merge the landing reads every member it has left; before each later merge it
+	// reads that unit's members again ("Readiness facts" and R16: readiness is read again just before
+	// each merge), so a fact that stopped passing after an earlier merge stops this one.
+	membersToCheck := unit
 	if !l.restReady {
-		wait := false
-		for _, m := range rest {
-			if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
-				if errors.Is(err, errPeerReadPending) {
-					wait = true
-					continue
-				}
-				return false, "", l.failFor(ctx, m, err.Error())
-			}
-		}
-		if wait {
-			return false, "", nil
-		}
-		l.restReady = true
+		membersToCheck = rest
 	}
+	wait := false
+	for _, m := range membersToCheck {
+		if _, err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
+			if errors.Is(err, errPeerReadPending) {
+				wait = true
+				continue
+			}
+			return false, "", l.failFor(ctx, m, err.Error())
+		}
+	}
+	if wait {
+		return false, "", nil
+	}
+	l.restReady = true
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
 		return false, "", err

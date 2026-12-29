@@ -266,6 +266,10 @@ func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 	for i := range ciFetchMax + 50 {
 		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-pending-%d", i), `{}`)
 	}
+	testwait.Until(t, "the durable to count every queued message", func() (uint64, bool) {
+		pending := r.consumer().NumPending
+		return pending, pending >= ciFetchMax+50
+	})
 	testwait.Span(t, 2*time.Second, "the queued messages to grow 2 s old")
 	close(gates[0])
 	testwait.Until(t, "the second batch to block in its commit", func() (int64, bool) { return commits.Load(), commits.Load() == 2 })

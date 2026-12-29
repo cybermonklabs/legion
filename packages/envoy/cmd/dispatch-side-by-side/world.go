@@ -103,6 +103,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	if record.World == nil {
 		return worldRun{log: log}, nil
 	}
+	log.Unset = record.World.Unset
 	if log.Requests, err = readRequests(filepath.Join(opts.dir, sidebyside.RequestsFile)); err != nil {
 		return worldRun{}, err
 	}
@@ -152,7 +153,7 @@ type joined struct {
 }
 
 func joinRuns(runs []worldRun) joined {
-	whole := joined{log: newRunLog(slices.Clone(notCoveredByDesign)), windows: map[string]any{}}
+	whole := joined{log: newRunLog(append(slices.Clone(notCoveredByDesign), unsetParts(runs)...)), windows: map[string]any{}}
 	tables, end := map[string]bool{}, 0
 	for _, run := range runs {
 		end += len(run.log.Requests)
@@ -490,4 +491,26 @@ func (b *both) close(progress io.Writer) {
 		}
 	}
 	_ = b.admin.Close(ctx)
+}
+
+// unsetParts names the parts of the server that no world which sent a request has: such a part answers
+// alike on both sides whatever the head did to it.
+func unsetParts(runs []worldRun) []notCovered {
+	var unset []string
+	first := true
+	for _, run := range runs {
+		if len(run.log.Requests) == 0 {
+			continue
+		}
+		if first {
+			unset, first = slices.Clone(run.log.Unset), false
+		}
+		unset = slices.DeleteFunc(unset, func(part string) bool { return !slices.Contains(run.log.Unset, part) })
+	}
+	if len(unset) == 0 {
+		return nil
+	}
+	slices.Sort(unset)
+	return []notCovered{{What: "what a part of the server does that no world turns on",
+		Why: "each world's server is built with these fields of package api's Deps unset, on both sides: " + strings.Join(unset, ", ")}}
 }

@@ -514,7 +514,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	if err != nil {
 		return err
 	}
-	deadline := s.clock.Now().Add(issueSettleBudget)
+	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
 	for _, room := range rooms {
 		var err error

@@ -38,6 +38,7 @@ import {
   bgTransparent,
   borderStrongHover,
   focusBorder,
+  pageWaitingChip,
   surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
@@ -647,7 +648,7 @@ export function IssueHeader({
           >
             {whoseTurn === null ? null : (
               <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${waitingForHuman.length > 0 ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
                 data-testid="issue-whose-turn"
               >
                 {whoseTurn}

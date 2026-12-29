@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package api
 
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -17,14 +18,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,23 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// sideBySideKeys holds the key of each broker caller the process made, by its JWK coordinates, so
-// that the recorder can hand the run the key a recorded DPoP proof was signed with.
-var sideBySideKeys = struct {
-	sync.Mutex
-	byID map[string]*ecdsa.PrivateKey
-}{byID: map[string]*ecdsa.PrivateKey{}}
-
-func keepSideBySideKey(key *ecdsa.PrivateKey) {
-	sideBySideKeys.Lock()
-	defer sideBySideKeys.Unlock()
-	sideBySideKeys.byID[sideBySideKeyID(key.X.FillBytes(make([]byte, 32)), key.Y.FillBytes(make([]byte, 32)))] = key
-}
-
-func sideBySideKeyID(x, y []byte) string {
-	return base64.RawURLEncoding.EncodeToString(x) + "." + base64.RawURLEncoding.EncodeToString(y)
-}
 
 // proofKeyID reads the key a DPoP proof names in its header's JWK.
 func proofKeyID(proof string) (string, error) {
@@ -98,7 +85,7 @@ func TestSideBySideRecord(t *testing.T) {
 	mounts := callerMounts(t)
 	requests := callerRequests(t, mounts)
 	record := sidebyside.Record{Form: sidebyside.Form, Keys: map[string]string{}}
-	steps, unsentSteps := sideBySideSteps(selection, building, writtenSteps())
+	steps, unsentSteps := sideBySideSteps(selection, building, withinRuns(writtenSteps()))
 	steps, unsentSteps = shareSteps(building, steps, unsentSteps)
 	record.Unbuilt = append(record.Unbuilt, unsentSteps...)
 	sent, unsent := sideBySideSends(selection, building.server, building.reads, mounts)
@@ -173,13 +160,17 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 	for _, route := range slices.Sorted(maps.Keys(steps)) {
 		for _, step := range steps[route] {
 			note("%s step %s", route, step.Name)
+			answered := 0
 			if !t.Run(name+": "+step.name(), func(t *testing.T) {
 				rec.drive(t, route, step.Name, step.Method != http.MethodGet)
 				world.stopQueuedRuns(t)
-				rec.sendStep(t, world.tour, step)
+				answered = rec.sendStep(t, world.tour, step)
 			}) {
 				record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
 					Reason: "its tour step failed: the recorder's log names the failure", Failed: true})
+			} else if step.Status == 0 && answered/100 != 2 {
+				record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
+					Reason: fmt.Sprintf("the write is refused with %d to the person whose run it is, so nothing it leaves names the run", answered)})
 			}
 			rec.end(t)
 		}
@@ -309,6 +300,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 			Name: name, Writes: !building.reads, Hooks: server.hooks, IssueCreateScope: server.issueCreateScope, Public: server.public,
 			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: testServerURL, Armed: w.armed,
 			TagKey: testSigningKey.Derive(QuestionMapETagKeyInfo)[0], Rooms: openSideBySideRooms(t, w.served), GitHubTokenKey: sideBySideTokenKey(),
+			Unset: sideBySideUnset(w.served.deps),
 		},
 		lines: json.NewEncoder(written),
 	}
@@ -589,15 +581,44 @@ func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount call
 }
 
 // sendStep sends a v2 tour step's request after its Setup, as the caller its request names.
-func (rec *sideBySideRecording) sendStep(t *testing.T, tour *routeTour, step tourStep) {
+func (rec *sideBySideRecording) sendStep(t *testing.T, tour *routeTour, step tourStep) int {
 	t.Helper()
 	route := tour.stepRoute(t, step)
 	rec.setup("")
 	request := step.Setup(t, tour)
 	rec.sends(tourCallerName(request.As))
-	if answered := tour.send(t, route, request, "").Code; answered != step.Status {
+	answered := tour.send(t, route, request, "").Code
+	if step.Status != 0 && answered != step.Status {
 		t.Errorf("the step is answered %d, and it expects %d", answered, step.Status)
 	}
+	return answered
+}
+
+// withinRuns adds, for each write, its route's first step sent for an answer run of alice's
+// (contracts.GoingRunHeader) as alice, whose run it is: only such a write names the run on what it
+// changed. Its Status is 0, any answer, since a route can refuse a person.
+func withinRuns(steps []tourStep) []tourStep {
+	all, held := slices.Clone(steps), map[string]bool{}
+	for _, step := range steps {
+		if step.Method == http.MethodGet || step.hook() || step.SetupIsolated != nil || held[step.route()] {
+			continue
+		}
+		held[step.route()] = true
+		setup := step.Setup
+		step.Name, step.Status = strings.TrimPrefix(step.Name+", within a run", ", "), 0
+		step.Setup = func(t *testing.T, tour *routeTour) tourRequest {
+			request := setup(t, tour)
+			request.As = tourPerson("alice")
+			run := tour.goingRequest(t)
+			runWindowAhead(t, tour.database, run)
+			header := http.Header{contracts.GoingRunHeader: {run}}
+			maps.Copy(header, request.Header)
+			request.Header = header
+			return request
+		}
+		all = append(all, step)
+	}
+	return all
 }
 
 func tourCallerName(as tourCaller) string {
@@ -834,5 +855,64 @@ func TestTheRecorderSearchesItsItemsInTheOrderTheyWereWritten(t *testing.T) {
 		})
 	if first != "A-1" {
 		t.Errorf("the first item in the table is %s once the recorder searched, want A-1, the first written", first)
+	}
+}
+
+// sideBySideUnset names the fields of deps that hold nothing. A bound, a clock or a function left
+// unset is none of them: the server then uses its own.
+func sideBySideUnset(deps Deps) []string {
+	var unset []string
+	held := reflect.ValueOf(deps)
+	for k := range held.NumField() {
+		field := held.Type().Field(k)
+		switch {
+		case !field.IsExported(), field.Type.Kind() == reflect.Func, field.Type == reflect.TypeFor[time.Duration](), field.Type == reflect.TypeFor[clock.Clock]():
+		case held.Field(k).IsZero(), field.Name == "SpecForm" && len(deps.SpecForm.roots) == 0:
+			unset = append(unset, field.Name)
+		}
+	}
+	return unset
+}
+
+// A world's server answers alike on both sides for a part that it is built without, whatever a head
+// did to that part, so the recording names each.
+func TestTheRecordingNamesThePartsItsServerIsBuiltWithout(t *testing.T) {
+	t.Parallel()
+	_, _, deps, _ := newRegisteredTestServer(t, testServerOptions{admins: []string{"alice"}})
+	bare := sideBySideUnset(deps)
+	for _, part := range []string{"SpecForm", "Answerer", "Files"} {
+		if !slices.Contains(bare, part) {
+			t.Errorf("a server without %s names %q as unset", part, bare)
+		}
+	}
+	for _, held := range []string{"Admins", "Docs", "Store", "Clock", "SearchHedgeAfter"} {
+		if slices.Contains(bare, held) {
+			t.Errorf("a server names %s among what it has unset, %q", held, bare)
+		}
+	}
+	deps.SpecForm = *specFormOn(t, "ACME-1", testOrigins, deps.Docs)
+	if formed := sideBySideUnset(deps); slices.Contains(formed, "SpecForm") {
+		t.Errorf("a server with a spec's root names SpecForm among what it has unset, %q", formed)
+	}
+}
+
+// A relation that names the run a write was made for is stored only by a write sent within a run,
+// which no step of the tour is.
+func TestTheRecorderSendsAWriteWithinARunToo(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	steps := withinRuns(writtenSteps())
+	at := slices.IndexFunc(steps, func(step tourStep) bool { return step.name() == "POST /api/v2/issues/{key}/comments: within a run" })
+	if at < 0 {
+		t.Fatal("no step sends a comment within a run")
+	}
+	request := steps[at].Setup(t, tour)
+	response := tour.send(t, tour.stepRoute(t, steps[at]), request, "")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the comment within a run: %d %s, want 201", response.Code, response.Body.String())
+	}
+	comment, run := decodeBody[writtenRecord](t, response).ID, request.Header.Get(contracts.GoingRunHeader)
+	if marks := changedByRunCount(t, tour.database, graphstore.KindComment, comment, run); marks != 1 {
+		t.Errorf("%d relations name the run %s on the comment %s, want 1", marks, run, comment)
 	}
 }

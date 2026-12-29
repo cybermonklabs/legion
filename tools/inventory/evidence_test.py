@@ -207,9 +207,15 @@ class EnvTokenTests(unittest.TestCase):
 class DeclaredSkipTests(unittest.TestCase):
     def test_reads_the_real_database_skips(self):
         rows = {(row["test"], row["import_path"]): row for row in evidence.read_declared_skips(DATABASE_SKIPS)}
-        timing = rows[("TestPrioritiesReadTimeOnTheClock", "github.com/sjawhar/envoy/internal/dispatch/api")]
-        self.assertEqual(timing["configuration"], ["DISPATCH_BENCH_TIMING"])
-        self.assertEqual(timing["line"], 12)
+        dispatch = "github.com/sjawhar/envoy/cmd/dispatch"
+        floor_test = "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe/rollback-floor"
+        floor = rows[(floor_test, dispatch)]
+        self.assertEqual(floor["configuration"], ["DISPATCH_ROLLBACK_FLOOR_BUILD"])
+        self.assertEqual(floor["runs_in"], ["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"])
+        self.assertIn(f'"{floor_test}"', DATABASE_SKIPS.read_text().split("\n")[floor["line"] - 1])
+        client = rows[("TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer",
+                       "github.com/sjawhar/envoy/cmd/cipherd")]
+        self.assertEqual(client["configuration"], ["BROKER_TEST_RELEASED_CLIENT"])
 
     def test_missing_assignment_is_unknown(self):
         with TemporaryDirectory() as temp:
@@ -339,9 +345,10 @@ def canonical(*words):
 
 # The command line one real run of this repository recorded, word for word: the build Job
 # 20261226T161820Z-cf7dcda96836-d0c2, `bazel test --config=ci //tools/testkeys:testkeys_test`
-# at cf7dcda9683. The parsed command line and the canonical one together, the four words the
-# parsed one does not hold last: Bazel records a Starlark setting in the canonical section
-# alone, and writes two of the options in their other spelling there.
+# at cf7dcda9683, a target that INFRA-9656 later removed. The parsed command line and the
+# canonical one together, the four words the parsed one does not hold last: Bazel records a
+# Starlark setting in the canonical section alone, and writes two of the options in their other
+# spelling there.
 REAL_RUN = (
     "--enable_platform_specific_config",
     "--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1",

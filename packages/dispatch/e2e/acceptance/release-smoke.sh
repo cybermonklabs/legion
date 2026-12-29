@@ -71,7 +71,7 @@ readings() {
   local pid=UNKNOWN exe=UNKNOWN commit=UNKNOWN entry=UNKNOWN entry_sum=UNKNOWN
   local file_exe=UNKNOWN file_commit=UNKNOWN file_entry=UNKNOWN file_entry_sum=UNKNOWN
   mapfile -t pids < <(
-    printf '%s\0' /proc/[0-9]*/environ |
+    printf '%s\0' /proc/[0-9]*/environ | uniq -z |
       xargs -0 grep -lsz -x -e "DISPATCH_PORT=$port" -- 2>/dev/null |
       xargs -r grep -lsz -e '^DISPATCH_WEB_DIST=' -- 2>/dev/null |
       sed -e 's#^/proc/##' -e 's#/environ$##'

@@ -48,14 +48,12 @@
 //
 //	{"name": "<name>", "routes": ["<METHOD> <pattern>", ...], "tables": ["<table>", ...],
 //	 "accepted": [{"route": "<METHOD> <pattern>", "step": "<step>", "table": "<table>",
-//	               "groups": ["<column>", ...], "by": "<link>"},
-//	              {"route": ..., "table": ..., "row": {"<column>": <value>, ...}, "by": ...}, ...]}
+//	               "row": {"<column>": <value>, ...}, "by": "<link>"}, ...]}
 //
 // The report then names only the subject's routes sent nothing, its tables no request changed and the
 // fields of its tables left out, and every difference whatever route it is on; with no subject, it names
-// them for every route and table. An entry of accepted, which can be left out as its step can, lets one
-// difference pass at that route, and nothing else (acceptance): with groups, the rows of a table that differ
-// in one of the columns change places; with row, the head writes that one row more.
+// them for every route and table. An entry of accepted, which can be left out as its step can, lets the
+// head write that one row more than the base at that route, and nothing else (acceptance).
 //
 // --steps names a _test.go file of package api whose tour steps (addTourSteps) the run sends too, each by
 // a name of its own: a pull request writes there the cases that it needs. The base's binary, which
@@ -142,11 +140,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // notCoveredByDesign is what no run compares.
 var notCoveredByDesign = []notCovered{
 	{What: "cmd/dispatch's wiring", Why: "the servers compared are each commit's internal/dispatch/api test binary as its caller worlds serve it, since the caller record needs the cookie, the Identity-Aware Proxy and the header sign-in on one server and envoy-dispatch takes one (DISPATCH_IDENTITY); envoy-dispatch's settings, its NATS and its outside services are not built or compared"},
+	{What: "what a build without the test hooks holds in their place", Why: "both servers are built with the tag testhooks, as the worlds and the tour need, so a file that only a deployed server compiles (//go:build !testhooks) is on no side"},
 	{What: "the wire to Envoy's listener", Why: "each side's server calls a fake listener of its own, and what it received is not compared; the rows each delivery is recorded in are"},
 	{What: "a web push", Why: "the run reads no push a server sends to a device"},
 	{What: "an embedding", Why: "the caller worlds' servers have no embedder"},
 	{What: "what a drive's Setup left outside the database", Why: "the run sets on each side only the states sidebyside.State names (the listener's topics, the secrets broker's answers, a session's history, a keyed body being received, a closed document room, the merge window's repositories); both sides call the recorder's one GitHub, OAuth, token broker, sign-in and model fakes, which answer as the last drive of the world left them"},
 	{What: "the compaction of a document's updates", Why: "its queue folds them on a timer, minutes after they were written, whatever is being served then, so the worlds' servers run none"},
+	{What: "what requests that overlap do to each other", Why: "the run sends a request once the one before it has settled, so two writers of one row, or an answer that arrives while a background call still waits for it, are not sent: only a test of package api that sends both at once shows those"},
+	{What: "what a request leaves behind that fails partway", Why: "the run adds no failed statement and no failed outside call to what the drives hold, so a write that now commits a part of itself before a later step fails would not show: only a test of package api that makes the step fail shows it"},
 	{What: "a change in the order in which a transaction takes its locks", Why: "the run sees the rows that a transaction leaves and not what it waits for, and it sends no two requests to a side at once, so two transactions that now wait for each other would not show"},
 	{What: "a write that leaves its row as it was, and which transaction makes a write", Why: "the change log holds a row only where a statement changed it, and the rows are compared by what they hold"},
 	{What: "an edit sent over a document's socket", Why: "the run opens each socket a drive opens and compares its handshake, and sends no message over it, so an edit only the editor makes there, such as taking an open question block out of a document and putting it back, is not compared"},

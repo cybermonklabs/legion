@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package api
 
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,15 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-)
-
-var (
-	sideBySideList = flag.String(sidebyside.ListFlag, "",
-		"write every mount, and whether a drive holds a request for it, to this file, for cmd/dispatch-side-by-side")
-	sideBySideRecord = flag.String(sidebyside.RecordFlag, "",
-		"record the drives' requests of the world and the mounts this directory's selection names, then serve the world's fakes until standard input closes, for cmd/dispatch-side-by-side")
-	sideBySideServe = flag.String(sidebyside.ServeFlag, "",
-		"serve the world this file names on the database it names until standard input closes, for cmd/dispatch-side-by-side")
 )
 
 // sideBySideWorld is a world the recorder can build: one of the reads and one of the writes for each

@@ -8,7 +8,7 @@ from urllib.request import Request, build_opener
 
 from sources import MergeIncomplete, NoRedirect, SourceError, credential, redact_credentials, request_json, request_sse
 
-OPUS = 'claude-opus-5-5'
+OPUS = 'claude-opus-5-6'
 SOL = 'gpt-6.2-sol'
 JEV = 'jev-1.14.0'
 MERGE_PURPOSE = 'merge failure kinds'

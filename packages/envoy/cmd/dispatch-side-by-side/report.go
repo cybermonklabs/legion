@@ -24,6 +24,8 @@ type runLog struct {
 	Owed        map[string]map[string]bool
 	// Unbuilt is each drive, or tour step, the recorder sent nothing of on a world, with its reason.
 	Unbuilt []sidebyside.Unbuilt
+	// Unset is each part of the server that the world's server is built without (sidebyside.World.Unset).
+	Unset []string
 	// NotCovered is what the run itself found it could not compare.
 	NotCovered []notCovered
 	// ServedOtherwise is each request the base answered with another status than the recorder's
