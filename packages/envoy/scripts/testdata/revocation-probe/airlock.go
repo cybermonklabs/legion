@@ -28,9 +28,9 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 
 // airlockRows is every row airlock mode reports.

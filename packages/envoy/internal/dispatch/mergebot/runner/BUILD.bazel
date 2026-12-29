@@ -6,7 +6,7 @@ go_library(
         "bazel_bep.go",
         "events.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/runner",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/runner",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

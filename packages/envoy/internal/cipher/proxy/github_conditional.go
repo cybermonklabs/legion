@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/hopheader"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/hopheader"
 )
 
 const (

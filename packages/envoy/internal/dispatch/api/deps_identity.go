@@ -3,8 +3,8 @@ package api
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cipher"
 )
 
 type identityDeps struct {

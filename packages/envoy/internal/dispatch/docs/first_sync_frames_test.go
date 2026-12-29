@@ -12,8 +12,8 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 const (

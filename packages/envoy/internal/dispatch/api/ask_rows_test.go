@@ -3,8 +3,8 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 const approvalMovedTwoPaths = `(a.kind = 'approval'

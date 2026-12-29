@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 const renameDeleteMatch = "delete from pull_requests where issue ="

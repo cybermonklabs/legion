@@ -2,7 +2,7 @@ package webhook
 
 import (
 	"fmt"
-	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
 	"net/http"
 	"net/http/httptest"
 	"strings"

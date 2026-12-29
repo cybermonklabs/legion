@@ -7,9 +7,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 var _ = declareRow(func(s *server) routeRow {

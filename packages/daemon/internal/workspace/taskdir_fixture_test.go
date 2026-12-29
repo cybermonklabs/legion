@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testgolden"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testgolden"
 )
 
 var updateTaskDirs = flag.Bool("update", false, "rewrite the TaskDir fixture that the plugins read")

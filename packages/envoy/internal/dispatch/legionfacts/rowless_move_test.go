@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 func reportedIssueWithNoRow(t *testing.T, run *consumer, root, child string) string {

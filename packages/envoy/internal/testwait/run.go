@@ -3,7 +3,7 @@ package testwait
 import (
 	"testing"
 
-	shared "github.com/sjawhar/envoy/testwait"
+	shared "github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 func Run(m *testing.M) int { return shared.Run(m) }

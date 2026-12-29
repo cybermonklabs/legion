@@ -27,10 +27,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const PostgresClientImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"

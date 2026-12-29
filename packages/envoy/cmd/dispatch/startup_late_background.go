@@ -3,10 +3,10 @@ package main
 import (
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legionfacts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 func (state *startupState) startLateBackgroundLoops() {

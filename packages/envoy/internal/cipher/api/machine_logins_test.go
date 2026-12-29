@@ -16,11 +16,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 type capturingHandler struct {

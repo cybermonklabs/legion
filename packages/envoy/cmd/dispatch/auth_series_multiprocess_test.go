@@ -21,12 +21,12 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapi"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )
 
 const authSeriesMetric = "envoy_dispatch_auth_duration_seconds"

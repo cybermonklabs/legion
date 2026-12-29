@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/memorybudget"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/memorybudget"
 
 type serverCommentsState struct {
 	settleNotices *settleNotices

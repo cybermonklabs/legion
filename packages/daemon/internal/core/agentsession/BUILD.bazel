@@ -9,7 +9,7 @@ go_library(
         "step.go",
         "types.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

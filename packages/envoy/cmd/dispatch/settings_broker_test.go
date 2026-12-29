@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/brokertokens"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){

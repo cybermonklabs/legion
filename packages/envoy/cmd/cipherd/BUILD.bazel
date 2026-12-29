@@ -28,7 +28,7 @@ go_library(
         "stored_sessions.go",
         "test_time_unit.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipherd",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
@@ -116,14 +116,14 @@ go_binary(
     testonly = True,
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
-    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on"},
+    x_defs = {"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.testGiveUpInCluster": "on"},
 )
 
 # keep
 go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
-    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
+    x_defs = {"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
 # keep
@@ -168,7 +168,7 @@ _CIPHERD_BINARIES = [
             {
                 "flags": [
                     "-ldflags",
-                    "-X github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault=off",
+                    "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.uppercaseNamesDefault=off",
                 ],
                 "path": "$(rlocationpath :cipherd_test_uppercase_off)",
             },
@@ -189,7 +189,7 @@ _CIPHERD_BINARIES = [
                     "-tags",
                     "cipher_test_time_unit",
                     "-ldflags",
-                    "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on",
+                    "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.testGiveUpInCluster=on",
                 ],
                 "path": "$(rlocationpath :cipherd_test_time_unit_in_cluster)",
             },

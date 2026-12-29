@@ -17,11 +17,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testport"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/executor"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func TestTwoHarnessRunsStartOnOneHost(t *testing.T) {

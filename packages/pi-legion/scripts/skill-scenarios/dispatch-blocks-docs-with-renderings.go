@@ -3,7 +3,7 @@ package docs
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 const SkillScenariosDocsGlue = "SeedRendering and ReplacementRendering"

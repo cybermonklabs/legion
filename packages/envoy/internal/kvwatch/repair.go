@@ -9,7 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // RereadDelay is a watcher's re-read wait unless WithRereadDelay set another; rereadDelay says which

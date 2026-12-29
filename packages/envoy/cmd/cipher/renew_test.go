@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/leasetime"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/leasetime"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 type syncWriter = logtest.Buffer

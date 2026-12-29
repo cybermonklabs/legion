@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/cmd/merge-bot-check/internal/evidence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 )
 
 const stagingBranches = "automation/merge-bot/**"

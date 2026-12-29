@@ -16,16 +16,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/envoy/fixtureenv"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/capabilities"
-	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/testbin"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/capabilities"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/capabilities/capabilitiestest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/shellprefix"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbin"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnkeys"
 )
 
 func imageOmp(t *testing.T) string {

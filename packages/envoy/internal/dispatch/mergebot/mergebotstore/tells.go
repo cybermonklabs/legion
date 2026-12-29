@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, commentID string) (bool, error) {

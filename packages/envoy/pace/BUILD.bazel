@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "pace",
     srcs = ["repeat.go"],
-    importpath = "github.com/sjawhar/envoy/pace",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/pace",
     visibility = ["//visibility:public"],
 )
 

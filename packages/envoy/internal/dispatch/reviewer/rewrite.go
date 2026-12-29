@@ -3,7 +3,7 @@ package reviewer
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 )
 
 // Answer is the writer session's answer to Dispatch's one side question: the

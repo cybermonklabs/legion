@@ -3,7 +3,7 @@ package goingtools
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/toolspec"
 )
 
 // WriteClass identifies what a plan row changes. CreatePlain creates an issue

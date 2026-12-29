@@ -8,7 +8,7 @@ package mergewindow
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
 )
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ordertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ordertest"
 )
 
 func TestIsSummaryOrGuardJob(t *testing.T) {

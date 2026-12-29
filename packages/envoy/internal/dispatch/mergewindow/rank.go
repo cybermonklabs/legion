@@ -1,6 +1,6 @@
 package mergewindow
 
-import "github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
 
 type Order int
 

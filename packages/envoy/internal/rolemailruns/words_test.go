@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/rolemailruns"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailruns"
 )
 
 func playUntilMet(t *testing.T, runs rolemailruns.Runs, run rolemailruns.Run, how string) (out rolemailruns.Outcome) {

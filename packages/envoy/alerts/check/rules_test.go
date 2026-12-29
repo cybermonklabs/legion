@@ -22,7 +22,7 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/alertrules"
+	"github.com/cybermonklabs/legion/packages/envoy/alertrules"
 )
 
 var (

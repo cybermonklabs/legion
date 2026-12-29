@@ -13,7 +13,7 @@ import (
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"github.com/sjawhar/envoy/internal/testbridge"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testbridge"
 )
 
 const hubImageLoaded = "LEGION_TEST_NATS_HUB_IMAGE"

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 )
 
 func TestQueueCapNamesTheLayerBelowThatHoldsBackAReadyTopLayer(t *testing.T) {

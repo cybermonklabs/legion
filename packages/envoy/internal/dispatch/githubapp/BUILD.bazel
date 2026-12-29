@@ -25,7 +25,7 @@ go_library(
         "request_counter.go",
         "rest.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",

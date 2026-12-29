@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	shared "github.com/sjawhar/envoy/testwait"
+	shared "github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 func Remaining(t *testing.T, spans ...Span) time.Duration {

@@ -12,7 +12,7 @@ go_library(
         "state.go",
         "tools.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/launcher/reviewclonereplay",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/launcher/reviewclonereplay",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/daemon/internal/fault",

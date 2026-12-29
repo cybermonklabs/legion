@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/kmssign/kmssigntest"
 )
 
 func TestSealerRoundTripsAndBindsItsAAD(t *testing.T) {

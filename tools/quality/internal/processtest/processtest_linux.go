@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/process"
+	"github.com/cybermonklabs/legion/tools/quality/internal/process"
 )
 
 const marker = "quality-session-test"

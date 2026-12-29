@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
+	"github.com/cybermonklabs/legion/tools/moves/internal/sealedbazel"
 )
 
 var compiled = []string{

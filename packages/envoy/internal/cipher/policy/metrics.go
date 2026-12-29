@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 // The read label of broker_policy_store_reads_total: what one call the policy made to the store

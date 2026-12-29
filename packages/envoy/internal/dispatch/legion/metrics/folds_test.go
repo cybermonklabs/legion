@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures"
 )
 
 func sampleDay(day int, series string, values ...float64) measures.DayPart {

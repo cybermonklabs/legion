@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/intaketest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/receiver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/intaketest"
-	"github.com/sjawhar/envoy/internal/intake/receiver"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/stretchr/testify/require"
 )
 

@@ -3,7 +3,7 @@ package oauthstore_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 )
 
 func TestTheRefusalNamesTheKindOfItsHolderAndNoIdentity(t *testing.T) {

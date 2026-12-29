@@ -8,7 +8,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 )
 
 func (a *issueSandboxAPI) newDiskLocked(name string) {

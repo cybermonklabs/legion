@@ -7,7 +7,7 @@ go_library(
         "listenerservertest.go",
         "publisher.go",
     ],
-    importpath = "github.com/sjawhar/envoy/listenerservertest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/listenerservertest",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

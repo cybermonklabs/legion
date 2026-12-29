@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 // Request is the client's one line. Op is register, sign, sign-request, sign-launcher,

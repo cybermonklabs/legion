@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
 )
 
 func TestMigratedRetroKeepsItsOwedEntryThroughSettleAndDelivery(t *testing.T) {

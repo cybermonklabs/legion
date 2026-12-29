@@ -7,7 +7,7 @@ go_library(
         "main.go",
         "socketkeep.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipher-helper",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipher-helper",
     visibility = ["//visibility:private"],
     deps = select({
         "@rules_go//go/platform:android": [
@@ -38,7 +38,7 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-_TAG = "github.com/sjawhar/envoy/internal/buildversion.tag"
+_TAG = "github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.tag"
 
 _STAMPED = {
     "cipher-helper_test_release": "legion-envoy-v9.9.9",

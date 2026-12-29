@@ -12,7 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 type link struct {

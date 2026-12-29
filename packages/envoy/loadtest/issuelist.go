@@ -20,8 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
 const issueListCorpusFileName = "issue-list-corpus.json"

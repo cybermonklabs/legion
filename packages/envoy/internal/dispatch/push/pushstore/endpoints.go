@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
 )
 
 var endpointRefused = errors.New("endpoint does not name an allowed push service")

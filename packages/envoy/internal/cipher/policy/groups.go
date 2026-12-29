@@ -3,7 +3,7 @@ package policy
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // GroupOwned reports whether the set serves name as a secret a group owns. Who is a member of

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
 )
 
 type Retry struct {

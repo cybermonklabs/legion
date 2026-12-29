@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 const roleClaimRepairInterval = time.Minute

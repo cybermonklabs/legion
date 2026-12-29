@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 const (

@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
 )
 
 const (

@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const statusDeliveryBody = `{"id":4242,"sha":"abc123","name":"octo-org/octo-repo","context":"ci/x","state":"success",` +

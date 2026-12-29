@@ -11,10 +11,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
 
-	"github.com/sjawhar/legion/daemon/internal/engine"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/engine"
 )
 
 func factTypeNames(t *testing.T, pkg *types.Package) []string {

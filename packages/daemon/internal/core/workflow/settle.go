@@ -3,7 +3,7 @@ package workflow
 import (
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
 )
 
 type OpenRun struct {

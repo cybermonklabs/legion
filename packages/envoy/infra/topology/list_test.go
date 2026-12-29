@@ -11,9 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	command "github.com/sjawhar/envoy/infra/topology"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/topology"
+	command "github.com/cybermonklabs/legion/packages/envoy/infra/topology"
+	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 type listing struct {

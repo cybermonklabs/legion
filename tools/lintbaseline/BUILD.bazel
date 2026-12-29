@@ -33,7 +33,7 @@ go_library(
         "parse_sqruff.go",
         "parse_tsc.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/lintbaseline",
+    importpath = "github.com/cybermonklabs/legion/tools/lintbaseline",
     visibility = ["//visibility:public"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )

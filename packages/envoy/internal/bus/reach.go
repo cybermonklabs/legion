@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 const AllowRemoteEnvVar = natsurl.AllowRemoteEnvVar

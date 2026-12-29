@@ -5,7 +5,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 go_library(
     name = "distinct",
     srcs = ["distinct.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/distinct",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
@@ -46,6 +46,6 @@ go_coverage_test_binary(
     ],
     coverpkg = [
         "slices",
-        "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/distinct",
     ],
 )

@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestStagingObservesItsSelectedRunCompletionBeforeJudgment(t *testing.T) {

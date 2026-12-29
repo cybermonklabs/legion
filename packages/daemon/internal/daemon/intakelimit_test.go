@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 )
 
 const intakeCeilingClauseMark = "and nothing is refused"

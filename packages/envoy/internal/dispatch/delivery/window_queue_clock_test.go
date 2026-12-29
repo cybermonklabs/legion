@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 )
 
 func TestQueueHistoryUsesDatabaseTimeDespitePodClockSkew(t *testing.T) {

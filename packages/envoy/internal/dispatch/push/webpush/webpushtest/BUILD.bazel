@@ -6,6 +6,6 @@ go_library(
         "doc.go",
         "service.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/push/webpush/webpushtest",
     visibility = ["//packages/envoy:__subpackages__"],
 )

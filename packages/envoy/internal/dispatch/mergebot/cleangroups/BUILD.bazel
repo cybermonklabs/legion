@@ -12,7 +12,7 @@ go_library(
         "round.go",
         "solve.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/cleangroups",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/cleangroups",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["@org_golang_x_sync//errgroup"],
 )

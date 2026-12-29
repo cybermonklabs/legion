@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 var (

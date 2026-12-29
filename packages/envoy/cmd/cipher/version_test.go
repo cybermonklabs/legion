@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/buildversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 func buildStampedAgentSecrets(t *testing.T) string {

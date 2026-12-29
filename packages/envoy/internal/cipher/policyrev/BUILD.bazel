@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "policyrev",
     srcs = ["policyrev.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/policyrev",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policyrev",
     visibility = ["//packages/envoy:__subpackages__"],
 )

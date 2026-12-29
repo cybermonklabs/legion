@@ -12,15 +12,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/listenfd"
-	"github.com/sjawhar/legion/daemon/internal/clikit"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/control"
-	"github.com/sjawhar/legion/daemon/internal/daemon"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/registry"
-	"github.com/sjawhar/legion/daemon/internal/statelock"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clikit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/control"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/registry"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/statelock"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/listenfd"
 )
 
 func dispatchRelease() string {

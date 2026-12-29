@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 const yet = " This release of Legion does not carry it out yet."

@@ -6,7 +6,7 @@ workspace_sources(name = "tree")
 go_library(
     name = "fold",
     srcs = ["fold.go"],
-    importpath = "github.com/sjawhar/envoy/internal/fold",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fold",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

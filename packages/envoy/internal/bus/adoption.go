@@ -14,7 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
 )
 
 const (

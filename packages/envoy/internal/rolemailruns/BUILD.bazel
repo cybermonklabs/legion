@@ -12,7 +12,7 @@ go_library(
         "words.go",
         "world.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/rolemailruns",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/rolemailruns",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/listenerwire/native"],
 )

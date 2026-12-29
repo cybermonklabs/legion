@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 )
 
 // A task whose branch an earlier release prepared, on a repository GitHub now holds under a new

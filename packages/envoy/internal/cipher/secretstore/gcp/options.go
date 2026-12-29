@@ -8,7 +8,7 @@ import (
 	"golang.org/x/oauth2/google"
 	"google.golang.org/grpc"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 type Options struct {

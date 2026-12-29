@@ -1,6 +1,6 @@
 package topology
 
-import "github.com/sjawhar/envoy/topology"
+import "github.com/cybermonklabs/legion/packages/envoy/topology"
 
 const RaftHeadroom = 0.10
 

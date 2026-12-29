@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 const resultRolesNamedMetric = "envoy_dispatch_result_roles_named_total"

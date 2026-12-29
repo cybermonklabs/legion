@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/attributiontext"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
+	"github.com/cybermonklabs/legion/packages/envoy/attributiontext"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/distinct"
 )
 
 func appendUniqueByScan(list []string, values ...string) []string {

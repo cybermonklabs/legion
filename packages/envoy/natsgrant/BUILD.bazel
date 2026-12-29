@@ -20,7 +20,7 @@ go_library(
         "protected.go",
         "role_leases.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natsgrant",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsgrant",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",

@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func AcceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issue record.Issue) error {

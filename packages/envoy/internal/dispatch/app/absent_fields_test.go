@@ -8,8 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
 )
 
 var updateAbsentFields = flag.Bool("update", false, "rewrite ../asof/testdata/absent-fields.json from the absent fields the composed routes declare")

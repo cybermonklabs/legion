@@ -3,8 +3,8 @@ package githubname_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/githubname/githubnametest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname/githubnametest"
 )
 
 func TestValidLoginHoldsWhatAGitHubLoginCanBe(t *testing.T) {

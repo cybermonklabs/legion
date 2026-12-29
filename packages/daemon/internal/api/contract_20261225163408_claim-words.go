@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/stateevent"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/stateevent"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 const claimWordsContract = 20261225163408

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 )
 
 // Lines is what a Log that Install installed has written: one JSON object a line.

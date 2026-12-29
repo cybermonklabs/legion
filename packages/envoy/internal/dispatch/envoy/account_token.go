@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/googleidentity"
 )
 
 var ErrAccountToken = errors.New("the listener account token cannot be presented")

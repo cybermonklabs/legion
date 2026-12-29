@@ -1,6 +1,6 @@
 package store
 
-import "github.com/sjawhar/envoy/internal/pgmigrate"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 
 var earlierTexts = pgmigrate.EarlierTexts{
 	FirstText: true,

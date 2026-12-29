@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/podsafety"
-	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/podsafety"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbin"
 )
 
 //nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).

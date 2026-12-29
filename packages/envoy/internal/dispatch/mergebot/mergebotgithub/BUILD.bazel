@@ -14,7 +14,7 @@ go_library(
         "removal_event.go",
         "staging_reads.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotgithub",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/checknames",

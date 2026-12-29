@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
-	"github.com/sjawhar/legion/tools/quality/internal/process"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/quality/internal/process"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
 )
 
 type cleanupTool struct {

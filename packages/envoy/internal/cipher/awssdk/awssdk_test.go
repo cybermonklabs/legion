@@ -10,8 +10,8 @@ import (
 
 	smithylogging "github.com/aws/smithy-go/logging"
 
-	"github.com/sjawhar/envoy/internal/cipher/awssdk"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/awssdk"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 func TestLoadConfigLogsThroughTheBrokersLogger(t *testing.T) {

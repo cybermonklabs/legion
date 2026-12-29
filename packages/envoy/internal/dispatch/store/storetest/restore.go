@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // Clients are the paths of a pg_dump and a pg_restore from one place (RequireClients).

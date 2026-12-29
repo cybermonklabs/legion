@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/appauth"
 )
 
 type installedOnBoth struct{ namedTokens }

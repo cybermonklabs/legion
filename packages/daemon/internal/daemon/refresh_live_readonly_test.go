@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestTheLiveRepositoryRefreshReadsUnderTheProjectBarrierReadOnly(t *testing.T) {

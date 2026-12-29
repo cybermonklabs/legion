@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	legionclock "github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubrest"
+	legionclock "github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 type queryGate struct {

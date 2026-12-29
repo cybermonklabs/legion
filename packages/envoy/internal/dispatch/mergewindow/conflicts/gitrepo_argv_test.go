@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/shellword"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 const (

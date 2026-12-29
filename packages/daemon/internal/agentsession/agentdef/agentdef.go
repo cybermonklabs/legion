@@ -21,10 +21,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
 )
 
 // Definition is one agent definition, as its file states it.

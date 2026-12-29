@@ -10,6 +10,6 @@ go_library(
         "testcheckout.go",
     ],
     data = ["testcheckout.go"],  # keep
-    importpath = "github.com/sjawhar/envoy/testcheckout",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/testcheckout",
     visibility = ["//visibility:public"],
 )

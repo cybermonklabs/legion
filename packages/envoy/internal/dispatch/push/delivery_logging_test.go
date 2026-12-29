@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

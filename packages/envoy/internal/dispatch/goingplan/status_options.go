@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/cybermonklabs/legion/packages/envoy/going/agentwire"
 )
 
 // StatusOptions names the ordinary status plan to read as the person.

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 // A fault with tests runs where a leg runs the test stage and selects the fault's property. In the

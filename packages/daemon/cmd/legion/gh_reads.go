@@ -3,8 +3,8 @@ package main
 import (
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
 )
 
 const ghCheckedOnlyVisibility = "checked-only"

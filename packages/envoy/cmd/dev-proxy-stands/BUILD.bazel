@@ -11,7 +11,7 @@ go_library(
         "main.go",
         "probe.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/dev-proxy-stands",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/dev-proxy-stands",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/cipher/githubname",

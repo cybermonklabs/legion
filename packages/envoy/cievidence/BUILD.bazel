@@ -9,7 +9,7 @@ go_library(
         "record.go",
         "revision.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cievidence",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cievidence",
     visibility = ["//visibility:public"],
 )
 

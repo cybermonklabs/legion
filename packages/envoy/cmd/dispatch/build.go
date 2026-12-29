@@ -4,7 +4,7 @@ import (
 	"crypto/rand"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/buildversion"
 )
 
 var buildCommit string

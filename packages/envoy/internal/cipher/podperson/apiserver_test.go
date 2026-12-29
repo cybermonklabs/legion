@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/podperson"
 )
 
 const brokerBearer = "broker-" + "reader-token"

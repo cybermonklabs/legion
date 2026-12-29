@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/gitblob"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/gitblob"
 )
 
 var leanToolchainRoots = []string{"Init", "Lean", "Std", "Lake"}

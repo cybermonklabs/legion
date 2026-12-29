@@ -5,7 +5,7 @@ package native_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func TestPublisherSourceVectors(t *testing.T) {

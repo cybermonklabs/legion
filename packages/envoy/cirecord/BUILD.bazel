@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "cirecord",
     srcs = ["cirecord.go"],
-    importpath = "github.com/sjawhar/envoy/cirecord",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cirecord",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

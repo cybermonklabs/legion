@@ -3,7 +3,7 @@ package main
 import (
 	"io"
 
-	"github.com/sjawhar/envoy/oplimit"
+	"github.com/cybermonklabs/legion/packages/envoy/oplimit"
 )
 
 func writeOperatingLimits(args []string, stdout, stderr io.Writer) int {

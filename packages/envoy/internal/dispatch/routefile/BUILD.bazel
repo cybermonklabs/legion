@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "routefile",
     srcs = ["routefile.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/routefile",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routefile",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

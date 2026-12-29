@@ -1,6 +1,6 @@
 package helper
 
-import "github.com/sjawhar/envoy/internal/containerhelper"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/containerhelper"
 
 type StartArgs struct {
 	Release string

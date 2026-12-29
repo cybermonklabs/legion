@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/fixtureenv"
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/cybermonklabs/legion/packages/envoy/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ghrename"
 )
 
 func clearEnvoyEnvironment(t *testing.T) {

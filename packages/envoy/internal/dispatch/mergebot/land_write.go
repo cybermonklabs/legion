@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")

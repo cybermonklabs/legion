@@ -1,6 +1,6 @@
 package githubapp
 
-import "github.com/sjawhar/envoy/cievidence"
+import "github.com/cybermonklabs/legion/packages/envoy/cievidence"
 
 type Conclusion = cievidence.Conclusion
 

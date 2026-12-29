@@ -6,7 +6,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "textcheck",
     srcs = ["doc.go"],
-    importpath = "github.com/sjawhar/envoy/internal/textcheck",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/textcheck",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

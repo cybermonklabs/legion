@@ -6,7 +6,7 @@ go_library(
         "doc.go",
         "watch_linux.go",
     ],
-    importpath = "github.com/sjawhar/envoy/testopen",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/testopen",
     visibility = ["//visibility:public"],
 )
 

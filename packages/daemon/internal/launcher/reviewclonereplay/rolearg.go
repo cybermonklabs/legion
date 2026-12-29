@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
 )
 
 // roleInitFlagsOf is the set of flags the role-init of the binary under test parses, read from its

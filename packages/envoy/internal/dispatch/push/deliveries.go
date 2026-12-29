@@ -11,11 +11,11 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/push/pushstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/push/webpush"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/retry"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
-	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 func (s *Sender) reconcile(ctx context.Context, now time.Time) ([]WaitingPair, error) {

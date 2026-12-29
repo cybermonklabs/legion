@@ -5,7 +5,7 @@ package api
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/xidwindowtest"
 )
 
 const xidProject = "XID"

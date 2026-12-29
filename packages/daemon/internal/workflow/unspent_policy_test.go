@@ -16,11 +16,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
 
-	"github.com/sjawhar/legion/daemon/internal/engine"
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/engine"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 )
 
 const intakePackagePath = "github.com/sjawhar/legion/daemon/internal/intake"

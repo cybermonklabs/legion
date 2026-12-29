@@ -7,7 +7,7 @@ go_library(
         "tools.go",
         "writes_fields.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/goingtools",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/toolspec"],
 )

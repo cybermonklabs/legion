@@ -3,7 +3,7 @@ package legionfacts
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // A write of a page of the Legion facts waits for the cursors' table lock past the role's default

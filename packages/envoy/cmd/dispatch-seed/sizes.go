@@ -3,7 +3,7 @@ package main
 import (
 	"math"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 type sizes struct {

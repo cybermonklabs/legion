@@ -18,7 +18,7 @@ go_library(
         "tsc.go",
         "tsc_identity.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/quality/internal/tools",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/internal/tools",
     visibility = ["//tools/quality:__subpackages__"],
     deps = [
         "//tools/quality/internal/census",

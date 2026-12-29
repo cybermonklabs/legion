@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault in newRoleLaneHealthRig).

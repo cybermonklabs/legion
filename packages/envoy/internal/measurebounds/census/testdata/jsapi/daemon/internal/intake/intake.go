@@ -5,9 +5,9 @@ package intake
 import (
 	"context"
 
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/eventline"
 )
 
 func Run(reader leaderReader) {

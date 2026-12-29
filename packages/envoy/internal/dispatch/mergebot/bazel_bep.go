@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/runner"
 )
 
 type bazelFailedTargetEvent struct {

@@ -1,10 +1,10 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/githubrate/quotametrics"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate/quotametrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 const (

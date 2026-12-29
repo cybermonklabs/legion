@@ -8,7 +8,7 @@ go_library(
         "log.go",
         "text.go",
     ],
-    importpath = "github.com/sjawhar/envoy/dispatchlog",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchlog",
     visibility = ["//visibility:public"],
 )
 

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
 )
 
 type tools struct{ git, jj string }

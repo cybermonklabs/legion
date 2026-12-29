@@ -9,8 +9,8 @@ import (
 	"text/template"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/writingcheck/plainwords"
 )
 
 // RuleSet is one set of rules a call applies (DISPATCH_REVIEWER_RULES).

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // PerSessionFormKind names one of the four per-session forms.

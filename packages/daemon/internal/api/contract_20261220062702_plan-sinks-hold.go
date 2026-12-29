@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/record"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/record"
 
 // 20261220062702 plan-sinks-hold: the release of this entry held an issue whose plan of two or
 // more tasks recorded no needs, served it at `phase: held` with `holdReason: plan-sinks`

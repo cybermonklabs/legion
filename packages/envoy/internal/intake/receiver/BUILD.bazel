@@ -9,7 +9,7 @@ go_library(
         "server.go",
         "settings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/intake/receiver",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/intake/receiver",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

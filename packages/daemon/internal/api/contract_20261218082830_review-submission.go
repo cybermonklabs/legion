@@ -3,7 +3,7 @@ package api
 import (
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // 20261218082830 review-submission: a role submits its review through the daemon, which records

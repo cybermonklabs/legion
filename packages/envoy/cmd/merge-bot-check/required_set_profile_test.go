@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cmd/merge-bot-check/internal/evidence"
 )
 
 const (

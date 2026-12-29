@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	shared "github.com/sjawhar/envoy/testwait"
+	shared "github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 func StandInDeadline(parent context.Context) (ctx context.Context, pass func(cause error), cancel context.CancelFunc) {

@@ -6,7 +6,7 @@ go_library(
         "agentdef.go",
         "modeltable.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/agentdef",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/event",

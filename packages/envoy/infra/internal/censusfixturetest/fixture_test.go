@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/natsholdwire"
+	"github.com/cybermonklabs/legion/packages/envoy/natsholdwire"
 	"github.com/stretchr/testify/require"
 	iamcredentials "google.golang.org/api/iamcredentials/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"

@@ -10,7 +10,7 @@ go_library(
         "lastseqfault.go",
         "rig_untraced.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/lastseqfault",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A Dispatch from before migration 0071 reads the rows it stores: an artifact an agent's conversation

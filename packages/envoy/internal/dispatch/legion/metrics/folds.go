@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures"
 )
 
 // The six Legion evals (dispatch://INFRA-2916, R6 and R12) are each one rule split in two, as

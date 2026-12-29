@@ -3,7 +3,7 @@ package natsgrant
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 func Grants(sessionID string, machineIDs, projects []string, daemonAccount, generation string) (map[string]Permissions, error) {

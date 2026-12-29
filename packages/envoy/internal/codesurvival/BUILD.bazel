@@ -10,7 +10,7 @@ go_library(
         "measure.go",
         "replay.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/codesurvival",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/codesurvival",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

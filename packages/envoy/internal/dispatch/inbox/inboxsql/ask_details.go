@@ -3,7 +3,7 @@ package inboxsql
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 )
 
 // AskEdits reads every rewording of the asks $1 (text[]) names from their ask.edited events,

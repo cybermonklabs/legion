@@ -3,7 +3,7 @@ package refs
 import (
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // CommentScopes is ScopeColumn of kind "comment" and ReplyBlockScopeColumn for every comment a

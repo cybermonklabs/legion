@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionagents"
 )
 
 func TestEachRecordThatDoesNotDecodeIsAMalformedRecord(t *testing.T) {

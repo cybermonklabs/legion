@@ -6,7 +6,7 @@ go_library(
         "cichecks.go",
         "select.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/cichecks",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cichecks",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
