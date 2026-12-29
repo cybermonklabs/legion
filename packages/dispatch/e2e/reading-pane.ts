@@ -8,6 +8,10 @@ export function hasReadingPane(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= SPLIT_WIDTH;
 }
 
+export function hasItemStrip(page: Page): boolean {
+  return (page.viewportSize()?.width ?? SPLIT_WIDTH) < 1280;
+}
+
 export function isPhone(page: Page): boolean {
   return (page.viewportSize()?.width ?? SPLIT_WIDTH) < SPLIT_WIDTH;
 }

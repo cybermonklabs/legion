@@ -40,7 +40,7 @@ func TestCensusEvaluatorMatchesOnlyAuthorizedKindsAndUsers(t *testing.T) {
 					connection.Stop = "2026-12-23T11:59:59Z"
 				}
 				reading.Servers[0].Connections = []Connection{connection}
-				reason := evaluate(reading, tc.kinds, tc.users, fixtureRule())
+				reason := evaluate(reading, tc.kinds, tc.users, nil)
 				if tc.want == "" {
 					require.Nil(t, reason)
 				} else {
@@ -66,16 +66,16 @@ func TestCensusCompletenessPrecedesOldRowFiltering(t *testing.T) {
 	recent := reading.Servers[0].Connections[2]
 	rows = append(rows, recent)
 	reading.Servers[0].Connections = rows
-	require.Nil(t, evaluate(reading, nil, nil, fixtureRule()))
+	require.Nil(t, evaluate(reading, nil, nil, nil))
 	retained := retainRecent(reading)
 	require.Equal(t, []Connection{recent}, retained.Servers[0].Connections)
 	reading.Servers[0].ClosedWindow = ClosedWindow{Complete: false, Since: "2026-12-23T11:59:00Z"}
-	reason := evaluate(reading, nil, nil, fixtureRule())
+	reason := evaluate(reading, nil, nil, nil)
 	require.NotNil(t, reason)
 	require.Equal(t, ReasonClosedWindow, reason.Code)
 	reading.GuardLookbackNanos = fmt.Sprint(int64(3 * time.Minute))
 	reading.Servers[0].ClosedWindow.Since = "2026-12-23T11:57:00Z"
-	reason = evaluate(reading, nil, nil, fixtureRule())
+	reason = evaluate(reading, nil, nil, nil)
 	require.NotNil(t, reason)
 	require.Equal(t, ReasonClosedWindow, reason.Code)
 }
@@ -101,7 +101,7 @@ func TestCensusEvaluatorJudgesStartAndReloadOnTheServersOwnClock(t *testing.T) {
 			}
 			server.ClosedWindow.Since = row.start
 			server.Connections = []Connection{{CID: "1", State: "open", AuthorizedUser: "daemon/real", Class: ClassAuthService, Kind: "daemon", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z"}}
-			reason := evaluate(reading, nil, nil, fixtureRule())
+			reason := evaluate(reading, nil, nil, nil)
 			if row.want == "" {
 				require.Nil(t, reason)
 				return

@@ -67,6 +67,8 @@ harness_test(
     ],
     data = [
         "bazel_patterns.py",
+        "ratchet_moves.py",
+        "size_ratchet.py",
         "slow_tests.py",
         "slow_tests_test.py",
     ],
