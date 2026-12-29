@@ -2,7 +2,7 @@ package codegraphbases
 
 import (
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -165,6 +165,9 @@ func validateSources(list Sources) error {
 
 func validateIndexEntries(index Index, repositoryID int64) error {
 	for _, entry := range index.Entries {
+		if !ValidGeneration(entry.Generation) {
+			return fmt.Errorf("%w: invalid index generation %q", ErrObjectIntegrity, entry.Generation)
+		}
 		if entry.RepositoryID <= 0 || entry.RepositoryID != repositoryID {
 			return fmt.Errorf("%w: generation %s has repository ID %d, expected %d", ErrObjectIntegrity, entry.Generation, entry.RepositoryID, repositoryID)
 		}
@@ -205,7 +208,7 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 	if len(body) > maxObjectJSON {
 		return result, 0, fmt.Errorf("read gs://%s/%s: exceeds %d JSON bytes", bucket, name, maxObjectJSON)
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := jsonv2.Unmarshal(body, &result); err != nil {
 		return result, 0, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
 	}
 	return result, r.Attrs.Generation, nil

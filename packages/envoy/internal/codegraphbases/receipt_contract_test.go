@@ -193,10 +193,27 @@ func TestListReceiptKeysAndInvalidBindings(t *testing.T) {
 		}
 	}
 	valid := RunResult{Job: listReceiptJob, Attempt: 2, PodUID: objectTestPodUID}
-	bound := valid
-	bound.RepositoryID = objectTestRepositoryID
-	if err := store.WriteListRunResult(t.Context(), objectTestBucket, listReceiptRun, 8, bound); err == nil {
-		t.Error("list writer accepted a repository binding")
+	for _, tc := range []struct {
+		name   string
+		change func(*RunResult)
+	}{
+		{"repository ID", func(r *RunResult) { r.RepositoryID = objectTestRepositoryID }},
+		{"generation", func(r *RunResult) { r.Generation = objectTestGeneration }},
+		{"parent", func(r *RunResult) { r.Parent = &RunParent{Generation: objectTestGeneration, Bucket: objectTestBucket} }},
+		{"zero attempt", func(r *RunResult) { r.Attempt = 0 }},
+		{"negative bytes", func(r *RunResult) { r.Bytes = -1 }},
+		{"bucket entry", func(r *RunResult) {
+			r.Buckets = map[string]BucketResult{"west": {Result: "ok", Entry: objectTestGeneration}}
+		}},
+		{"unknown bucket result", func(r *RunResult) {
+			r.Buckets = map[string]BucketResult{"west": {Result: "unexpected"}}
+		}},
+	} {
+		result := valid
+		tc.change(&result)
+		if err := store.WriteListRunResult(t.Context(), objectTestBucket, listReceiptRun, 8, result); err == nil {
+			t.Errorf("list writer accepted %s", tc.name)
+		}
 	}
 	if err := store.WriteListRunResult(t.Context(), objectTestBucket, listReceiptRun, -1, valid); err == nil {
 		t.Error("list writer accepted a negative revision")
@@ -229,13 +246,30 @@ func TestTerminalReceiptReadsPinListedVersion(t *testing.T) {
 	if err != nil || list.ListRevision != 8 || list.Reason != "" {
 		t.Fatalf("versioned list receipt = %+v, %v, want listed revision 8", list, err)
 	}
+	withPhase := bytes.Replace(listed, []byte(`"phases": []`), []byte(`"phases": [{"step":"publish","start":"2027-01-05T10:00:03Z","end":"2027-01-05T10:00:41Z"}]`), 1)
+	phaseVersion := fake.put(listReceiptKey, withPhase)
+	withPhaseResult, err := store.ReadListRunResult(ctx, objectTestBucket, listReceiptRun, listReceiptJob, objectTestPodUID, phaseVersion)
+	if err != nil || len(withPhaseResult.Phases) != 1 || withPhaseResult.Phases[0].Step != "publish" {
+		t.Fatalf("versioned receipt with a complete phase = %+v, %v", withPhaseResult, err)
+	}
 	invalid := [][]byte{
 		bytes.Replace(listed, []byte(`"listRevision": 8,`), nil, 1),
 		bytes.Replace(listed, []byte(listReceiptRun), []byte(objectTestGeneration), 1),
 		bytes.Replace(listed, []byte(`"listRevision": 8,`), []byte(`"listRevision": 8, "repositoryId": 123456789,`), 1),
+		bytes.Replace(listed, []byte(`"listRevision": 8,`), []byte(`"listRevision": 8, "ListRevision": 9,`), 1),
+		bytes.Replace(listed, []byte(`"listRevision": 8,`), []byte(`"listRevision": 8, "listRevision": 9,`), 1),
+		bytes.Replace(listed, []byte(`"phases": []`), []byte(`"phases": [{}]`), 1),
+		bytes.Replace(withPhase, []byte(`"step":"publish",`), nil, 1),
+		bytes.Replace(withPhase, []byte(`"start":"2027-01-05T10:00:03Z",`), nil, 1),
+		bytes.Replace(withPhase, []byte(`,"end":"2027-01-05T10:00:41Z"`), nil, 1),
+		bytes.Replace(withPhase, []byte(`"end":"2027-01-05T10:00:41Z"`), []byte(`"end":null`), 1),
+		bytes.Replace(withPhase, []byte(`"step":"publish"`), []byte(`"step":"publish","Step":"replace"`), 1),
+		bytes.Replace(listed, []byte(`"result": "ok"`), []byte(`"result": "ok", "entry": ""`), 1),
+		bytes.Replace(listed, []byte(`"result": "ok"`), []byte(`"result": null`), 1),
+		bytes.Replace(listed, []byte(`"reason": ""`), []byte(`"reason": "", "outcome": null`), 1),
 	}
 	for _, body := range invalid {
-		if bytes.Equal(body, listed) {
+		if bytes.Equal(body, listed) || bytes.Equal(body, withPhase) {
 			t.Fatal("invalid receipt fixture did not change")
 		}
 		bad := fake.put(listReceiptKey, body)
@@ -275,14 +309,31 @@ func TestListReceiptSchema(t *testing.T) {
 	if err := json.Unmarshal(readObjectGolden(t, "list-run-result"), &golden); err != nil {
 		t.Fatal(err)
 	}
-	revision := golden["listRevision"]
-	delete(golden, "listRevision")
-	if err := schema.Validate(golden); err == nil {
-		t.Error("schema accepted a missing list revision")
+	for _, name := range []string{
+		"run", "listRevision", "job", "attempt", "cluster", "kubernetesServiceAccount",
+		"googleAccount", "podUID", "buckets", "phases", "bytes", "reason",
+	} {
+		value := golden[name]
+		delete(golden, name)
+		var result ListRunResult
+		body, err := json.Marshal(golden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(golden); err == nil {
+			t.Errorf("schema accepted a missing %s", name)
+		}
+		if err := json.Unmarshal(body, &result); err == nil {
+			t.Errorf("decoder accepted a missing %s", name)
+		}
+		golden[name] = value
 	}
-	golden["listRevision"] = revision
-	for _, binding := range []string{"repo", "repositoryId", "engineHash", "generation", "parent"} {
-		golden[binding] = "synthetic"
+	for binding, value := range map[string]any{
+		"repo": objectTestRepo, "repositoryId": objectTestRepositoryID, "engineHash": objectTestEngineHash,
+		"generation": objectTestGeneration,
+		"parent":     map[string]any{"generation": objectTestOtherGeneration, "bucket": objectTestBucket},
+	} {
+		golden[binding] = value
 		if err := schema.Validate(golden); err == nil {
 			t.Errorf("schema accepted %s in a tenant-wide receipt", binding)
 		}

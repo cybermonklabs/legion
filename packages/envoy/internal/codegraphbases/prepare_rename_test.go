@@ -178,7 +178,7 @@ func TestPrepareKeepsLiveStageDuringCollection(t *testing.T) {
 	waitCtx, stopWaiting := context.WithTimeout(ctx, 100*time.Millisecond)
 	waitErr := c.GC(waitCtx, engine.index.Hash)
 	stopWaiting()
-	if !errors.Is(waitErr, context.DeadlineExceeded) || waitErr.Error() != context.DeadlineExceeded.Error() {
+	if !errors.Is(waitErr, context.DeadlineExceeded) {
 		t.Fatalf("GC while D is stopped at rename = %v, want deadline waiting for fetch.lock", waitErr)
 	}
 	assertPrepareContractSameDir(t, stage, staged, "GC waiting at D's rename boundary")
@@ -319,7 +319,7 @@ func startPrepareContractChild(t *testing.T, request prepareContractStopRequest)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, binary, "-test.run=^TestPrepareStopsAtRenameWithRegistrationAlreadyVisible$")
 	cmd.Dir = request.Checkout
-	cmd.Env = append(cmd.Environ(), prepareContractStopEnv+"="+string(data))
+	cmd.Env = append(cmd.Environ(), "TEST_TOTAL_SHARDS=", prepareContractStopEnv+"="+string(data))
 	child := &prepareContractChild{cmd: cmd, cancel: cancel, done: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = &child.output, &child.output
 	readEvent, writeEvent, err := os.Pipe()

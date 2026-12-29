@@ -99,10 +99,10 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	}{
 		{"missing_engine_row", seed, "requires --engine-row"},
 		{"mismatched_hash", append(seed, "--engine-row", wrongRowFile), "does not match sealed generation engine"},
-		{"production_row", append(seed, "--engine-row", productionRowFile), `unknown field "test"`},
+		{"production_row", append(seed, "--engine-row", productionRowFile), `unknown object member name "test"`},
 		{"null_setting", append(seed, "--engine-row", nullSettingFile), `setting "CODEGRAPH_VALUE_REFS" must be a string`},
-		{"source_list_as_engine_row", append(seed, "--engine-row", listFile), `unknown field "revision"`},
-		{"trailing_value", append(seed, "--engine-row", trailingRowFile), "expected one JSON object"},
+		{"source_list_as_engine_row", append(seed, "--engine-row", listFile), `unknown object member name "revision"`},
+		{"trailing_value", append(seed, "--engine-row", trailingRowFile), "after top-level value"},
 	} {
 		t.Run(refusal.name, func(t *testing.T) {
 			fake.mu.Lock()
@@ -198,7 +198,7 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 
 func TestPublishListRejectsUnmarkedFixtures(t *testing.T) {
 	for _, test := range []struct{ name, file, want string }{
-		{"production_list", "scheduler-production-list.json", `unknown field "test"`},
+		{"production_list", "scheduler-production-list.json", `unknown object member name "test"`},
 		{"production_list_export", "published-production-list.json", `requires "test": true`},
 		{"missing_list_test_flag", "unmarked-fixture-list.json", `requires "test": true`},
 	} {
@@ -211,6 +211,48 @@ func TestPublishListRejectsUnmarkedFixtures(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), test.want) || writes != 0 {
 				t.Fatalf("publication returned %v and attempted %d writes, want %q and zero writes\n%s",
 					err, writes, test.want, output)
+			}
+		})
+	}
+}
+
+func TestPublishListRejectsAmbiguousTestFlag(t *testing.T) {
+	for _, test := range []struct{ name, flags string }{
+		{"case_variant", `"Test":true`},
+		{"case_variant_overrides_false", `"test":false,"TEST":true`},
+		{"duplicate_overrides_false", `"test":false,"test":true`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := newCommandStorage(t)
+			path := filepath.Join(t.TempDir(), "list.json")
+			canonical := `{"revision":7,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}],"test":true}`
+			if err := os.WriteFile(path, []byte(canonical), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := fake.run(t, "publish", "--list", path); err != nil {
+				t.Fatalf("publish canonical list: %v\n%s", err, out)
+			}
+			if err := os.WriteFile(path, []byte(`{"revision":8,"sources":[],`+test.flags+`}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			before := fake.writes
+			fake.mu.Unlock()
+			if out, err := fake.run(t, "publish", "--list", path); err == nil {
+				t.Errorf("accepted ambiguous declaration with %s: %s", test.flags, out)
+			}
+			fake.mu.Lock()
+			writes := fake.writes - before
+			fake.mu.Unlock()
+			if writes != 0 {
+				t.Errorf("ambiguous declaration attempted %d writes", writes)
+			}
+			for _, bucket := range []string{fixtureWest, fixtureCentral} {
+				var got codegraphbases.Sources
+				fake.read(t, bucket, codegraphbases.SourcesObjectName, &got)
+				if got.Revision != 7 || len(got.Sources) != 1 {
+					t.Errorf("list in %s changed to %+v", bucket, got)
+				}
 			}
 		})
 	}

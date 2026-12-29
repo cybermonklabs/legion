@@ -104,7 +104,7 @@ func TestDownloadUsesNamedVersionsAndStagesASealedGeneration(t *testing.T) {
 func TestDownloadRejectsWrongGenerationObjectAndIntegrity(t *testing.T) {
 	for _, scenario := range []string{
 		"unexpected object name", "missing named object", "wrong response generation", "manifest digest", "manifest size",
-		"parent", "engine order", "compressed digest", "compressed size", "raw digest", "raw size underrun", "raw size overrun",
+		"parent", "engine order", "repository ID alias", "compressed digest", "compressed size", "raw digest", "raw size underrun", "raw size overrun",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
@@ -133,6 +133,13 @@ func TestDownloadRejectsWrongGenerationObjectAndIntegrity(t *testing.T) {
 					t.Fatal("control did not reorder engine keys")
 				}
 				e.Manifest = fixture.putObject(fake, "manifest.json", reordered)
+			case "repository ID alias":
+				wrong := bytes.Replace(fixture.manifest, []byte(`"repositoryId": 123456789`),
+					[]byte(`"repositoryId": 987654321, "RepositoryId": 123456789`), 1)
+				if bytes.Equal(wrong, fixture.manifest) {
+					t.Fatal("control did not change the manifest repository ID")
+				}
+				e.Manifest = fixture.putObject(fake, "manifest.json", wrong)
 			case "compressed digest":
 				e.Database.SHA256 = badDigest
 			case "compressed size":

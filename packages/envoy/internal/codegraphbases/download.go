@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -58,15 +58,7 @@ func (s Store) readObjectManifest(ctx context.Context, bucket, repo string, repo
 
 func decodeObjectManifest(r io.Reader) (Manifest, error) {
 	var manifest Manifest
-	decoder := json.NewDecoder(r)
-	if err := decoder.Decode(&manifest); err != nil {
-		return Manifest{}, err
-	}
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			err = errors.New("unexpected data after manifest")
-		}
+	if err := jsonv2.UnmarshalRead(r, &manifest); err != nil {
 		return Manifest{}, err
 	}
 	return manifest, nil

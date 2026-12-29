@@ -307,7 +307,8 @@ func capacityConsumer(t *testing.T, objects Store) Consumer {
 		t.Fatal(err)
 	}
 	t.Setenv(capacityCollectorBinary, binary)
-	consumer.CodeGraph = lifecycleCLI(t, `exec "$CODEGRAPHBASES_CAPACITY_COLLECTOR_BINARY" '-test.run=^TestPrepareCapacityContract$' -- "$@"`)
+	consumer.CodeGraph = lifecycleCLI(t, `unset TEST_TOTAL_SHARDS
+exec "$CODEGRAPHBASES_CAPACITY_COLLECTOR_BINARY" '-test.run=^TestPrepareCapacityContract$' -- "$@"`)
 	return consumer
 }
 

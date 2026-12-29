@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -83,15 +84,7 @@ func readFixtureJSON(path string, out any) error {
 	if len(body) == 0 || body[0] != '{' {
 		return errors.New("expected one JSON object")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(out); err != nil {
-		return err
-	}
-	if decoder.InputOffset() != int64(len(body)) {
-		return errors.New("expected one JSON object")
-	}
-	return nil
+	return jsonv2.Unmarshal(body, out, jsonv2.RejectUnknownMembers(true))
 }
 
 func reportLag(ctx context.Context, c codegraphbases.Consumer, repo, engine string, interval time.Duration, out io.Writer) error {
