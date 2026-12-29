@@ -1742,7 +1742,8 @@ What the event parts hold is a second source for the record:
 - each of the `absences` to what took its session away at that moment: `absent_recipients`, which stored a message for it; `revoke_credential`, by the reload that it made for it; `count_at_send`, which names it in `absent_sessions`; or `role_transfer_unread_mail`, whose act names it;
 - each `load_error` line that names an event, a drive or a planted fault to the time at which that ran, from when the call was due until it ended. An action that was not made since another was refused is held to that refusal, which its `cause` names;
 - each delivery of a replay, by its route and its event, to the one that the corpus and the run's `seed` put in its place;
-- a phase's lag of messages and webhooks, its refusals, the messages that the stream took and the sender that each names to the `request_answer` lines.
+- a phase's lag of messages and webhooks, its refusals, the messages that the stream took and the sender that each names to the `request_answer` lines;
+- the subject of each direct and each role message to a `send_direct` or `send_role` line that was open when the stream stored it. Beside an event, an answer that leaves open whether the stream took the message counts for one minute more. A role's message must also be on the subject of a session that `role_claims` lets hold the role then.
 
 The lag of any other action, and what `load.waited` counts, has no line of its own: the record alone holds it.
 

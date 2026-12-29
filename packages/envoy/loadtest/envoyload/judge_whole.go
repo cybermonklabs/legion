@@ -1439,10 +1439,11 @@ func (in *JudgeInput) answerIssues(ctx context.Context, v *judgeView) []string {
 	copies, forwards := v.forwardIssues()
 	issues := issueList(forwards)
 	failed, _ := v.failedBySteps(in.eventRows(ctx))
+	roles := deref(v.changes).ledger()
 	for i, p := range v.phases {
 		answers := in.phaseAnswers(ctx, p)
 		issues = append(issues, answers.issues...)
-		issues = append(issues, p.sentIssues(answers, copies)...)
+		issues = append(issues, p.sentIssues(answers, copies, roles)...)
 		issues = append(issues, v.registrationIssues(p, failed[i])...)
 		if owed := owedSteps(v.run); p.Load != nil && i < len(owed) {
 			issues = append(issues, in.crossedIssues(p, owed[i], v.run.Run.Seed, answers.sent, failed[i])...)

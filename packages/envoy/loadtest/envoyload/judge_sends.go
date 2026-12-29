@@ -65,9 +65,9 @@ func (p jvPhase) scheduled(s sentRequest) bool {
 	return s.scheduled != nil && (p.ReplayRatePerS == nil || s.kind != actionWebhook)
 }
 
-func (p jvPhase) sentIssues(answers phaseAnswers, copies map[uint64]StoredMessage) []string {
-	sent := answers.sent
-	return slices.Concat(p.lagIssues(sent), p.refusalIssues(sent), p.publishedIssues(sent), p.addressedIssues(slices.Concat(sent, answers.own), copies), p.tcpIssues())
+func (p jvPhase) sentIssues(answers phaseAnswers, copies map[uint64]StoredMessage, roles *RecipientLedger) []string {
+	sent, all := answers.sent, slices.Concat(answers.sent, answers.own)
+	return slices.Concat(p.lagIssues(sent), p.refusalIssues(sent), p.publishedIssues(all), p.addressedIssues(all, copies, roles), p.tcpIssues())
 }
 
 // crossedIssues holds what a phase sent of each axis to what it planned. Only an action that started
@@ -442,7 +442,7 @@ func (p jvPhase) publishedIssues(sent []sentRequest) []string {
 	return issues
 }
 
-func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMessage) []string {
+func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMessage, roles *RecipientLedger) []string {
 	var issues issueList
 	to, published := map[string][]sentRequest{}, map[sentFrom]bool{}
 	for _, s := range sent {
@@ -474,26 +474,39 @@ func (p jvPhase) addressedIssues(sent []sentRequest, copies map[uint64]StoredMes
 		}
 		wrong.note(m.Role != "" && !m.keptAs(first, again) || m.Role == "" && !m.KeepUntil.IsZero(), "messages kept until another time than their role's window gives", m.Subject, m.StoredAt)
 		wrong.note(copied && (m.Role != origin.Role || m.EventID != origin.EventID || m.SenderSession != origin.SenderSession), "forwards of another message than their kept copy", m.Subject, m.StoredAt)
-		if !p.undisturbed() || m.Control || copied || m.Family == "envoy_takeover" {
+		wrong.note(m.controlWake() && m.Subject != bus.LegionWakeTopic, "wakes of the harness's own messages on another subject", m.Subject, m.StoredAt)
+		// A drive or a planted fault stores some messages itself, also a role's for a session without it.
+		staged := m.Control && p.undisturbed()
+		wrong.note(m.Role != "" && direct && !staged && !roles.mayHold(m.Role, session, m.StoredAt), "messages to a role on the subject of a session that did not hold it", m.Subject, m.StoredAt)
+		if m.Control || copied || m.Family == "envoy_takeover" {
 			continue
 		}
 		key := "send_role " + contracts.RoleTopicPrefix + m.Role
 		if m.Role == "" {
 			if key = "send_direct " + session; !direct {
-				wrong.note(m.SenderSession != "" && !published[sentFrom{m.Subject, m.SenderSession}], "messages from a sender that no stored request names", m.Subject, m.StoredAt)
+				wrong.note(p.undisturbed() && m.SenderSession != "" && !published[sentFrom{m.Subject, m.SenderSession}], "messages from a sender that no stored request names", m.Subject, m.StoredAt)
 				continue
 			}
 		}
 		all := to[key]
 		at := sort.Search(len(all), func(i int) bool { return all[i].started.After(m.StoredAt) })
-		open := slices.DeleteFunc(slices.Clone(all[max(0, at-objectReads):at]), func(s sentRequest) bool { return s.answered.Before(m.StoredAt) })
+		open := slices.DeleteFunc(slices.Clone(all[max(0, at-objectReads):at]), func(s sentRequest) bool {
+			return s.answered.Before(m.StoredAt) && (p.undisturbed() || !s.leftOpen() || m.StoredAt.Sub(s.answered) > changeWithin)
+		})
 		wrong.note(len(open) == 0, "messages that no stored request of the phase sent", m.Subject, m.StoredAt)
-		wrong.note(len(open) > 0 && !slices.ContainsFunc(open, func(s sentRequest) bool { return s.source == m.SenderSession }), "messages from another sender than the request that sent them names", m.Subject, m.StoredAt)
+		wrong.note(p.undisturbed() && len(open) > 0 && !slices.ContainsFunc(open, func(s sentRequest) bool { return s.source == m.SenderSession }), "messages from another sender than the request that sent them names", m.Subject, m.StoredAt)
 	}
 	for _, what := range slices.Sorted(maps.Keys(wrong)) {
 		issues.addf("phase %s holds %d %s, the first of %s", p.Name, wrong[what].count, what, wrong[what].first)
 	}
 	return issues
+}
+
+// leftOpen says that the answer, or none, did not tell whether the stream took the message, which it can
+// then still store.
+func (s sentRequest) leftOpen() bool {
+	status, err := strconv.Atoi(s.status)
+	return err != nil && s.status != answerPubAck && s.status != answerFlushed || err == nil && status/100 == 5
 }
 
 type (

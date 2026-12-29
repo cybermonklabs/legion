@@ -43,6 +43,8 @@ type madeDrive struct {
 	reloads  []HarnessReload
 	fields   jobj
 	last     time.Time
+
+	unfollowed *[]string // the subjects of the messages stored that no session follows
 }
 
 // madeBuild is what the build that a drive runs shows: the two failed requests, and whether it sends
@@ -68,7 +70,7 @@ func madeDrivesFrom(c *madeCase, build madeBuild) *madeCase {
 		f, received := &p.Frames[i], stored.Add(time.Millisecond)
 		f.StoredAt, f.ReceivedAt, f.AnsweredAt, f.ReceiptAt = stored, received, received, &received
 	}
-	seq, messages, said := p.StoredMessages[len(p.StoredMessages)-1].StreamSeq, []StoredMessage{}, map[string]*bytes.Buffer{}
+	seq, messages, unfollowed, said := p.StoredMessages[len(p.StoredMessages)-1].StreamSeq, []StoredMessage{}, []string{}, map[string]*bytes.Buffer{}
 	steps := map[string]func(d *madeDrive){
 		"interest_registration":      (*madeDrive).registers,
 		mentionDrive:                 func(d *madeDrive) { d.holdsMention(build.mentionFirst) },
@@ -84,7 +86,7 @@ func madeDrivesFrom(c *madeCase, build madeBuild) *madeCase {
 	for _, event := range slices.SortedFunc(slices.Values(c.run.Phases[0].Events), func(a, b ScheduledEvent) int { return cmp.Compare(a.At, b.At) }) {
 		if make, known := steps[event.Name]; known {
 			begun := p.StartedAt.Add(event.At)
-			d := &madeDrive{madeCase: c, p: p, name: event.Name, begun: begun, last: begun, seq: &seq, messages: &messages, said: said, from: map[string]int{}, evidence: []EventEvidence{}, fields: jobj{}}
+			d := &madeDrive{madeCase: c, p: p, name: event.Name, begun: begun, last: begun, seq: &seq, messages: &messages, unfollowed: &unfollowed, said: said, from: map[string]int{}, evidence: []EventEvidence{}, fields: jobj{}}
 			for instance, output := range said {
 				d.from[instance] = bytes.Count(output.Bytes(), []byte("\n"))
 			}
@@ -96,6 +98,10 @@ func madeDrivesFrom(c *madeCase, build madeBuild) *madeCase {
 		p.StoredMessages = append(p.StoredMessages, StoredMessage{StreamSeq: m.StreamSeq, Control: true})
 	}
 	p.count(len(p.Frames))
+	for _, subject := range unfollowed {
+		p.UnfollowedStored[madeFamilySubject(eventline.SubjectFamily(subject))]--
+		p.UnfollowedStored[subject]++
+	}
 	p.StoredMessages = append(slices.DeleteFunc(p.StoredMessages, func(held StoredMessage) bool {
 		return slices.ContainsFunc(messages, func(m StoredMessage) bool { return m.StreamSeq == held.StreamSeq })
 	}), messages...)
@@ -370,6 +376,7 @@ func (d *madeDrive) handsBack() {
 		seq := *d.seq
 		d.calls("publish", answerPubAck, 3000+10*i, 3001+10*i, func(a *workloadAnswer) {
 			a.Transport, a.Subject, a.StreamSeq = answerJetStream, new(handbackSubject+id+handbackSubjectEnd), &seq
+			*d.unfollowed = append(*d.unfollowed, *a.Subject)
 		})
 		delivery := DriveMessage{EventID: id, Receiver: holder.Receiver, StreamSeq: seq, Consumer: holder.Consumer, Count: 1, At: d.at(3002 + 10*i)}
 		if deliveries = append(deliveries, delivery); slices.Contains(waiting, id) {

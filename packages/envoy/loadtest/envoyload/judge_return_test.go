@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 func TestEveryLoadCheckRequiresItsBuilds(t *testing.T) {
@@ -672,6 +674,116 @@ func TestTheLoadOfAReplayCountsNoWebhook(t *testing.T) {
 	}
 }
 
+// Beside an event a message can lie unread, so only its request and its role's holder say whom it was for.
+func TestAStoredMessageGoesWhereItsRequestAndItsRoleSay(t *testing.T) {
+	t.Parallel()
+	const (
+		session, other = "load-session-a", "load-session-b"
+		role           = "load-role-1"
+		unsent         = "1 messages that no stored request of the phase sent"
+		unheld         = "1 messages to a role on the subject of a session that did not hold it"
+	)
+	stored := madeAt(time.Minute)
+	at := func(ms int) time.Time { return stored.Add(time.Duration(ms) * time.Millisecond) }
+	send := func(kind, target, status string, started, answered int) []sentRequest {
+		return []sentRequest{{kind: kind, target: target, source: "load-session-c", status: status, started: at(started), answered: at(answered)}}
+	}
+	claim := func(session, change string, asked, answered int) RoleClaim {
+		return RoleClaim{Role: role, SessionID: session, Change: change, AskedAt: at(asked), AnsweredAt: new(at(answered))}
+	}
+	held := []RoleClaim{claim(session, ChangeClaim, -9000, -8999)}
+	toRole := send("send_role", contracts.RoleTopicPrefix+role, "200", -1, 1)
+	for _, row := range []struct {
+		name    string
+		subject string
+		role    string
+		event   string
+		sent    []sentRequest
+		claims  []RoleClaim
+		says    string
+	}{
+		{"a direct message of its request", session, "", "absent_recipients", send("send_direct", session, "200", -1, 1), nil, ""},
+		{"a direct message told as one to another session", other, "", "absent_recipients", send("send_direct", session, "200", -1, 1), nil, unsent},
+		{"a direct message stored after an answer that left it open", session, "", "kill_nats_server", send("send_direct", session, "503", -2000, -1), nil, ""},
+		{"a direct message stored after a request that got no answer", session, "", "kill_nats_server", send("send_direct", session, "timeout", -2000, -1), nil, ""},
+		{"a direct message stored long after an answer that left it open", session, "", "kill_nats_server", send("send_direct", session, "503", -70_000, -61_000), nil, unsent},
+		{"a direct message stored after an answer that refused it", session, "", "kill_nats_server", send("send_direct", session, "404", -2000, -1), nil, unsent},
+		{"a direct message stored after its answer", session, "", "kill_nats_server", send("send_direct", session, "200", -2000, -1), nil, unsent},
+		{"a direct message stored after an open answer with no event", session, "", "", send("send_direct", session, "503", -2000, -1), nil, unsent},
+		{"a role message to its holder", session, role, "absent_recipients", toRole, held, ""},
+		{"a role message told as one to another session", other, role, "absent_recipients", toRole, held, unheld},
+		{"a role message told as one to another session with no event", other, role, "", toRole, held, unheld},
+		{"a role message to the former holder", session, role, "absent_recipients", toRole, append(held[:1:1], claim(other, ChangeClaim, -5000, -4999)), unheld},
+		{"a role message to either holder while the role changes hands", session, role, "absent_recipients", toRole, append(held[:1:1], claim(other, ChangeClaim, -5, 5)), ""},
+		{"a role message that no request sent", session, role, "absent_recipients", nil, held, unsent},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m := StoredMessage{StreamSeq: 7, Subject: contracts.LegacyAgentSubject(row.subject), StoredAt: stored, SenderSession: "load-session-c", Role: row.role}
+			if row.role != "" {
+				m.EventID, m.KeepUntil = "made", stored.Add(roleholder.KeptRoleWindow)
+			}
+			p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", RampEndAt: madeAt(0), EndedAt: madeAt(time.Hour)}, StoredMessages: []StoredMessage{m}}
+			if row.event != "" {
+				p.Events = []string{row.event}
+			}
+			said := strings.Join(p.addressedIssues(row.sent, nil, RecipientChanges{Claims: row.claims}.ledger()), "; ")
+			if row.says == "" && said != "" || !strings.Contains(said, row.says) {
+				t.Errorf("the phase says %q, want %q", said, row.says)
+			}
+		})
+	}
+}
+
+// The drive of an undecodable envelope stores a role's frame for a session without the role on purpose.
+func TestOnlyADriveStoresARolesMessageForASessionWithoutIt(t *testing.T) {
+	t.Parallel()
+	stored := madeAt(time.Minute)
+	for event, says := range map[string]string{"undecodable_role_envelope": "", "absent_recipients": "1 messages to a role on the subject of a session that did not hold it"} {
+		p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", Events: []string{event}},
+			StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: contracts.LegacyAgentSubject("load-session-a"), Role: "load-role-1", EventID: "made", StoredAt: stored, KeepUntil: stored.Add(roleholder.KeptRoleWindow), Control: true}}}
+		if said := strings.Join(p.addressedIssues(nil, nil, RecipientChanges{}.ledger()), "; "); says == "" && said != "" || !strings.Contains(said, says) {
+			t.Errorf("beside %s the phase says %q, want %q", event, said, says)
+		}
+	}
+}
+
+func TestAWakeIsOnTheLaneOfWakes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ subject, says string }{
+		{bus.LegionWakeTopic, ""},
+		{bus.LegionWakeTopic + "-changed", "1 wakes of the harness's own messages on another subject"},
+	} {
+		p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", Events: []string{"absent_recipients"}},
+			StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: row.subject, Family: wakeFamily, StoredAt: madeAt(time.Minute), Control: true}}}
+		if said := strings.Join(p.addressedIssues(nil, nil, RecipientChanges{}.ledger()), "; "); row.says == "" && said != "" || !strings.Contains(said, row.says) {
+			t.Errorf("a wake on %s reads %q, want %q", row.subject, said, row.says)
+		}
+	}
+}
+
+// A lost message fails its run. Told as one to a session that was absent, it only counts as that.
+func TestALostMessageIsNoMessageToAnAbsentSession(t *testing.T) {
+	t.Parallel()
+	const present, absent, sender = 2, 1, 3
+	for _, row := range []struct {
+		name         string
+		told         int
+		role         string
+		clause, says string
+	}{
+		{"a direct message that was lost", present, "", "events.no-loss", "lost"},
+		{"a direct message told as one to an absent session", absent, "", "whole", "messages that no stored request of the phase sent"},
+		{"a role message that was lost", present, "load-role-lost", "events.no-loss", "lost"},
+		{"a role message told as one to an absent session", absent, "load-role-lost", "whole", "messages to a role on the subject of a session that did not hold it"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			judgeEvidence(t, "h-v-event-faults", madeLost(present, row.told, sender, row.role).jobj(), JudgeOptions{}, evidenceRow{clause: row.clause, says: row.says})
+		})
+	}
+}
+
 func TestAStoredMessageNamesTheSenderOfItsRequest(t *testing.T) {
 	t.Parallel()
 	const (
@@ -703,7 +815,7 @@ func TestAStoredMessageNamesTheSenderOfItsRequest(t *testing.T) {
 			t.Parallel()
 			p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", RampEndAt: madeAt(0), EndedAt: madeAt(time.Hour)},
 				StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: row.subject, StoredAt: stored, SenderSession: row.sender}}}
-			said := strings.Join(slices.Concat(p.publishedIssues(row.sent), p.addressedIssues(row.sent, nil)), "; ")
+			said := strings.Join(slices.Concat(p.publishedIssues(row.sent), p.addressedIssues(row.sent, nil, RecipientChanges{}.ledger())), "; ")
 			if row.says == "" && said != "" || !strings.Contains(said, row.says) {
 				t.Errorf("the phase says %q, want %q", said, row.says)
 			}

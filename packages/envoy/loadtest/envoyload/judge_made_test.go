@@ -721,6 +721,31 @@ func madeUndecided() *madeCase {
 	return c
 }
 
+// madeLost is the events run with one more message, which a request sent to the session or to the role
+// that it holds, and which nobody received. The record tells it as one to the session told.
+func madeLost(session, told, sender int, role string) *madeCase {
+	c := madeEvents()
+	p := &c.phases[0]
+	last := p.StoredMessages[len(p.StoredMessages)-1]
+	stored := last.StoredAt.Add(30 * time.Second) // once each event of the phase has ended
+	message := StoredMessage{StreamSeq: last.StreamSeq + 1, Subject: contracts.LegacyAgentSubject(madeSession(told)), Family: "agent", SenderSession: madeSession(sender), EventID: "made-lost", StoredAt: stored, Bytes: madeMessageBytes}
+	call := c.answer(p, "send_direct", uint64(p.RequestAnswers.Count+1), stored.Add(-500*time.Microsecond))
+	call.SourceSession, call.SessionID = message.SenderSession, new(madeSession(session))
+	answers := &p.Answers.SendDirect
+	if role != "" {
+		message.RecipientKind, message.Role, message.KeepUntil = RecipientRole, role, stored.Add(roleholder.KeptRoleWindow)
+		c.claims = append(c.claims, RoleClaim{Role: role, Change: ChangeClaim, SessionID: madeSession(session), AskedAt: stored.Add(-time.Second), AnsweredAt: new(stored.Add(-time.Second))})
+		call.Kind, call.SessionID, call.Topic = "send_role", nil, new(contracts.RoleTopicPrefix+role)
+		answers = &p.Answers.SendRole
+	}
+	*answers = AnswerSummary{LatencySummary: latencySummary([]float64{1, 1}), ByStatus: map[string]int{"200": 2}}
+	p.RequestAnswers.Parts, p.RequestAnswers.Count = append(p.RequestAnswers.Parts, c.part(workloadEventLine{call.At, "request_answer", call})), p.RequestAnswers.Count+1
+	p.StoredMessages = append(p.StoredMessages, message)
+	p.UnfollowedStored[madeFamilySubject(message.Family)]--
+	c.recountAs(p)
+	return c
+}
+
 func madeDroppedSeries() *madeCase {
 	return madeWithoutSeries("runs/controls/h-v-job-drop-listener-series.yaml")
 }
