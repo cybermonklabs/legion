@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
-    The event store's views for every reader now leave out the GitHub and CI rows of each repository of a private project, also when two Dispatch processes stored that project's repositories in the same millisecond and each list lacks a repository of the other. Before, the store took either list, so the rows of a repository on the other list alone could be read until the next pass, a minute later.
+    With an event store configured, Dispatch now corrects a project's repositories there after two Dispatch processes stored different lists of them in the same millisecond. Before, each pass compared Dispatch's database with one of the two lists only, and stored nothing when that list was right. The event store could still use the other list, and it then showed every reader the GitHub and CI rows of a private project's repository that the other list lacks.
+    The next pass that succeeds now stores the project's list again, and only that list counts from then on. Passes run about a minute apart, but a pass that fails corrects nothing, so the wrong list can stay for longer than a minute while passes fail.
 time: 2026-12-29T06:15:00Z
 custom:
     Issue: INFRA-7369

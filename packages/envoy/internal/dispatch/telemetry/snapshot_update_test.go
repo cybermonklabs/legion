@@ -17,6 +17,7 @@ func TestASnapshotStoresEachProjectTheStoreHoldsOtherwise(t *testing.T) {
 	held := strings.Join([]string{
 		`{"project":"PB","held_visibility":"public","newest_event_id":7,"held_repositories":["acme/pub"]}`,
 		`{"project":"PV","held_visibility":"private","newest_event_id":9,"held_repositories":[]}`,
+		`{"project":"PT","held_visibility":"private","newest_event_id":11,"held_repositories":["acme/tied"],"repositories_disagree":1}`,
 	}, "\n") + "\n"
 	asHeld := []Visibility{
 		{Project: "PB", Visibility: "public", EventID: 3, Repositories: []string{"acme/pub"}},
@@ -33,6 +34,8 @@ func TestASnapshotStoresEachProjectTheStoreHoldsOtherwise(t *testing.T) {
 		want     []string
 	}{
 		{"what the store holds, read with a lower event id", asHeld, 0, nil},
+		{"disagreeing newest rows whose selected list already matches", changedTo(Visibility{Project: "PT", Visibility: "private", EventID: 11, Repositories: []string{"acme/tied"}}), 0,
+			[]string{`{"project_key":"PT","visibility":"private","event_id":11,"is_snapshot":1,"repositories":["acme/tied"]}`}},
 		{"a repository the store does not hold", changedTo(Visibility{Project: "PV", Visibility: "private", EventID: 9, Repositories: []string{"acme/new"}}), 0,
 			[]string{`{"project_key":"PV","visibility":"private","event_id":9,"is_snapshot":1,"repositories":["acme/new"]}`}},
 		{"a project made private with no event", changedTo(Visibility{Project: "PB", Visibility: "private", EventID: 3, Repositories: []string{"acme/pub"}}), 0,
