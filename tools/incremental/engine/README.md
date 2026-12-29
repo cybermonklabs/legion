@@ -63,6 +63,10 @@ It says nothing of the other rights, the owner or the times of the file.
 If a unit writes to a file that is no output of it, or makes or removes something in a directory, ask `{"may": ["data.txt", "write"]}` too: may this user do that?
 The other two words are `read` and `run`; for a directory they mean to list it and to go through it.
 The kernel answers `may`, so root gets `yes` whatever the mode is.
+A plug-in that asks `may` only after its run gets what is so then.
+So where a right went or came while the unit ran, the engine takes the record as not complete, and the unit runs again.
+A plug-in that gives its own answer has to give the one from the moment of the use.
+A right to a directory that was gone for a while and is back, with a new name in the directory after that, is not seen.
 If a unit depends on the owner or the times, ask a question of your own.
 `dir_without` and `others_in` both give the names in a directory without some that you name.
 They differ where the directory is not there: `dir_without` says so, and `others_in` says that there are no other names.
@@ -410,6 +414,9 @@ The store is a directory.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
+It also keeps each "yes" to a `may` for as long as these, the user (with its groups and capabilities) and the mounts stay the same, so such a question costs no call.
+Another mode, owner or access list moves the time.
+One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
