@@ -536,3 +536,20 @@ test.each([
     expect(messages(rig)).toEqual(["m1"]);
   }
 );
+
+test("rule 13: a restart whose whole list hears changed signs in on the other list before it reads", () => {
+  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+  const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  const other = { ...list, list_seq: 12n, topics: ["T"] };
+  rig.answer("list", { status: "changed", context_id: "c", list: other });
+  saveAll(rig);
+  expect(rig.calls("list")).toHaveLength(3);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, whole: false, base: { log_id: "l1", list_seq: 12n }, add: [] },
+  });
+  expect(rig.calls("mail")).toEqual([]);
+  rig.answer("list", { ...STORED, list: { ...other, list_seq: 13n } });
+  expect(rig.calls("mail")).toHaveLength(1);
+});
