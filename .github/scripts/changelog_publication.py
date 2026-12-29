@@ -451,27 +451,72 @@ STEP_OUTPUT_LINES = {
 }
 
 
+SOURCE_BY_TAG = 'result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" "$RELEASE_TAG_PREFIX" --tag "$RELEASE_TAG")'
+WRITE_CURRENT = r'''case "$result" in
+  current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
+  *) exit 1 ;;
+esac'''
+INFRA_SOURCE = f'''if [ -n "$VERSION" ]; then
+  {SOURCE_BY_TAG}
+else
+  result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-aws-v --tag "envoy-infra-aws-v$AWS_VERSION")
+fi
+{WRITE_CURRENT}'''
+WORKER_SOURCE_CHECK = r'''check() {
+  local family=$1 prefix=$2 output=$3 state tag result value=false
+  state=$(jq -er --arg family "$family" '.[$family].state' <<< "$PLAN")
+  case "$state" in
+    reserved)
+      tag=$(jq -er --arg family "$family" '.[$family].tag' <<< "$PLAN")
+      result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" "$prefix" --tag "$tag")
+      case "$result" in
+        current=true|current=false) value=${result#current=} ;;
+        *) exit 1 ;;
+      esac ;;
+    skipped) value=true ;;
+    superseded|deferred) ;;
+    *) exit 1 ;;
+  esac
+  printf '%s=%s\n' "$output" "$value" >> "$GITHUB_OUTPUT"
+}'''
+
+
+def worker_source_families(job_id):
+    legion = (("LEGION", "legion", "current"),)
+    if job_id == "publish_worker":
+        return legion
+    return (*legion, ("PI_ENVOY", "pi_envoy", "pi_envoy"), ("PI_LEGION", "pi_legion", "pi_legion"),
+            ("PI_DISPATCH", "pi_dispatch", "pi_dispatch"), ("CLAUDE", "claude_envoy", "claude"))
+
+
+def source_writer(filename, job_id, step_id, output):
+    if filename == WORKER_WORKFLOW and step_id == "source":
+        families = worker_source_families(job_id)
+        if output in {field for _, _, field in families}:
+            return "\n".join([WORKER_SOURCE_CHECK, *(
+                f'check {family} "${prefix}_TAG_PREFIX" {field}' for prefix, family, field in families
+            )])
+    if output == "current":
+        if filename == INFRA_WORKFLOW:
+            return INFRA_SOURCE
+        if filename == LISTENER_WORKFLOW or step_id == "legion_source":
+            return f"{SOURCE_BY_TAG}\n{WRITE_CURRENT}"
+    return None
+
+
 def check_step_output(filename, job_id, step, output, detail):
     step_id = step["id"]
     if filename == PLAN_WORKFLOW or step_id in ("worker_ready", "pi_dispatch_exists"):
         return
-    lines = {line.strip() for line in step.get("run", "").splitlines()}
-    if filename == WORKER_WORKFLOW and step_id == "source":
-        family = {"current": "legion", "claude": "claude_envoy"}.get(output, output)
-        prefix = "CLAUDE" if family == "claude_envoy" else family.upper()
-        expected = {
-            f'check {family} "${prefix}_TAG_PREFIX" {output}',
-            r'''printf '%s=%s\n' "$output" "$value" >> "$GITHUB_OUTPUT"''',
-            'result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" "$prefix" --tag "$tag")',
-        }
-    elif output == "current" and (filename in (LISTENER_WORKFLOW, INFRA_WORKFLOW) or step_id == "legion_source"):
-        expected = {
-            'result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" "$RELEASE_TAG_PREFIX" --tag "$RELEASE_TAG")',
-            r'''current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;''',
-        }
-    else:
-        expected = {STEP_OUTPUT_LINES.get((filename, job_id, step_id, output))}
-    require(expected <= lines, f"{detail}: disconnected step output {output}")
+    program = step.get("run", "").strip()
+    expected_writer = source_writer(filename, job_id, step_id, output)
+    if expected_writer is not None:
+        require(program == expected_writer and step.get("shell", "bash") == "bash",
+                f"{detail}: disconnected step output {output}")
+        return
+    expected_line = STEP_OUTPUT_LINES.get((filename, job_id, step_id, output))
+    require(expected_line in {line.strip() for line in program.splitlines()},
+            f"{detail}: disconnected step output {output}")
 
 
 def publication_bindings(filename, job_id, step_id):
@@ -482,12 +527,9 @@ def publication_bindings(filename, job_id, step_id):
         if step_id == "validated":
             return {"BUILDS": "inputs.builds", "PLAN": WORKER_PLAN_OUTPUT}
         if step_id == "source":
-            families = (("LEGION", "legion"),)
-            if job_id == "publish":
-                families += (("PI_ENVOY", "pi_envoy"), ("PI_LEGION", "pi_legion"),
-                             ("PI_DISPATCH", "pi_dispatch"), ("CLAUDE", "claude_envoy"))
+            families = worker_source_families(job_id)
             return {"PLAN": WORKER_PLAN_OUTPUT, **{
-                name + "_TAG_PREFIX": f"{WORKER_PLAN}.{family}.tag_prefix" for name, family in families
+                name + "_TAG_PREFIX": f"{WORKER_PLAN}.{family}.tag_prefix" for name, family, _ in families
             }}
         if step_id in ("worker", "worker_version"):
             return {"PRESENT": "steps.held.outputs.present"}

@@ -53,6 +53,12 @@ def step_named(job, name):
     return step
 
 
+def stop_before_current_output(source):
+    call, newline, rest = source.partition("\n")
+    assert newline and "release-current-source.sh" in call
+    return call + "\nexit 0\n" + rest
+
+
 def jobs_reached_by_needs(workflow, job_id):
     pending = [job_id]
     visited = set()
@@ -271,6 +277,13 @@ class ReleasePublicationWiringTest(unittest.TestCase):
             with self.subTest(target=label, field=field):
                 self.assert_refuses_publication(fixtures, target, {field: value}, rf"\b{label}\b")
 
+    def test_rejects_listener_source_that_succeeds_without_a_current_output(self):
+        fixtures = self.fixtures()
+        _, _, _, publishers = fixtures
+        source = step_named(publishers[1]["jobs"]["publish"], "source")
+        self.assert_refuses_publication(fixtures, source, {"run": stop_before_current_output(source["run"])},
+                                        r"release-envoy-listener\.yaml:publish:source")
+
     def test_rejects_disconnected_transitive_publication_needs(self):
         fixtures = self.fixtures()
         _, _, release, _ = fixtures
@@ -424,11 +437,14 @@ class ReleasePlannedNotesTest(ReleaseWorkflowTestCase):
         notes = b"## Listener fixture\n\nThese bytes must reach the release.\n\n\n"
         steps = ("source", "listener_notes", "download_legion_envoy_notes", "listener_checksums",
                  "listener_release", "listener_latest", "listener_pin")
-        for arm, condition in (*FALSE_CONDITIONS, ("clean", None)):
+        for arm, condition in (*FALSE_CONDITIONS, ("missing-output", None), ("clean", None)):
             with self.subTest(arm=arm):
                 listener = copy.deepcopy(load_workflow(filename))
+                source = step_named(listener["jobs"]["publish"], "source")
                 if condition is not None:
-                    step_named(listener["jobs"]["publish"], "source")["if"] = condition
+                    source["if"] = condition
+                if arm == "missing-output":
+                    source["run"] = stop_before_current_output(source["run"])
                 with patch("release_workflows_test.load_workflow", side_effect=lambda name: (
                     listener if name == filename else load_workflow(name)
                 )):
@@ -448,14 +464,18 @@ class ReleasePlannedNotesTest(ReleaseWorkflowTestCase):
                 creates = run.ledger("gh-release-create-attempt", "gh-release-create")
                 downloaded = run.root / "envoy_publish__publish/temp/notes/legion_envoy/release-notes.md"
                 receipt = run.root / f"events.{tag}.md"
-                if condition is None:
+                if arm == "clean":
                     self.assertEqual(outcomes, dict.fromkeys(steps, "success"))
                     self.assertEqual(creates, [("gh-release-create-attempt", tag), ("gh-release-create", tag)])
                     self.assertEqual(downloaded.read_bytes(), notes)
                     self.assertEqual(receipt.read_bytes(), notes)
                     self.assertTrue((run.world.releases / tag).is_file())
                 else:
-                    self.assertEqual(outcomes, dict.fromkeys(steps, "skipped"))
+                    expected = dict.fromkeys(steps, "skipped")
+                    if arm == "missing-output":
+                        expected["source"] = "success"
+                        self.assertNotIn("current", run.step_results[job]["source"]["outputs"])
+                    self.assertEqual(outcomes, expected)
                     self.assertEqual(creates, [])
                     self.assertFalse(downloaded.exists())
                     self.assertFalse(receipt.exists())
