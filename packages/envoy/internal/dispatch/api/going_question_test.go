@@ -3,16 +3,20 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -180,6 +184,110 @@ func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 		case !read.mounted && err == nil:
 			t.Errorf("the command bar reads %s: status %d and no error, want an error that it reads no such route", read.path, got.Status)
 		}
+	}
+}
+
+const commandBarLines = "/api/v2/going-lines"
+
+func TestTheFirstLineIsWhatTheTypedDecisionsReadInTheWords(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	script := startChangePlanner(t, w.server, &scriptedDecisions{}, "")
+	for _, row := range []struct {
+		words string
+		yes   []string
+		line  string
+	}{
+		{"csv export", nil, question.LineSearch},
+		{"how many open bugs are there", []string{"asks"}, question.LineAsk},
+		{"close FERRY-1", []string{"op:status"}, question.LineDo},
+		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo},
+		{"the ramp sticks in frost, make it a bug", []string{"op:create"}, question.LineFile},
+		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo},
+		{"FERRY-1", []string{"asks"}, question.LineSearch},
+	} {
+		script.Store(&scriptedDecisions{yes: row.yes})
+		res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: row.words,
+			Context: &goingContextInput{Project: commandWitnessProject}}, "")
+		requireCommandStatus(t, "read the first line", res, http.StatusOK)
+		if got := decodeBody[goingLine](t, res); got.Line != row.line || !got.Decided {
+			t.Errorf("%q gives the line %+v, want %s, decided", row.words, got, row.line)
+		}
+	}
+}
+
+func TestTheFirstLineIsAskWhenTheDecisionsGiveNoAnswerIn500Milliseconds(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	ended := make(chan struct{})
+	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-ended:
+		}
+	}))
+	testcleanup.Add(t, func() {
+		close(ended)
+		silent.Close()
+	})
+	w.server.deps.Decider = &Decider{timeout: time.Minute, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+		Kind: agentloop.SystemOne, BaseURL: silent.URL,
+		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
+	}}}
+	started := time.Now()
+	res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: "close FERRY-1"}, "")
+	requireCommandStatus(t, "read the first line", res, http.StatusOK)
+	if got, took := decodeBody[goingLine](t, res), time.Since(started); got.Line != question.LineAsk || got.Decided || took > 5*time.Second {
+		t.Fatalf("a decision model that never answers gives %+v after %s, want ask, not decided, soon after 500 ms", got, took)
+	}
+}
+
+func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp sticks in frost")
+	writer := &recordedWriter{answer: "[" + issue + "](1) waits for a spare part."}
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks", "op:status"}, picks: map[string]string{"status:" + issue: "done"}},
+		"", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+	path := w.ask(t, goingRunInput{Words: "why is " + issue + " still open, and close it", Line: "do"})
+	if run := w.reaches(t, path, "waiting"); run.Plan == nil || len(run.Plan.Rows) != 1 {
+		t.Fatalf("the run waits with %+v, want a plan of one row", run.Plan)
+	}
+	if got, want := w.replies(t, path), "["+issue+"](dispatch://"+issue+") waits for a spare part."; got != want {
+		t.Fatalf("the run replied %q before its plan, want the answer %q", got, want)
+	}
+	var then string
+	if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(data->>'then', '') from going_run_events
+		where run_id = $1::uuid and name = 'reply'`, strings.TrimPrefix(path, commandBarRuns+"/")).Scan(&then); err != nil || then != question.ThenPlan {
+		t.Fatalf("the reply says then %q (%v), want %q", then, err, question.ThenPlan)
+	}
+}
+
+func TestAnAnswerBeforeAPlanIsNotWrittenAgainAfterARestart(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp sticks in frost")
+	path := w.ask(t, goingRunInput{Words: "why is " + issue + " still open, and close it", Line: "do"})
+	planner := w.server.changePlanner(ctx)
+	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "before-restart"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	if err := (&changeWork{a: planner, run: *claim.Run}).show(ctx, "Replied", goingReplyFrame,
+		map[string]string{"text": "Answered before the restart.", "then": question.ThenPlan}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, claim.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	writer := &recordedWriter{answer: "Answered again."}
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks", "op:status"}, picks: map[string]string{"status:" + issue: "done"}},
+		"", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+	if run := w.reaches(t, path, "waiting"); run.Plan == nil {
+		t.Fatal("the run after the restart waits with no plan")
+	}
+	if got := w.replies(t, path); got != "Answered before the restart." {
+		t.Fatalf("replies = %q, want only the answer from before the restart", got)
 	}
 }
 

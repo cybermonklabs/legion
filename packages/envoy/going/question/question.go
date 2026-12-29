@@ -41,14 +41,16 @@ type Read struct {
 }
 
 // Request is the question, the page it was asked on, and the earlier turns of its conversation
-// that the person may still read, the oldest first.
+// that the person may still read, the oldest first. ThenPlan says a plan of the changes the same
+// words ask for comes after the answer.
 type Request struct {
-	Words   string
-	Issue   string
-	Project string
-	Path    string
-	Earlier []Turn
-	Now     time.Time
+	Words    string
+	Issue    string
+	Project  string
+	Path     string
+	Earlier  []Turn
+	Now      time.Time
+	ThenPlan bool
 }
 
 // Turn is an earlier question of the conversation and the answer it got. Withheld says the answer
@@ -86,11 +88,16 @@ type TextData struct {
 	Text string `json:"text"`
 }
 
-// ReplyData is the whole answer, with each link resolved, and the items it links.
+// ReplyData is the whole answer, with each link resolved, and the items it links. Then is "plan"
+// when a plan of the changes the same words ask for comes after it in the run.
 type ReplyData struct {
 	Text  string `json:"text"`
 	Items []Item `json:"items"`
+	Then  string `json:"then,omitempty"`
 }
+
+// ThenPlan is ReplyData's Then for an answer that a plan follows.
+const ThenPlan = "plan"
 
 // ErrNoWords is a writer that answered nothing.
 var ErrNoWords = errors.New("question: the model wrote no answer")

@@ -270,6 +270,29 @@ func TestASessionsTitleIsOneNameLinkedWholeToItsPage(t *testing.T) {
 	}
 }
 
+func TestTheFirstLineFollowsWhatTheWordsAskAndIsAskWithoutTheAnswerItNeeds(t *testing.T) {
+	yes, no := true, false
+	for _, row := range []struct {
+		reading Reading
+		line    string
+		decided bool
+	}{
+		{Reading{Writes: &Writes{Change: true}}, LineDo, true},
+		{Reading{Writes: &Writes{Change: true, Create: true}, Asks: &yes}, LineDo, true},
+		{Reading{Writes: &Writes{Create: true}, Asks: &yes}, LineDo, true},
+		{Reading{Writes: &Writes{Create: true}, Asks: &no}, LineFile, true},
+		{Reading{Writes: &Writes{Create: true}}, LineFile, true},
+		{Reading{Writes: &Writes{}, Asks: &yes}, LineAsk, true},
+		{Reading{Writes: &Writes{}, Asks: &no}, LineSearch, true},
+		{Reading{Writes: &Writes{}}, LineAsk, false},
+		{Reading{Asks: &no}, LineAsk, false},
+	} {
+		if line, decided := FirstLine(row.reading); line != row.line || decided != row.decided {
+			t.Errorf("writes %+v and asks %v give %s (decided %v), want %s (decided %v)", row.reading.Writes, row.reading.Asks, line, decided, row.line, row.decided)
+		}
+	}
+}
+
 func TestADayTheWordsNameIsASpanTheListingCanPick(t *testing.T) {
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	a := newAnswer(nil, Request{Words: "issues closed per week in OPS from 26 October to 22 November 2025, and since 2026-11-02", Now: now})
