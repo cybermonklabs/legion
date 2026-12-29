@@ -173,9 +173,12 @@ def test_a_program_that_lists_a_directory_above_the_project(
     )
     assert program["dirs"] == sorted([".", str(root.parent / "beside")])
     assert above["dirs"] == []
+    for name in ("node_modules", "package.json", "tsconfig.json", "jsconfig.json"):
+        assert {f"/{name}", str(root.parent / name)} <= {*program["files"]}
+        assert str(root.parent / name) in above["files"] and name not in above["files"]
     assert _stage._ABOVE in program["missed"] and _stage._ABOVE in above["missed"]
     assert stage["dirs"] == [str(root.parent)]
-    assert _stage._ABOVE not in stage["missed"]
+    assert stage["files"] == [] and _stage._ABOVE not in stage["missed"]
 
 
 def test_a_file_that_a_program_changes(root: pathlib.Path, stages: Stages) -> None:

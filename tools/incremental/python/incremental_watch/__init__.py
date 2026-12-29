@@ -18,7 +18,8 @@ the stage is kept. `missed` in its record, or `explain`, names each of the first
   after it was read: `random.seed(open("seed.txt").read())`, then `random.random()` in a later one;
 - the number of a line in the source: `work.__code__.co_firstlineno`, when a line is put above it;
 - all variables at once: `dict(os.environ)`;
-- the names in a directory above the project, where a program lists them: `subprocess.run(["ls", ".."])`;
+- the names in a directory above the project, where a program lists them, but for the four that bun
+  looks for there: `subprocess.run(["ls", ".."])`;
 - a variable that is another one in each session: `os.environ["PWD"]`;
 - what came over the network, and what a container read: `docker run image`;
 - what a program read that cannot have the library, such as one of Go, one that was linked without
