@@ -20,9 +20,50 @@ const markVariable = "INCREMENTAL_MARK"
 // used before that, it used only to start.
 const readyVariable = "LEGION_RECORD_READY"
 
-// home is a directory that one test process has for itself. It stands right below the directory for temporary files. So
-// no directory above it is one that is gone after the run, and a test that looks at each of them, as
-// filepath.EvalSymlinks(t.TempDir()) does, finds the same the next time.
+// place is the directory for all that this plug-in makes outside the project. It stays, so that the directory for temporary
+// files holds the same names in each run. It can be entered and not listed: some programs, such as Bun, list each
+// directory above the one they work in, and what runs beside them would be another answer each time.
+func place() (string, error) {
+	const enter = 0o311
+	for n := range 1000 {
+		name := filepath.Join(os.TempDir(), "gotests-"+strconv.Itoa(n))
+		if err := os.Mkdir(name, enter); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		// Another user can have made it, and then what is in it is not ours alone.
+		at, err := os.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		owner, known := at.Sys().(*syscall.Stat_t)
+		if known && at.IsDir() && int(owner.Uid) == os.Geteuid() && at.Mode().Perm()&^enter == 0 {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("each of the 1000 names gotests-* in %s is somebody else's", os.TempDir())
+}
+
+// takeAway removes a directory in the place, with all that is in it. os.RemoveAll cannot: it opens the directory above.
+func takeAway(dir string) error {
+	in, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for _, one := range in {
+		if err := os.RemoveAll(filepath.Join(dir, one.Name())); err != nil {
+			return err
+		}
+	}
+	return os.Remove(dir)
+}
+
+// home is a directory that one test process has for itself, in the place of the plug-in. No directory above it is one that
+// is gone after the run. So a test that looks at each of them, as filepath.EvalSymlinks(t.TempDir()) does, finds the same
+// the next time.
 //
 // The name says what runs in it and is the same in each run. The record holds that nothing was at that path before, and an
 // earlier record counts only if it holds all that a later run asked, which it could not with another name each time.
@@ -30,9 +71,13 @@ type home string
 
 // claim gives the home for these units, with what takes it away again. While another process has it, it is the next free one.
 func claim(units []string) (h home, leave func(), err error) {
-	name := digest(append([]string{strconv.Itoa(os.Getuid())}, units...)...)[:12]
+	where, err := place()
+	if err != nil {
+		return "", nil, err
+	}
+	name := digest(units...)[:12]
 	for n := range 1000 {
-		h = home(filepath.Join(os.TempDir(), "gotest-"+name+"-"+strconv.Itoa(n)))
+		h = home(filepath.Join(where, name+"-"+strconv.Itoa(n)))
 		free, err := lock(string(h) + ".lock")
 		if err != nil {
 			return "", nil, err
@@ -41,11 +86,11 @@ func claim(units []string) (h home, leave func(), err error) {
 			continue
 		}
 		// A process that was killed can have left it, and a test can leave a file there that nobody but it may remove.
-		if err := os.RemoveAll(string(h)); err != nil {
+		if err := takeAway(string(h)); err != nil {
 			free()
 			continue
 		}
-		return h, func() { _ = os.RemoveAll(string(h)); free() }, nil
+		return h, func() { _ = takeAway(string(h)); free() }, nil
 	}
 	return "", nil, fmt.Errorf("each of the 1000 directories %s-* is in use or cannot be removed", strings.TrimSuffix(string(h), "-999"))
 }
@@ -81,6 +126,10 @@ func lock(name string) (free func(), err error) {
 // temp is empty as the tests start.
 func (h home) temp() string { return filepath.Join(string(h), "tmp") }
 
+// counters is where a go command that a test starts counts how often it is used. Else it does so in files that all go
+// commands of the user share, and each run finds others there. A test that reads those is still one that read them.
+func (h home) counters() string { return filepath.Join(string(h), "counters") }
+
 // marks is where the recorder's hook writes, which makes it.
 func (h home) marks() string { return filepath.Join(string(h), "marks") }
 
@@ -88,7 +137,9 @@ func (h home) marks() string { return filepath.Join(string(h), "marks") }
 func (h home) number() string { return filepath.Join(string(h), "number") }
 
 func (h home) make() error {
-	return errors.Join(os.Mkdir(string(h), 0o755), os.Mkdir(h.temp(), 0o755))
+	// Without a new token the go command starts a process that looks for counters to send, and leaves it running.
+	local := filepath.Join(h.counters(), "local")
+	return errors.Join(os.Mkdir(string(h), 0o755), os.Mkdir(h.temp(), 0o755), os.MkdirAll(local, 0o755), os.WriteFile(filepath.Join(local, "upload.token"), nil, 0o644))
 }
 
 func (h home) holds(name string) bool {

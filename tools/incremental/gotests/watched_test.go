@@ -413,6 +413,95 @@ func TestATestThatResolvesItsTemporaryDirectoryIsKept(t *testing.T) {
 	w.expect("a file of another program in the directory for temporary files")
 }
 
+// Some programs list each directory above the one they work in, and what another test has there is nothing to them.
+func TestATestThatListsWhatIsAboveItsTemporaryDirectoryIsKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":        "package project\n",
+		"p_test.go":   "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestLists(t *testing.T) {\n\tfor at := os.TempDir(); at != filepath.Dir(at); at = filepath.Dir(at) {\n\t\t_, err := os.ReadDir(at)\n\t\tt.Log(at, err)\n\t\tif at == os.Getenv(\"PROJECT_ROOT\") {\n\t\t\treturn\n\t\t}\n\t}\n}\n",
+		"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n",
+	})
+	w.args = append(w.args, ".", "./b")
+	temporary := t.TempDir()
+	w.env = append(w.env, "TMPDIR="+temporary, "PROJECT_ROOT="+temporary)
+	w.settled()
+	w.write("b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) {}\n")
+	if lines, _ := w.lines(w.program, w.store); !strings.HasPrefix(byTest(lines)["TestLists"], "kept ") {
+		t.Errorf("another test has a directory of its own:\n%s", strings.Join(lines, "\n"))
+	}
+	if err := os.WriteFile(filepath.Join(temporary, "another program's"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if said := w.run()["TestLists"]; strings.HasPrefix(said, "kept ") {
+		t.Errorf("a new file in a directory that it lists: %s", said)
+	}
+}
+
+// Each go command counts itself in files that all go commands of the user share.
+func TestATestThatStartsTheGoCommandIsKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go": "package project\n",
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestStartsGo(t *testing.T) {
+	if out, err := exec.Command("go", "list", "-deps", ".").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+}
+
+func TestReadsTheCounters(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(os.Getenv("HOME"), ".config/go/telemetry/local/go@*.count"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if _, err := os.ReadFile(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+`,
+	})
+	home := t.TempDir()
+	w.unset = append(w.unset, "XDG_CONFIG_HOME")
+	for _, name := range []string{"GOCACHE", "GOMODCACHE"} {
+		out, err := exec.Command("go", "env", name).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.env = append(w.env, name+"="+strings.TrimSpace(string(out)))
+	}
+	w.env = append(w.env, "HOME="+home)
+	if ran := w.ran(); len(ran) != 2 {
+		t.Fatalf("at first these ran: %v", ran)
+	}
+	// The plug-in starts the go command itself and counts there. So the second test may run each time, and the first not.
+	if said := w.run()["TestStartsGo"]; !strings.HasPrefix(said, "kept ") {
+		t.Errorf("a test that starts the go command: %s", said)
+	}
+	cmd := exec.Command("go", "version")
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if counted, err := filepath.Glob(filepath.Join(home, ".config/go/telemetry/local/go@*.count")); err != nil || len(counted) == 0 {
+		t.Fatalf("the go command did not count itself: %v, %v", counted, err)
+	}
+	said := w.run()
+	if !strings.HasPrefix(said["TestStartsGo"], "kept ") {
+		t.Errorf("somebody else started the go command: %s", said["TestStartsGo"])
+	}
+	if strings.HasPrefix(said["TestReadsTheCounters"], "kept ") {
+		t.Errorf("another counter in a file that it reads: %s", said["TestReadsTheCounters"])
+	}
+}
+
 // An earlier record counts only if it holds each question that a later run asked. So nothing that this plug-in does for a
 // test may ask of a name that is new in each run.
 func TestAnEditThatIsTakenBackKeepsTheTests(t *testing.T) {
@@ -465,7 +554,12 @@ func TestTwoProcessesOfOneTestHaveTwoHomes(t *testing.T) {
 		t.Errorf("what a killed process left is in the way: %v", err)
 	}
 	leave()
-	if left, err := os.ReadDir(os.Getenv("TMPDIR")); err != nil || len(left) > 0 {
+	// The place itself stays. Nobody can list it, so that is changed here first.
+	where := filepath.Dir(string(first))
+	if err := os.Chmod(where, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(where); err != nil || len(left) > 0 {
 		t.Errorf("left behind: %v, %v", left, err)
 	}
 }

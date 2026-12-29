@@ -79,6 +79,9 @@ type process struct {
 // would hold on no machine of another size. 128 is what it takes itself on 16 processors.
 const arenas = "MALLOC_ARENA_MAX"
 
+// counters is the variable by which Go's own tests tell each program of Go where to count how often it is used.
+const counters = "TEST_TELEMETRY_DIR"
+
 // runner runs tests of one recorded binary, in the directory of their package.
 type runner struct {
 	binary, dir string
@@ -117,6 +120,9 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
 	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+p.home.marks(), "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
+	if _, given := os.LookupEnv(counters); !given {
+		cmd.Env = append(cmd.Env, counters+"="+p.home.counters())
+	}
 	if _, given := os.LookupEnv(arenas); !given {
 		cmd.Env = append(cmd.Env, arenas+"=128")
 	}

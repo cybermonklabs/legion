@@ -132,10 +132,14 @@ func run() error {
 	if p.ready != nil {
 		p.ready.analysed.dir = within(p.root, p.ready.dir)
 	}
-	if p.work, err = os.MkdirTemp("", "gotests-"); err != nil {
+	where, err := place()
+	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(p.work)
+	if p.work, err = os.MkdirTemp(where, "work-"); err != nil {
+		return err
+	}
+	defer takeAway(p.work)
 	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes}); err != nil {
 		return err
 	}

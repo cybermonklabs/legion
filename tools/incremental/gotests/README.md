@@ -69,14 +69,29 @@ A way that none of these runs took is not known, and an edit there keeps the tes
 
 ## A test that starts the go command
 
-Each go command counts itself in files that all go commands of the user share, and `go build` writes the time of its link step into the cache.
-So a test that starts `go` finds another file each time and is never kept, unless you say that these files are no input:
+Each go command counts itself in files that all go commands of the user share.
+Under this plug-in it does so in a directory of the test (`TEST_TELEMETRY_DIR`), so these counts are no input of the test.
+A test that reads the user's own counts still runs when they change.
+Two things are different for such a test than under `go test`:
+
+- `go env GOTELEMETRYDIR` names that directory, and `go env GOTELEMETRY` says `local` whatever the user chose.
+- A go command that gets an environment without that variable counts in the user's files, and the test then runs each time.
+
+`go build` also writes the time of its link step into the build cache.
+A test that links a program can find another file there each time. You can say that the cache is no input:
 
 ```sh
---accept "file: $(go env GOTELEMETRYDIR)" --accept "file: $(go env GOCACHE)"
+--accept "file: $(go env GOCACHE)"
 ```
 
 Then what is in the cache counts as right, as it does for `go build`.
+
+## Where the plug-in puts its files
+
+All that the plug-in makes outside the project is in one directory, `gotests-0` in the directory for temporary files. If that is another user's, the next number is taken.
+It stays after a run, and only what is in it is taken away. You can enter it but not list it, since some programs list each directory above the one they work in, as Bun does.
+So such a program finds no other test there. Root can list it all the same, and then such a test can run for nothing.
+After a run that was killed, `chmod u+r` lets you see and remove what is left.
 
 ## Another checkout
 
