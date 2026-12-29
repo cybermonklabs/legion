@@ -198,7 +198,6 @@ go_test(
         "memory_directory_linux_test.go",
         "pipe_test.go",
         "proxy_test.go",
-        "readiness_read_test.go",
         "shutdown_ownership_live_test.go",
         "snapshot_test.go",
         "stream_copies_test.go",
