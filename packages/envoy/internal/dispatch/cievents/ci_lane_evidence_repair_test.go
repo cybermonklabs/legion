@@ -139,10 +139,7 @@ func laneRepairRow(t *testing.T, pool *store.Pool, epoch, first, last int64) lan
 
 func laneRepairCursors(t *testing.T, pool *store.Pool) []lossCursor {
 	t.Helper()
-	cursors, err := collect(t.Context(), pool, pendingLossRanges, func(c *lossCursor) []any {
-		return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase,
-			&c.after.raw, &c.after.receipt, &c.after.guid, &c.receiptThrough, &c.receiptEpoch}
-	}, lossRangesPerPass)
+	cursors, err := collect(t.Context(), pool, pendingLossRanges, lossCursorRow, lossRangesPerPass)
 	if err != nil {
 		t.Fatalf("read the pending work rows: %v", err)
 	}

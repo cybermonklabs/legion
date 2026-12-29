@@ -180,6 +180,8 @@ type lossCursor struct {
 	receiptEpoch                       int64
 	phase                              string
 	after                              lossPosition
+	// proved is a red-commit stub, replaced by the implementation: PR-α's code never sets or reads it.
+	proved bool
 }
 
 type lossPosition struct {

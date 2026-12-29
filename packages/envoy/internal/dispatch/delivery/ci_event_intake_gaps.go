@@ -41,6 +41,11 @@ type ciStreamReading struct {
 	// startsAtFirst says the durable delivers from the stream's first copy (deliver policy all), so a
 	// replacement durable delivers every copy stored after it existed.
 	startsAtFirst bool
+	// Red-commit stubs, replaced by the implementation: PR-α's code never sets or reads these.
+	deliveries                             []ciDelivery
+	proveLoss, filterCovers, othersPending bool
+	lostFrom                               uint64
+	lostFromPublished                      time.Time
 }
 
 type ciPosition struct {
@@ -55,6 +60,10 @@ type ciPosition struct {
 	// changed it since (the position's publish provenance). Only then is it a lower bound for the
 	// copies after the position.
 	publishedKnown bool
+	// Red-commit stubs, replaced by the implementation: PR-α's code never sets or reads these.
+	deliveredSeq, deliveredConsumerSeq                     uint64
+	deliveredEpoch, deliveredCreated                       int64
+	deliveredKnown, deliveredAtUnknown, deliveredUnchained bool
 }
 
 // ciGap is one observation of a watch, and, once counted, what its count added. reason is the wire
@@ -124,6 +133,10 @@ type ciGapFinding struct {
 	gaps            []ciGap
 	recoveryUnknown string
 	incomplete      []ciLossWindow
+	// Red-commit stubs, replaced by the implementation: PR-α's code never sets or reads these.
+	frontier           ciDeliveryFrontier
+	unattributed       int
+	unattributedReason string
 }
 
 // publishBound is the lower publish bound the position gives the copies after it: the stored
@@ -251,16 +264,18 @@ var errCIDurableGone = errors.New("the durable is no longer on the hub")
 // lane only under the lane lock, as a test's watch does.
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
-	return watchCIPositionAs(ctx, pool, positionKey, cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration}, read, now)
+	return watchCIPositionAs(ctx, pool, positionKey, cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration},
+		ciLaneMemory{}, read, now)
 }
 
 // watchCIPositionAs reads the stream against the stored position in one transaction and records
 // what it observed. A watch of a lane that records loss takes the lane lock first (the copy lane
 // through TakeCILane, which records writer's generation and refuses while a newer writer holds the
 // lane), then the position row, then the rows it writes: work rows, one gap row per observation,
-// the open heads' owed marks, the count and close of its own epochs' rows, and the position.
+// the open heads' owed marks, the count and close of its own epochs' rows, and the position. memory
+// is a red-commit stub that PR-α's watch ignores; the implementation replaces it.
 func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string, writer cievents.CILaneWriter,
-	read func(context.Context) (ciStreamReading, error), now time.Time) (ciGapFinding, []ciGap, error) {
+	memory ciLaneMemory, read func(context.Context) (ciStreamReading, error), now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err

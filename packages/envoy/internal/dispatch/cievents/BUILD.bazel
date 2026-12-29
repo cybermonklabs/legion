@@ -4,6 +4,7 @@ go_library(
     name = "cievents",
     srcs = [
         "apply.go",
+        "ci_lane_delivery_red_stubs.go",
         "copy_token.go",
         "dispatch_checks.go",
         "doc.go",
@@ -57,6 +58,7 @@ go_test(
         "apply_lock_conflict_test.go",
         "apply_test.go",
         "changed_test.go",
+        "ci_lane_delivery_repair_test.go",
         "ci_lane_evidence_repair_test.go",
         "copy_token_test.go",
         "delivery_repo_test.go",

@@ -121,6 +121,8 @@ type CIIntake struct {
 	working     sync.WaitGroup
 	open        ciOpenMessages
 	openHeads   openHeadMarks
+	// seen is a red-commit stub, replaced by the implementation: PR-α's code never sets or reads it.
+	seen ciConsumerRead
 
 	heldMu  sync.Mutex
 	held    map[uint64]bool
@@ -871,7 +873,7 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	}
 	writer := cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration,
 		Holder: c.holder, HoldName: intakeHoldName(c.positionKey)}
-	finding, recorded, err := watchCIPositionAs(ctx, c.pool, c.positionKey, writer, read, time.Now())
+	finding, recorded, err := watchCIPositionAs(ctx, c.pool, c.positionKey, writer, ciLaneMemory{}, read, time.Now())
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
 		return err
@@ -923,6 +925,9 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 // readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
 // copies, so its retained head and the first unacknowledged delivery can supply age evidence.
 func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
+	if hook := c.tuning.beforeRead.Load(); hook != nil {
+		(*hook)(len(messages))
+	}
 	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
 	if err != nil {
 		return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("read stream %s: %w", c.stream, err)
@@ -934,12 +939,21 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 	if !consumer.Exists {
 		return ciStreamReading{}, consumer, errCIDurableGone
 	}
-	after, err := c.nats.CIStreamInfo(ctx, c.stream)
+	var after bus.NotificationStreamState
+	if hook := c.tuning.beforeClock.Load(); hook != nil {
+		err = (*hook)(consumer.Created)
+	}
+	if err == nil {
+		after, err = c.nats.CIStreamInfo(ctx, c.stream)
+	}
 	if err != nil {
 		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
 	}
 	if after.Epoch != stream.Epoch {
 		return ciStreamReading{}, consumer, fmt.Errorf("stream %s changed during its position watch", c.stream)
+	}
+	if hook := c.tuning.streamFirst.Load(); hook != nil {
+		stream.FirstSeq = (*hook)(stream.FirstSeq)
 	}
 	reading := ciStreamReading{
 		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,

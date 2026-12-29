@@ -33,6 +33,9 @@ type ciIntakeTuning struct {
 	watched                                     atomic.Pointer[func()]
 	beforePublish                               atomic.Pointer[func() error]
 	beforeCreate                                atomic.Pointer[func() error]
+	streamFirst                                 atomic.Pointer[func(seq uint64) uint64]
+	beforeRead                                  atomic.Pointer[func(batch int)]
+	beforeClock                                 atomic.Pointer[func(consumerCreated int64) error]
 }
 
 func newCIIntakeTuning() *ciIntakeTuning {
