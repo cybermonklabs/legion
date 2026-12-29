@@ -6,7 +6,7 @@ const STANDING: ReadonlySet<NodeState> = new Set(["live", "proposed", "settled"]
 const NODE_ADDRESS = /^dispatch:\/\/(?:[A-Z][A-Z0-9]*-\d+\/)?([a-z_]+)\/([^/?#\s]+)$/;
 
 /** A node the views draw: accepted, waiting or written by a person; never rejected or overtaken. An answer stands with its question. */
-export function stands(tree: AssembledTree, row: TreeRow): boolean {
+function stands(tree: AssembledTree, row: TreeRow): boolean {
   if (row.kind !== "answer") return STANDING.has(row.state);
   const question = row.parent === null ? undefined : tree.rows.get(row.parent);
   return question !== undefined && STANDING.has(question.state);

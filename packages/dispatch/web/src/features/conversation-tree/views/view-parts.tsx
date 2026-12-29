@@ -6,7 +6,7 @@ import { AgentName } from "../../refs/AgentName";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../../refs/text-references";
-import { type AssembledTree, firstLine, type TreeRow } from "../assemble";
+import { type AssembledTree, firstLine, isProposalKind, type TreeRow } from "../assemble";
 import { BULLET, rowDomId } from "../TreeRow";
 import { VIEW_WORDS } from "./view-words";
 
@@ -87,7 +87,7 @@ const BULLET_FILL: Record<BulletTone, { readonly fill: string; readonly ring: st
   requirement: { fill: "bg-page-statement", ring: "border-page-statement" },
 };
 
-export function toneOf(row: TreeRow): BulletTone {
+function toneOf(row: TreeRow): BulletTone {
   switch (row.kind) {
     case "requirement":
     case "check":
@@ -122,23 +122,24 @@ function BulletMark({
 /** A node drawn as in the outline: its bullet, which opens its place in the conversation, and its parts beside it. */
 export function Item({
   row,
-  tone = toneOf(row),
   children,
   ...part
 }: {
   readonly row: TreeRow;
-  readonly tone?: BulletTone;
   readonly children: ReactNode;
 } & Readonly<Record<`data-view-${string}`, string>>): ReactNode {
-  const hollow = (row.kind === "requirement" || row.kind === "check") && row.state === "proposed";
   return (
     <div className="grid min-w-0 grid-cols-[20px_minmax(0,1fr)] gap-x-1" {...part}>
       <OpenLink
-        className="grid h-[22px] w-5 place-items-center rounded-full outline-none hover:bg-page-guide focus-visible:bg-page-guide"
+        className="grid h-[22px] w-5 place-items-center rounded-full hover:bg-page-guide"
         id={row.id}
         label={VIEW_WORDS.open(firstLine(row.text || row.chosen.join(", "), 60))}
       >
-        <BulletMark hollow={hollow} row={row} tone={tone} />
+        <BulletMark
+          hollow={isProposalKind(row.kind) && row.state === "proposed"}
+          row={row}
+          tone={toneOf(row)}
+        />
       </OpenLink>
       <div className="min-w-0">{children}</div>
     </div>
