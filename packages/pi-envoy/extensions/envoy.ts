@@ -4914,7 +4914,6 @@ function installDelivery(
         wake: async () => {
           if (route.agentID === undefined) return;
           const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
-          if (parentSessionFile === undefined) return;
           try {
             await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
           } catch (error) {
