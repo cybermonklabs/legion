@@ -340,8 +340,7 @@ func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string,
 	return pauseHeldRows(ctx, tx, string(pauseHeldRowsSQL), project, now)
 }
 
-// PauseRelease names the times a resume's mark takes: Due selects the rows the pause holds, and
-// Released is stamped on them.
+// PauseRelease gives the due cutoff for pause wake markers and the end time for overdue age.
 type PauseRelease struct {
 	Due      time.Time
 	Released time.Time

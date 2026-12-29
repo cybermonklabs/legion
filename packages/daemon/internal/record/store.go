@@ -870,7 +870,9 @@ var owedStartsSQL = builtSQL(`select issue, created_at, id, coalesce(payload->>'
 		and (lease_until is null or lease_until <= now())
 	order by created_at, id`)
 
-const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null or outbox.lease_until <= $1)`
+const outboxUnleased = `(outbox.lease_until is null or outbox.lease_until <= $1)`
+
+const outboxUnleasedDue = `outbox.next_at <= $1 and ` + outboxUnleased
 
 var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from outbox older
 			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
@@ -972,16 +974,21 @@ var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`
 
-var pauseHeld builtSQL = `outbox.project = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree
+var pauseHeldUnrun builtSQL = `outbox.project = $2 and ` + outboxUnleased + ` and not ` + outboxPauseFree
+
+var pauseHeld builtSQL = pauseHeldUnrun + ` and outbox.next_at <= $1`
 
 var (
 	pauseHeldRowsSQL builtSQL = `select ` + outboxColumns + `, coalesce(outbox.payload->>'role', ''), coalesce(outbox.payload->>'claim', '') from outbox
 		where ` + pauseHeld + `
 		order by next_at, id`
 	markPauseHeldRowsSQL builtSQL = `with held as (update outbox
-		set held_by_pause = $3, hold_released_at = greatest(hold_released_at, $4) where ` + pauseHeld + `
+		set held_by_pause = case when outbox.next_at <= $1 then $3 else outbox.held_by_pause end,
+			hold_released_at = greatest(hold_released_at, $4)
+		where ` + pauseHeldUnrun + ` and (outbox.next_at <= $1 or
+			(outbox.kind in ` + lifecycleKindInList + ` and outbox.failing_since is not null))
 			returning ` + outboxColumns + `, coalesce(outbox.payload->>'role', '') as role, coalesce(outbox.payload->>'claim', '') as named)
-		select * from held order by next_at, id`
+		select * from held where next_at <= $1 order by next_at, id`
 )
 
 var treeIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"

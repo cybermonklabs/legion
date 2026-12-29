@@ -72,6 +72,21 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 			must(t, err)
 		}
 	})
+	var running OutboxRow
+	inTx(t, st, func(tx pgx.Tx) {
+		const issue = "LEGION-318"
+		row, err := NewOutboxRow(issue, SuperviseRequest{Op: "start", Tree: issue,
+			Role: claim.RoleImplementer, Generation: 1, Task: "implement it"}, now)
+		must(t, err)
+		id, err := records.EnqueueID(ctx, tx, row)
+		must(t, err)
+		var claimed bool
+		running, claimed, err = records.ClaimRow(ctx, tx, id, now, time.Minute)
+		must(t, err)
+		if !claimed {
+			t.Fatalf("could not lease start %d before pausing", id)
+		}
+	})
 	idsWhere := func(keep func(pauseQueued) bool) []int64 {
 		var out []int64
 		for i, queued := range pauseQueue {
@@ -194,6 +209,14 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 	if resumed.Pause.ID != pause.ID || len(released) != len(want) {
 		t.Fatalf("the resume ended pause %d and read %d held rows, want pause %d and the %d held rows", resumed.Pause.ID, len(released), pause.ID, len(want))
 	}
+	var runningMarked bool
+	if err := st.Pool().QueryRow(ctx, `select held_by_pause is not null or hold_released_at is not null
+		from outbox where id = $1`, running.ID).Scan(&runningMarked); err != nil {
+		t.Fatal(err)
+	}
+	if runningMarked {
+		t.Fatalf("resume marked start %d, which was still leased", running.ID)
+	}
 
 	for i, queued := range pauseQueue {
 		var marked int64
@@ -291,4 +314,92 @@ func TestPauseHeldRowsNamesAKeyedClaim(t *testing.T) {
 		}})
 	must(t, err)
 	check("MarkPauseHeldRows", marked)
+}
+
+// TestTheResumeFloorsTheOverdueAgeOfARowDueAfterIt covers a retry whose first failure predates
+// the pause, so its next attempt can still be in the future while its failure contributes age.
+func TestTheResumeFloorsTheOverdueAgeOfARowDueAfterIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	failed := time.Date(2026, 11, 15, 8, 45, 0, 0, time.UTC)
+	paused := failed.Add(5 * time.Minute)
+	released := paused.Add(10 * time.Minute)
+	dueAgain := released.Add(5 * time.Second)
+	read := released.Add(20 * time.Second)
+
+	var id int64
+	inTx(t, st, func(tx pgx.Tx) {
+		row, err := NewOutboxRow("LEGION-301", SuperviseRequest{Op: "start", Tree: "LEGION-301",
+			Role: claim.RoleImplementer, Generation: 1, Task: "implement it"}, failed)
+		must(t, err)
+		id, err = records.EnqueueID(ctx, tx, row)
+		must(t, err)
+		leased, claimed, err := records.ClaimRow(ctx, tx, id, failed, time.Minute)
+		must(t, err)
+		if !claimed {
+			t.Fatalf("the start row %d was not claimed at its due time", id)
+		}
+		must(t, records.RetryOutbox(ctx, tx, id, leased.LeaseToken,
+			OutboxRetry{NextAt: dueAgain, LastError: "effect failed", FailedAt: &failed}))
+	})
+	age := func(at time.Time) float64 {
+		t.Helper()
+		var seconds float64
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			seconds, err = records.OldestOverdueLifecycle(ctx, tx, "LEGION", at)
+			must(t, err)
+		})
+		return seconds
+	}
+	if got := age(paused); got != paused.Sub(failed).Seconds() {
+		t.Fatalf("before the pause, the oldest overdue = %g seconds, want %g, since the first failure", got, paused.Sub(failed).Seconds())
+	}
+
+	pause, asked, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator},
+		Reason: "the model provider is down", At: paused,
+		StopRow: func(store.Pause, store.PauseStopClaim) (store.PauseRow, error) {
+			return store.PauseRow{}, errors.New("this project has no claim to stop")
+		}})
+	must(t, err)
+	if len(asked) != 0 {
+		t.Fatalf("the pause asked to stop %+v, want nothing: the project has no claim", asked)
+	}
+	if got := age(released); got != 0 {
+		t.Fatalf("while the project is paused, the oldest overdue = %g seconds, want 0: a held row is not overdue", got)
+	}
+
+	var listed []PauseHeldRow
+	resumed, err := st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: released,
+		MarkHeld: func(ctx context.Context, tx pgx.Tx, held store.Pause) error {
+			var err error
+			listed, err = records.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, PauseRelease{Due: released, Released: released})
+			return err
+		}})
+	must(t, err)
+	if resumed.Pause.ID != pause.ID {
+		t.Fatalf("the resume ended pause %d, want pause %d", resumed.Pause.ID, pause.ID)
+	}
+	if len(listed) != 0 {
+		t.Errorf("the resume listed %+v as released, want none: the row is not due until %s", listed, dueAgain)
+	}
+	if got, want := age(read), read.Sub(released).Seconds(); got != want {
+		t.Errorf("%s after the release, the oldest overdue = %g seconds, want %g", read.Sub(released), got, want)
+	}
+	var marked int64
+	var floor, firstFailure *time.Time
+	var nextAt time.Time
+	if err := st.Pool().QueryRow(ctx, `select coalesce(held_by_pause, 0), hold_released_at, failing_since, next_at
+		from outbox where id = $1`, id).Scan(&marked, &floor, &firstFailure, &nextAt); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 0 || floor == nil || !floor.Equal(released) {
+		t.Errorf("the future retry has pause wake marker %d and age floor %v, want no marker and floor %v", marked, floor, released)
+	}
+	if firstFailure == nil || !firstFailure.Equal(failed) || !nextAt.Equal(dueAgain) {
+		t.Errorf("the retry after resume has first failure %v and next attempt %v, want %v and %v",
+			firstFailure, nextAt, failed, dueAgain)
+	}
 }
