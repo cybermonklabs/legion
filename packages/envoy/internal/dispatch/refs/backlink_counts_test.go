@@ -32,6 +32,14 @@ type backlinkFixture struct {
 	commentBlock string
 }
 
+const (
+	backlinkRequirement           = "5eed0000-1e45-4000-8000-0000000001a1"
+	backlinkAskRequirement        = "5eed0000-1e45-4000-8000-0000000001a2"
+	backlinkConstraintRequirement = "5eed0000-1e45-4000-8000-0000000001a3"
+	backlinkGoneRequirement       = "5eed0000-1e45-4000-8000-0000000001a4"
+	backlinkCheck                 = "5eed0000-1e45-4000-8000-0000000001c1"
+)
+
 func newBacklinkFixture(t *testing.T) backlinkFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -368,6 +376,8 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{"risk", backlinkRisk},
 		{"interaction", "22222222-2222-4222-8222-222222222222"},
 		{ResultNodeKind, backlinkResult},
+		{graphstore.KindRequirement, backlinkRequirement},
+		{graphstore.KindCheck, backlinkCheck},
 	} {
 		insertReference(t, tx, "comment", citingComment, target[0], target[1])
 	}
@@ -400,9 +410,47 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			values ($1, $2, 'changed_by_run', 'interaction', '22222222-2222-4222-8222-222222222222', now(), '{"kind":"user","id":"alice"}', 0)
 		`, changed.fromKind, changed.fromID)
 	}
+	for _, node := range []struct{ kind, id, state string }{
+		{graphstore.KindRequirement, backlinkRequirement, graphstore.StateProposed},
+		{graphstore.KindRequirement, backlinkAskRequirement, graphstore.StateProposed},
+		{graphstore.KindRequirement, backlinkConstraintRequirement, graphstore.StateProposed},
+		{graphstore.KindRequirement, backlinkGoneRequirement, graphstore.StateGone},
+		{graphstore.KindCheck, backlinkCheck, graphstore.StateProposed},
+	} {
+		execFixture(t, tx, "write the "+node.kind+" "+node.id, `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			values ($1, $2, $1, 'project', $3, now(), '{"kind":"user","id":"alice"}', 0, 'CORE')
+		`, node.kind, node.id, node.state)
+	}
+	for _, tuple := range []struct {
+		fromKind, fromID, kind, toKind, toID string
+		asserted                             bool
+	}{
+		{graphstore.KindRequirement, backlinkRequirement, graphstore.TupleOfIssue, "issue", "CORE-1", true},
+		{graphstore.KindRequirement, backlinkRequirement, graphstore.TuplePartOf, "comment", ownedComment, true},
+		{graphstore.KindRequirement, backlinkAskRequirement, graphstore.TupleOfIssue, "issue", "CORE-1", true},
+		{graphstore.KindRequirement, backlinkAskRequirement, graphstore.TuplePartOf, "ask", anchoredAsk, true},
+		{graphstore.KindRequirement, backlinkConstraintRequirement, graphstore.TupleOfIssue, "issue", "CORE-1", true},
+		{graphstore.KindRequirement, backlinkConstraintRequirement, graphstore.TuplePartOf, graphstore.KindConstraint, backlinkConstraint, true},
+		{graphstore.KindRequirement, backlinkGoneRequirement, graphstore.TupleOfIssue, "issue", "CORE-1", true},
+		{graphstore.KindRequirement, backlinkGoneRequirement, graphstore.TuplePartOf, "message", rootMessage, true},
+		{graphstore.KindCheck, backlinkCheck, graphstore.TupleOfIssue, "issue", "CORE-1", true},
+		{graphstore.KindCheck, backlinkCheck, graphstore.TuplePartOf, graphstore.KindRequirement, backlinkRequirement, true},
+		{graphstore.KindCheck, backlinkCheck, graphstore.TupleServes, graphstore.KindRequirement, backlinkRequirement, true},
+		{graphstore.KindCheck, backlinkCheck, graphstore.TupleServes, graphstore.KindRequirement, backlinkAskRequirement, true},
+		{graphstore.KindCheck, backlinkCheck, graphstore.TupleServes, graphstore.KindRequirement, backlinkAskRequirement, false},
+	} {
+		execFixture(t, tx, "write "+tuple.fromKind+" "+tuple.fromID+" -"+tuple.kind+"-> "+tuple.toKind+" "+tuple.toID, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, $3, $4, $5, now(), '{"kind":"user","id":"alice"}', 0, $6)
+		`, tuple.fromKind, tuple.fromID, tuple.kind, tuple.toKind, tuple.toID, tuple.asserted)
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze graph_nodes`); err != nil {
+		t.Fatalf("analyze graph_nodes: %v", err)
 	}
 	return backlinkFixture{
 		database:     database,
@@ -694,6 +742,7 @@ var graphViewArms = []graphViewArm{
 	{table: "block_refs", fromKind: "block"},
 	{table: "graph_tuples"},
 	{table: "graph_tuples", fromKind: "lens_block"},
+	{table: "graph_tuples"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
 	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},

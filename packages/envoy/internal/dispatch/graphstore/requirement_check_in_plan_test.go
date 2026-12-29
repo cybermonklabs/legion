@@ -3,8 +3,6 @@ package graphstore
 import (
 	"context"
 	"encoding/json"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,13 +35,12 @@ type indexRead struct {
 // TestTheRequirementCheckIndexAloneServesItsReads holds the reads
 // graph_tuples_requirement_check_in serves to it under each plan-cache mode, as refs' inbound edge
 // read sends them, to_kind written as a literal and to_id as `(select $1::text)`: graph_edges'
-// general tuple arm reading the tuples into one requirement and into one check, and the arm for
-// requirements and checks that the next change of INFRA-1253 adds reading the tuples into one
-// issue. Each reads the log by an index-only scan of that index, fetches no heap page and sorts
-// nothing, and the issue's read examines its own six tuples of the thousands the issue holds. With
-// the index dropped, each read sorts under each mode, which is the test's control. The arm of a
-// lens's blocks is not held: into a requirement or a check its plan may read another index and
-// sort.
+// general tuple arm reading the tuples into one requirement and into one check, and its arm of
+// requirements and checks reading the tuples into one issue. Each reads the log by an index-only
+// scan of that index, fetches no heap page and sorts nothing, and the issue's read examines its own
+// six tuples of the thousands the issue holds. With the index dropped, each read sorts under each
+// mode, which is the test's control. The arm of a lens's blocks is not held: into a requirement or
+// a check its plan may read another index and sort.
 func TestTheRequirementCheckIndexAloneServesItsReads(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
@@ -53,8 +50,8 @@ func TestTheRequirementCheckIndexAloneServesItsReads(t *testing.T) {
 			statement: recordedStatement{sql: `select * from graph_edges where to_kind = 'requirement' and to_id = ` + refsInboundID, args: []any{armRequirementID}}},
 		{name: "into check", arm: "edge",
 			statement: recordedStatement{sql: `select * from graph_edges where to_kind = 'check' and to_id = ` + refsInboundID, args: []any{armCheckID}}},
-		{name: "arm into issue", examined: armIssueArmTuples,
-			statement: recordedStatement{sql: requirementCheckArmIntoOneNode(t, "issue"), args: []any{armIssueID}}},
+		{name: "arm into issue", arm: "spec", examined: armIssueArmTuples,
+			statement: recordedStatement{sql: `select * from graph_edges where to_kind = 'issue' and to_id = ` + refsInboundID, args: []any{armIssueID}}},
 	}
 	for _, read := range reads {
 		for _, mode := range planCacheModes {
@@ -191,28 +188,6 @@ func seedAnIssueOfManyTuples(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
-func requirementCheckArmIntoOneNode(t *testing.T, toKind string) string {
-	t.Helper()
-	at := slices.IndexFunc(laterGraphTuplesIndexes, func(index laterGraphTuplesIndex) bool {
-		return index.name == requirementCheckInIndex
-	})
-	if at < 0 {
-		t.Fatalf("laterGraphTuplesIndexes admits no %s", requirementCheckInIndex)
-	}
-	test, found := strings.CutPrefix(laterGraphTuplesIndexes[at].predicate, "to_kind in ('check', 'requirement') or ")
-	if !found {
-		t.Fatalf("the predicate of %s does not open with the tuples into a requirement or a check: %s", requirementCheckInIndex, laterGraphTuplesIndexes[at].predicate)
-	}
-	return `select * from (
-		select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id)
-		       tuple.from_kind, tuple.from_id, tuple.kind, tuple.to_kind, tuple.to_id,
-		       tuple.at as created_at, tuple.legacy_source_seq as source_seq, tuple.asserted
-		from graph_tuples tuple
-		where ` + test + `
-		order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
-	) spec where spec.to_kind = ` + quoted(toKind) + ` and spec.to_id = ` + refsInboundID
-}
-
 func tupleRowsExamined(t *testing.T, plan json.RawMessage) float64 {
 	t.Helper()
 	var node struct {
@@ -255,9 +230,6 @@ func indexSearches(t *testing.T, plan json.RawMessage) float64 {
 
 func armPlan(t *testing.T, plan json.RawMessage, alias, text string) json.RawMessage {
 	t.Helper()
-	if alias == "" {
-		return plan
-	}
 	if found := findArm(t, plan, alias); found != nil {
 		return found
 	}

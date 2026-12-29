@@ -13,7 +13,7 @@ package refstest
 // BacklinkKinds returns a fresh, sorted copy of the keys of refs' arm table
 // for tests in packages that cannot import that table.
 func BacklinkKinds() []string {
-	return []string{"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
+	return []string{"artifact", "ask", "ask_block", "block", "check", "comment", "comment_block", "component",
 		"constraint", "interaction", "issue", "lens", "lens_block", "lens_kind", "message", "message_block",
-		"page", "person", "result", "risk", "role", "session"}
+		"page", "person", "requirement", "result", "risk", "role", "session"}
 }

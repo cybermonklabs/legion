@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -20,7 +21,10 @@ import (
 
 var tupleArmAlias = regexp.MustCompile(`^tuple(?:_\d+)?$`)
 
-const currentInIndex = "graph_tuples_current_in"
+const (
+	currentInIndex          = "graph_tuples_current_in"
+	requirementCheckInIndex = "graph_tuples_requirement_check_in"
+)
 
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
@@ -44,6 +48,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		name      string
 		statement explaintest.Statement
 		filled    bool
+		kind      string
 	}
 	held := map[string]string{"artifact": document, "block": block, "issue": seed.key}
 	absent := uuid.NewString()
@@ -71,7 +76,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 				unresolved = append(unresolved, kind)
 			case 1:
 				resolved = append(resolved, kind)
-				reads = append(reads, edgeRead{"readEdgeRows' statement as Edges sends it for the in read of " + node, statements[0], kind == "artifact"})
+				reads = append(reads, edgeRead{"readEdgeRows' statement as Edges sends it for the in read of " + node, statements[0], kind == "artifact", kind})
 			default:
 				t.Fatalf("refs.Edges sent %d statements opening with select and then refs.EdgesTag for the in read of %s, want one", len(statements), node)
 			}
@@ -79,7 +84,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 	})
 	if counted := refstest.BacklinkKinds(); !slices.Equal(resolved, counted) {
 		t.Fatalf("readEdgeRows sends a statement for the in read of a node of the kinds %v and none for %v, and the kinds the graph counts links into are %v (refstest.BacklinkKinds): a kind's in read is not held to %s here",
-			resolved, unresolved, counted, currentInIndex)
+			resolved, unresolved, counted, inIndexes)
 	}
 	t.Logf("readEdgeRows reads into a node of %d kinds, %v, and sends no statement for %v", len(resolved), resolved, unresolved)
 
@@ -101,8 +106,8 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		}
 	})
 	reads = append(reads,
-		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true},
-		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false})
+		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true, "artifact"},
+		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false, "artifact"})
 
 	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
 		if _, err := seed.served.Pool.Exec(ctx, `vacuum graph_tuples`); err != nil {
@@ -132,8 +137,9 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 					continue
 				}
 				scans = append(scans, fmt.Sprintf("%s, %g rows in %g loops, %g heap fetches", node, node.Rows, node.Loops, node.HeapFetches))
-				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == currentInIndex &&
-					explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, currentInIndex)) &&
+				want := inIndexFor(nodes, at, read.kind)
+				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == want &&
+					explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, want)) &&
 					explaintest.CondNamesFirstKey(node.IndexCond, "to_id") {
 					keyed++
 					walked += node.Rows * node.Loops
@@ -154,31 +160,45 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 						described = append(described, indexRead(nodes[under]))
 					}
 				}
-				unkeyed = append(unkeyed, "  "+node.Alias+": "+strings.Join(described, "; "))
+				unkeyed = append(unkeyed, "  "+node.Alias+", want "+want+": "+strings.Join(described, "; "))
 			}
 			t.Logf("under %s, %s reads graph_tuples %d times in the view's tuple arms, %d of them through %s by to_kind and to_id: %s; and %d times elsewhere, unjudged: %s",
-				mode, read.name, len(scans), keyed, currentInIndex, strings.Join(scans, "; "), len(unjudged), strings.Join(unjudged, "; "))
+				mode, read.name, len(scans), keyed, inIndexes, strings.Join(scans, "; "), len(unjudged), strings.Join(unjudged, "; "))
 			if len(scans) == 0 {
 				t.Errorf("under %s, %s holds no scan of graph_tuples in the view's tuple arms (alias tuple)", mode, read.name)
 			}
 			if read.filled && keyed > 0 && walked == 0 {
 				t.Errorf("under %s, %s reads no tuple through %s in the view's tuple arms, so it reads an empty range of it, which says nothing of the index a read of the document's tuples takes",
-					mode, read.name, currentInIndex)
+					mode, read.name, inIndexes)
 			}
 			if len(unkeyed) > 0 {
 				t.Errorf("under %s, %s reads graph_tuples in the view's tuple arms otherwise than through %s by to_kind and to_id:\n%s",
-					mode, read.name, currentInIndex, strings.Join(unkeyed, "\n"))
+					mode, read.name, inIndexes, strings.Join(unkeyed, "\n"))
 			}
 			if len(fetching) > 0 {
 				t.Errorf("under %s, %s reads graph_tuples through %s otherwise than by an Index Only Scan that fetches no row from the table, every page of it all-visible:\n%s",
-					mode, read.name, currentInIndex, strings.Join(fetching, "\n"))
+					mode, read.name, inIndexes, strings.Join(fetching, "\n"))
 			}
 			if len(sorted) > 0 {
 				t.Errorf("under %s, %s sorts what it reads through %s before the tuple arm picks the newest tuple of each relation:\n%s",
-					mode, read.name, currentInIndex, strings.Join(sorted, "\n"))
+					mode, read.name, inIndexes, strings.Join(sorted, "\n"))
 			}
 		}
 	}
+}
+
+const inIndexes = currentInIndex + " or " + requirementCheckInIndex
+
+func inIndexFor(nodes []explaintest.Node, at int, kind string) string {
+	if kind == graphstore.KindRequirement || kind == graphstore.KindCheck {
+		return requirementCheckInIndex
+	}
+	for above := nodes[at].Parent; above >= 0; above = nodes[above].Parent {
+		if nodes[above].Type == "Subquery Scan" && nodes[above].Alias == "spec" {
+			return requirementCheckInIndex
+		}
+	}
+	return currentInIndex
 }
 
 func sortsBelowThePick(nodes []explaintest.Node, at int) (sorts []string, picked bool) {

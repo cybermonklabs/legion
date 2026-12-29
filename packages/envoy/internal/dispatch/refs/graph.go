@@ -1271,15 +1271,17 @@ var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes).with
 var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes).withAccess(sessionSourceReadable))
 var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes).withAccess(roleSourceReadable))
 var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes).withAccess(pageSourceReadable))
+var _ = declareNodeKind(graphstore.KindRequirement, resolvedKind(loadStoreNodes).withAccess(storeSourceReadable(graphstore.KindRequirement)))
+var _ = declareNodeKind(graphstore.KindCheck, resolvedKind(loadStoreNodes).withAccess(storeSourceReadable(graphstore.KindCheck)))
 
 // loadStoreNodes resolves the kinds the node and tuple store holds itself: a person, a session,
-// a role and a role's or a session's page (graphstore). Each is read from graph_nodes, and one
-// the store has no row for, or holds gone, is absent from the answer, as every other loader leaves
-// out a node that does not exist: a session Dispatch has recorded nothing of is no node of the
-// graph, and the edges at it are omitted until a write records it. A node at any other state is
-// present, and answers the state and the visibility its own row holds. None of the four carries a
-// dispatch:// address or belongs to a node here: what a session is part of is a tuple, which the
-// reads that show one follow for themselves.
+// a role, a role's or a session's page, and a requirement and a check of an issue (graphstore).
+// Each is read from graph_nodes, and one the store has no row for, or holds gone, is absent from
+// the answer, as every other loader leaves out a node that does not exist: a session Dispatch has
+// recorded nothing of is no node of the graph, and the edges at it are omitted until a write
+// records it. A node at any other state is present, and answers the state and the visibility its
+// own row holds. None of them belongs to a node here: what a session is part of, or the issue a
+// requirement is of, is a tuple, which the reads that show one follow for themselves.
 func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	args := []any{kind, ids, graphstore.StateGone, VisibilityArg(who)}
 	readable, err := heldAccess(&args, who, kind, "graph_nodes.id", false)

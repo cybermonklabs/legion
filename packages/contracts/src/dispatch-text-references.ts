@@ -343,6 +343,14 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     links: [],
   },
   {
+    body: "Holds dispatch://requirement/7c1e0000-0000-4000-8000-000000000006 by dispatch://check/7c1e0000-0000-4000-8000-000000000007.",
+    refs: [
+      "dispatch://requirement/7c1e0000-0000-4000-8000-000000000006",
+      "dispatch://check/7c1e0000-0000-4000-8000-000000000007",
+    ],
+    links: [],
+  },
+  {
     body: "Recorded in dispatch://result/7c1e0000-0000-4000-8000-000000000005.",
     refs: ["dispatch://result/7c1e0000-0000-4000-8000-000000000005"],
     links: [],

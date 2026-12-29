@@ -1572,8 +1572,7 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 // the migration that must declare it.
 type laterGraphTuplesIndex struct {
 	requiredGraphIndex
-	migration        string
-	aheadOfItsReader string
+	migration string
 }
 
 // laterGraphTuplesIndexes are the indexes of graph_tuples a migration after the first declares,
@@ -1623,8 +1622,7 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 				"and ((from_kind = 'requirement' and kind in ('of_issue', 'part_of')) " +
 				"or (from_kind = 'check' and kind in ('of_issue', 'part_of', 'serves'))))",
 		},
-		migration:        "20261228224100_graph_tuples_requirement_check_in.up.sql",
-		aheadOfItsReader: "graph_edges' arm of requirements and checks, which the next change of INFRA-1253 adds",
+		migration: "20261228224100_graph_tuples_requirement_check_in.up.sql",
 	},
 }
 
@@ -1739,9 +1737,6 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 			t.Errorf("%s is declared as unique=%v on %s (%s)%s, want unique=%v on %s (%s)%s",
 				want.name, index.unique, index.table, index.keys, wherePart(index.predicate),
 				want.unique, want.table, want.keys, wherePart(want.predicate))
-		}
-		if want.aheadOfItsReader != "" {
-			t.Logf("%s is admitted ahead of the read it serves: %s", want.name, want.aheadOfItsReader)
 		}
 	}
 

@@ -66,6 +66,10 @@ const (
 	accessPrivateChecks       = "acce5500-0000-4000-8000-000000000608"
 	accessPrivateProjectDoc   = "acce5500-0000-4000-8000-000000000609"
 	accessPublicProjectDoc    = "acce5500-0000-4000-8000-000000000610"
+	accessPrivateRequirement  = "acce5500-0000-4000-8000-000000000701"
+	accessPublicRequirement   = "acce5500-0000-4000-8000-000000000702"
+	accessPrivateCheck        = "acce5500-0000-4000-8000-000000000711"
+	accessPublicCheck         = "acce5500-0000-4000-8000-000000000712"
 )
 
 func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -160,6 +164,10 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('interaction', '` + accessPublicInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('interaction', '` + accessUnownedInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, null, null),
 			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null),
+			('requirement', '` + accessPrivateRequirement + `', 'requirement', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
+			('requirement', '` + accessPublicRequirement + `', 'requirement', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
+			('check', '` + accessPrivateCheck + `', 'check', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
+			('check', '` + accessPublicCheck + `', 'check', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('message', '` + accessDirectMessage + `', 'message', 'project', 'live', now(), ` + alice + `, 0, null,
 				array['person:alice', 'session:` + accessPrivateSession + `'])`},
 		{"place the sessions in their projects", `insert into session_projects (session_id, project_key) values
@@ -205,6 +213,8 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: graphstore.KindRisk, hidden: []string{accessPrivateRisk}, readable: []string{accessPublicRisk}},
 		{kind: graphstore.KindInteraction, hidden: []string{accessPrivateInteraction, accessReservedInteraction},
 			readable: []string{accessPublicInteraction, accessUnownedInteraction}},
+		{kind: graphstore.KindRequirement, hidden: []string{accessPrivateRequirement}, readable: []string{accessPublicRequirement}},
+		{kind: graphstore.KindCheck, hidden: []string{accessPrivateCheck}, readable: []string{accessPublicCheck}},
 	}
 	for index := range cases {
 		if cases[index].outsider.Viewer == nil {

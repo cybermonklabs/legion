@@ -84,14 +84,15 @@ var versionPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 // The kinds of node a reference names by the node's own id in the store, with no issue key or
 // project in the address (graphstore.KindInteraction and the kinds beside it). An interaction,
-// a lens, a risk, a constraint and a recorded result are `dispatch://<kind>/<uuid>`, the uuid as
-// the store writes it (storeUUIDPattern). A standing node's location is a part_of tuple, so a move
-// changes no address; a result's location is recorded in check_results instead. A lens kind is
-// `dispatch://lens_kind/<slug>`, its slug as an artifact's is written. A finding of a lens
-// is a block of the lens, `dispatch://lens/<uuid>#b-<block id>` (parseBlock). The dashboard's
-// twin is storeAddressReference in `web/src/features/refs/store-address.ts`, which
-// text-references.ts and the composer read text through.
-var uuidAddressedKinds = []string{"interaction", "lens", "risk", "constraint", "result"}
+// a lens, a risk, a constraint, a requirement, a check and a recorded result are
+// `dispatch://<kind>/<uuid>`, the uuid as the store writes it (storeUUIDPattern). A standing
+// node's location is a part_of tuple, so a move changes no address; a result's location is
+// recorded in check_results instead. A lens kind is `dispatch://lens_kind/<slug>`, its slug as an
+// artifact's is written. A finding of a lens is a block of the lens,
+// `dispatch://lens/<uuid>#b-<block id>` (parseBlock). The dashboard's twin is
+// storeAddressReference in `web/src/features/refs/store-address.ts`, which text-references.ts and
+// the composer read text through.
+var uuidAddressedKinds = []string{"interaction", "lens", "risk", "constraint", "requirement", "check", "result"}
 
 const lensKindAddressed = "lens_kind"
 
