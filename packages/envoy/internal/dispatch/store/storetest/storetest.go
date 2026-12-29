@@ -683,6 +683,12 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
+	if withoutOwableIndexes {
+		if err := database.CheckNoOwableIndexStandsForTest(context.Background()); err != nil {
+			database.Pool.Close()
+			t.Fatalf("storetest: %s, a clone of %s: %v", name, template, err)
+		}
+	}
 	if limit := idleLimit(); limit != store.IdleTransactionTimeout {
 		database.Pool.Close()
 		return Reopened(t, database, func(config *pgxpool.Config) {
@@ -690,11 +696,6 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		})
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
-	if withoutOwableIndexes {
-		if err := database.CheckNoOwableIndexStandsForTest(context.Background()); err != nil {
-			t.Fatalf("storetest: %s, a clone of %s: %v", name, template, err)
-		}
-	}
 	return withTestDeadline(t, database)
 }
 
