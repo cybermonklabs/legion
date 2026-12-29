@@ -161,16 +161,18 @@ function AskByline({
       ? `${agentText.label(author)} · ${author.id}`
       : agentText.label(author);
   const named =
-    agentNames === "live" ? (
+    agentNames !== "live" ? (
+      <span className="min-w-0 truncate">
+        <AskAgent actor={author} agentNames={agentNames} inline marks={marks} />
+      </span>
+    ) : author.kind === "session" ? (
       <AgentName
         actor={author}
         className={`${BYLINE_NAME} [&>span:not([role=img])]:truncate touch-floor:[&_a]:leading-(--byline-box) ${tooltips ? "[&_a]:no-underline" : ""}`}
         inline
       />
     ) : (
-      <span className="min-w-0 truncate">
-        <AskAgent actor={author} agentNames={agentNames} inline marks={marks} />
-      </span>
+      <AgentName actor={author} className="min-w-0 truncate" inline />
     );
   return (
     <div
@@ -184,23 +186,20 @@ function AskByline({
         </span>
       )}
       <span
-        className="flex min-h-(--byline-box) min-w-0 items-center gap-x-2 whitespace-nowrap @max-[24rem]/ask-body:gap-x-1"
+        className="flex min-h-(--byline-box) min-w-0 flex-wrap items-center gap-x-2 whitespace-nowrap @max-[24rem]/ask-body:gap-x-1"
         data-byline-line=""
       >
-        {author.id === "" ? null : (
-          <span
-            className="flex min-w-0 items-center font-medium"
-            data-byline-name=""
-            title={tooltips ? askerTitle : undefined}
-          >
-            {named}
-          </span>
-        )}
-        <span
-          className="flex shrink-0 items-center gap-x-2 @max-[24rem]/ask-body:gap-x-1"
-          data-byline-when=""
-        >
-          <span data-byline-asked="" {...marks?.pageChrome}>
+        <span className="flex min-w-0 max-w-max shrink grow basis-36 items-center gap-x-2 @max-[24rem]/ask-body:gap-x-1">
+          {author.id === "" ? null : (
+            <span
+              className="flex min-w-0 items-center font-medium"
+              data-byline-name=""
+              title={tooltips ? askerTitle : undefined}
+            >
+              {named}
+            </span>
+          )}
+          <span className="shrink-0" data-byline-asked="" {...marks?.pageChrome}>
             {author.id === "" ? null : (
               <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:mr-1">
                 ·
@@ -208,6 +207,11 @@ function AskByline({
             )}
             {ASK_LINE_WORDS.asked}
           </span>
+        </span>
+        <span
+          className="flex shrink-0 items-center gap-x-2 @max-[24rem]/ask-body:gap-x-1"
+          data-byline-when=""
+        >
           <span data-byline-time="" {...marks?.authorText}>
             <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
           </span>
