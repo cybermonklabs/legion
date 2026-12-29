@@ -73,6 +73,7 @@ type answer struct {
 	blocks   []going.BlockData
 	shaped   bool
 	lists    map[string]listed
+	roster   []rosterRow
 }
 
 func newAnswer(run Run, request Request) *answer {
@@ -164,7 +165,32 @@ func (a *answer) gather(ctx context.Context) error {
 			return err
 		}
 	}
+	a.citeSessions()
 	return nil
+}
+
+func (a *answer) citeSessions() {
+	titles := map[string]string{}
+	for _, row := range a.roster {
+		titles[row.SessionID] = row.Title
+	}
+	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
+		claim := a.issues[key].Claim
+		if claim == nil || claim.Actor.Kind != "session" || claim.Actor.Origin == nil {
+			continue
+		}
+		if _, held := titles[claim.Actor.ID]; !held {
+			titles[claim.Actor.ID] = claim.Actor.Origin.SessionTitle
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(titles)) {
+		title := titles[id]
+		if strings.TrimSpace(title) == "" || strings.ContainsAny(title, "[]()\n") {
+			continue
+		}
+		a.cite(Item{Kind: "session", ID: id, Title: title, Href: "/agents/" + url.PathEscape(id) + "/live"},
+			fmt.Sprintf("agent session %q (%s)", title, id))
+	}
 }
 
 type rosterRow struct {
@@ -187,6 +213,7 @@ func (a *answer) readRoster(ctx context.Context) error {
 		return nil
 	}
 	a.read = append(a.read, string(read.Body))
+	a.roster = roster
 	on := map[string]bool{}
 	for _, row := range roster {
 		on[row.SessionID] = true
