@@ -411,10 +411,30 @@ page as (
 )`
 
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfQuery(versions, ranksFirst, kinds)
+	case zzBefore:
+		return zzBefore_searchAsOfQuery(versions, ranksFirst, kinds)
+	case zzDocs:
+		return zzDocs_searchAsOfQuery(versions, ranksFirst, kinds)
+	case zzRowed:
+		return zzRowed_searchAsOfQuery(versions, ranksFirst, kinds)
+	}
 	return searchAsOfKeywordQuery(versions, ranksFirst, kinds, false)
 }
 
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	case zzBefore:
+		return zzBefore_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	case zzDocs:
+		return zzDocs_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	case zzRowed:
+		return zzRowed_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	}
 	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
@@ -438,6 +458,16 @@ func searchNearest(whole searchWholeKinds, kind int) string {
 }
 
 func searchAsOfMeaningQueryComparing(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, whole searchWholeKinds, kinds searchKinds) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfMeaningQueryWalking(versions, ranksFirst, scope, kinds)
+	case zzBefore:
+		return zzBefore_searchAsOfMeaningQueryComparing(versions, ranksFirst, scope, searchKinds(whole), kinds)
+	case zzDocs:
+		return zzDocs_searchAsOfMeaningQueryComparing(versions, ranksFirst, scope, zzDocs_searchWholeKinds(whole), kinds)
+	case zzRowed:
+		return zzRowed_searchAsOfMeaningQueryComparing(versions, ranksFirst, scope, zzRowed_searchWholeKinds(whole), kinds)
+	}
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, whole, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
@@ -541,6 +571,9 @@ func searchAsOfFewTexts(cut string, kinds searchKinds) string {
 }
 
 func (s *server) searchKindsComparedWhole(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (whole searchWholeKinds, err error) {
+	if zzForm.Load() == zzMain {
+		return 0, nil
+	}
 	if parameters.project == "" || parameters.kinds&searchMeaningIndexedKinds == searchMeaningIndexedKinds {
 		return 0, nil
 	}
