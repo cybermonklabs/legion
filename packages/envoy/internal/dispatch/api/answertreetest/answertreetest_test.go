@@ -21,6 +21,39 @@ const synthetic = `{
           "default": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
         }
       }
+    },
+    "/api/v2/problem-threads/{id}": {
+      "get": {
+        "responses": {
+          "409": {"content": {"application/problem+json": {"schema": {"anyOf": [
+            {"$ref": "#/components/schemas/AmbiguousIDError"}, {"$ref": "#/components/schemas/Error"}
+          ]}}}}
+        }
+      }
+    },
+    "/api/v2/both-threads/{id}": {
+      "get": {
+        "responses": {
+          "409": {"content": {
+            "application/json": {"schema": {"anyOf": [
+              {"$ref": "#/components/schemas/LegacyConflict"}, {"$ref": "#/components/schemas/Error"}
+            ]}},
+            "application/problem+json": {"schema": {"anyOf": [
+              {"$ref": "#/components/schemas/ProblemConflict"}, {"$ref": "#/components/schemas/Error"}
+            ]}}
+          }}
+        }
+      }
+    },
+    "/api/v2/typed-trees/{id}": {
+      "get": {
+        "responses": {
+          "409": {"content": {
+            "application/json": {"schema": {"type": "object", "properties": {"trees": {"type": "object"}}}},
+            "application/problem+json": {"schema": {"type": "object", "properties": {"trees": {"type": "array"}}}}
+          }}
+        }
+      }
     }
   },
   "components": {
@@ -32,6 +65,32 @@ const synthetic = `{
         "properties": {
           "error": {"type": "string"},
           "candidates": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/Candidate"}}
+        }
+      },
+      "LegacyConflict": {
+        "type": "object",
+        "properties": {
+          "legacy_candidates": {"type": "array", "items": {"$ref": "#/components/schemas/LegacyCandidate"}}
+        }
+      },
+      "ProblemConflict": {
+        "type": "object",
+        "properties": {
+          "problem_candidates": {"type": "array", "items": {"$ref": "#/components/schemas/ProblemCandidate"}}
+        }
+      },
+      "LegacyCandidate": {
+        "type": "object",
+        "properties": {
+          "legacy_tree": {"$ref": "#/components/schemas/Tree"},
+          "question_document": {"type": ["string", "null"]}
+        }
+      },
+      "ProblemCandidate": {
+        "type": "object",
+        "properties": {
+          "problem_tree": {"$ref": "#/components/schemas/Tree"},
+          "ask_question_document": {"type": ["string", "null"]}
         }
       },
       "Candidate": {
@@ -203,6 +262,61 @@ func TestAnswersWalksEachDeclaredAnswerThatHasABody(t *testing.T) {
 		if _, err := document.Answers(read[0], read[1]); err == nil {
 			t.Errorf("Answers(%s %s) found answers", read[0], read[1])
 		}
+	}
+}
+
+func TestAnswersWalksProblemOnly409AndBothMedia(t *testing.T) {
+	t.Parallel()
+	document := syntheticDocument(t)
+	for _, row := range []struct {
+		name string
+		path string
+		want []Object
+	}{
+		{
+			name: "problem only",
+			path: "/api/v2/problem-threads/{id}",
+			want: []Object{
+				{Path: "", Schema: "AmbiguousIDError"},
+				{Path: "", Schema: "Error"},
+				{Path: "candidates[]", Schema: "Candidate", Trees: []string{"first_line_tree"}, QuestionDocument: true},
+				{Path: "candidates[].first_line_tree", Schema: "Tree"},
+			},
+		},
+		{
+			name: "both media",
+			path: "/api/v2/both-threads/{id}",
+			want: []Object{
+				{Path: "", Schema: "Error"},
+				{Path: "", Schema: "LegacyConflict"},
+				{Path: "", Schema: "ProblemConflict"},
+				{Path: "legacy_candidates[]", Schema: "LegacyCandidate", Trees: []string{"legacy_tree"}, QuestionDocument: true},
+				{Path: "legacy_candidates[].legacy_tree", Schema: "Tree"},
+				{Path: "problem_candidates[]", Schema: "ProblemCandidate", Trees: []string{"problem_tree"}, AskQuestionDocument: true},
+				{Path: "problem_candidates[].problem_tree", Schema: "Tree"},
+			},
+		},
+		{
+			name: "both media with a differently typed trees member",
+			path: "/api/v2/typed-trees/{id}",
+			want: []Object{
+				{Path: "", Schema: ""},
+				{Path: "", Schema: "", Trees: []string{"trees"}},
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answers, err := document.Answers("GET", row.path)
+			if err != nil {
+				t.Fatalf("Answers: %v", err)
+			}
+			if statuses := slices.Sorted(maps.Keys(answers)); !slices.Equal(statuses, []string{"409"}) {
+				t.Fatalf("Answers walked the statuses %v, want 409 alone", statuses)
+			}
+			if !reflect.DeepEqual(answers["409"], row.want) {
+				t.Errorf("the 409 answer holds\n%+v\nwant\n%+v", answers["409"], row.want)
+			}
+		})
 	}
 }
 
