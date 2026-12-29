@@ -2710,6 +2710,10 @@ func waitFrozen(t *testing.T, p *dispatchProcess, within time.Duration) {
 
 const mergedPullRequestAuthor = "octocat"
 
+const mergedPullRequestRepositoryID = 4242
+
+func mergedPullRequestID(number int) int { return 9000 + number }
+
 func seedMergedPullRequestSettings(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := delivery.PutSettings(context.Background(), database.Pool, delivery.DeliverySettings{
@@ -2752,11 +2756,12 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 		f.done[number] = append(f.done[number], pullRequestHandling{process: process, at: time.Now()})
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"number":%d,"title":"A merged pull request","html_url":"https://github.com/acme/deploy/pull/%d",`+
+		_, _ = fmt.Fprintf(w, `{"id":%d,"number":%d,"title":"A merged pull request","html_url":"https://github.com/acme/deploy/pull/%d",`+
 			`"user":{"login":%q},"labels":[{"name":"non-task"}],"state":"closed","merged":true,`+
 			`"created_at":"2026-10-26T00:00:00Z","merged_at":"2026-10-27T00:00:00Z","merge_commit_sha":"%040d",`+
 			`"additions":1,"deletions":1,"head":{"ref":"a-branch","sha":"%040d","repo":{"full_name":"acme/deploy"}},`+
-			`"base":{"ref":"main"}}`, number, number, mergedPullRequestAuthor, number, number)
+			`"base":{"ref":"main","repo":{"id":%d,"full_name":"acme/deploy"}}}`,
+			mergedPullRequestID(number), number, number, mergedPullRequestAuthor, number, number, mergedPullRequestRepositoryID)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -2800,7 +2805,9 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 			"title": "A merged pull request", "url": fmt.Sprintf("https://github.com/acme/deploy/pull/%d", number),
 			"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", number),
 			"base_ref": "main", "merge_commit_sha": fmt.Sprintf("%040d", number),
-			"updated_at": time.Now().UTC().Format(time.RFC3339),
+			"pull_repository_id": strconv.Itoa(mergedPullRequestRepositoryID),
+			"pull_request_id":    strconv.Itoa(mergedPullRequestID(number)),
+			"updated_at":         time.Now().UTC().Format(time.RFC3339),
 		})
 		if err != nil {
 			t.Fatalf("encode the payload of pull request %d: %v", number, err)
