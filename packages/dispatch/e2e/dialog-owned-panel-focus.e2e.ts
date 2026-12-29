@@ -38,7 +38,13 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
         next: filters.getByRole("button", { exact: true, name: "Status" }),
         nextName: "the Status menu",
       },
-      { menu: "Status", option: "Todo", next: lastChip, nextName: "the panel's last chip" },
+      {
+        menu: "Status",
+        option: "Todo",
+        next: filters.getByRole("button", { exact: true, name: "Author" }),
+        nextName: "the Author menu",
+      },
+      { menu: "Author", option: "alice", next: lastChip, nextName: "the panel's last chip" },
     ]) {
       const opener = filters.getByRole("button", { exact: true, name: menu });
       await opener.focus();
