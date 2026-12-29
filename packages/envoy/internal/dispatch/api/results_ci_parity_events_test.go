@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -475,6 +476,19 @@ func (l *ciParityListener) PublishStoredEachWithin(_ context.Context, item contr
 		published(item.Topic, false, false, 0)
 	}
 	return uint64(len(l.copies)), nil
+}
+
+func (l *ciParityListener) PublishStoredOnceWithin(_ context.Context, item contracts.Envelope, _ string) (uint64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.copies = append(l.copies, item)
+	return uint64(len(l.copies)), nil
+}
+
+func (l *ciParityListener) CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return bus.NotificationStreamState{Epoch: 1, LastSeq: uint64(len(l.copies))}, nil
 }
 
 type ciParityDelivery struct {

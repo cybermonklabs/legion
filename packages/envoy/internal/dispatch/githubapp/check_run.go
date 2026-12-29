@@ -261,6 +261,13 @@ func (c *Client) WorkflowJobJSON(ctx context.Context, token, owner, repo string,
 	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/jobs/"+strconv.FormatInt(jobID, 10), responseLimit)
 }
 
+// CommitStatusPageJSON reads the first page of commit sha's status list, newest first, 100 to a page
+// (`GET /repos/{owner}/{repo}/commits/{sha}/statuses?per_page=100`), within PollResponseLimit. Each
+// status there names its GitHub id.
+func (c *Client) CommitStatusPageJSON(ctx context.Context, token, owner, repo, sha string) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/commits/"+url.PathEscape(sha)+"/statuses?per_page="+strconv.Itoa(objectsPerPage), PollResponseLimit)
+}
+
 // ListSuiteCheckRuns lists a check suite's runs of its newest attempt, 100 to a page
 // (`GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs?filter=latest`), following the next
 // page GitHub names in Link, at most maxPages pages. filter=latest lists only the runs of the

@@ -216,7 +216,7 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
 
    - the hub refuses no publish, each stream keeps at least 10% of its byte limit free at the end of the surge, each copy expires 12 hours after it was stored, and no server's storage reaches its limit;
 
-   - the ledger is not empty, each delivery in it has exactly one stored copy, one receipt and Dispatch's committed effect (its `ci_<kind>` row in `applied_deliveries` with no row for it in `ci_event_held`), and each copy, receipt and `ci_` applied record of the run belongs to a delivery in the ledger;
+   - the ledger is not empty, each delivery in it has exactly one stored copy, at least one receipt (the listener stores one for each attempt GitHub makes) and Dispatch's committed effect (its `ci_<kind>` row in `applied_deliveries` with no row for it in `ci_event_held`), and each copy, receipt and `ci_` applied record of the run belongs to a delivery in the ledger;
 
    - Dispatch applies each copy before the copy expires, and after the surge both readers catch up, with no message left undelivered or unacknowledged on either consumer, before any copy of the surge is 12 hours old;
 
@@ -273,7 +273,7 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
 
    - restart: both counts hold after a restart of Dispatch and its next repair pass.
 
-   Where the gap's receipt coverage cannot be proved, each commit status stored before it keeps reading `status_before_lane_gap` until a full `ci-backfill` reads it or a later message of its context arrives, and an unanswered receipt keeps its window incomplete.
+   Where the gap's receipt coverage cannot be proved, each commit status stored before it keeps reading `status_before_lane_gap` until a full `ci-backfill` reads it or a later message of its context arrives, never through `--statuses-only`, since the hold can be the only sign of a lost check run, and an unanswered receipt keeps its window incomplete.
    For a gap with proved receipt coverage, check that the release under proof lifts the hold by its own receipt rules.
    The backfill's reads count under `ci_backfill`, not `ci_repair`; take both counts before it runs.
 
@@ -316,7 +316,8 @@ The run records, at each repair request, the installation's `used` in that reque
 It fails if a repair request leaves while those two add up to 60% or more of the window's limit (9,000 of the REST core limit of 15,000), or if any window's total at its reset, every caller's requests in it, reaches 70% of its limit (10,500 of 15,000).
 Both bars are this proof's own: they hold whatever send guard the release's code sets.
 Apply both bars to the GraphQL window too, in points against its own limit, never mixed with REST requests.
-The repair reads a commit status with a GraphQL query, so the workload includes commit statuses, and a drain with no GraphQL repair read is unknown, not a pass.
+The repair reads a commit status whose receipt names its version from the first page of its commit's REST status list, one request, so the workload includes commit statuses.
+It sends a GraphQL query only for a status that page does not hold, which is then a second read of that object and fails read once.
 Take each GraphQL repair query's cost from that query's own answer, so the release's commit-status query must ask for `rateLimit { cost }`: a release whose query does not ask for it leaves the cost unknown, and the drain is unknown.
 Do not take that cost from `envoy_dispatch_github_graphql_points_total`, which counts changes in the installation's observed total and can charge one caller's points to another.
 A control run whose repair sends a GraphQL query while the GraphQL window's `used` plus the repair's outstanding points is 60% or more of its limit must fail the 60% bar.

@@ -577,9 +577,12 @@ func (r *backfillRig) awaitCIAck(stream, durable string, seq uint64) {
 	})
 }
 
-func (r *backfillRig) recordLaneGap() time.Time {
+func (r *backfillRig) recordLaneGap(when ...time.Time) time.Time {
 	r.t.Helper()
-	now := time.Now().UTC()
+	now := r.clock.Now().UTC()
+	if len(when) == 1 {
+		now = when[0].UTC()
+	}
 	var to time.Time
 	if err := r.db.Pool.QueryRow(context.Background(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where durable = $3 and worker = 0

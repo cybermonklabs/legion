@@ -38,6 +38,7 @@ with judged as materialized (
 				where prior.stream_epoch = r.stream_epoch and prior.raw_stream = r.raw_stream and prior.repo = r.repo
 					and prior.kind = r.kind and (r.kind <> 'status' or prior.head_sha = r.head_sha)
 					and prior.object_id = r.object_id and prior.context = r.context and prior.attempt = r.attempt
+					and (prior.status_created_at, coalesce(prior.status_id, 0)) is not distinct from (r.status_created_at, coalesce(r.status_id, 0))
 					and prior.claimed_through > 0 and prior.claimed_through >= r.raw_seq)
 		else
 			not exists (select 1 from ci_event_parked k where k.delivery = r.delivery_guid and k.kind = r.kind)
@@ -51,7 +52,7 @@ with judged as materialized (
 	left join ci_event_positions p on p.worker = 0 and p.durable = case r.raw_stream when $1 then $2 else $3 end
 	left join lateral (
 		select bool_or(l.phase in ('waiting', 'ready')) as repairable from ci_loss_recovery l
-		where l.stream_epoch = r.stream_epoch and r.raw_seq between l.first_seq and l.last_seq
+		where l.stream_epoch = r.stream_epoch and r.raw_seq <= l.last_seq and (r.raw_seq >= l.first_seq or r.raw_stream = $1)
 	) lost on true
 )
 select clock_timestamp(), (

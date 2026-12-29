@@ -73,7 +73,7 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 	if stream == "" {
 		stream = bus.Stream
 	}
-	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil)
+	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil, nil)
 	return r, err
 }
 
@@ -82,13 +82,21 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 // independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
-	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim)
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, nil)
+}
+
+// ReadInEpochWith is ReadInEpoch that reads o with reader rather than Readers[o.Kind].
+func (p *Publisher) ReadInEpochWith(ctx context.Context, o Object, callerKind string, epoch int64,
+	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, reader)
 }
 
 func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, streamName string, epoch int64,
-	claim func(uint64) (bool, error)) (Read, bool, error) {
-	reader, ok := p.Readers[o.Kind]
-	if !ok {
+	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	if reader == nil {
+		reader = p.Readers[o.Kind]
+	}
+	if reader == nil {
 		return Read{}, false, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
 	}
 	owner, repo, ok := strings.Cut(o.Repo, "/")

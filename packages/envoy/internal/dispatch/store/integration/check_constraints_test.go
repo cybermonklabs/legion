@@ -268,6 +268,7 @@ var checkKinds = map[string]checkClass{
 	"ci_check_runs.ci_check_runs_whole":                                               rowInvariant,
 	"ci_check_suites.ci_check_suites_whole":                                           rowInvariant,
 	"ci_commit_statuses.ci_commit_statuses_held_status":                               rowInvariant,
+	"ci_lane_copy_first.ci_lane_copy_first_one_check":                                 singleton,
 	"ci_loss_recovery.ci_loss_recovery_check":                                         rowInvariant,
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
 	"ci_workflow_runs.ci_workflow_runs_whole":                                         rowInvariant,

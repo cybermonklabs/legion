@@ -14,10 +14,14 @@ Run it:
 
 - again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
 
-- with `--statuses-only` after a recorded lane gap whose loss the repair could name:
-  it then reads only the status list of each open pull request's current head whose record holds a row and is not whole.
-  A head whose record holds no row is left to the full run:
-  a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
+- again in full after a recorded lane gap that no covered loss range holds ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves"), before any `--statuses-only` run;
+  a status held as `status_before_lane_gap` can be the only sign that the gap lost a check run of its head, and a statuses-only read clears that hold without reading the head's check runs, suites or workflow runs, so a later full run finds the head whole and skips it.
+  A covered gap leaves no status marked `status_before_lane_gap`, and needs no run.
+
+With `--statuses-only`, a run reads only the status list of each open pull request's current head whose record holds a row and is not whole.
+A status it reads also settles a receipt of that context whose copy sequence its copy boundary reaches, in the same copy stream incarnation, so a context the repair left at `ci_copy_not_applied` reads the status it read.
+A head whose record holds no row is left to the full run:
+a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
 
@@ -55,7 +59,7 @@ What follows `--args --` is the run's own arguments, the only values to fill in:
 
 - `--hours <HH-HH>`, or nothing to send in every hour ([The window](#the-window));
 
-- `--statuses-only` after a recorded lane gap whose loss the repair could name.
+- `--statuses-only` after a recorded lane gap that no covered loss range holds.
 
 `kubectl create` prints the Job's name, `job.batch/dispatch-ci-backfill-<suffix>`.
 Read the run's output, its last line among it, with `kubectl -n <namespace> logs job/dispatch-ci-backfill-<suffix> -c ci-backfill`.

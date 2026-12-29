@@ -500,16 +500,18 @@ func (b *costBuildEvent) requireRan(t *testing.T) {
 }
 
 // costStatementsEvent is the most database operations each marked read may make in event serving: as
-// many for three checks as for one.
+// many for three checks as for one. Each head whose CI record the read reads costs two of them for
+// the repeatable-read, read-only transaction cievents.Read opens, so the facts and the receipt debts
+// come from one snapshot: its begin and its commit.
 var costStatementsEvent = map[string]int{
-	costStepProvedEvent:       48,
-	costStepProvedAtEvent:     48,
+	costStepProvedEvent:       56,
+	costStepProvedAtEvent:     56,
 	costStepNoneEvent:         11,
 	costStepNoneAtEvent:       9,
-	costStepSettingEvent:      30,
-	costStepFallbackEvent:     24,
-	costStepUnmarkedOneEvent:  25,
-	costStepUnmarkedManyEvent: 25,
+	costStepSettingEvent:      34,
+	costStepFallbackEvent:     26,
+	costStepUnmarkedOneEvent:  27,
+	costStepUnmarkedManyEvent: 27,
 }
 
 // In event serving the results read and the check states settler read CI evidence from Dispatch's CI
