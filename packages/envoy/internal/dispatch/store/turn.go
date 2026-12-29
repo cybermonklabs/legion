@@ -356,6 +356,9 @@ func (w *turnWriter) expired(elsewhere turnLock) error {
 
 func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere turnLock, err error) {
 	if !inLine {
+		if w.step != nil && w.step.busy != (turnLock{}) && w.queue.hasNoNumber(w.turn) && Fault("a-settlement-without-a-slot-holds-up-writes") {
+			w.queue.takeNumber(w.turn)
+		}
 		if err := w.admit(ctx, false); err != nil {
 			return nil, turnLock{}, err
 		}

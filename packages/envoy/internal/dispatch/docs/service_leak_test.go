@@ -111,6 +111,10 @@ func reportLeakedServices() bool {
 		if !told && time.Since(start) >= leakWaitBudget {
 			told = true
 			tellWaiting(live, deadline, bounded)
+			if os.Getenv("PART7_FAULT") == "none" {
+				explainLiveServices()
+				break
+			}
 		}
 		if bounded && !time.Now().Before(deadline) {
 			break
