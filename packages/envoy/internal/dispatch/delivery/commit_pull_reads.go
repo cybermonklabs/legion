@@ -476,7 +476,7 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 			left join commit_pull_account_rereads taken on taken.account = lower(split_part(held.repo, '/', 1))
 			where held.answered and held.not_before = $1 and held.answered_at < now() - interval '24 hours'
 		) oldest where place <= $2
-		order by place, last_taken nulls first, lower(split_part(repo, '/', 1)), repo, sha
+		order by place, lower(split_part(repo, '/', 1)), repo, sha
 	`, CommitPullHeldForGood, perAccount, int64(CommitPullRereadHorizon/time.Second))
 	var picks []CommitPullReread
 	var pick CommitPullReread
