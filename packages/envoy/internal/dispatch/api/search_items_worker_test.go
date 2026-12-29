@@ -271,6 +271,52 @@ func TestOnePassOfTheWorkerWritesEveryLargeFile(t *testing.T) {
 	}
 }
 
+// Seven files wait, and a pass of the worker writes them in batches of one, two and four. The last one
+// is full and leaves the queue empty, so the pass ends at its read of the queue and sends no batch that
+// comes back short. Three files that wait later still start at one, whatever size the first ones
+// reached. A stall makes the batches smaller and never larger, so the test asks that the first batch
+// took one file, and logs the batches.
+//
+// Negative control: a size of files that outlives the read of an empty queue writes the later three in
+// one batch.
+func TestAWorkerThatFindsItsQueueEmptyStartsTheNextFilesAtOne(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	worker := searchItemsWorker(database, nil, clock.Real())
+	pass := func(what string) {
+		t.Helper()
+		if next := worker.Pass(ctx); !next.IsZero() {
+			t.Fatalf("after its pass over %s the worker asks to run again at %v, want a rest", what, next)
+		}
+		if queued := countRows(t, database, `select count(*) from search_items_queue`); queued != 0 {
+			t.Fatalf("the pass over %s left %d queue rows, want none", what, queued)
+		}
+	}
+	pass("the issue")
+	for _, burst := range []int{7, 3} {
+		ids := make([]string, burst)
+		for n := range ids {
+			ids[n] = uuid.NewString()
+			searchItemsCommit(t, database, "seed a short file", insertSearchFile(ids[n], fmt.Sprintf("burst-%d-%d.log", burst, n), "wombat"))
+		}
+		if read, err := database.ExtractFileTexts(ctx, nil, store.FileTextLane{}); err != nil || len(read.Texts) != burst {
+			t.Fatalf("the extractor read the text of %d files (%v), want %d", len(read.Texts), err, burst)
+		}
+		pass(fmt.Sprintf("%d files", burst))
+		var batches []int
+		if err := database.Pool.QueryRow(ctx, `select array_agg(files order by files)
+			from (select count(*) as files from search_items where id = any($1) group by xmin::text) batches`, ids).Scan(&batches); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("the pass wrote %d files in batches of %v", burst, batches)
+		if len(batches) == 0 || batches[0] != 1 {
+			t.Errorf("the pass wrote %d files in batches of %v, want the first of one file", burst, batches)
+		}
+	}
+}
+
 // An idle worker sends no statement, and a pass that finds the queue empty sends one, a read that
 // takes no lock. The loop runs as RunSearchItemsWorker runs it, on a store whose pool counts every
 // statement it sends and gives up a wait on a lock after 2 s, on a wake the test signals as the

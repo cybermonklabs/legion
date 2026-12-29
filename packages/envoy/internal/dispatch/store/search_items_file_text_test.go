@@ -284,6 +284,55 @@ func TestTheLimitEndsABatchOfTextFiles(t *testing.T) {
 	}
 }
 
+// TestAFileThatCannotBeWrittenLosesItsOlderVersionsItem: a limit of the server ends the batch of a file
+// alone, after a new version of one file and after a rename of another. The item of the older version
+// goes. The renamed file's item holds the text of its latest version, so it stays. Both files stay
+// queued.
+//
+// Negative control: a batch that deletes the item whatever its version takes the renamed file out of
+// the search.
+func TestAFileThatCannotBeWrittenLosesItsOlderVersionsItem(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []struct{ name, message, code string }{
+		{"the time limit", "canceling statement due to statement timeout", pgerrcode.QueryCanceled},
+		{"the parser's stack", "stack depth limit exceeded", pgerrcode.StatementTooComplex},
+	} {
+		t.Run(limit.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			store := searchItemsTheLimitEnds(t, 2)
+			seedFileTextIssue(t, store)
+			files := seedQueuedTextFiles(t, store, "slow-replaced.log", "slow-renamed.log")
+			drainSearchItems(t, store)
+			seedFaultOfSlowItems(t, store, 0, limit.message, limit.code)
+			seedSearchItemsExec(t, store, "the limit on an update", `create trigger limit_ends_an_update after update on search_items
+				referencing new table as written for each statement execute function limit_ends_a_batch()`)
+			storeFileVersion(t, store, nil, files[0], 2, []byte("the quokka\n"), true)
+			extractFileTexts(t, store, nil)
+			seedSearchItemsExec(t, store, "the rename", `update artifacts set name = 'slow-moved.log' where id = $1`, files[1])
+
+			for range files {
+				if _, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm); !ReadSQLState(err).Is(limit.code) {
+					t.Fatalf("the drain over a file that cannot be written answered %v, want the limit", err)
+				}
+			}
+			if text, _, ok := readSearchItemOf(t, store, files[0]); ok {
+				t.Errorf("the replaced file keeps the item of its first version, %q", text)
+			}
+			if text, _, ok := readSearchItemOf(t, store, files[1]); !ok || !strings.Contains(text, "wombat") {
+				t.Errorf("the renamed file's item is %q (there: %v), want the one of its latest version", text, ok)
+			}
+			var waiting int
+			if err := store.Pool.QueryRow(ctx, `select count(distinct item_id) from search_items_queue where item_id = any($1)`, files).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting != len(files) {
+				t.Errorf("%d of the files wait in the queue, want both", waiting)
+			}
+		})
+	}
+}
+
 // TestAFailedBatchEndsItsTurn: a write fails with an error that is no limit of the server, so its row
 // keeps its place in the queue. A comment comes before each drain. Where a text file fails, each drain
 // writes that comment first. Where the comments fail, each drain after the first writes a file.

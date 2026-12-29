@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -223,6 +224,43 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	}
 	requireFileTextState(t, database, "raced.txt after the extractor's late write of version 2", raced, 3, "not_text", "")
 	searchFinds("previousquince", raced, false)
+}
+
+// A file is replaced by a text that PostgreSQL's parser refuses, 150 KB of 1a@. The worker cannot write
+// its item, so the search finds the file by neither version, and the file stays queued. A third version
+// that the parser reads is found.
+//
+// Negative control: a worker that moves the queue row alone leaves the first version's item, and the
+// search finds the file by a word that it no longer holds.
+func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), searchItemsWorkerRuns: true})
+	issue := fileIssue(t, handler)
+	worker := searchItemsWorker(database, nil, clock.Real())
+	for _, version := range []struct {
+		text    string
+		written bool
+		found   map[string]bool
+	}{
+		{"the oldquokka of version one\n", true, map[string]bool{"oldquokka": true, "newquokka": false}},
+		{"the unreadquokka of version two " + strings.Repeat("1a@", 50_000), false, map[string]bool{"oldquokka": false, "unreadquokka": false}},
+		{"the newquokka of version three\n", true, map[string]bool{"oldquokka": false, "newquokka": true}},
+	} {
+		file, number := uploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte(version.text))
+		requireFileTextState(t, database, fmt.Sprintf("data.txt at version %d", number), file, number, "text", version.text)
+		if next := worker.Pass(ctx); next.IsZero() != version.written {
+			t.Errorf("after its pass over version %d the worker asks to run again at %v, want a rest: %v", number, next, version.written)
+		}
+		if queued := countRows(t, database, `select count(*) from search_items_queue`); (queued == 0) != version.written {
+			t.Errorf("after the pass over version %d the queue holds %d rows, want it empty: %v", number, queued, version.written)
+		}
+		for word, want := range version.found {
+			if _, found := searchFileHit(t, handler, word, file); found != want {
+				t.Errorf("at version %d a search for %s finds the file: %v, want %v", number, word, found, want)
+			}
+		}
+	}
 }
 
 func fileTextWakesOf(t *testing.T, database *store.Store) FileTextWakes {

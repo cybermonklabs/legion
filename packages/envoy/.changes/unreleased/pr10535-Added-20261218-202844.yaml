@@ -8,9 +8,10 @@ body: |-
   each newest first. The search worker writes files in batches of their own, after the other writes
   that wait, so a comment waits behind one batch of files at most, however many files come at once.
   A text that PostgreSQL's parser cannot read no longer stops the search worker: it waits at the
-  queue's end, behind the other writes. The file text extractor no longer looks for work every
-  second: the write that owes a file's text wakes it, and an event that owes it nothing costs each
-  of its two lanes one read. Migration `20261229151922` adds the trigger and two small tables.
+  queue's end, behind the other writes, and a search no longer finds the file by the version before
+  it. The file text extractor no longer looks for work every second: the write that owes a file's
+  text wakes it, and an event that owes it nothing costs each of its two lanes one read. Migration
+  `20261229151922` adds the trigger and two small tables.
 time: 2026-12-18T20:28:44.838636262Z
 custom:
     Issue: pr10535

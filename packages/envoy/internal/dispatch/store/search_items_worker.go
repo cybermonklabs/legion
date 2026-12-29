@@ -17,10 +17,16 @@ import (
 
 const searchItemsQueuedQuery = `select exists (select from search_items_queue)`
 
+// SearchItemsQueued answers whether the queue holds a row. The worker reads it before each batch and
+// sends none over an empty queue, so this read is where the worker learns that no file waits any more:
+// it ends the size that the files before it reached, and the next batch of files starts at one.
 func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 	var queued bool
 	if err := s.Pool.QueryRow(ctx, searchItemsQueuedQuery).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether the search items queue holds a row: %w", err)
+	}
+	if !queued {
+		s.searchItemsQueueFiles.Store(1)
 	}
 	return queued, nil
 }
@@ -89,6 +95,13 @@ type searchItemKey struct{ kind, id string }
 
 const moveSearchItemToQueueEndQuery = `update search_items_queue set id = default where kind = $1 and item_id = $2`
 
+// An item's written_at is the time of the version that it was built from, so an item of the latest
+// version stays, as after a rename whose batch the time limit ended.
+const deleteObsoleteFileItemQuery = `
+	delete from search_items s
+	 using file_text f join artifact_versions v on v.artifact_id = f.artifact_id and v.number = f.number
+	 where s.kind = 'document' and s.id = $1::text and f.artifact_id = $1::text::uuid and s.written_at <> v.created_at`
+
 const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran into a limit of the database server; the worker goes on with fewer rows"
 
 // DrainSearchItemsQueue drains the queue in batches, each a transaction of its own, until none leaves
@@ -141,21 +154,24 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 //
 // A batch of text files counts files where another counts rows, by the same rule and in a size of its
 // own: the time of one says nothing of the other's. It starts at one file each time a batch of files
-// does not follow another that left files, since many long files can come at once after many short
-// ones, and a size those had reached would hold up every write behind the batch. Files have the next
-// turn after a batch of other rows that took fewer than it asked for and left files, and after one
-// that failed. So a row that can never be written keeps no file waiting, files wait while other rows
-// fill every batch, and another row waits behind one batch of files at most.
+// does not follow another that left files, and after the queue was empty (SearchItemsQueued), since
+// many long files can come at once after many short ones, and a size those had reached would hold up
+// every write behind the batch. Files have the next turn after a batch of other rows that took fewer
+// than it asked for and left files, and after one that failed. So a row that can never be written
+// keeps no file waiting, files wait while other rows fill every batch, and another row waits behind
+// one batch of files at most.
 //
 // Two limits of the server end a batch: the statement_timeout, and one that PostgreSQL answers with an
 // error of class 54, as its text parser does where a text passes its stack. A batch of several rows or
 // files that a limit ended wrote nothing, and the same ones would end the same batch again, so the
 // next asks for at most half of them: it answers no row, more, and no error. Where one row or one file
 // alone is ended, its batch moves it to the queue's end before it lets the lease and the search items
-// lock go, so no other process takes it first and the rows behind it are next.
-// It then fails with an error that names its item. The move queues no row, so it wakes no worker. Any
-// other failure leaves the queue and the size of the other rows as they were, and the turn goes to
-// files after a batch of other rows, and to other rows after a batch of files.
+// lock go, so no other process takes it first and the rows behind it are next. The batch of a file also
+// deletes an item that an older version left, so a search does not find the file by words it no longer
+// holds while its latest version cannot be written. The batch then fails with an error that names its
+// item. The move queues no row, so it wakes no worker. Any other failure leaves the queue and the size
+// of the other rows as they were, and the turn goes to files after a batch of other rows, and to other
+// rows after a batch of files.
 //
 // Holding the lease, the batch takes the search items lock as every writer of search_items does
 // (DrainSearchItemsQueueIn), so it waits behind a transaction that takes that lock without it, and
@@ -255,6 +271,11 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 		}
 		if err != nil {
 			return SearchItemsBatch{}, true, 0, fmt.Errorf("move %s %s, whose search item a limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
+		}
+		if batch.files > 0 {
+			if _, err := tx.Exec(ctx, deleteObsoleteFileItemQuery, batch.first.id); err != nil {
+				return SearchItemsBatch{}, true, 0, fmt.Errorf("delete the search item that an older version of the file %s left: %w", batch.first.id, err)
+			}
 		}
 		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
 	default:
