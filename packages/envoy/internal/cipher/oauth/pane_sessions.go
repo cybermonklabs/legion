@@ -178,7 +178,7 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 func (p *Provider) heldForAnotherPerson(session, person string, held oauthstore.PaneSessionHold) error {
 	acting := p.holdingPerson(held.LiveSessionHolding)
 	switch {
-	case acting == "" && (held.Fixed || held.ActorBound):
+	case acting == "" && held.Fixed:
 		return &oauthstore.PaneSessionHeldError{Session: session, Holder: held.Holder, Bound: true}
 	case acting == "", fold.Login(acting) == fold.Login(person):
 		return nil
