@@ -182,7 +182,7 @@ func (f *objectTestServer) serveLocked(w http.ResponseWriter, r *http.Request) {
 		storageTestHTTPError(w, http.StatusForbidden, "write refused")
 		return
 	}
-	if match != strconv.FormatInt(f.live[name], 10) {
+	if match != "" && match != strconv.FormatInt(f.live[name], 10) {
 		storageTestHTTPError(w, http.StatusPreconditionFailed, "generation changed")
 		return
 	}
