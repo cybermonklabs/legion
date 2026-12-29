@@ -60,7 +60,9 @@ var (
 func main() {
 	testing.Init()
 	flag.Parse()
-	for name, value := range map[string]string{"test.v": "true", "test.timeout": "20m"} {
+	// The fill ran inside the volume target's 840 seconds at main; the fill and its verification
+	// get no more here.
+	for name, value := range map[string]string{"test.v": "true", "test.timeout": "840s"} {
 		if err := flag.Set(name, value); err != nil {
 			fmt.Fprintln(os.Stderr, "timelinevolumestate:", err)
 			os.Exit(2)
@@ -337,9 +339,19 @@ func startNATS(t *testing.T, work string) string {
 		t.Fatalf("start nats-server: %v", err)
 	}
 	closeFD(held)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = command.Wait()
+	}()
 	t.Cleanup(func() {
 		_ = command.Process.Signal(syscall.SIGTERM)
-		_ = command.Wait()
+		select {
+		case <-ended:
+		case <-time.After(2 * time.Minute):
+			_ = command.Process.Kill()
+			<-ended
+		}
 		_ = log.Close()
 	})
 	return "nats://127.0.0.1:" + port
