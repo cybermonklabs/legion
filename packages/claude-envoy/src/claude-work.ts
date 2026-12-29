@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { AgentStreamPlanEntry, AgentStreamSubagentState } from "@legion/contracts"
 import {
   type Fields,
@@ -383,7 +384,7 @@ export class ClaudeWork {
             : this.#resumes.get(named)
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
-      const notice = `${named} ${state}`
+      const notice = createHash("sha256").update(notification).digest("base64")
       const news = named === undefined ? queued : !this.#notices.has(notice)
       if (news) {
         if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)

@@ -56,10 +56,12 @@ const resume = (id: string, time: number): Row[] =>
 const taskStop = (time: number): Row[] =>
   call("toolu_stop", "TaskStop", { task_id: AGENT }, time, { task_id: AGENT })
 
-function notice(time: number, status: string, named: boolean): Row {
+function notice(time: number, status: string, named: boolean, durationMs?: number): Row {
   const named_ = named ? `<tool-use-id>${LAUNCH}</tool-use-id>\n` : ""
+  const usage =
+    durationMs === undefined ? "" : `<usage><duration_ms>${durationMs}</duration_ms></usage>\n`
   return {
-    content: `<task-notification>\n<task-id>${AGENT}</task-id>\n${named_}<status>${status}</status>\n</task-notification>`,
+    content: `<task-notification>\n<task-id>${AGENT}</task-id>\n${named_}<status>${status}</status>\n${usage}</task-notification>`,
     operation: "enqueue",
     timestamp: at(time),
     type: "queue-operation",
@@ -155,6 +157,16 @@ describe("a Claude Code subagent's own transcript", () => {
         ["main", [notice(8.1, "completed", false)]],
       ],
       ["running", "completed", "running", "running", "completed"],
+    ],
+    [
+      "a later notice that repeats the launch's tool use id and status ends the run its own row started",
+      [
+        ["main", launch(1)],
+        ["main", [notice(2.1, "completed", true, 931)]],
+        ["own", [says(5, "[SYSTEM NOTIFICATION - NOT USER INPUT] the command ended")]],
+        ["main", [notice(6.1, "completed", true, 2100)]],
+      ],
+      ["running", "completed", "running", "completed"],
     ],
     [
       "a main record older than the subagent's own later row does not end it",
