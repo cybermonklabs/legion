@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -279,13 +280,17 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	return err
 }
 
-func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
+func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, _ bool) error {
+	return p.runWorkingCopyAt(token, branch, "")
+}
+
+func (p *tasksPod) runWorkingCopyAt(token claim.Token, branch, revision string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.dropsBranch {
 		branch = ""
 	}
-	dir, err := p.copyDir(token, branch)
+	dir, err := p.copyDir(token, branch, revision)
 	if err != nil {
 		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
 		return err
@@ -294,7 +299,7 @@ func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly
 	return nil
 }
 
-func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
+func (p *tasksPod) copyDir(token claim.Token, branch, revision string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
@@ -326,7 +331,10 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if _, err := p.gitLocked(clone, "fetch", "--quiet", "origin"); err != nil {
 		return "", err
 	}
-	if _, err := p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, dir), "origin/"+branch); err != nil {
+	if revision == "" {
+		revision = "origin/" + branch
+	}
+	if _, err := p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, dir), revision); err != nil {
 		return "", err
 	}
 	start, err := p.gitLocked(p.rig.local(spec.Issue, dir), "rev-parse", "HEAD")
@@ -335,6 +343,46 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	}
 	p.copies[branch] = podCopy{dir: dir, start: start}
 	return dir, nil
+}
+
+func (p *tasksPod) producerCredential(token claim.Token, generation uint64) (string, error) {
+	for _, call := range p.CallsOf("Spawn") {
+		spec := call.Spec
+		if spec.Claim != token || spec.Generation != generation {
+			continue
+		}
+		app, err := appauth.AppRoleFor(spec.Role, appauth.Planned{})
+		if err != nil || app != appauth.Implement || spec.Role != claim.RoleImplementer {
+			return "", fmt.Errorf("claim %s generation %d has no producer credential for role %s", token, generation, spec.Role)
+		}
+		return "agent-of-" + string(spec.Claim), nil
+	}
+	return "", fmt.Errorf("no producer launch for claim %s generation %d", token, generation)
+}
+
+func (r *tasksRig) serveTaskGitCommit(w http.ResponseWriter, req *http.Request, repository string) bool {
+	sha, ok := strings.CutPrefix(req.URL.Path, "/repos/"+repository+"/git/commits/")
+	if req.Method != http.MethodGet || !ok || len(sha) != 40 {
+		return false
+	}
+	out, err := r.git.Try(r.repo.Dir(), "git", "show", "-s", "--format=%H%n%T%n%P%n%cI%n%B", "--end-of-options", sha)
+	parts := strings.SplitN(out, "\n", 5)
+	if err != nil || len(parts) != 5 || parts[0] != sha {
+		http.NotFound(w, req)
+		return true
+	}
+	var parents []map[string]string
+	for _, parent := range strings.Fields(parts[2]) {
+		parents = append(parents, map[string]string{"sha": parent})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(map[string]any{
+		"sha": sha, "tree": map[string]string{"sha": parts[1]}, "parents": parents,
+		"committer": map[string]string{"date": parts[3]}, "message": parts[4],
+	}); err != nil {
+		r.t.Error(err)
+	}
+	return true
 }
 
 func (p *tasksPod) gitLocked(dir string, args ...string) (string, error) {
