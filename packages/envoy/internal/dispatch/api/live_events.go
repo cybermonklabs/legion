@@ -298,6 +298,7 @@ func (d *socketEventDelivery) eventReader(viewer model.Viewer, count int, eventA
 func liveEventNeedsProjection(event model.Event) bool {
 	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() ||
 		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Type == model.CheckStateChangedEventType ||
+		slices.Contains(pullRequestEvents, event.Type) ||
 		event.Actor.Kind == "session" || event.Actor.Act != nil {
 		return true
 	}
