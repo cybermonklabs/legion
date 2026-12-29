@@ -301,11 +301,12 @@ var copyRules = map[string]copyTableRule{
 	},
 	"search_term_stats": {
 		Table: copyRuleCache,
-		Why:   "per-project term counts of the project's stored text; GET /api/v1/projects/{key}/related rebuilds a project's rows when it finds no search_term_totals row (ensureSearchTermStats, api/related_terms.go)",
+		Why: "per-project term counts of the project's stored text; the copy's search-items step counts them again " +
+			"(copy_search_items.go), since the server's own rebuild of a project has a time limit that a tenfold project passes",
 	},
 	"search_term_totals": {
 		Table: copyRuleCache,
-		Why:   "per-project item totals beside search_term_stats, rebuilt by the same related check",
+		Why:   "per-project item totals beside search_term_stats, written by the same step",
 	},
 
 	"search_text_versions": {
@@ -731,7 +732,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"search_term_queue": {
 		Table: copyRuleOmit,
-		Why:   "queue of term-count updates to search_term_stats, which the copy empties; the related check's rebuild counts every item and deletes the project's queue rows",
+		Why:   "queue of term-count updates to search_term_stats, which the copy empties before its search-items step counts every item",
 	},
 	"podview_metric_cache": {
 		Table: copyRuleOmit,

@@ -1737,6 +1737,8 @@ NATS_BOX_POD=""
 TRANSIENT_RE='^(Error from server: error dialing backend: |The connection to the server .* was refused|Unable to connect to the server: |error: .*(connect: connection refused|connection reset by peer))'
 TRANSIENT_RETRY_SECONDS=5
 COPY_EXEC_SECONDS=300
+# A checkpoint after the multiply of a tenfold copy writes tens of GB at the claim's rate.
+PG_MAINTENANCE_SECONDS=3600
 # The judge's input reads every line of a step's logs, 12 million in an hour at ten times the load.
 STEP_FILES_SECONDS=3600
 # kubectl exec ends with 0 where its connection drops: client-go reads an error stream that ends empty
@@ -2970,8 +2972,8 @@ psql_write() {
   postgres_exec "${PG_POD_PSQL[@]}" -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
 psql_maintenance() {
-  postgres_exec -t "$COPY_EXEC_SECONDS" psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At \
-    -c "set statement_timeout = '${COPY_EXEC_SECONDS}s'" -c "$2"
+  postgres_exec -t "$((PG_MAINTENANCE_SECONDS + 60))" psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At \
+    -c "set statement_timeout = '${PG_MAINTENANCE_SECONDS}s'" -c "$2"
 }
 
 copy_exec() {

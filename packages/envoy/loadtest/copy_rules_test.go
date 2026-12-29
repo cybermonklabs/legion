@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -424,6 +425,32 @@ func searchItemRows(t *testing.T, ctx context.Context, pool *store.Pool) map[str
 	return found
 }
 
+func searchTermRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
+	t.Helper()
+	var found string
+	if err := pool.QueryRow(ctx, `select (select string_agg(project_key || ' ' || lexeme || ' ' || ndoc, e'\n' order by project_key, lexeme) from search_term_stats)
+		|| e'\n' || (select string_agg(project_key || ' ' || items || ' ' || (snapshot is not null and refreshed_at = snapshot_at), e'\n' order by project_key) from search_term_totals)`).Scan(&found); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func requireServersSearchTerms(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	wrote := searchTermRows(t, ctx, database.Pool)
+	dispatchapi.RefreshEverySearchTermStats(ctx, database.Pool)
+	if next := searchTermRows(t, ctx, database.Pool); next != wrote {
+		t.Errorf("the server's refresh changed the copy's term statistics from\n%.2000s\nto\n%.2000s", wrote, next)
+	}
+	if _, err := database.Pool.Exec(ctx, `truncate search_term_stats, search_term_totals`); err != nil {
+		t.Fatal(err)
+	}
+	dispatchapi.RefreshEverySearchTermStats(ctx, database.Pool)
+	if server := searchTermRows(t, ctx, database.Pool); server != wrote {
+		t.Errorf("the copy wrote the term statistics\n%.2000s\nthe server's rebuild writes\n%.2000s", wrote, server)
+	}
+}
+
 func requireServersSearchItems(t *testing.T, ctx context.Context, database *store.Store, wrote map[string]string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `truncate search_items cascade`); err != nil {
@@ -517,9 +544,10 @@ func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 		t.Fatalf("copyDatabase: %v", err)
 	}
 	requireWritten("after the copy")
+	requireServersSearchTerms(t, ctx, database)
 	requireServersSearchItems(t, ctx, database, searchItemRows(t, ctx, database.Pool))
 
-	if _, err := database.Pool.Exec(ctx, `truncate search_items cascade`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `truncate search_term_stats, search_term_totals, search_items cascade`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `delete from public.loadtest_copy_progress where step like 'search-items%' or step like '%index search_items%'`); err != nil {
@@ -543,7 +571,48 @@ func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 		t.Fatalf("copyDatabase after the stop: %v", err)
 	}
 	requireWritten("after the stop and the rest")
+	requireServersSearchTerms(t, ctx, database)
 	requireServersSearchItems(t, ctx, database, searchItemRows(t, ctx, database.Pool))
+}
+
+// TestCopyMultipliesARowThatAnUnvalidatedCheckRefuses: production adds some checks NOT VALID over rows
+// that break them, and Postgres refuses each later update of such a row and each insert of its
+// replicas. The copy shifts and multiplies the row, and ends with the check as the clone held it.
+func TestCopyMultipliesARowThatAnUnvalidatedCheckRefuses(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeResumeCopySource(t, database)
+	const refused = "a body from before the check"
+	if tag, err := database.Pool.Exec(ctx, `update comments set body = $1 where id = (select id from comments order by id limit 1)`, refused); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write the old row: %d rows, %v", tag.RowsAffected(), err)
+	}
+	if _, err := database.Pool.Exec(ctx, `alter table comments add constraint loadtest_refuses check (body not like '%before the check') not valid`); err != nil {
+		t.Fatal(err)
+	}
+	checks := func() (found string) {
+		if err := database.Pool.QueryRow(ctx, `select string_agg(conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid), e'\n' order by conrelid::regclass::text, conname)
+			from pg_constraint where contype = 'c' and connamespace = 'public'::regnamespace and conrelid <> coalesce(to_regclass('public.loadtest_copy_progress'), 0)`).Scan(&found); err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	before := checks()
+	if !strings.Contains(before, "comments loadtest_refuses CHECK") || !strings.Contains(before, "NOT VALID") {
+		t.Fatalf("the source holds no unvalidated check:\n%s", before)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CopyID: "unvalidated", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	if after := checks(); after != before {
+		t.Errorf("the copy holds the checks\n%s\nwant\n%s", after, before)
+	}
+	var rows int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from comments where body = $1`, refused).Scan(&rows); err != nil || rows != copyTestMultiple {
+		t.Errorf("the copy holds the refused row %d times, %v, want %d", rows, err, copyTestMultiple)
+	}
 }
 
 // TestCopyKeepsPriorityMembersAcrossReplicas proves that copying a source with a priority, an

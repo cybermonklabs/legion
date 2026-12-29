@@ -52,6 +52,7 @@ const (
 	copyStepBuildIndex = "buildindex"
 	copyStepNumbers    = "numbers"
 	copyStepRebuild    = "rebuild"
+	copyStepChecks     = "checks"
 	copyStepSearch     = "search-items"
 	copyStepCoverage   = "coverage"
 	copyStepOwed       = "owed"
@@ -750,6 +751,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.rebuild(ctx); err != nil {
 		return err
 	}
+	if err := mp.restoreChecks(ctx); err != nil {
+		return err
+	}
 	if err := mp.writeSearchItems(ctx, logger, opts); err != nil {
 		return err
 	}
@@ -805,6 +809,9 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 			`create table loadtest_copy.project_docs as
 			select distinct project_key, slug from artifacts where issue_key is null and project_key is not null`,
 			`create table loadtest_copy.uuid_set (id uuid primary key)`,
+		}
+		if err := dropUnvalidatedChecks(ctx, tx); err != nil {
+			return err
 		}
 		for _, table := range tables {
 			for _, c := range mp.meta[table].Columns {
@@ -1610,9 +1617,6 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 		return fmt.Errorf("write copy progress %s: %w", copyStepCoverage, err)
 	}
 	if err := restoreOwedQueues(ctx, tx, mp.rec.Multiple, mp.rec.TimeShiftSeconds); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `drop schema if exists loadtest_copy cascade`); err != nil {
 		return err
 	}
 	if err := mp.progress.mark(ctx, tx, copyStepRebuild, "", 0, nil); err != nil {

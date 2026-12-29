@@ -160,6 +160,11 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 		return err
 	}
 	logger.Printf("%s: wrote them in %s", copyStepSearch, time.Since(began).Round(time.Millisecond))
+	if !serves {
+		if err := mp.writeSearchTerms(ctx, logger); err != nil {
+			return err
+		}
+	}
 	if err := mp.buildIndexesLeft(ctx, logger, opts.EndBy, set); err != nil {
 		return err
 	}
@@ -173,6 +178,35 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 		_, err := tx.Exec(ctx, "drop schema if exists "+copyScratchSchema+" cascade")
 		return err
 	})
+	return err
+}
+
+// writeSearchTerms writes each project's term statistics as the server's full rebuild leaves them.
+// The server rebuilds a project with one serial statement under a time limit that a tenfold project
+// passes, and from then on takes only the changes since the snapshot it recorded.
+func (mp *copyMultiplier) writeSearchTerms(ctx context.Context, logger *log.Logger) error {
+	began := time.Now()
+	wrote, err := mp.runStep(ctx, copyStepSearch+" terms", "", 0, func(tx pgx.Tx) error {
+		if err := allowScanWorkers(ctx, tx); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`set local work_mem = '1GB'`,
+			`create table ` + copyScratchSchema + `.search_terms as select s.project_key, w.word, count(*)::integer as items
+				from search_items s cross join lateral unnest(tsvector_to_array(s.search)) as w (word) where s.project_key is not null group by 1, 2`,
+			`insert into search_term_stats (project_key, lexeme, ndoc) select project_key, word, items from ` + copyScratchSchema + `.search_terms order by 1, 2`,
+			`insert into search_term_totals (project_key, items, refreshed_at, snapshot, snapshot_at)
+				select p.key, (select count(*) from search_items s where s.project_key = p.key), now(), pg_current_snapshot(), now() from projects p`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("write the search terms (%s): %w", firstLine(statement), err)
+			}
+		}
+		return nil
+	})
+	if wrote {
+		logger.Printf("%s: wrote the term statistics of each project in %s", copyStepSearch, time.Since(began).Round(time.Millisecond))
+	}
 	return err
 }
 

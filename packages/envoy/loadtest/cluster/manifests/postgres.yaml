@@ -52,6 +52,10 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
+      # Postgres must not be process 1: cluster.sh runs commands apart from the exec that starts them,
+      # and Postgres takes an orphan that ends with a signal or a status above 1 for a crashed server
+      # process and restarts all of its processes. The pod's pause container adopts them instead.
+      shareProcessNamespace: true
       # The server is the official image of production's Postgres release. pgvector and
       # pg_textsearch come from the pinned image that builds them for the same major, whose files
       # the server loads unchanged (dynamic_library_path and extension_control_path below).

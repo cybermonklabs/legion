@@ -162,6 +162,7 @@ go_library(
         "copy.go",
         "copy_census.go",
         "copy_checkpoint.go",
+        "copy_checks.go",
         "copy_cmd.go",
         "copy_complete.go",
         "copy_guard.go",
