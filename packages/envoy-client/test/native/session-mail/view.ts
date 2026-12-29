@@ -1,5 +1,11 @@
-import type { SessionListChange } from "@legion/contracts/envoy-native";
-import { RETAIN_MS, type Recovery, recoveryOf } from "./recovery-view";
+import type {
+  SessionCallRefusal,
+  SessionListBase,
+  SessionListChange,
+} from "@legion/contracts/envoy-native";
+import { type BaseView, baseView } from "./base-view";
+import { type Loss, noteRefusal } from "./gaps";
+import { RETAIN_MS, type Recovery, recoveryOf, unknownLoss } from "./recovery-view";
 import type { ServiceState, SessionRecord, StoredList } from "./types";
 
 const WHOLE_WAIT_MS = 60_000;
@@ -17,21 +23,26 @@ export interface InForce {
   readonly isCopyOlder: boolean;
 }
 
-export interface ServiceView extends Recovery {
+export interface Look {
+  readonly base?: SessionListBase | null;
+  /** @internal The gaps that this call confirms, before it finds any other. */
+  readonly ended?: readonly string[];
+}
+
+export interface ServiceView extends Recovery, BaseView {
   readonly current?: StoredList;
   readonly isOutOfPlace: boolean;
-  /** @internal The highest number in the log that is known for this session: a list goes in only above it. */
-  readonly floor: bigint;
-  /** @internal The log has not reached `floor`, so nothing goes in yet. */
+  /** @internal The log has not reached every number known for this session, so nothing goes in yet. */
   readonly isLogShort: boolean;
   readonly wanted: SessionRecord["whole_wanted"];
   /** @internal A list that the log lacks waits for the whole one that is asked for, a minute at most. */
   readonly isRepairDue: boolean;
-  /** @internal This look finds a list lost: the one that a base names, or the one that the log lacks. */
-  readonly isListLost: boolean;
+  /** @internal The lists that this look finds lost: the one that a base names, and the one that the log lacks. */
+  readonly listLosses: readonly Loss[];
   readonly toldList: SessionRecord["told_list"];
   readonly takenOff: ReadonlyMap<string, readonly string[]>;
-  readonly canSettle: boolean;
+  /** @internal Why the gap for what this look finds cannot be noted. */
+  readonly refusal?: SessionCallRefusal;
 }
 
 function numberOf({ list: { log_id, list_seq } }: StoredList) {
@@ -47,13 +58,25 @@ function highest(log_id: string, numbers: readonly (ListNumber | undefined)[]): 
 }
 
 /** @internal The one answer to which stored list counts. */
-export function listInForce({ log, records }: ServiceState, session: string, now: number): InForce {
+export function listInForce(
+  { log, records, cameBy }: ServiceState,
+  session: string,
+  now: number
+): InForce {
   const [logged, copy] = [log, records].map(({ lists }) => {
     const entry = lists.get(session);
-    return entry !== undefined && now - entry.writtenAt < RETAIN_MS ? entry : undefined;
+    if (
+      entry === undefined ||
+      now - entry.writtenAt >= RETAIN_MS ||
+      entry.list.came_by !== cameBy.get(session)
+    )
+      return undefined;
+    return entry.came_back === undefined || entry.writtenLog === log.id
+      ? entry
+      : { ...entry, came_back: { ...entry.came_back, after: 0n } };
   });
   const saved = logged === undefined || copy?.writtenRecords === records.id ? copy : undefined;
-  const isSameEntry = logged !== undefined && logged.write_id === saved?.write_id;
+  const isSameEntry = logged !== undefined && logged.list.write === saved?.list.write;
   const isHigher =
     logged !== undefined &&
     (logged.list.log_id !== saved?.list.log_id || logged.list.list_seq > saved.list.list_seq);
@@ -80,12 +103,13 @@ export function serviceView(
   state: ServiceState,
   session: string,
   now: number,
-  base?: ListNumber
+  { base = null, ended = [] }: Look = {}
 ): ServiceView {
-  const { log, records, mailboxes, settings } = state;
+  const { log, records, mailboxes } = state;
   const { current, isOutOfPlace, isCopyOlder } = listInForce(state, session, now);
   const recovery = recoveryOf(state, session, now, current);
   const { record, losses, isNewLog, isNewRecords, isNewMailbox } = recovery;
+  record.gaps = record.gaps.filter(({ gap_id }) => !ended.includes(gap_id));
   let wanted = record.whole_wanted;
   if (wanted !== undefined && wanted.log_id !== log.id)
     wanted = { log_id: log.id, every: true, since: wanted.since };
@@ -94,39 +118,48 @@ export function serviceView(
     (current === undefined && (isNewLog || isNewRecords || isNewMailbox))
   )
     wanted = { ...wanted, log_id: log.id, every: true, since: wanted?.since ?? now };
-  const named = highest(log.id, [base]);
-  const inForce = highest(log.id, [current?.list]);
-  const isBaseLost = named > inForce && named > (wanted?.above ?? 0n);
-  if (isBaseLost) wanted = { ...wanted, log_id: log.id, above: named, since: now };
-  let floor = highest(log.id, [
+  let known = highest(log.id, [
     log.lists.get(session)?.list,
     records.lists.get(session)?.list,
     wanted && { log_id: wanted.log_id, list_seq: wanted.above },
   ]);
   for (const { type, log_id, log_seq } of mailboxes.entries.get(session) ?? [])
-    if (type === "copy" && log_id === log.id && log_seq > floor) floor = log_seq;
-  const isLogShort = log.last < floor;
+    if (type === "copy" && log_id === log.id && log_seq > known) known = log_seq;
+  const inForce = highest(log.id, [current?.list]);
+  const judged = baseView(log, now, base, {
+    current,
+    known: known > log.last ? known : log.last,
+  });
+  const named = judged.baseLoss === undefined ? 0n : (judged.base?.list_seq ?? 0n);
+  if (named > inForce && named > (wanted?.above ?? 0n))
+    wanted = { ...wanted, log_id: log.id, above: named, since: now };
+  const isLogShort = log.last < known || log.last < named;
   const isWholeAwaited =
     wanted?.above !== undefined && wanted.above > inForce && now - wanted.since < WHOLE_WAIT_MS;
   const { told_list } = record;
   const isTold =
     told_list?.log_id === current?.list.log_id && told_list?.list_seq === current?.list.list_seq;
   const isListLost =
-    isBaseLost ||
-    (!isNewLog && ((isOutOfPlace && !isWholeAwaited && !isTold) || (isCopyOlder && !isNewRecords)));
+    !isNewLog && ((isOutOfPlace && !isWholeAwaited && !isTold) || (isCopyOlder && !isNewRecords));
+  const listLosses = [
+    ...(judged.baseLoss === undefined ? [] : [judged.baseLoss]),
+    ...(isListLost ? [unknownLoss(now)] : []),
+  ];
+  const refusal =
+    losses.length + listLosses.length > 0 ? noteRefusal(state, record.gaps) : undefined;
   return {
     ...recovery,
+    ...judged,
     current,
     isOutOfPlace,
-    floor,
     isLogShort,
     wanted,
     isRepairDue: isOutOfPlace && !isWholeAwaited && !isLogShort,
-    isListLost,
+    listLosses,
     toldList:
       isOutOfPlace && (isTold || !isWholeAwaited) ? current && numberOf(current) : undefined,
     takenOff: current?.list.taken_off ?? new Map(),
-    canSettle: settings.canNoteGaps || (losses.length === 0 && !isListLost),
+    ...(refusal === undefined ? {} : { refusal }),
   };
 }
 

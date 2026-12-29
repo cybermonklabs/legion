@@ -27,12 +27,11 @@ export class Fanout {
       isDamaged: input.isDamaged ?? false,
       first_at: clock.now(),
       log_id: state.log.id,
-      log_seq: ++state.log.last,
+      log_seq: this.ledger.append(),
       origin_subject:
         input.origin_subject ?? `notifications.dispatch.${input.project ?? "ACME"}-1.changed`,
       publisher: input.publisher ?? "dispatch",
     };
-    state.log.lastAt = message.first_at;
     state.log.messages.set(message.id, message);
     return this.copy(session, message);
   }

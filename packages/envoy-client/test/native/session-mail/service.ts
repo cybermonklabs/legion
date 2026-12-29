@@ -7,8 +7,8 @@ import {
 import { Fanout } from "./fanout";
 import { Ledger } from "./ledger";
 import type { StoredMessage } from "./mailbox";
-import { RETAIN_MS } from "./recovery-view";
 import { stateText } from "./state-text";
+import { emptyState, restoreStores } from "./stores";
 import { Transport } from "./transport";
 import type {
   Clock,
@@ -17,7 +17,6 @@ import type {
   Fault,
   Frame,
   LiveFault,
-  MailboxStore,
   Moment,
   ServiceState,
   TopicRule,
@@ -34,30 +33,7 @@ export class SessionService {
     readonly clock: Clock,
     state?: ServiceState
   ) {
-    this.#state =
-      state === undefined
-        ? {
-            log: { id: "log-1", last: 0n, lists: new Map(), messages: new Map() },
-            records: { id: "records-1", sessions: new Map(), lists: new Map() },
-            mailboxes: { id: "mailbox-1", last: 0n, entries: new Map() },
-            settings: { isAway: false, canWritePresence: true, canNoteGaps: true, pageSize: 100 },
-            connections: {},
-            presences: new Map(),
-            asked: [],
-            output: [],
-            pending: [],
-            faults: {},
-            liveFaults: {},
-            notices: [],
-            topicRules: new Map(),
-            holds: {},
-            serial: 0,
-            connectionSerial: 0,
-            noticeSerial: 0,
-            order: 0,
-            writeSerial: 0,
-          }
-        : structuredClone(state);
+    this.#state = state === undefined ? emptyState() : structuredClone(state);
     this.#ledger = new Ledger(this.#state, clock);
     this.#transport = new Transport(this.#ledger);
     this.#fanout = new Fanout(this.#ledger);
@@ -126,51 +102,17 @@ export class SessionService {
     ids: { readonly log?: string; readonly records?: string; readonly mailboxes?: string } = {},
     through?: bigint
   ): void {
-    if (
-      stores.mailboxes !== undefined &&
-      (ids.mailboxes === undefined || ids.mailboxes === this.#state.mailboxes.id)
-    )
-      throw new Error("a mailbox restore needs a new id");
-    if (stores.log !== undefined) {
-      const before = this.#state.log.id;
-      const nextId = ids.log ?? stores.log.id;
-      this.#state.log = structuredClone(stores.log);
-      this.#state.log.id = nextId;
-      if (nextId !== before) {
-        const at =
-          this.#state.log.last === 0n
-            ? this.clock.now() - RETAIN_MS
-            : (this.#state.log.lastAt ?? this.clock.now() - RETAIN_MS);
-        this.#state.log.recovery = { before, at };
-      }
-      if (this.#state.log.id !== stores.log.id) {
-        for (const entry of this.#state.log.lists.values())
-          entry.list = { ...entry.list, log_id: this.#state.log.id };
-        for (const [id, message] of this.#state.log.messages)
-          this.#state.log.messages.set(id, { ...message, log_id: this.#state.log.id });
-      }
-    }
-    if (stores.records !== undefined) {
-      this.#state.records = structuredClone(stores.records);
-      this.#state.records.id = ids.records ?? stores.records.id;
-    }
-    if (stores.mailboxes !== undefined) {
-      const before = this.#state.mailboxes.id;
-      this.#state.mailboxes = structuredClone(stores.mailboxes);
-      this.#state.mailboxes.id = ids.mailboxes ?? stores.mailboxes.id;
-      const cap = through ?? 0n;
-      this.#state.mailboxes.recovery = {
-        before,
-        through: cap,
-        at: this.#mailboxTime(this.#state.mailboxes, cap),
-      };
-    }
+    restoreStores(this.#state, this.clock.now(), stores, ids, through ?? 0n);
+  }
+
+  /** @internal The session has moved, and `place` is the number of that move. The mail of the other side is not modelled. */
+  move(session: string, place: bigint): void {
+    this.#state.cameBy.set(session, place);
   }
 
   growLog(through: bigint): void {
     if (through < this.#state.log.last) throw new Error("the log only grows without a restore");
-    if (through > this.#state.log.last) this.#state.log.lastAt = this.clock.now();
-    this.#state.log.last = through;
+    if (through > this.#state.log.last) this.#ledger.append(through);
   }
 
   topic(topic: string, rule?: TopicRule): void {
@@ -225,20 +167,6 @@ export class SessionService {
     } = {}
   ): SessionMailPageGap {
     return this.#ledger.note(session, options);
-  }
-
-  #mailboxTime(mailboxes: MailboxStore, through: bigint): number {
-    let best = 0n;
-    let at: number | undefined;
-    for (const entries of mailboxes.entries.values()) {
-      for (const entry of entries) {
-        if (entry.seq <= through && entry.seq > best) {
-          best = entry.seq;
-          at = entry.type === "copy" ? entry.storedAt : entry.first_at;
-        }
-      }
-    }
-    return at ?? this.clock.now() - RETAIN_MS;
   }
 
   list(session: string) {

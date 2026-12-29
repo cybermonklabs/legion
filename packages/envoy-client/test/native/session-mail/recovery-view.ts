@@ -107,7 +107,7 @@ export function recoveryOf(
   const isNewMailbox = record.mailbox_id !== mailboxes.id;
   cut(record, state, entries);
   const lost = entries.filter((entry) => entry.type === "gap" || gone(entry, now));
-  record.told = record.told.filter((seq) => lost.some((entry) => entry.seq === seq));
+  record.told = record.told.filter((seq) => seq > record.place.seq);
   const untold = lost.filter(
     ({ seq }) =>
       seq > record.place.seq &&

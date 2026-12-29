@@ -7,7 +7,6 @@ import type {
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
 import { maySee } from "./copies";
-import { sameGap } from "./gaps";
 import type { Ledger } from "./ledger";
 
 const bytes = new TextEncoder();
@@ -93,12 +92,7 @@ export class Mailbox {
 
   receipt(session: string, context: string, request: SessionReceiptRequest): void {
     const record = this.ledger.record(session);
-    const newest = this.ledger.newest(session) ?? record.place;
-    const asked = request.places.get(session);
-    const next =
-      asked !== undefined && asked.seq > newest.seq
-        ? { seq: newest.seq, log_id: newest.log_id, log_seq: newest.log_seq }
-        : asked;
+    const next = request.places.get(session);
     if (next !== undefined && next.seq > record.place.seq && record.context === context) {
       record.place = next;
       record.refused = record.refused.filter(({ seq }) => seq > next.seq);
@@ -114,7 +108,6 @@ export class Mailbox {
       )
         record.handled = handled;
     }
-    record.gaps = record.gaps.filter((gap) => !request.gaps.some((saved) => sameGap(gap, saved)));
   }
 
   refuse(
