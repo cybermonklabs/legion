@@ -52,9 +52,9 @@ class RequiredTest(unittest.TestCase):
             entries.append(json.dumps(entry))
         self.write('results', '\n'.join(entries))
 
-    def select(self, head, rows='', *, fails=False, tags=None):
+    def select(self, head, rows='', *, fails=False, tags=None, mode=()):
         self.results(rows, tags)
-        result = subprocess.run([sys.executable, '-I', SCRIPT, self.base, head], env=self.env,
+        result = subprocess.run([sys.executable, '-I', SCRIPT, self.base, head, *mode], env=self.env,
                                 cwd=self.root, capture_output=True, text=True)
         if fails:
             self.assertNotEqual(0, result.returncode, result)
@@ -83,7 +83,7 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn('bun_test_e2e_guide_links', result.stderr)
         query = (self.root / 'query').read_text()
         self.assertIn('set(//:* //pkg:* //pkg/nested:* //scripts:*)', query)
-        self.assertNotIn('attr(size,', query)
+        self.assertIn('attr(size, "^small$"', query)
         self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
@@ -111,17 +111,18 @@ service_test rule //packages/envoy/sub:smoke
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
 
-    def test_non_small_shards_stay_selected(self):
+    def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
         result = self.select(self.commit(), '''source file //:BUILD.bazel
 source file //packages/envoy/internal/dispatch/api:BUILD.bazel
 go_test rule //packages/envoy/internal/dispatch/api:api_test_shard_44
 go_test rule //packages/envoy/internal/dispatch/api:api_alone_test
-''')
-        self.assertIn('//packages/envoy/internal/dispatch/api:api_test_shard_44', result.stdout.splitlines())
-        self.assertNotIn('api_alone_test', result.stdout)
-        self.assertIn('api_alone_test', result.stderr)
-        self.assertNotIn('attr(size,', (self.root / 'query').read_text())
+''', mode=('larger',))
+        self.assertEqual(['//packages/envoy/internal/dispatch/api:api_alone_test',
+                          '//packages/envoy/internal/dispatch/api:api_test_shard_44'], result.stdout.splitlines())
+        self.assertNotIn('Omitted', result.stderr)
+        self.assertIn('attr(size, "^(medium|large|enormous)$"', (self.root / 'query').read_text())
+        self.select(self.git('rev-parse', 'HEAD'), mode=('unknown',), fails=True)
 
     def test_changed_boundary_keeps_a_surviving_old_package(self):
         self.write('pkg/promoted/old')
