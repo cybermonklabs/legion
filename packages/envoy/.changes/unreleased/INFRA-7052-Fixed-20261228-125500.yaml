@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A kept message that the notification stream's server cannot read no longer hides the whole kept
+  messages before it from a read of a role's kept lane: where the lane's newest message cannot be
+  read, the newest kept message of any subject ends the search in its place. Dispatch takes the
+  expiry notices from its durable on `ENVOY_KEPT_NOTICES` (INFRA-3663), never by subject.
+time: 2026-12-28T12:55:00Z
+custom:
+  Issue: INFRA-7052

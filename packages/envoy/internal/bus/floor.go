@@ -30,19 +30,15 @@ func (e *BelowFloorError) Error() string {
 
 func (e *BelowFloorError) Is(target error) bool { return target == ErrBelowFloor }
 
-// NextStoredMessageAbove is the first message the notification stream holds on subject at or after
-// start, nats.ErrMsgNotFound when it holds none. It is the one read of the stream by subject: the
-// server walks every block from start to the subject's next message under the stream's read lock,
-// and every publish waits behind it, so a start floor does not admit is refused with
-// *BelowFloorError and nothing is sent.
+// NextStoredMessageAbove is NextStoredMessage for a start the read floor admits: the server walks
+// every block from start to the subject's next message under the stream's read lock, and every
+// publish waits behind it, so a start floor does not admit is refused with *BelowFloorError and
+// nothing is sent.
 func (c *Client) NextStoredMessageAbove(ctx context.Context, floor streamfloor.Floor, subject string, start uint64) (StoredMessage, error) {
 	if !floor.Admits(start) {
 		return StoredMessage{}, &BelowFloorError{Subject: subject, Start: start, Floor: floor}
 	}
-	return c.storedMessage(ctx, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{Seq: start, NextFor: subject})
+	return c.NextStoredMessage(ctx, subject, start)
 }
 
 // SequenceAt is the sequence and store time of the first message the notification stream stored
@@ -56,7 +52,7 @@ func (c *Client) SequenceAt(ctx context.Context, t time.Time) (uint64, time.Time
 	found, err := requestStoredMessage[sequenceAndTime](ctx, c, struct {
 		StartTime time.Time `json:"start_time"`
 		NoHeader  bool      `json:"no_hdr"`
-	}{StartTime: t.UTC(), NoHeader: true})
+	}{StartTime: t.UTC(), NoHeader: true}, leaderReadTry)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -105,7 +101,7 @@ func (r floorReads) TimeAt(ctx context.Context, seq uint64) (time.Time, bool, er
 	stored, err := requestStoredMessage[sequenceAndTime](ctx, r.c, struct {
 		Seq      uint64 `json:"seq"`
 		NoHeader bool   `json:"no_hdr"`
-	}{Seq: seq, NoHeader: true})
+	}{Seq: seq, NoHeader: true}, leaderReadTry)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return time.Time{}, false, nil
 	}

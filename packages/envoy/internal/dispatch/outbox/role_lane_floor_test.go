@@ -114,13 +114,13 @@ func TestAHandoverReadsNoLaneFromACursorBelowTheReadFloor(t *testing.T) {
 
 	wire := watchLaneReads(t, url, lane)
 	reader := fixedFloorLanes{Client: client, floor: floor}
-	if leads, seq, err := keptCopyLeadsTheLane(ctx, reader, role, item, 0); leads || seq != 0 || err != nil {
+	if leads, seq, _, err := keptCopyLeadsTheLane(ctx, reader, role, item, 0, bus.KeptSearch{}); leads || seq != 0 || err != nil {
 		t.Fatalf("the handover behind the copy at %d with role %s's cursor at %d reads leads=%t at %d (%v), want does-not-lead and no error", kept, role, handled, leads, seq, err)
 	}
 	if sent := wire.since(client); len(sent) != 0 {
 		t.Fatalf("the handover with role %s's cursor at %d below the floor %d read the lane by subject from %v, want no read", role, handled, floor.Seq, sent)
 	}
-	if leads, seq, err := keptCopyLeadsTheLane(ctx, reader, role, item, kept-1); !leads || seq != kept || err != nil {
+	if leads, seq, _, err := keptCopyLeadsTheLane(ctx, reader, role, item, kept-1, bus.KeptSearch{}); !leads || seq != kept || err != nil {
 		t.Fatalf("the handover of a batch that handed the holder everything before %d reads leads=%t at %d (%v), want the copy at %d leading", kept, leads, seq, err, kept)
 	}
 	if sent := wire.since(client); len(sent) != 1 || sent[0] != kept {
@@ -169,7 +169,9 @@ func (w *laneReads) since(client *bus.Client) []uint64 {
 			Seq  uint64 `json:"seq"`
 			Next string `json:"next_by_subj"`
 		}
-		if json.Unmarshal(msg.Data, &read) == nil && read.Next == w.subject {
+		// The handover reads the lane through bus.Client.NextKeptMessage, which walks the kept
+		// lanes' filter from one kept message to the next, so a read of either filter counts.
+		if json.Unmarshal(msg.Data, &read) == nil && (read.Next == w.subject || read.Next == bus.KeptTopicPrefix+">") {
 			starts = append(starts, read.Seq)
 		}
 	}
@@ -233,7 +235,7 @@ func TestAHandoverReadsNoLaneFartherThanOneHopFromTheStreamsEnd(t *testing.T) {
 		{name: "the copy lies about 600 sequences past the cursor, farther than one hop", handed: 0},
 		{name: "control: the copy lies one sequence past what the batch handed", handed: kept - 1, leads: true, reads: []uint64{kept}},
 	} {
-		leads, seq, err := keptCopyLeadsTheLane(ctx, reader, role, item, row.handed)
+		leads, seq, _, err := keptCopyLeadsTheLane(ctx, reader, role, item, row.handed, bus.KeptSearch{})
 		if err != nil || leads != row.leads || row.leads && seq != kept {
 			t.Errorf("%s: the handover reads leads=%t at %d (%v), want leads=%t at the copy %d", row.name, leads, seq, err, row.leads, kept)
 		}

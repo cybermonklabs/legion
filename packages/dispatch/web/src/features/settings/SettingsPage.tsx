@@ -9,9 +9,9 @@ import { SignInsSection } from "../credentials/SignInsSection";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
-import { AnswerCardPreference } from "../search/AnswerCardPreference";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
+import { AnswerCardPreference } from "./AnswerCardPreference";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { settingsSectionGap } from "./classes";
 import { GitHubAccountSection } from "./GitHubAccountSection";
@@ -103,8 +103,8 @@ export function SettingsPage(): ReactNode {
             Delivery timeline
           </h2>
           <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-            Which repository deploys, and whose merged pull requests the Delivery page counts.
-            Saving verifies the Dispatch GitHub App can read the deploy repository.
+            Which repository deploys, and whose merged pull requests count. Saving verifies the
+            Dispatch GitHub App can read the deploy repository.
           </p>
           <DeliverySettingsForm />
         </section>

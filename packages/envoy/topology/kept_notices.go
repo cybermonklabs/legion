@@ -48,11 +48,11 @@ const KeptGivenUpPerHour = 2_000
 //     one listener beside Dispatch (theorem-labs/agent-infra at 71d1b9a2: envoy-cluster/listener.go:87
 //     and dispatch/appdeployment.go:24, each listenerReplicas = 1; envoy-cluster/Pulumi.prod.yaml:136-159,
 //     hubHosts, lists the other two listeners as edges). 3 × 2,000 × 73 = 438,000.
-//   - each stored as at most 798 bytes. No notice can be read without a read by subject, so the
+//   - each stored as at most 835 bytes. No notice can be read without a read by subject, so the
 //     size is the bus encoder's (internal/bus, TestTheLargestKeptNoticeTakesItsRowsSize) for an
 //     expiry notice of a delivery's copy with a 64-character role, a 136-character dedupe key
-//     (publish. and a 128-character idempotency key) and 20-digit sequences, its subject, message
-//     id and expected-stream header, in nats-server's file store record; the largest given-up
+//     (publish. and a 128-character idempotency key), 20-digit sequences and a 36-character event
+//     id, its subject, message id (which names the event) and expected-stream header, in nats-server's file store record; the largest given-up
 //     notice, with the longest reason (below_floor), is 792 bytes.
 //
 // Ten times the input is half of each limit.
@@ -60,7 +60,7 @@ const (
 	keptNoticeExpiries     = 396
 	keptNoticeListeners    = 3
 	keptNoticesInput       = keptNoticeExpiries + keptNoticeListeners*KeptGivenUpPerHour*73
-	KeptNoticeLargestBytes = 798
+	KeptNoticeLargestBytes = 835
 	keptNoticesMaxMsgs     = 2 * 10 * keptNoticesInput
 	keptNoticesMaxBytes    = keptNoticesMaxMsgs * KeptNoticeLargestBytes
 	keptNoticesAge         = 72 * time.Hour
@@ -113,7 +113,7 @@ func keptNoticesLimit() *ByteLimit {
 		Loads: []Load{
 			{
 				Kind: "expiry notices",
-				Size: Reading{Value: "798", Source: FromModel, Query: "internal/bus TestTheLargestKeptNoticeTakesItsRowsSize"},
+				Size: Reading{Value: "835", Source: FromModel, Query: "internal/bus TestTheLargestKeptNoticeTakesItsRowsSize"},
 				Rate: Reading{
 					Value:       "396 in 72 h",
 					Source:      "the hub's JetStream API, read with the jsread grant",

@@ -2,10 +2,8 @@ package supervise
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -79,8 +77,6 @@ const (
 	endFromOutside = "its pod was ended from outside it"
 	endRepointed   = "its address changed"
 	endStopped     = "its claim was stopped"
-	endReviewHead  = "the head it reviews moved, and it was started again at the recorded head"
-	endReviewTurn  = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
 )
 
 func endDied(observation runtime.Observation) string {
@@ -96,41 +92,18 @@ func endDied(observation runtime.Observation) string {
 	return told + runtimeDetail + account
 }
 
-func endStalled(bound time.Duration, inTurn bool) string {
-	if inTurn {
-		return stalledTurnCause + bound.String()
-	}
-	return stalledClaimCause + bound.String()
-}
-
-func endedPastBound(bound time.Duration) string {
-	return pastBoundCause + bound.String() + ", so the daemon ended it"
-}
-
-const (
-	stalledTurnCause  = "its turn showed no progress for "
-	stalledClaimCause = "its claim showed no progress for "
-	pastBoundCause    = "its turn stayed open longer than "
-)
-
-func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
-
-var (
-	endSuspendedByController = endSuspended(SuspendedByController)
-	endSuspendedByOperator   = endSuspended(SuspendedByOperator)
-)
+const endEnded = "the daemon ended its session"
 
 func keepsWakePlace(cause string) bool {
-	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
+	return cause == endStopped
 }
 
 func stopsFirst(cause string) bool {
 	switch cause {
-	case endStalePlugin, endRepointed, endReviewHead, endReviewTurn:
+	case endStalePlugin, endRepointed:
 		return true
 	}
-	return strings.HasPrefix(cause, stalledTurnCause) || strings.HasPrefix(cause, stalledClaimCause) ||
-		strings.HasPrefix(cause, pastBoundCause)
+	return false
 }
 
 func endFailed(why string) string { return "its claim failed: " + strconv.Quote(why) }
@@ -164,7 +137,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		ended.Background, ended.Kinds = true, slices.Clone(report.Kinds)
 	}
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
-	kept := cause == endReviewTurn || (ended.Death != "" && HoldsTask(m.claim.Pending))
+	kept := ended.Death == runtime.DeathMissingCheckout || (ended.Death != "" && HoldsTask(m.claim.Pending))
 	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
 		return mayHaveLostBackground
 	}
@@ -196,9 +169,6 @@ func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime
 func (m *Machine) endState() ClaimState {
 	if m.claim.State != StateWorking {
 		return m.claim.State
-	}
-	if m.heldStopBack != "" {
-		return m.heldStopBack
 	}
 	run := m.compacting
 	if run == nil {

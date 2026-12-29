@@ -1,5 +1,50 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 tools:
+  # Docker's client, which a test with images runs to load them and, for some, to start containers.
+  # Its digest is of the `docker/docker` member, the same bytes as /usr/local/bin/docker in the
+  # docker:28.5.2-cli image, since download.docker.com publishes no checksum of the archive.
+  - name: docker
+    version: 28.5.2
+    digest: 6820392e4066adec6915f5e70bba0d287242dd13cae80f401d9a9eaa6361f3c9
+    primary_source: docker-static
+    primary: https://download.docker.com/linux/static/stable/x86_64/docker-28.5.2.tgz
+    primary_digest: ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d
+    primary_member: docker/docker
+    second_source: ghcr-mirror
+    mirror_from: https://download.docker.com/linux/static/stable/x86_64/docker-28.5.2.tgz
+    mirror_member: docker/docker
+  - name: docker-aarch64
+    version: 28.5.2
+    digest: 9bb9f26fc5c5bab24403c32f11613bc4ed0c0cacb3cc3c051066a24e343d5e19
+    primary_source: docker-static
+    primary: https://download.docker.com/linux/static/stable/aarch64/docker-28.5.2.tgz
+    primary_digest: 9e4f82996ab790724094475ebed33a736434bfe5d45231b676fef22ffb80044d
+    primary_member: docker/docker
+    second_source: ghcr-mirror
+    mirror_from: https://download.docker.com/linux/static/stable/aarch64/docker-28.5.2.tgz
+    mirror_member: docker/docker
+  - name: duckdb
+    version: 2.0.1
+    digest: 47d96c334a04beb3b6b9d6571eb49b97af9f6ab2d4f96d4d8eb9a3f406962117
+    primary_source: github-release
+    primary: https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz
+    primary_digest: b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca
+    primary_member: duckdb
+    second_source: pypi
+    second_url: https://files.pythonhosted.org/packages/py3/d/duckdb-cli/duckdb_cli-2.0.1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+    second_digest: 44131cf22c717febcb9bb9f1ae117690f1e2ff6947a3154150ddf2ad40d8b31b
+    second_member: duckdb_cli/duckdb
+  - name: duckdb-aarch64
+    version: 2.0.1
+    digest: d889f0b27a8f601ec6a83b76806509de8269c0d9f07966cd6d9460ef07a07627
+    primary_source: github-release
+    primary: https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-arm64.tar.gz
+    primary_digest: 84e37891fcc45c887e30220f51a4914995cd8174139e87f8efd311ac83c956a7
+    primary_member: duckdb
+    second_source: pypi
+    second_url: https://files.pythonhosted.org/packages/py3/d/duckdb-cli/duckdb_cli-2.0.1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl
+    second_digest: 0086b3175b3bb7867fcc26558729c1764b61eb86f968fb14a7a4eac66105e028
+    second_member: duckdb_cli/duckdb
   - name: node
     version: 24.22.3
     digest: 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb

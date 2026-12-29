@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -161,18 +160,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
-	"DISPATCH_TEST_CUTOVER_HOLD_DIR": func(t *testing.T) {
-		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
-		dir := t.TempDir()
-		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required")
-		if !startup.CutoverTestHooks {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}, "requires a build with the testhooks tag")
-			return
+	"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_EXTRA_LEASE_CALLER"
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "extra test caller"})
+		if boot.ExtraLeaseCaller != "extra test caller" {
+			t.Errorf("%s did not reach the lease setup: got %q", name, boot.ExtraLeaseCaller)
 		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "relative"}, "must name an absolute directory")
-		if got := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}).TestCutoverHoldDirectory; got != dir {
-			t.Errorf("cutover hold directory = %q, want %q", got, dir)
-		}
+		refusedWith(t, map[string]string{name: "extra test caller"}, name+" requires DISPATCH_TEST_HOOKS=1")
 	},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD"
@@ -212,16 +206,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", migrateTestRetryBudgetSetting: "6s"}); boot.MigrateTestRetryBudget != 6*time.Second {
 			t.Errorf("migration retry budget = %s; want 6s", boot.MigrateTestRetryBudget)
-		}
-	},
-	cursorFillBatchSetting: func(t *testing.T) {
-		refusedWith(t, map[string]string{cursorFillBatchSetting: "16"}, "DISPATCH_TEST_HOOKS=1 required")
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "0"}, "expected a positive integer")
-		if boot := resolveWith(t, map[string]string{}); boot.CursorFillBatchSize != 0 {
-			t.Fatalf("default cursor-fill batch override = %d; want 0 to keep the production batch", boot.CursorFillBatchSize)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "16"}); boot.CursorFillBatchSize != 16 {
-			t.Fatalf("cursor-fill batch override = %d; want 16", boot.CursorFillBatchSize)
 		}
 	},
 	"DISPATCH_TEST_MIGRATE_WAIT_ONCE": func(t *testing.T) {
@@ -275,6 +259,63 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_DB_SAMPLE_INTERVAL": func(t *testing.T) {
+		if boot := resolveWith(t, nil); boot.DBSampleInterval != 0 {
+			t.Errorf("DISPATCH_TEST_DB_SAMPLE_INTERVAL unset: DBSampleInterval = %v, want zero", boot.DBSampleInterval)
+		}
+		const quick = 2 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":              "1",
+			"DISPATCH_TEST_DB_SAMPLE_INTERVAL": quick.String(),
+		})
+		if boot.DBSampleInterval != quick {
+			t.Errorf("DISPATCH_TEST_DB_SAMPLE_INTERVAL: DBSampleInterval = %v, want %v", boot.DBSampleInterval, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DB_SAMPLE_INTERVAL": invalid},
+				fmt.Sprintf("DISPATCH_TEST_DB_SAMPLE_INTERVAL=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DB_SAMPLE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_DB_SIZE_INTERVAL": func(t *testing.T) {
+		if boot := resolveWith(t, nil); boot.DBSizeInterval != 0 {
+			t.Errorf("DISPATCH_TEST_DB_SIZE_INTERVAL unset: DBSizeInterval = %v, want zero", boot.DBSizeInterval)
+		}
+		const quick = 2 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":            "1",
+			"DISPATCH_TEST_DB_SIZE_INTERVAL": quick.String(),
+		})
+		if boot.DBSizeInterval != quick {
+			t.Errorf("DISPATCH_TEST_DB_SIZE_INTERVAL: DBSizeInterval = %v, want %v", boot.DBSizeInterval, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DB_SIZE_INTERVAL": invalid},
+				fmt.Sprintf("DISPATCH_TEST_DB_SIZE_INTERVAL=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DB_SIZE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_DB_SIZE_RETRY": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DB_SIZE_RETRY"
+		if boot := resolveWith(t, nil); boot.DBSizeRetry != 0 {
+			t.Errorf("%s unset: DBSizeRetry = %v, want zero for the production default", name, boot.DBSizeRetry)
+		}
+		for _, valid := range []time.Duration{time.Second, time.Minute} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: valid.String()})
+			if boot.DBSizeRetry != valid {
+				t.Errorf("%s=%s: DBSizeRetry = %v", name, valid, boot.DBSizeRetry)
+			}
+			if boot.DBSizeInterval != 0 {
+				t.Errorf("%s changed the ordinary size interval to %s", name, boot.DBSizeInterval)
+			}
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"}, "expected at most 1m0s")
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
 		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.DeliveryReconcilePassDeadline.IsZero() {
@@ -315,13 +356,64 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ROOM_QUERY_DEADLINE")
 	},
+	"DISPATCH_TEST_STORE_DELIVERY_LIMIT": func(t *testing.T) {
+		const name = "DISPATCH_TEST_STORE_DELIVERY_LIMIT"
+		for raw, want := range map[string]time.Duration{"": 0, "90s": 90 * time.Second} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw})
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).StoreDeliveryLimit; got != want {
+				t.Errorf("%s=%q: the document service's StoreDeliveryLimit = %s, want %s", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"0", "-1s", "soon"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "90s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ENVOY_CALL_DEADLINE")
+	},
+	"DISPATCH_TEST_LEASE_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_LEASE_INTERVAL"
+		if boot := resolveWith(t, nil); boot.LeaseInterval != 0 {
+			t.Errorf("%s unset: LeaseInterval = %v, want 0", name, boot.LeaseInterval)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"})
+		if boot.LeaseInterval != 2*time.Second {
+			t.Errorf("%s: LeaseInterval = %v, want 2s", name, boot.LeaseInterval)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD"
+		if boot := resolveWith(t, nil); boot.SuggestionOutcomePeriod != 0 {
+			t.Errorf("%s unset: SuggestionOutcomePeriod = %v, want 0, the sweep's minute", name, boot.SuggestionOutcomePeriod)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"}); boot.SuggestionOutcomePeriod != 2*time.Second {
+			t.Errorf("%s=2s: SuggestionOutcomePeriod = %v, want 2s", name, boot.SuggestionOutcomePeriod)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_OIDC_GIVE_UP": func(t *testing.T) {
 		const name = "DISPATCH_TEST_OIDC_GIVE_UP"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.OIDCGiveUp.IsZero() {
 			t.Errorf("%s unset: OIDCGiveUp = %q, want the zero value (each read's own bound)", name, boot.OIDCGiveUp)
+		}
+		signedIn := requestIdentityFor(bootConfig{SignInIssuer: "https://id.example"}, testSigningKey, nil, nil, &oidc.CodeFlow{}, nil)
+		cookie, ok := signedIn.(identity.CookieIdentity)
+		if !ok || cookie.Membership == nil {
+			t.Fatalf("%s unset: the identity of a sign-in issuer is %T, want a CookieIdentity with a membership", name, signedIn)
+		}
+		if chosen := cookie.Membership.Clock; chosen != nil {
+			t.Errorf("%s unset: the membership refresh has the clock %T, want none (its own bound)", name, chosen)
 		}
 		for _, want := range []clock.Deadline{
 			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
@@ -332,7 +424,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("%s=%q: OIDCGiveUp = %q, want %q", name, want, got, want)
 			}
 		}
-		for _, invalid := range []string{"not-a-deadline", "10s", "2026-12-07"} {
+		for _, invalid := range []string{"not-a-deadline", "10s", "0", "2026-12-07"} {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
 				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
 		}

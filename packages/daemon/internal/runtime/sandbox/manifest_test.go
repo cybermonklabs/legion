@@ -2,9 +2,11 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -21,11 +23,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -544,6 +548,15 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 	return c
 }
 
+func configuredWorkerOverlays(t *testing.T, raw string, generation uint64) string {
+	t.Helper()
+	files := strings.Split(raw, ":")
+	if last := files[len(files)-1]; filepath.Dir(last) != generationDir(generation) {
+		t.Fatalf("worker PI_CONFIG_FILES = %q, want the last overlay in the private generation directory", raw)
+	}
+	return strings.Join(files[:len(files)-1], ":")
+}
+
 func envOf(container corev1.Container) map[string]string {
 	env := map[string]string{}
 	for _, v := range container.Env {
@@ -1054,6 +1067,56 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	}
 }
 
+func TestTheWorkerImagesBazelServerKeepsItsTemporaryFilesInTheTMPDIREveryRoleIsTold(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const systemRC, root = "/etc/bazel.bazelrc", "../../../../.."
+	dockerfile, err := os.ReadFile(filepath.Join(root, "packages/daemon/docker/worker.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sources []string
+	for line := range strings.Lines(string(dockerfile)) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "COPY" || fields[len(fields)-1] != systemRC {
+			continue
+		}
+		if slices.ContainsFunc(fields[1:len(fields)-2], func(flag string) bool { return strings.HasPrefix(flag, "--from=") }) {
+			t.Errorf("worker.Dockerfile copies %s from another stage (%q), want the checkout's file, which this test reads", systemRC, strings.TrimSpace(line))
+		}
+		sources = append(sources, fields[len(fields)-2])
+	}
+	if len(sources) != 1 {
+		t.Fatalf("worker.Dockerfile copies %v to %s, want one file: Bazel's server is a JVM, which ignores TMPDIR, and Bazel's client unsets JAVA_TOOL_OPTIONS before it starts the server, so a startup line of the system rc is what puts the JVM's temporary files in TMPDIR",
+			sources, systemRC)
+	}
+	rc, err := os.ReadFile(filepath.Join(root, sources[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tmpdirs []string
+	for line := range strings.Lines(string(rc)) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		dir, ok := strings.CutPrefix(line, "startup --host_jvm_args=-Djava.io.tmpdir=")
+		if !ok {
+			t.Errorf("%s holds the line %q, want only the startup line that names the JVM's temporary directory", sources[0], line)
+			continue
+		}
+		tmpdirs = append(tmpdirs, dir)
+	}
+	for _, role := range r.launcherRoles() {
+		if told := envOf(workerOf(t, r, roleSpec(t, role)))["TMPDIR"]; !slices.Equal(tmpdirs, []string{told}) {
+			t.Errorf("%s names the JVM's temporary directories %v, want the one %s is told as TMPDIR, %q", sources[0], tmpdirs, role, told)
+		}
+	}
+}
+
 func TestEveryRoleIsToldTheLeakCheckItsPodInstalls(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1381,6 +1444,26 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 	}
 }
 
+func reviewAndTaskRepositorySpecs(t *testing.T) []runtime.SpawnSpec {
+	t.Helper()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	reviewer.ReviewHead, reviewer.ReviewBaseRef, reviewer.ReviewTask = head, "release", new(true)
+	reviewer.ReviewComparison = `{"repository":"acme/review","repository_id":47,"pull_request":9,"state":"unavailable"}`
+	checkout := workerSpec(t)
+	checkout.ReviewHead, checkout.ReviewCheckoutOnly = head, true
+	outside := workerSpec(t)
+	outside.TaskScope, outside.TaskPodUID = true, "team-pod-uid"
+	outside.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "tester"}
+	return []runtime.SpawnSpec{reviewer, checkout, outside}
+}
+
+func taskRepositoryCredential(_ context.Context, role appauth.RepositoryLeaseRole, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+	return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+		"acme": ghconfig.Render("ghs_task_source", string(role.App), staticCredentialExpiry),
+	}}, nil
+}
+
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1396,6 +1479,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
 			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
+			opts.GitHubRepositoryCredential = taskRepositoryCredential
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
@@ -1405,9 +1489,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 			told := map[string]bool{}
-			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
-			for _, spec := range []runtime.SpawnSpec{stamping, resuming, reviewer, claudeWorkerSpec(t), controllerSpec(t)} {
+			for _, spec := range append([]runtime.SpawnSpec{stamping, resuming, claudeWorkerSpec(t), controllerSpec(t)}, reviewAndTaskRepositorySpecs(t)...) {
 				spec.Env, spec.Secrets = nil, nil
 				env := envOf(workerOf(t, r, spec))
 				for name := range env {
@@ -1561,9 +1643,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 					tokens = append(tokens, v)
 				}
 			}
-			role := manifestCases(t)["root"].spec.Role
 			worker := workerOf(t, r, manifestCases(t)["root"].spec)
-			keyVolume := roleVolume(claim.SlotVolumeAgentSecretsKey, role)
 			env := map[string]string{}
 			for _, e := range worker.Env {
 				env[e.Name] = e.Value
@@ -1581,23 +1661,10 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if token.Audience != "agent-secrets" || token.ExpirationSeconds == nil || *token.ExpirationSeconds != 3600 || token.Path != AgentSecretsTokenFile {
 				t.Fatalf("token source %+v", token)
 			}
-			mounts := map[string]corev1.VolumeMount{}
-			for _, m := range worker.VolumeMounts {
-				mounts[m.Name] = m
-			}
-			if m := mounts[agentSecretsTokenVolume]; m.MountPath != AgentSecretsTokenDir || !m.ReadOnly {
-				t.Fatalf("token mount %+v, want read-only at %s", m, AgentSecretsTokenDir)
-			}
-			if m := mounts[keyVolume]; m.MountPath != roleDir(role)+"/"+launcher.RoleAgentSecretsDir || m.ReadOnly {
-				t.Fatalf("key mount %+v, want writable at %s", m, roleDir(role)+"/"+launcher.RoleAgentSecretsDir)
-			}
-			key := slices.IndexFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == keyVolume })
-			if key < 0 || spec.Volumes[key].EmptyDir == nil || spec.Volumes[key].EmptyDir.Medium != corev1.StorageMediumMemory {
-				t.Fatalf("key volume %+v, want a memory-backed emptyDir", spec.Volumes[key])
-			}
+			requireIssueBrokerMounts(t, spec)
 			for _, init := range spec.InitContainers {
 				for _, m := range init.VolumeMounts {
-					if m.Name == agentSecretsTokenVolume || strings.HasPrefix(m.Name, claim.SlotVolumeAgentSecretsKey) {
+					if m.Name == agentSecretsTokenVolume || m.Name == roleBrokerKeysVolume || strings.HasPrefix(m.Name, claim.SlotVolumeAgentSecretsKey) {
 						t.Fatalf("init container %s mounts %s", init.Name, m.Name)
 					}
 				}
@@ -1612,11 +1679,58 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			}
 			probe := r.probeManifest("legion-probe-test", ImageProbe{Contract: 7}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
 			for _, v := range probe.Volumes {
-				if v.Name == agentSecretsTokenVolume || strings.HasPrefix(v.Name, claim.SlotVolumeAgentSecretsKey) {
+				if v.Name == agentSecretsTokenVolume || v.Name == roleBrokerKeysVolume || strings.HasPrefix(v.Name, claim.SlotVolumeAgentSecretsKey) {
 					t.Fatalf("the probe pod carries %s", v.Name)
 				}
 			}
 		})
+	}
+}
+
+func TestEnrolledIssueUsesOneBrokerKeyMountSizedForAllSlots(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(extra int, wantBytes int64) int {
+		t.Helper()
+		l := launchOf(t, r, rootSpec(t))
+		l.roles = slices.Clone(l.roles)
+		for i := range extra {
+			l.roles = append(l.roles, claim.Role(fmt.Sprintf("implementer-%d", i+2)))
+		}
+		spec := r.podTemplate(l).Spec
+		worker := containerNamed(t, spec, workerContainer)
+		const keyPath = "/var/run/legion/roles/.broker-keys"
+		keyMounts := 0
+		for _, mount := range worker.VolumeMounts {
+			if mount.MountPath != keyPath {
+				continue
+			}
+			keyMounts++
+			if mount.ReadOnly || mount.SubPath != "" {
+				t.Fatalf("broker keys mount = %+v, want one writable whole-volume mount", mount)
+			}
+			at := slices.IndexFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == mount.Name })
+			if at < 0 {
+				t.Fatalf("no volume for broker keys mount %s", mount.Name)
+			}
+			disk := spec.Volumes[at].EmptyDir
+			if disk == nil || disk.Medium != corev1.StorageMediumMemory || disk.SizeLimit == nil || disk.SizeLimit.Value() != wantBytes {
+				t.Fatalf("broker keys volume = %+v, want memory bounded to %d bytes for %d slots", disk, wantBytes, len(l.roles))
+			}
+		}
+		if keyMounts != 1 {
+			t.Fatalf("%d slots have %d broker key mounts at %s, want one", len(l.roles), keyMounts, keyPath)
+		}
+		t.Logf("%d enrolled slots: %d container mounts, broker key volume %d bytes", len(l.roles), len(worker.VolumeMounts), wantBytes)
+		return len(worker.VolumeMounts)
+	}
+	if small, large := count(0, 6<<20), count(50, 56<<20); small != large {
+		t.Fatalf("enrolled issue mounts: 6 slots %d, 56 slots %d, want the same count", small, large)
 	}
 }
 
@@ -1770,8 +1884,12 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 					t.Errorf("%s mounts %+v, want %+v among them", agent.Name, agent.VolumeMounts, want)
 				}
 			}
-			if got := envOf(agent)["PI_CONFIG_FILES"]; got != opts.Pod.Env["PI_CONFIG_FILES"] {
-				t.Errorf("%s's PI_CONFIG_FILES = %q, want the operator's %q", agent.Name, got, opts.Pod.Env["PI_CONFIG_FILES"])
+			got := envOf(agent)["PI_CONFIG_FILES"]
+			if tc.name == "root" || tc.name == "worker" {
+				got = configuredWorkerOverlays(t, got, 1)
+			}
+			if want := opts.Pod.Env["PI_CONFIG_FILES"]; got != want {
+				t.Errorf("%s's configured PI_CONFIG_FILES = %q, want %q", agent.Name, got, want)
 			}
 			for _, init := range tc.pod.InitContainers {
 				for _, mount := range init.VolumeMounts {
@@ -1950,6 +2068,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts.TestPostgres = true
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = virtualSandbox(testVirtual())
+	opts.GitHubRepositoryCredential = taskRepositoryCredential
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
 		"the exchange identity off": rootEnrolled(),
@@ -1994,16 +2113,25 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				stamping.Env, stamping.Secrets = nil, nil
 				stamping.IssueTrailer = stamping.Issue
 				carry(podOf(t, r, stamping), workerOf(t, r, stamping))
-				reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-				reviewer.Env, reviewer.Secrets = nil, nil
-				reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
-				carry(podOf(t, r, reviewer), workerOf(t, r, reviewer))
+				for _, spec := range reviewAndTaskRepositorySpecs(t) {
+					spec.Env, spec.Secrets = nil, nil
+					carry(podOf(t, r, spec), workerOf(t, r, spec))
+				}
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
 				// A warm pod carries the pool's own volumes, its pool token and its store token,
 				// which no issue's own pod does.
 				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
 				carry(guest, containerNamed(t, guest, issuePod{}.container()))
+			}
+			for _, role := range claim.Roles {
+				for _, prefix := range claim.SlotVolumePrefixes {
+					name := roleVolume(prefix, role)
+					if volumes[name] {
+						t.Errorf("a new pod still carries the reserved name %s from an older slot layout", name)
+					}
+					volumes[name] = true
+				}
 			}
 			mounts[TestPGLogFile] = true
 			exchange := agentSecrets.ExchangeAudience != ""
@@ -2012,8 +2140,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				got     []string
 				carried map[string]bool
 			}{
-				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange), volumes},
-				{"legionMountPaths", legionMountPaths(exchange), mounts},
+				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange, false), volumes},
+				{"legionMountPaths", legionMountPaths(exchange, false), mounts},
 			} {
 				listed := map[string]bool{}
 				for _, entry := range list.got {
@@ -3384,9 +3512,15 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	}
 }
 
-func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
+func TestOhMyPiUsesExclusiveSessionsForAssignedIDsAndResumes(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignedOptions := goldenOptions()
+	dispatchBroker("")(&assignedOptions)
+	assigned, err := configure(assignedOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3395,18 +3529,20 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 	controllerResumed := controllerSpec(t)
 	controllerResumed.Generation, controllerResumed.BootToken, controllerResumed.ResumeSessionFile = 2, "boot-g2", controllerSession
 	for name, tc := range map[string]struct {
+		rt   *Runtime
 		spec runtime.SpawnSpec
 		want []string
 	}{
-		"a resumed Oh My Pi worker":    {resumed, []string{"1"}},
-		"the resumed controller":       {controllerResumed, []string{"1"}},
-		"a fresh Oh My Pi worker":      {workerSpec(t), nil},
-		"the fresh controller":         {controllerSpec(t), nil},
-		"a resumed Claude Code worker": {claudeResumeSpec(t), nil},
+		"a fresh Oh My Pi worker with an assigned ID":    {assigned, workerSpec(t), []string{"1"}},
+		"a resumed Oh My Pi worker":                      {r, resumed, []string{"1"}},
+		"the resumed controller":                         {r, controllerResumed, []string{"1"}},
+		"a fresh Oh My Pi worker without an assigned ID": {r, workerSpec(t), nil},
+		"the fresh controller without an assigned ID":    {r, controllerSpec(t), nil},
+		"a resumed Claude Code worker":                   {r, claudeResumeSpec(t), nil},
 	} {
-		l := launchOf(t, r, tc.spec)
+		l := launchOf(t, tc.rt, tc.spec)
 		var values []string
-		for _, entry := range launcherCommand(l, r).Env {
+		for _, entry := range launcherCommand(l, tc.rt).Env {
 			if variable, value, _ := strings.Cut(entry, "="); variable == "OMP_SESSION_EXCLUSIVE" {
 				values = append(values, value)
 			}
@@ -3414,7 +3550,7 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 		if !slices.Equal(values, tc.want) {
 			t.Errorf("%s's start command sets OMP_SESSION_EXCLUSIVE to %q, want %q", name, values, tc.want)
 		}
-		pod := r.podTemplate(l).Spec
+		pod := tc.rt.podTemplate(l).Spec
 		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 			for _, v := range c.Env {
 				if v.Name == "OMP_SESSION_EXCLUSIVE" {

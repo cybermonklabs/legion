@@ -62,6 +62,13 @@ func closeBlocks(t *testing.T, blocks []string) {
 	}
 }
 
+// TestTheSweepAndADrainReadNoBlockThePreviousPassWalkedPast keeps an ended copy on a lane, 27 MB of
+// filler after it and another lane's ended copy after the filler, so the newest kept message, which
+// each pass reads through, lies in the last block. It closes the filler's blocks and restarts the
+// server, then runs two passes, which list the lanes and record their state under the stream's
+// leader after the restart, and keeps a copy on the first lane. The next pass reads that copy alone,
+// from where the last pass read through, and a drain finds it waiting without a read across the
+// closed blocks, which lie before the record's Through.
 func TestTheSweepAndADrainReadNoBlockThePreviousPassWalkedPast(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")
@@ -80,12 +87,7 @@ func TestTheSweepAndADrainReadNoBlockThePreviousPassWalkedPast(t *testing.T) {
 			t.Fatalf("store a filler message: %v", err)
 		}
 	}
-	sweep := newKeptRoleSweep()
-	sweepAgain(t, cfg, sweep)
-	sweepAgain(t, cfg, sweep)
-	// The seed reads no copy here (the lane's cursor passed its one copy), so the counter may not
-	// exist yet: counterValue answers -1 for a series the registry has not shown.
-	walked := max(0, counterValue(t, metricsBody(t, harness), sweepWalkedSeries))
+	keepEnded(t, client, role+"-past-the-filler", 0)
 
 	blocks := streamBlocks(t, server)
 	if len(blocks) < 4 {
@@ -97,6 +99,12 @@ func TestTheSweepAndADrainReadNoBlockThePreviousPassWalkedPast(t *testing.T) {
 	testwait.Until(t, "the listener's client to reconnect", func() (string, bool) {
 		return client.Connection().Status().String(), client.Connected()
 	})
+	// A restart may start a new term of the stream's leader, and a pass drops a state that rests on
+	// another term's reads, so the passes run after it.
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, cfg, sweep)
+	sweepAgain(t, cfg, sweep)
+	walked := max(0, counterValue(t, metricsBody(t, harness), sweepWalkedSeries))
 	waiting := keepUnended(t, client, role)
 
 	t.Run("control: a read of the lane from the copy its cursor passed walks the closed blocks", func(t *testing.T) {

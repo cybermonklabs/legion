@@ -1,5 +1,5 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package outbox
 
 import (
@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -38,11 +40,25 @@ func (o *Outbox) takeKeptNotices(ctx context.Context, hold fence) (full, failed 
 		return false, false
 	}
 	taken, err := deps.KeptLanes.TakeKeptNotices(ctx, keptNoticeBatch)
+	if err != nil {
+		// A take that ends with an error can hold the notices delivered before it, as a pull whose
+		// context runs out of time between two deliveries (bus.Client.FetchCIFrom): none of them is
+		// recorded here, so each is given back for the next pass to take at once, not after the
+		// durable's AckWait.
+		giveBackKeptNotices(taken)
+	}
 	if errors.Is(err, bus.ErrCIPullRefused) {
 		err = deps.KeptLanes.EnsureKeptNoticesDurable(ctx)
 		if err == nil {
 			return false, false
 		}
+	}
+	if errors.Is(err, bus.ErrKeptNoticesDurableUncreatable) {
+		if o.keptDurableUncreatable.CompareAndSwap(false, true) {
+			slog.Error("dispatch outbox: Dispatch's kept-notices durable is missing and Dispatch cannot create it, as under the containment layout, where the stream is in STORE; run the topology Job to make it. No kept notice is recorded until it exists",
+				"error", err)
+		}
+		return false, true
 	}
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
@@ -50,6 +66,7 @@ func (o *Outbox) takeKeptNotices(ctx context.Context, hold fence) (full, failed 
 		}
 		return false, true
 	}
+	o.keptDurableUncreatable.Store(false)
 	for i, message := range taken {
 		if ctx.Err() != nil || o.pastDeadline(hold) {
 			giveBackKeptNotices(taken[i:])
@@ -100,61 +117,92 @@ func giveBackKeptNotices(taken []bus.CIMessage) {
 	}
 }
 
-func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored keptNotice) error {
-	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
-	defer cancel()
-	var notice bus.KeptCopyExpiry
-	decodeErr := json.Unmarshal(stored.data, &notice)
-	kind := notice.CopyKind()
-	var post listenerwire.DispatchPost
-	var eventID int64
+// ExpiryNoticeRefusal is the outbox's judgement of stored, an expiry notice it took from the kept
+// notices stream (bus.KeptNoticeExpiredSubject), made before the outbox's transaction: the notice's
+// decode and its kind, its role and the subject it was stored on, and the kept-lane copy it names,
+// which it reads through reader, in that order. It answers the reason the outbox passes the notice
+// over at one of those checks, or "" for a notice that passes them all. The transaction can still
+// pass over a notice this answers "" for: a delivery's notice when the store holds no delivery of
+// its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
+// never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
+// the outbox records nothing and takes the notice again after its durable's AckWait.
+func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
+	read, err := readExpiryNotice(ctx, reader, keptNotice{subject: stored.Subject, data: stored.Data, sequence: stored.Sequence})
+	if err != nil || read.refusal == nil {
+		return "", err
+	}
+	return read.refusal.Error(), nil
+}
+
+type expiryNotice struct {
+	bus.KeptCopyExpiry
+	post    listenerwire.DispatchPost
+	eventID int64
+	refusal error
+}
+
+func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored keptNotice) (expiryNotice, error) {
+	var read expiryNotice
+	decodeErr := json.Unmarshal(stored.data, &read.KeptCopyExpiry)
+	notice := read.KeptCopyExpiry
 	var kindErr error
-	switch kind {
+	switch notice.CopyKind() {
 	case bus.KeptCopyDispatchDelivery:
-		post, _ = bus.ParseDispatchPostEventID(notice.SourceEventID)
+		read.post, _ = bus.ParseDispatchPostEventID(notice.SourceEventID)
 	case bus.KeptCopyOutbox:
-		eventID, kindErr = strconv.ParseInt(notice.SourceEventID, 10, 64)
+		read.eventID, kindErr = strconv.ParseInt(notice.SourceEventID, 10, 64)
 	default:
 		kindErr = fmt.Errorf("its dedupe key %q, its source event id %q and its keep_for %q name neither an outbox event's copy nor a delivery's", notice.DedupeKey, notice.SourceEventID, notice.KeepFor)
 	}
-	refusal := errors.Join(decodeErr, kindErr)
+	read.refusal = errors.Join(decodeErr, kindErr)
 	switch {
-	case refusal != nil:
+	case read.refusal != nil:
 	case !roles.Valid(notice.Role):
-		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
+		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.subject != bus.KeptNoticeExpiredSubject(notice.Role):
-		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.subject, notice.Role)
+		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.subject, notice.Role)
 	default:
-		reason, err := noticedCopy(ctx, deps.KeptLanes, notice)
+		reason, err := noticedCopy(ctx, reader, notice)
 		if err != nil {
-			return err
+			return expiryNotice{}, err
 		}
 		if reason != "" {
-			refusal = errors.New(reason)
+			read.refusal = errors.New(reason)
 		}
 	}
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
-		var appended []model.Event
+	return read, nil
+}
+
+func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored keptNotice) error {
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	read, err := readExpiryNotice(ctx, deps.KeptLanes, stored)
+	if err != nil {
+		return err
+	}
+	notice, kind, post, eventID, refusal := read.KeptCopyExpiry, read.CopyKind(), read.post, read.eventID, read.refusal
+	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
+		var written holderWrite
 		if refusal == nil {
 			switch kind {
 			case bus.KeptCopyDispatchDelivery:
-				receipts, held, err := settleKeptDelivery(ctx, deps, tx, post, notice)
-				if err != nil {
-					return nil, err
+				var held bool
+				var err error
+				if written, held, err = settleKeptDelivery(ctx, deps, tx, post, notice); err != nil {
+					return holderWrite{}, err
 				}
 				if !held {
 					refusal = fmt.Errorf("the store holds no delivery of the %s %s to role %s", post.Kind, post.ID, notice.Role)
 				}
-				appended = receipts
 			case bus.KeptCopyOutbox:
 				eventType, routed, err := routedEventToRole(ctx, tx, eventID, notice.Role)
 				if err != nil {
-					return nil, err
+					return holderWrite{}, err
 				}
 				if !routed {
 					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
-				} else if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType)); err != nil {
-					return nil, err
+				} else if written.commitComment, err = recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType); err != nil {
+					return holderWrite{}, err
 				}
 			}
 		}
@@ -163,7 +211,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				"sequence", stored.sequence, "subject", stored.subject, "event_id", notice.EventID, "role", notice.Role,
 				"copy_sequence", notice.Sequence, "error", refusal)
 		}
-		return appended, nil
+		return written, nil
 	})
 }
 
@@ -257,36 +305,42 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 	}, true, nil
 }
 
-func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) ([]model.Event, bool, error) {
+func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) (written holderWrite, held bool, err error) {
 	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
 	if err != nil || !held {
-		return nil, false, err
+		return holderWrite{}, false, err
 	}
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
-		return nil, false, err
+		return holderWrite{}, false, err
 	}
 	end := store.KeptDeliveryExpiry{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
 	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed); err != nil {
-		return nil, false, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
+		return holderWrite{}, false, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
 	}
 	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryExpiredError(notice.ForwardUnconfirmed))
 	if err != nil {
-		return nil, false, err
+		return holderWrite{}, false, err
 	}
-	var receipts []model.Event
+	ended := rolesend.End{Role: notice.Role, Known: rolesend.TellExpiry(notice.ForwardUnconfirmed), Post: post}
 	for _, one := range settled {
 		receipt := attempts.owner
 		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
 		appended, err := deps.Broker.Append(ctx, tx, receipt)
 		if err != nil {
-			return nil, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.attempt, err)
+			return holderWrite{}, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.attempt, err)
 		}
-		receipts = append(receipts, appended)
+		written.appended = append(written.appended, appended)
+		ended.Attempts = append(ended.Attempts, one.attempt)
+	}
+	if len(settled) != 0 {
+		if written.commitComment, err = deps.QueueUndelivered(ctx, tx, ended); err != nil {
+			return holderWrite{}, false, err
+		}
 	}
 	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", len(receipts))
-	return receipts, true, nil
+		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", len(settled))
+	return written, true, nil
 }
 
 func noticedCopy(ctx context.Context, reader KeptLaneReader, notice bus.KeptCopyExpiry) (string, error) {
@@ -365,28 +419,30 @@ func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, 
 func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType string, routed bool, err error) {
 	err = tx.QueryRow(ctx, `
 		select type,
-			$2 = any(published_destinations) or exists (
-				select 1 from comment_fallback_copies where event_id = $1 and destination = $2
-			)
+			exists (select 1 from unnest(published_destinations) as d(topic) where `+subjectnames.RoleClaimSQL("d.topic")+` = $2)
+			or exists (select 1 from comment_fallback_copies f
+				where f.comment_id = `+store.CastableUUID("payload ->> 'id'")+`
+					and f.event_id = $1 and `+subjectnames.RoleClaimSQL("f.destination")+` = $2)
 		from events where id = $1
-	`, eventID, contracts.RoleTopicPrefix+role).Scan(&eventType, &routed)
+	`, eventID, role).Scan(&eventType, &routed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
 	return
 }
 
-func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry, controllerFeed bool) (*model.Event, error) {
+func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry, controllerFeed bool) (model.CommitComment, error) {
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
 		"copy_sequence", notice.Sequence, "dedupe_key", notice.DedupeKey)
-	var repeat, ended bool
+	var repeat, ended, over bool
 	var attempt int
 	if err := tx.QueryRow(ctx, `
 		select coalesce(bool_or(copy_sequence = $3), false), coalesce(bool_or(outcome = $4), false),
-		       coalesce(max(keep_attempt), 0) + 1
+		       coalesce(bool_or(outcome = any($5) and dedupe_key = $6), false), coalesce(max(keep_attempt), 0) + 1
 		from outbox_role_copy_expiries where event_id = $1 and role = $2
-	`, eventID, notice.Role, int64(notice.Sequence), expiryUndelivered).Scan(&repeat, &ended, &attempt); err != nil {
+	`, eventID, notice.Role, int64(notice.Sequence), expiryUndelivered, []string{expiryForwarded, expirySkipped}, notice.DedupeKey).
+		Scan(&repeat, &ended, &over, &attempt); err != nil {
 		return nil, err
 	}
 	if repeat {
@@ -395,6 +451,12 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 	}
 	if ended {
 		slog.Info("dispatch outbox: an expiry notice names an event already recorded undelivered to the role; nothing is kept again", attempts)
+		return nil, nil
+	}
+	// A keep whose answer was lost stays in the stream after its retry forwarded or skipped the event. A
+	// takeover's copy has a dedupe key of its own, and is owed a keep.
+	if over {
+		slog.Info("dispatch outbox: an expiry notice names a copy of an event the role is owed no more: it was forwarded to the holder or skipped; nothing is kept again", attempts)
 		return nil, nil
 	}
 	undelivered := !controllerFeed && attempt >= maxRoleKeeps
@@ -415,7 +477,9 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 			attempts, "keeps", attempt, "next_attempt", attempt+1)
 		return nil, nil
 	}
-	return endRoleDelivery(ctx, deps, tx, model.RoleUndeliveredEventPayload{
-		EventID: eventID, Role: notice.Role, Keeps: attempt, KeptAt: keptAt, DroppedAt: droppedAt, Reason: model.RoleUndeliveredExpired,
-	})
+	known := rolesend.Account{Arrival: rolesend.NotDelivered, Why: undeliveredAfterEveryKeep, Own: true}
+	if notice.ForwardUnconfirmed {
+		known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: undeliveredLastKeepUnproven, Own: true}
+	}
+	return endRoleDelivery(ctx, deps, tx, undeliveredCopy{eventID: eventID, role: notice.Role, keeps: attempt, known: known})
 }

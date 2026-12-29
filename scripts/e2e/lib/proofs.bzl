@@ -12,7 +12,7 @@ LEGION_TEST_PG_DSN names. The target hands it each of those instead:
 - the Envoy commands its driver starts (_DAEMON_PROOF_ENVOY), Bazel's builds in testbuild's
   LEGION_TEST_BUILD_* runfiles;
 - a PostgreSQL server of the target's own (the postgres service, which sets LEGION_TEST_PG_DSN);
-- the pinned jj, which the daemon's boot requires.
+- the pinned jj, which the daemon's boot requires, and libpq for the loopback guard.
 
 So the run builds nothing and reaches no network, and Bazel reuses a pass until an input changes.
 The script still makes its own checks and prints its own PASS or FAIL line, as it does by hand.
@@ -25,10 +25,12 @@ live_proofs also makes pane-environment-tmux.sh, the one pane proof that needs n
 host go and reads the PostgreSQL LEGION_E2E_PG_DSN names. The target hands it Bazel's legion and
 legiond in LEGION_TEST_BUILD_LEGION and LEGION_TEST_BUILD_LEGIOND, nats-server 2.15.4 in
 LEGION_E2E_NATS_BIN, the postgres service's server in LEGION_TEST_PG_DSN, and the pinned jq, psql
-and tmux, so it too builds nothing and reaches no network.
+and tmux, plus libpq for the loopback guard, so it too builds nothing and reaches no network.
 """
 
+load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_member")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
@@ -45,14 +47,13 @@ _ENVOY_COMMANDS = {
 
 _DAEMON_PROOF_ENVOY = {
     "left-issue-reads.sh": ["LEGION_TEST_BUILD_DISPATCH"],
-    "retro-after-close.sh": ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"],
     "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, part = None, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -61,31 +62,31 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       deadline: the hard outer deadline of the run, in seconds (deadline_test).
       envoy: the Envoy commands its driver starts, as keys of _ENVOY_COMMANDS; testbuild refuses
         any other the driver starts.
-      tools: tools beyond jj (bazel/tools/defs.bzl's TOOLS).
+      tools: tools beyond jj and loopback_libpq (bazel/tools/defs.bzl's TOOLS).
       data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
-      driver: the Go test binary that drives the proof.
       part: one part of a script that can run directly from the read-only runfiles.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
     given.update({
-        "LEGION_E2E_DRIVER": _runfile(driver),
+        "LEGION_E2E_DRIVER": _runfile(_DRIVER),
         "LEGION_E2E_LOOPBACKHOST": _runfile(_LOOPBACKHOST),
         "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
         "LEGION_TEST_BUILD_BAZEL": "1",
     })
     given.update(env)
     declared = [
-        driver,
+        _DRIVER,
         _LOOPBACKHOST,
         _NATS_SERVER,
-        "//:go.work",
+        "//:go_work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
     name = script[:-len(".sh")] + ("_" + part if part else "")
     name = name.replace("-", "_") + "_test"
+    tools = ["jj", "loopback_libpq"] + tools
     if cli:
         if part:
             fail("%s: a proof that uses the checkout's CLI cannot run a part from runfiles" % name)
@@ -104,7 +105,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
             ] + declared,
             env = given,
             services = ["postgres"],
-            tools = ["bun", "bun_checkout", "jj", "source_tree"] + tools,
+            tools = ["bun", "bun_checkout", "source_tree"] + tools,
             **kwargs
         )
         return
@@ -117,21 +118,14 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         data = declared,
         env = given,
         services = ["postgres"],
-        tools = ["jj"] + tools,
+        tools = tools,
         **kwargs
     )
 
 DAEMON_PROOFS = {
-    "behind-entry-fence.sh": "small",
     "child-adoption.sh": "medium",
-    "conflict-merger.sh": "medium",
-    "conflict-no-takeover.sh": "medium",
-    "held-merge-close.sh": "small",
     "left-issue-reads.sh": "large",
-    "merge-wait-readable.sh": "medium",
     "phase-entry-converge.sh": "medium",
-    "production-check-look-id.sh": "large",
-    "retro-after-close.sh": "large",
     "sub-architect.sh": "small",
     "task-copies.sh": "medium",
 }
@@ -143,14 +137,13 @@ PARENT_WAITS_PARTS = [
     "testing-echoes",
     "reopen-before-close-echo",
     "restart-late-testing-echo",
-    "restart-histories",
     "restart-caught-up-listing",
+    "restart-histories",
     "held-boot",
     "held-boot-listing",
     "held-retry",
     "retry-person",
     "retry-echo",
-    "mirror-reads",
 ]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
@@ -187,18 +180,22 @@ def live_proofs():
             script = "parent-waits.sh",
             size = "small",
             deadline = 60,
+            data = ["//scripts/e2e/lib:parent-waits-junit.py"],
             env = {"PARENT_WAITS_DECLARED_PARTS": " ".join(PARENT_WAITS_PARTS)},
             part = part,
             tools = ["gh", "git", "tmux"],
         )
-    composed_readers()
+    composed_readers(dispatch_release_recipe("dispatch_composed_source"))
     daemon_proof_test(
         script = "composed-workflows.sh",
         size = "medium",
         deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
         tools = ["gh", "git", "jq", "tmux"],
-        data = [":composed_previous"],
+        data = [
+            ":composed_previous",
+            "//scripts/e2e/lib:target_go",
+        ],
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
         cli = True,
     )
@@ -237,16 +234,28 @@ def live_proofs():
             "LEGION_TEST_BUILD_LEGIOND": _runfile(_LEGIOND),
         },
         services = ["postgres"],
-        tools = ["jq", "postgresql", "tmux"],
+        tools = ["jq", "loopback_libpq", "postgresql", "tmux"],
     )
-    owner_archive = "@dispatch_owner_source//:source.tar"
-    owner_install = "@dispatch_owner_source//:node_modules.tar"
+    owner_recipe = dispatch_release_recipe("dispatch_owner_source")
+    dispatch_release_member(
+        name = "owner_source_archive",
+        member = "source.tar",
+        recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
+    )
+    dispatch_release_member(
+        name = "owner_node_modules_archive",
+        member = "node_modules.tar",
+        recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
+    )
+    owner_archive = ":owner_source_archive"
+    owner_install = ":owner_node_modules_archive"
     daemon_proof_test(
         script = "owner-steps-client.sh",
         size = "medium",
         deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
-        driver = "//packages/daemon/internal/daemon:owner_client_binary",
         tools = ["gh", "git", "jq", "tmux"],
         data = [
             owner_archive,

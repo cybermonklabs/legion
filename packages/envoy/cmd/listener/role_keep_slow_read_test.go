@@ -12,14 +12,15 @@ import (
 )
 
 const (
-	keptSlowReadLine = "listener kept role read a lane by subject slowly, so it holds the listener's next read of a kept lane"
+	keptSlowReadLine = "listener kept role read a lane slowly; a read by the sweep holds the sweep's next read of a kept lane"
 	keptSlowWalkLine = "listener kept role sweep ended its walk of the kept copies at a slow read, so the next pass reads on from there"
 )
 
 // TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart holds at a proxy for 1.2 s,
 // in turn, a sweep pass's read of a lane's open stretch, a drain's read of a lane's open stretch
-// through the index, and a pass's read of the kept prefix. Each must log one line that names the
-// read's subject and start. Each control row makes the same read unheld and must log no line.
+// through the index, both of which read from one kept message to the next (NextKeptMessage), and a
+// pass's read of the kept prefix. Each must log one line that names the lane's subject and the
+// read's start. Each control row makes the same read unheld and must log no line.
 func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.T) {
 	t.Parallel()
 	type site struct {
@@ -40,7 +41,7 @@ func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.
 				keepUnended(t, cfg.client, role)
 				keepUnended(t, cfg.client, role)
 				sweep := newKeptRoleSweep()
-				return func() { sweepPassEnded(ctx, cfg, sweep) }, bus.KeptRoleSubject(role)
+				return func() { sweepPassEnded(ctx, cfg, sweep) }, bus.KeptTopicPrefix + ">"
 			},
 			line:  keptSlowReadLine,
 			where: laneWhere("stretch"),
@@ -59,15 +60,19 @@ func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.
 				if err != nil {
 					t.Fatal(err)
 				}
+				leader, err := cfg.client.StreamLeader(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
 				var walk keptCopyWalk
 				walk.add(lane, walkedKeptCopy{seq: first})
 				walk.openLane(lane, keptOpenRange{from: first + 1, through: last})
-				cfg.keptIndex.publish(walk, 0, last, stored.Time, stream)
+				cfg.keptIndex.publish(walk, 0, last, stored.Time, stream, leader)
 				return func() {
-					if _, err := nextKeptCopy(ctx, cfg, lane, first); err != nil {
+					if _, _, err := nextKeptCopy(ctx, cfg, lane, first, bus.KeptSearch{}); err != nil {
 						t.Errorf("read role %s's lane past %d: %v", role, first, err)
 					}
-				}, bus.KeptRoleSubject(role)
+				}, bus.KeptTopicPrefix + ">"
 			},
 			line:  keptSlowReadLine,
 			where: laneWhere("drain"),

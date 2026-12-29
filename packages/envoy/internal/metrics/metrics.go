@@ -77,6 +77,7 @@ type Counter struct {
 }
 
 type counterEntry struct {
+	labels    [][2]string
 	formatted string
 	value     atomic.Int64
 }
@@ -107,13 +108,28 @@ func (c *Counter) Declare(labels ...[2]string) {
 	c.entry(labels)
 }
 
+// Samples returns each declared or counted series at its current count, for a gauge mirroring the
+// counter's series (Registry.NewGaugeSetFunc).
+func (c *Counter) Samples() []GaugeSample {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	samples := make([]GaugeSample, 0, len(c.series))
+	for _, e := range c.series {
+		samples = append(samples, GaugeSample{Labels: e.labels, Value: e.value.Load()})
+	}
+	return samples
+}
+
 func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.series[key]
 	if !ok {
-		e = &counterEntry{formatted: labelFormat(labels)}
+		e = &counterEntry{labels: slices.Clone(labels), formatted: labelFormat(labels)}
 		c.series[key] = e
 		c.names = addNames(c.names, labels)
 	}
@@ -332,8 +348,18 @@ func (r *Registry) NewGaugeSetFunc(name, help string, fn func() []GaugeSample) {
 	r.mu.Unlock()
 }
 
+// GaugeFamily is one family of a gauge group. Counter types it a counter, for a family whose
+// samples are totals its function only ever raises.
 type GaugeFamily struct {
 	Name, Help string
+	Counter    bool
+}
+
+func (f GaugeFamily) typeName() string {
+	if f.Counter {
+		return "counter"
+	}
+	return "gauge"
 }
 
 type gaugeGroup struct {
@@ -457,7 +483,7 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 			if !called {
 				samples, called = gg.fn(), true
 			}
-			writeType(&w, family.Name, family.Help, "gauge")
+			writeType(&w, family.Name, family.Help, family.typeName())
 			if i < len(samples) {
 				writeSamples(&w, family.Name, samples[i])
 			}
@@ -545,7 +571,7 @@ func (r *Registry) Series() []Series {
 			if i < len(samples) {
 				labels = namedLabels(sampleNames(samples[i]))
 			}
-			list = append(list, Series{Name: family.Name, Type: "gauge", Labels: labels})
+			list = append(list, Series{Name: family.Name, Type: family.typeName(), Labels: labels})
 		}
 	}
 	for _, m := range ms {

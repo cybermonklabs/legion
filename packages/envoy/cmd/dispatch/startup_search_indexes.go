@@ -58,27 +58,36 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 	}
 }
 
-func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground bool) bool {
-	return buildSearchIndexesWhereSmall(ctx, database, forceBackground, searchIndexLines{
+func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, runner *jobRunner, forceBackground bool) bool {
+	lines := searchIndexLines{
 		built: searchIndexesBeforeServingLine, background: searchIndexesBackgroundLine,
 		readFailed: searchIndexesReadFailedLine,
 		sizeFailed: searchIndexesSizeFailedLine, buildFailed: searchIndexesBuildFailedLine,
-	})
+	}
+	if !runner.allows(jobSearchIndexBuild) {
+		lines.background, lines.readFailed = searchIndexesWorkerBuildsLine, searchIndexesWorkerReadFailedLine
+		lines.sizeFailed, lines.buildFailed = searchIndexesWorkerSizeFailedLine, searchIndexesWorkerBuildFailedLine
+	}
+	return buildSearchIndexesWhereSmall(ctx, database, forceBackground, lines)
 }
 
 const (
-	searchIndexesBeforeServingLine = "dispatch: built the search indexes before serving"
-	searchIndexesBackgroundLine    = "dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves"
-	searchIndexesSizeFailedLine    = "dispatch: reading the size of search_items failed; building the search indexes in the background"
-	searchIndexesBuildFailedLine   = "dispatch: building the search indexes before serving failed; building them in the background"
+	searchIndexesBeforeServingLine     = "dispatch: built the search indexes before serving"
+	searchIndexesBackgroundLine        = "dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves"
+	searchIndexesWorkerBuildsLine      = "dispatch: search_items is too large to build the search indexes before serving; a worker process builds them in the background while this process serves"
+	searchIndexesSizeFailedLine        = "dispatch: reading the size of search_items failed; building the search indexes in the background"
+	searchIndexesWorkerSizeFailedLine  = "dispatch: reading the size of search_items failed; a worker process builds the search indexes in the background"
+	searchIndexesBuildFailedLine       = "dispatch: building the search indexes before serving failed; building them in the background"
+	searchIndexesWorkerBuildFailedLine = "dispatch: building the search indexes before serving failed; a worker process builds them in the background"
+	searchIndexesWorkerReadFailedLine  = "dispatch: reading whether the search indexes are built failed; a worker process builds them in the background"
 )
 
 const (
 	searchIndexesMigrateBuiltLine       = "dispatch: built the search indexes in the migrate step"
-	searchIndexesMigrateBackgroundLine  = "dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready"
-	searchIndexesMigrateReadFailedLine  = "dispatch: reading whether the search indexes are built failed in the migrate step; the serving processes build them in the background once they are ready"
-	searchIndexesMigrateSizeFailedLine  = "dispatch: reading the size of search_items in the migrate step failed; the serving processes build the search indexes in the background once they are ready"
-	searchIndexesMigrateBuildFailedLine = "dispatch: building the search indexes in the migrate step failed; the serving processes build them in the background once they are ready"
+	searchIndexesMigrateBackgroundLine  = "dispatch: search_items is too large to build the search indexes in the migrate step; the worker processes build them in the background once they are ready"
+	searchIndexesMigrateReadFailedLine  = "dispatch: reading whether the search indexes are built failed in the migrate step; the worker processes build them in the background once they are ready"
+	searchIndexesMigrateSizeFailedLine  = "dispatch: reading the size of search_items in the migrate step failed; the worker processes build the search indexes in the background once they are ready"
+	searchIndexesMigrateBuildFailedLine = "dispatch: building the search indexes in the migrate step failed; the worker processes build them in the background once they are ready"
 )
 
 const searchIndexesReadFailedLine = "dispatch: reading whether the search indexes are built failed; building them in the background"
@@ -89,11 +98,13 @@ func (startup *startupState) startSearchIndexBuild() {
 	if !startup.searchIndexesInBackground {
 		return
 	}
-	go api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
+	startup.runner.startJob(jobSearchIndexBuild, func() {
+		api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
+	})
 }
 
 func (startup *startupState) startSearchIndexBuildOnceReady() {
-	go func() {
+	startup.runner.startJob(jobSearchIndexBuild, func() {
 		ready, err := startup.database.SearchIndexesReady(startup.ctx)
 		switch {
 		case startup.ctx.Err() != nil:
@@ -106,7 +117,7 @@ func (startup *startupState) startSearchIndexBuildOnceReady() {
 			slog.Info(searchIndexesOnceReadyLine)
 		}
 		api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
-	}()
+	})
 }
 
 func (startup *startupState) searchIndexBuildRetry() time.Duration {

@@ -1,0 +1,13 @@
+# nats-context-alias-into-clients: the containment cut imports the context records' requests into CLIENTS too, under their envoyctx alias.
+# package: ./infra/core/
+# must fail: TestNoCutWriterWritesAFamilyThroughTheContextAlias/clients
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -417,6 +417,7 @@
+ 		}
+ 		for _, service := range in.ContextSourceServices {
+ 			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
++			b.serviceAs(holder(contextStream), ClientsAccount, service.Subject, service.alias(), service.Response)
+ 		}
+ 		for _, source := range in.ContextSourceStreams {
+ 			b.stream(holder(contextStream), JetStreamAccount, source.Subject)

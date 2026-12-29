@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type treeForm int
@@ -130,6 +131,7 @@ var storedTextRegistry = []storedTextField{
 	{model.ReplyBlock{}, "Text", treeSibling, replyBlockMode, "the block a reply answers, on every read that carries a reply", nil},
 	{broadcast{}, "Body", treeSibling, bodyMode, "the broadcast list and one broadcast", nil},
 	{model.Ask{}, "Question", treeSibling, nil, "every ask read", nil},
+	{workflowstore.WorkflowAsk{}, "Question", treeSibling, nil, "the workflow snapshot's asks", nil},
 	{model.AskOption{}, "Label", treeSibling, nil, "every ask read", nil},
 	{model.AskOption{}, "Description", treeSibling, nil, "every ask read", nil},
 	{model.AskAnswer{}, "Text", treeSibling, nil, "every read that answers an ask's answer", nil},
@@ -391,6 +393,8 @@ type storedTextRead struct {
 	why    string
 }
 
+const workflowStoredTextRead = "GET /api/v2/issues/{key}/workflow"
+
 const (
 	relatedRead         = "POST /api/v1/projects/{key}/related"
 	relatedSearchesRead = "POST /api/v2/projects/{key}/related-searches"
@@ -433,12 +437,14 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
+	"GET /api/v1/issues/{key}/references": {also: []string{"/api/v1/issues/$issue/references?direction=out", "/api/v1/issues/$issue/references?direction=in"},
+		why: "the drive reads the whole closure, and a page of one direction alone answers its rows as items"},
 	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
 		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
 	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
 		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
 	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
-		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a read of its own"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership"},
 	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
@@ -585,6 +591,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 				continue
 			}
 			readings++
+			if name == workflowStoredTextRead {
+				requireWorkflowTreeVariant(t, bare, carried, paths)
+			}
 			for _, path := range paths {
 				texts := readStoredTexts(t, carried, path)
 				if len(texts) > 0 {
@@ -618,6 +627,49 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 		}
 	}
 	return readings
+}
+
+func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRecorder, paths []storedTextPath) {
+	t.Helper()
+	for _, response := range []*httptest.ResponseRecorder{bare, carried} {
+		var varies bool
+		for _, line := range response.Header().Values("Vary") {
+			for _, field := range strings.Split(line, ",") {
+				varies = varies || strings.EqualFold(strings.TrimSpace(field), displayTreesHeader)
+			}
+		}
+		if !varies {
+			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), displayTreesHeader)
+		}
+	}
+	plain := decodeBody[map[string]any](t, bare)
+	shaped := decodeBody[map[string]any](t, carried)
+	for _, path := range paths {
+		member := path.treeMember()
+		steps := append(slices.Clone(path.steps[:len(path.steps)-1]), member)
+		eachPlace(plain, steps, 0, nil, nil, func(_, _ map[string]any, _ any) {
+			t.Errorf("workflow answers %s without the header", strings.Join(steps, "."))
+		})
+		eachPlace(shaped, steps, 0, nil, nil, func(_, holder map[string]any, value any) {
+			field := path.steps[len(path.steps)-1]
+			switch path.entry.form {
+			case treeSiblingList:
+				labels, _ := holder[field].([]any)
+				trees, _ := value.([]any)
+				if len(labels) == 0 || len(trees) != len(labels) {
+					t.Errorf("workflow answers %s with %d trees for %d visible labels", strings.Join(steps, "."), len(trees), len(labels))
+				}
+			case treeSibling:
+				if memberString(holder, field) == "" {
+					t.Errorf("workflow answers %s with no visible text", strings.Join(steps, "."))
+				}
+			}
+			delete(holder, member)
+		})
+	}
+	if !reflect.DeepEqual(plain, shaped) {
+		t.Errorf("the workflow header changes more than the display trees: %v", memberDifferences("", plain, shaped, nil))
+	}
 }
 
 func (w *driveWorld) storedTextAnswer(t *testing.T, route apiRoute, target string, body any, trees bool) *httptest.ResponseRecorder {
@@ -997,9 +1049,10 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
 		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
 		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated",
+		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
-		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated":
+		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
+		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":
 	default:
 		t.Errorf("the seed's event type %q has no independent tree expectation; add its text fields", kind)
 	}

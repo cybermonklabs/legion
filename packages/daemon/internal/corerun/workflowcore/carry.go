@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,12 +68,12 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.RateRetro(ctx, tx, on.issue, f.Step.Task, record.PlanRating{Rating: int(f.Step.Rating), Reason: f.Step.Reason})
 	}},
-	workflow.EffectJudgeClose: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
+	workflow.EffectEnterVerifying: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
 		if err != nil {
 			return err
 		}
-		return c.flow.JudgeClose(ctx, tx, issue)
+		return c.flow.EnterMergedVerification(ctx, tx, issue, f.Step.Task)
 	}},
 	workflow.EffectAwaitChildren: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
@@ -89,12 +88,6 @@ var carriers = map[workflow.EffectKind]carrier{
 	}},
 	workflow.EffectLateReview: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.lateReview(ctx, tx, subject, f.Late)
-	}},
-	workflow.EffectReadInputs: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-		return c.readInputs(ctx, tx, subject, f.Inputs)
-	}},
-	workflow.EffectReadForward: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-		return c.readForward(ctx, tx, subject, f.Forward)
 	}},
 	workflow.EffectStartCarriedTask: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
@@ -233,11 +226,6 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 		return start{}, err
 	}
 	switch {
-	case o.Failed.Unread || len(o.Failed.Lacking) > 0 || o.Failed.Moved != "":
-		s.reason = failedReason(o.Failed, reported.place.Position, "")
-	case ownHeadReturn(o):
-		s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
-			"generation stands to read it, so the task returns to its last implementation step", o.Failed.Task, reported.place.Position, o.Failed.Head)
 	case o.Failed.Input != "":
 		s.reason = failedReason(o.Failed, reported.place.Position, c.flow.AttestationReport(on.issue, s.handoff))
 	default:
@@ -246,22 +234,11 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 	return s, nil
 }
 
-func ownHeadReturn(o workflow.Owe) bool {
-	return o.Failed.Input != "" && o.Failed.Input == o.Failed.Task && o.Failed.Task == o.Task && o.Failed.Place > 0 &&
-		o.Report == (workflow.Handoff{})
-}
-
 func holdEnd(o workflow.Owe) bool {
 	return o.Failed.Input == "" && o.MovedBack && o.Reason != "" && o.Report == (workflow.Handoff{})
 }
 
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
-	if ownHeadReturn(o) {
-		if o.Failed.Place > int64(len(on.line.phases)) {
-			return record.PhaseRow{}, "", fmt.Errorf("start the return of task %s of %s: its line has no place %d", o.Task, on.issue.Key, o.Failed.Place)
-		}
-		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Failed.Place-1], nil
-	}
 	if holdEnd(o) {
 		if o.Place < 1 || o.Place > int64(len(on.line.phases)) {
 			return record.PhaseRow{}, "", fmt.Errorf("start task %s of %s again after its hold ended: its line has no place %d", o.Task, on.issue.Key, o.Place)
@@ -279,27 +256,7 @@ func unreported(o workflow.Owe) bool {
 }
 
 func failedReason(f workflow.FailedInput, position int, report string) string {
-	switch {
-	case f.Unread:
-		return fmt.Sprintf("task %s head %s cannot be read for its inputs: its step has no run in this generation of the "+
-			"issue. Make sure the task's branch contains every input it needs, keep your own commits, and hand off again.",
-			f.Task, f.Head)
-	case f.Moved != "":
-		return fmt.Sprintf("task %s passed its steps at head %s, and its pull request moved to head %s by a commit that is not a "+
-			"merge of main, so that pass is stale and its steps run again. Check the change from %s to %s and hand off again.",
-			f.Task, f.Head, f.Moved, f.Head, f.Moved)
-	case len(f.Lacking) > 0:
-		lacking := make([]string, 0, len(f.Lacking))
-		for _, in := range f.Lacking {
-			lacking = append(lacking, in.Key+"="+in.Head)
-		}
-		slices.Sort(lacking)
-		return fmt.Sprintf("task %s head %s does not contain every input it needs: inputs not contained: %s. "+
-			"Merge those heads into the task's branch, keep your own commits, and hand off again.",
-			f.Task, f.Head, strings.Join(lacking, ", "))
-	default:
-		return fmt.Sprintf("task %s step %d failed input %s at %s: %s", f.Task, position, f.Input, f.Head, report)
-	}
+	return fmt.Sprintf("task %s step %d failed input %s at %s: %s", f.Task, position, f.Input, f.Head, report)
 }
 
 type start struct {
@@ -365,13 +322,17 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 }
 
 func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
-	if !s.enters {
-		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
+	if s.on.line.planned && !s.enters {
+		return fmt.Errorf("take the merge of %s#%d for task %s of %s: no matching task move was saved",
 			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
 	}
-	_, err := c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", record.ObligationRef{}, 0,
-		time.Time{})
-	return err
+	if err := c.flow.TakeMerge(ctx, tx, issue, s.owe.Step.Task, s.owe.Merge.Repo, int(s.owe.Merge.Number), !s.owe.MergeEarly); err != nil {
+		return err
+	}
+	if s.owe.MergeEarly {
+		return queueReady(ctx, issue.Key, s.owe.Step.Task, claim.RoleMerger)
+	}
+	return nil
 }
 
 func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, begun record.WaitedStart) error {
@@ -581,6 +542,15 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		return err
 	}
 	for _, r := range refused {
+		stopped, err := workerStopHolds(ctx, tx, issue, r.owe.Owe.Role)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			// Spec R36: "No older queued start, wait or retry starts stopped work." The refusal stands for the next
+			// authorized start.
+			continue
+		}
 		if r.on.issue, err = e.core.issue(ctx, tx, issue); err != nil {
 			return err
 		}
@@ -607,6 +577,18 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 	return nil
 }
 
+// workerStopHolds reports whether a person's or the controller's stop holds the issue's worker of the role: its claim's
+// stop mark stands with no start row written after it (supervise.Claim.StopHolds, spec R36). A refusal records no
+// outbox position (core_start_errors), so a start refused after the stop also waits for an asked retry to lift it.
+func workerStopHolds(ctx context.Context, tx pgx.Tx, issue, role string) (bool, error) {
+	var holds bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from claims where issue = $1 and role = $2
+		and stopped_start_row <> 0 and last_start_row <= greatest(stopped_start_row, 0))`, issue, role).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read the stop of the %s of %s: %w", role, issue, err)
+	}
+	return holds, nil
+}
+
 func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {
 	if !claim.IsIssueKey(issue) {
 		return false, nil
@@ -620,6 +602,87 @@ func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, plac
 		return false, err
 	}
 	return slices.ContainsFunc(refused, func(r refusedStart) bool { return r.on.line.task.Task == task && r.on.place == place }), nil
+}
+
+func (e Events) TaskVerifies(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	_, _, tasks, err := e.loadedTasks(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return workflow.ATaskVerifies(tasks), nil
+}
+
+func (e Events) NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error {
+	stood, lines, tasks, err := e.loadedTasks(ctx, tx, issue)
+	if err != nil || stood == nil || stood.OwnState != record.IssueVerifying || len(lines) == 0 || !lines[0].planned ||
+		lines[0].overNamed {
+		return err
+	}
+	var over []string
+	for i, task := range tasks {
+		if task.State == workflow.TaskVerifying {
+			over = append(over, lines[i].task.Task)
+		}
+	}
+	if len(over) != 1 {
+		return nil
+	}
+	return e.core.store.MarkVerifyingOver(ctx, tx, issue, stood.Generation, over[0])
+}
+
+func verifyUnnamedSinks(issue record.Issue, lines []line, tasks []workflow.Task) {
+	if issue.OwnState != record.IssueVerifying || len(lines) == 0 || !lines[0].planned || lines[0].overNamed || workflow.ATaskVerifies(tasks) {
+		return
+	}
+	sinks := doneSinks(lines)
+	for i := range tasks {
+		if slices.Contains(sinks, lines[i].task.Task) {
+			tasks[i].State = workflow.TaskVerifying
+		}
+	}
+}
+
+func doneSinks(lines []line) []string {
+	needed := map[string]bool{}
+	for _, l := range lines {
+		if l.task.State == record.TaskDone {
+			for _, need := range l.task.Needs {
+				needed[need] = true
+			}
+		}
+	}
+	var sinks []string
+	for _, l := range lines {
+		if l.task.State == record.TaskDone && !needed[l.task.Task] {
+			sinks = append(sinks, l.task.Task)
+		}
+	}
+	return sinks
+}
+
+func (e Events) loadedTasks(ctx context.Context, tx pgx.Tx, issue string) (*record.Issue, []line, []workflow.Task, error) {
+	if !claim.IsIssueKey(issue) {
+		return nil, nil, nil, nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return nil, nil, nil, err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	lines := linesOf(stored)
+	tasks := make([]workflow.Task, 0, len(lines))
+	for _, l := range lines {
+		task, err := e.core.task(ctx, tx, *stood, l)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		tasks = append(tasks, task)
+	}
+	verifyUnnamedSinks(*stood, lines, tasks)
+	return stood, lines, tasks, nil
 }
 
 func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
@@ -752,36 +815,6 @@ func (c Core) queueSharedReturn(ctx context.Context, tx pgx.Tx, issue record.Iss
 func carriedRow(issue string, h workflow.Handoff) record.PhaseRow {
 	return record.PhaseRow{Issue: issue, Role: claim.Role(h.Role), HandoffCommit: h.Head, Verdict: h.Verdict, Summary: h.Summary,
 		HandoffRecord: h.Record, HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session}
-}
-
-func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workflow.ReadInputs) error {
-	issue, err := c.issue(ctx, tx, subject)
-	if err != nil {
-		return err
-	}
-	read := record.TaskAttestationRead{Generation: issue.Generation, Task: r.Task, Attempt: int(r.Attempt),
-		AttestationPosition: int(r.Position), AttestationEntry: r.Entry}
-	queued, err := c.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
-	if err != nil || queued {
-		return err
-	}
-	return c.flow.Enqueue(ctx, tx, subject, read)
-}
-
-func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r workflow.ReadForward) error {
-	issue, err := c.issue(ctx, tx, subject)
-	if err != nil {
-		return err
-	}
-	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
-	if err != nil {
-		return err
-	}
-	row, ok := stored.TaskOf(r.Task)
-	if stored == nil || !ok {
-		return fmt.Errorf("read whether only merges of main lead to the head of task %s of %s: the plan holds no such task", r.Task, subject)
-	}
-	return c.flow.ReadForward(ctx, tx, issue, row.ID, r.From, r.To)
 }
 
 type startsKey struct{}
@@ -977,7 +1010,7 @@ func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	}
 	for _, task := range slices.Sorted(maps.Keys(q.moves)) {
 		move := q.moves[task]
-		if move.state == workflow.TaskVerifying {
+		if move.state == workflow.TaskDone || move.state == workflow.TaskVerifying {
 			continue
 		}
 		delete(q.moves, task)

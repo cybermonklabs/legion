@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -155,9 +156,9 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 			}))
 			defer server.Close()
 
-			holder, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-tester", "hold on DEMO-1", map[string]string{"step": "hold"}, "legion-outbox:9")
-			if err != nil || holder != tc.holder {
-				t.Fatalf("publish answered by %q = holder %q, %v; want holder %q and no error", tc.body, holder, err, tc.holder)
+			taken, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-tester", "hold on DEMO-1", map[string]string{"step": "hold"}, "legion-outbox:9")
+			if err != nil || taken.Holder != tc.holder {
+				t.Fatalf("publish answered by %q = holder %q, %v; want holder %q and no error", tc.body, taken.Holder, err, tc.holder)
 			}
 		})
 	}
@@ -208,6 +209,56 @@ func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 	}
 }
 
+func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		cut     bool
+		refused bool
+	}{
+		{"404 session_stopped", http.StatusNotFound, `{"error":"the session of the role's holder stopped","reason":"session_stopped"}`, false, true},
+		{"409 session_stopped", http.StatusConflict, `{"error":"the session is stopped","reason":"session_stopped"}`, false, true},
+		{"409 lost", http.StatusConflict, `{"error":"the record of this send ended","reason":"lost"}`, false, true},
+		{"403 of another reason", http.StatusForbidden, `{"error":"this caller may not send to the role","reason":"caller"}`, false, true},
+		{"404 whose body is no JSON", http.StatusNotFound, `<html><body>404 Not Found</body></html>`, false, true},
+		{"403 whose body is no JSON", http.StatusForbidden, `Forbidden`, false, true},
+		{"403 with no error", http.StatusForbidden, `{"message":"forbidden"}`, false, true},
+		{"control: 404 whose body is cut off", http.StatusNotFound, `{"error":"no holder`, true, false},
+		{"404 whose complete body exceeds the diagnostic limit", http.StatusNotFound, strings.Repeat("x", refusalBodyLimit+904), false, true},
+		{"control: 404 cut off after the diagnostic limit", http.StatusNotFound, strings.Repeat("x", refusalBodyLimit+904), true, false},
+		{"control: 401", http.StatusUnauthorized, `{"error":"unauthorized"}`, false, false},
+		{"control: 421", http.StatusMisdirectedRequest, `{"error":"request Host is not a host this listener serves"}`, false, false},
+		{"control: 500", http.StatusInternalServerError, `{"error":"nats: no response from stream"}`, false, false},
+		{"control: 503", http.StatusServiceUnavailable, `{"error":"envoy: the message bus did not answer"}`, false, false},
+		{"control: 503 whose body is cut off", http.StatusServiceUnavailable, `{"error":"envoy: the message`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.cut {
+					w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+64))
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+				if tc.cut {
+					w.(http.Flusher).Flush()
+					if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+						_ = conn.Close()
+					}
+				}
+			}))
+			defer server.Close()
+
+			_, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9:1797665400123456")
+			if err == nil || errors.Is(err, ErrPublishRefused) != tc.refused || typedRefusal(err) != "" {
+				t.Fatalf("publish error = %v, marked refused: %t, read as %q; want a plain refusal, marked refused: %t", err, errors.Is(err, ErrPublishRefused), typedRefusal(err), tc.refused)
+			}
+			if tc.cut && !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("publish error for cut body = %v; want the unexpected end of the body it read", err)
+			}
+		})
+	}
+}
 func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T) {
 	long := strings.Repeat("x", refusalBodyLimit+1)
 	for _, tc := range []struct {
@@ -256,17 +307,17 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 			}))
 			defer server.Close()
 
-			kept, holder, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
+			taken, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
 				"the end of DEMO-1's testing phase", "the end of DEMO-1's testing phase", "legion-outbox:11")
-			if kept != tc.kept {
-				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
+			if taken.Kept != tc.kept {
+				t.Fatalf("kept publish kept = %t with %v, want %t", taken.Kept, err, tc.kept)
 			}
 			wantHolder := ""
 			if tc.status == http.StatusOK {
 				wantHolder = "ses_a"
 			}
-			if holder != wantHolder {
-				t.Fatalf("kept publish named holder %q, want %q", holder, wantHolder)
+			if taken.Holder != wantHolder {
+				t.Fatalf("kept publish named holder %q, want %q", taken.Holder, wantHolder)
 			}
 			if (err != nil) != tc.refused {
 				t.Fatalf("kept publish error = %v, want an error %t", err, tc.refused)
@@ -446,6 +497,54 @@ func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
 	}
 }
 
+// A send the listener answers 400 or 413 with its reason refuses the message itself, as a publish
+// does (TestHTTPPublisherTellsARefusalOfTheMessageItselfApart), and stays ErrRefused for every
+// caller that reads only that. Any other refusal, or a 400 or 413 with no reason, stays ErrRefused alone.
+func TestSendTellsARefusalOfTheMessageItselfApart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		refused *ErrMessageRefused
+	}{
+		{"a message NATS does not take whole", http.StatusRequestEntityTooLarge,
+			`{"error":"bus: the message is too large: nats: maximum payload exceeded"}`,
+			&ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "bus: the message is too large: nats: maximum payload exceeded"}},
+		{"a field the listener requires", http.StatusBadRequest, `{"error":"message is required","expected":["message"]}`,
+			&ErrMessageRefused{Status: http.StatusBadRequest, Message: "message is required"}},
+		{"control: a 413 that is not JSON", http.StatusRequestEntityTooLarge, `<html>413 Request Entity Too Large</html>`, nil},
+		{"control: a 400 with no error", http.StatusBadRequest, `{}`, nil},
+		{"control: no such session", http.StatusNotFound, `{"error":"no such session"}`, nil},
+		{"control: a send the listener forbids", http.StatusForbidden, `{"error":"the session may not send to that target"}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+					t.Errorf("request = %s %s, want POST /v1/messages/send", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			err := New(server.URL, "").Send(context.Background(), Message{Target: "ses_merger", SourceSession: "ses_daemon", Text: "Plum.", IdempotencyKey: "k1", LiveOnly: true})
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("a send answered %d = %v, want ErrRefused, which every caller of Send reads", tc.status, err)
+			}
+			var refused ErrMessageRefused
+			if got := errors.As(err, &refused); got != (tc.refused != nil) || got && refused != *tc.refused {
+				t.Fatalf("errors.As(%v, ErrMessageRefused) = %t with %+v, want %+v", err, got, refused, tc.refused)
+			}
+			var denied ErrPublishDenied
+			if errors.As(err, &denied) || errors.Is(err, ErrNoHolder) {
+				t.Fatalf("a send answered %d = %v, want neither a publish denial nor a missing holder", tc.status, err)
+			}
+		})
+	}
+}
+
 func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -476,7 +575,7 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			return err
 		}},
 		{"PublishKept", func(p *HTTPPublisher) error {
-			_, _, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			_, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
 			return err
 		}},
 	} {

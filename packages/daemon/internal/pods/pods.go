@@ -20,7 +20,6 @@ const (
 	WakeRoleMessage   = "role_message"
 	WakeAgentMessage  = "agent_message"
 	WakeFollowedTopic = "followed_topic"
-	WakeBackstop      = "backstop"
 	WakePause         = "pause"
 	WakeWaitTime      = "wait_time"
 )
@@ -36,69 +35,36 @@ func secondsInterval(d time.Duration) string {
 }
 
 func RetroWakeHoldsSQL(root, now string) string {
-	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
+	return `exists (select 1 from retro_lifecycles rw where rw.tree = ` + root + ` and rw.opened_at is not null
 		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
 }
 
 type IdleClaim struct {
-	Token                  claim.Token
-	Role                   claim.Role
-	WorkTask               string
-	WorkRole               claim.Role
-	WorkPhase              phase.Phase
-	State                  supervise.ClaimState
-	PluginContract         int
-	HasProcess             bool
-	SuspendedBy            supervise.SuspendSource
-	ServingGeneration      uint64
-	ServingEntry           int64
-	RowEntry               int64
-	RowCompleted           bool
-	WaitStanding           bool
-	MergedInMerging        bool
-	LastStartRow           int64
-	LastTurnAt             time.Time
-	LastTurnStart          time.Time
-	ActivityAt             time.Time
-	ActivityBackground     bool
-	ActivityKinds          []string
-	ActivityNextReminderAt time.Time
-	UpdateRound            string
-	UpdatedAt              time.Time
-}
-
-func (c *IdleClaim) ReadServing(of supervise.Claim, generation uint64, at phase.Phase) {
-	role := c.Role
-	if c.WorkTask != "" {
-		role = c.WorkRole
-	}
-	c.ServingGeneration, c.ServingEntry = of.ServingAt(generation, at, role)
+	Token              claim.Token
+	Role               claim.Role
+	State              supervise.ClaimState
+	HasProcess         bool
+	LastStartRow       int64
+	LastTurnAt         time.Time
+	LastTurnStart      time.Time
+	ActivityAt         time.Time
+	ActivityBackground bool
+	ActivityKinds      []string
 }
 
 func (c IdleClaim) Live() bool {
 	switch c.State {
-	case supervise.StateFailed, supervise.StateRetired, supervise.StateSuspended:
+	case supervise.StateQueued, supervise.StateFailed:
 		return false
 	}
 	return true
 }
 
-func (c IdleClaim) SuspensionHolds() bool {
-	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
-}
-
 type IdleRoot struct {
-	Phase          phase.Phase
-	Status         string
-	Generation     uint64
-	LingerUntil    *time.Time
-	AwaitingPerson bool
-	Answered       bool
-}
-
-type PodWaitingStart struct {
-	Role claim.Role
-	Slot claim.Agent
+	Phase       phase.Phase
+	Status      string
+	Generation  uint64
+	LingerUntil *time.Time
 }
 
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
@@ -129,10 +95,10 @@ var legionStepRoles = builtSQL("'" + strings.Join([]string{string(claim.RolePlan
 	string(claim.RoleTester), string(claim.RoleReviewer), "acceptance"}, "', '") + "'")
 
 func StepRoleSQL(key, generation string) string {
-	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
+	return `coalesce((select s.role from retained_tasks t join retained_roles s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
 		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + string(legionStepRoles) + `)
-		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
+		and t.state in ('running', 'held') and t.step_wait = '' order by t.task limit 1), '')`
 }
 
 type RunningRow struct {
@@ -154,16 +120,16 @@ func RunningColumn(key, generation string) string {
 }
 
 func JoinedReviewColumn(key, generation string) string {
-	return `case when exists (select 1 from plan_steps p where p.issue = ` + key + ` and p.generation = ` + generation + ` and p.together) then ` +
-		`(select array_agg(t.task order by t.task) from plan_tasks t ` +
+	return `case when exists (select 1 from retained_roles p where p.issue = ` + key + ` and p.generation = ` + generation + ` and p.together) then ` +
+		`(select array_agg(t.task order by t.task) from retained_tasks t ` +
 		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.state in ('running', 'held') and t.running_kind = 'step' ` +
-		`and exists (select 1 from plan_steps j where j.issue = t.issue and j.generation = t.generation and j.task = t.task ` +
+		`and exists (select 1 from retained_roles j where j.issue = t.issue and j.generation = t.generation and j.task = t.task ` +
 		`and j.position = t.position + 1 and j.together) ` +
-		`and exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
+		`and exists (select 1 from retained_roles s where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
 		`and s.role = 'reviewer' and ` + joinedToPlaceSQL + `)) end`
 }
 
-const joinedToPlaceSQL = `(s.position >= t.position and not exists (select 1 from plan_steps g where g.issue = t.issue ` +
+const joinedToPlaceSQL = `(s.position >= t.position and not exists (select 1 from retained_roles g where g.issue = t.issue ` +
 	`and g.generation = t.generation and g.task = t.task and g.position > t.position and g.position <= s.position and not g.together))`
 
 func StoppedColumn(key, generation string) string {
@@ -183,13 +149,13 @@ func stepsColumn(key, generation, which, order string) string {
 		`coalesce((with task_steps as materialized (`) +
 		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since, t.agent_wait_effect,
 			a.role, a.agent_key, a.agent, a.position as at,
-			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
+			case when t.running_kind = 'step' then coalesce((select l.role from retained_roles l
 			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
-			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
+			from retained_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from retained_roles s
 			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
 			and (t.running_kind = 'step' and ` + joinedToPlaceSQL + ` and not s.position = any(t.join_reported)
 			or t.running_kind = 'retro' and s.type = 'implementation' `) +
-		(`and not exists (select 1 from plan_steps r where r.issue = t.issue and r.generation = t.generation and r.task = t.task
+		(`and not exists (select 1 from retained_roles r where r.issue = t.issue and r.generation = t.generation and r.task = t.task
 			and r.type = 'implementation' and r.position > s.position))) a on true
 			where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which +
 			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)),
@@ -212,7 +178,7 @@ func AgentRoleSQL(step string) string {
 	token := (`'legion-' || (select regexp_replace(lower(agent_issue.project), '[^a-z0-9]', '', 'g') from issues agent_issue ` +
 		`where agent_issue.key = ` + step + `.issue) || '-' || lower(` + step + `.issue) || '-' || `) + step + `.agent`
 	return (`coalesce((select nullif(agent_claim.role, '') from claims agent_claim where agent_claim.token = ` + token + `), `) +
-		(`(select agent_step.role from plan_steps agent_step where agent_step.issue = ` + step + `.issue ` +
+		(`(select agent_step.role from retained_roles agent_step where agent_step.issue = ` + step + `.issue ` +
 			`and agent_step.generation = ` + step + `.generation and agent_step.agent = ` + step + `.agent ` +
 			`and agent_step.agent_key <> 'owner' order by agent_step.task collate "C", agent_step.position limit 1))`)
 }
@@ -264,61 +230,23 @@ type IdleView struct {
 	Tree    string
 	Found   bool
 	StepStanding
-	Status               string
-	Generation           uint64
-	LingerUntil          *time.Time
-	Root                 IdleRoot
-	Claims               []IdleClaim
-	Waiting              bool
-	WaitingStarts        []PodWaitingStart
-	HeldFor              string
-	RoleStopQueued       bool
-	IssueSuspendQueued   bool
-	CheckLookOpen        bool
-	Releasing            bool
-	WorkspaceCheckQueued bool
-	Declined             IdleDecline
-	PodUID               string
-	KeptVolume           bool
-	Paused               bool
-	PauseHeld            bool
-	PauseUnused          bool
-	PauseRolesOnly       []claim.Role
-	PauseStops           PauseStopPods
-	Holding              bool
-	RetroHolds           bool
-	CheckOpen            bool
+	Status             string
+	Generation         uint64
+	LingerUntil        *time.Time
+	Root               IdleRoot
+	Claims             []IdleClaim
+	Waiting            bool
+	RoleStopQueued     bool
+	IssueSuspendQueued bool
+	CheckLookOpen      bool
+	PodUID             string
+	Paused             bool
+	Holding            bool
+	RetroHolds         bool
+	CheckOpen          bool
 }
 
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
-
-func (v IdleView) PauseStopCovers() bool { return v.PauseStops.Covers(v.PodUID) }
-
-type PauseStopPods struct {
-	Pods    []string
-	Unbound bool
-}
-
-func (p PauseStopPods) With(pod string) PauseStopPods {
-	if pod == "" {
-		p.Unbound = true
-	} else if at, found := slices.BinarySearch(p.Pods, pod); !found {
-		p.Pods = slices.Insert(slices.Clip(p.Pods), at, pod)
-	}
-	return p
-}
-
-func (p PauseStopPods) Merge(other PauseStopPods) PauseStopPods {
-	for _, pod := range other.Pods {
-		p = p.With(pod)
-	}
-	p.Unbound = p.Unbound || other.Unbound
-	return p
-}
-
-func (p PauseStopPods) Covers(pod string) bool {
-	return pod != "" && (p.Unbound || slices.Contains(p.Pods, pod))
-}
 
 type Standing struct {
 	Phase      phase.Phase
@@ -349,16 +277,6 @@ func (s Standing) live(outOfWorkflow func(status string) bool) bool {
 	return s.InWorkflow(outOfWorkflow) && !s.Lingers
 }
 
-func (v IdleView) QuietSince() (time.Time, bool) {
-	var newest time.Time
-	for _, c := range v.Claims {
-		if c.UpdatedAt.After(newest) {
-			newest = c.UpdatedAt
-		}
-	}
-	return newest, !newest.IsZero()
-}
-
 func (v IdleView) NewestTurnStart() time.Time {
 	var newest time.Time
 	for _, c := range v.Claims {
@@ -367,92 +285,4 @@ func (v IdleView) NewestTurnStart() time.Time {
 		}
 	}
 	return newest
-}
-
-const (
-	DeclineUnpushedWork      = "unpushed_work"
-	DeclineWorkspaceUnread   = "workspace_unread"
-	DeclineWorkspaceNoReader = "workspace_no_reader"
-)
-
-const DeclineUnreadRetry = time.Hour
-
-type ReleaseConfirmation struct {
-	ID         int64
-	PodUID     string
-	StartedRow int64
-	TurnStart  time.Time
-}
-
-func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
-	if c.ID == 0 || c.PodUID == "" || c.PodUID != pod {
-		return false
-	}
-	for _, held := range claims {
-		if held.LastStartRow > c.StartedRow || held.LastTurnStart.After(c.TurnStart) {
-			return false
-		}
-	}
-	return true
-}
-
-type IdleDecline struct {
-	At             time.Time
-	CheckedAt      time.Time
-	Reason         string
-	StartedRow     int64
-	PodUID         string
-	Work           bool
-	ControllerTold bool
-	Confirmation   ReleaseConfirmation
-}
-
-func (d IdleDecline) Stands(v IdleView, now time.Time) bool {
-	if d.At.IsZero() || d.podMoved(v) || d.RetryDue(now) || d.Confirmed(v) {
-		return false
-	}
-	for _, c := range v.Claims {
-		if d.StartedSince(c.LastStartRow) || c.Live() && d.TurnedSince(c.LastTurnStart) {
-			return false
-		}
-	}
-	return true
-}
-
-func (d IdleDecline) HoldsUnpushedWork(v IdleView) bool {
-	if d.At.IsZero() || !(d.Work || d.Reason == DeclineUnpushedWork) || d.podMoved(v) {
-		return false
-	}
-	for _, c := range v.Claims {
-		if d.StartedSince(c.LastStartRow) || d.TurnedSince(c.LastTurnStart) {
-			return false
-		}
-	}
-	return true
-}
-
-func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.StartedRow }
-
-func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.Checked()) }
-
-func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.Checked().Before(at) }
-
-func (d IdleDecline) RetryDue(now time.Time) bool {
-	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.Checked().Add(DeclineUnreadRetry))
-}
-
-func (d IdleDecline) Confirmed(v IdleView) bool {
-	return d.Reason == DeclineWorkspaceNoReader && !d.Work && d.PodUID != "" && v.PodUID == d.PodUID &&
-		d.Confirmation.Holds(d.PodUID, v.Claims)
-}
-
-func (d IdleDecline) podMoved(v IdleView) bool {
-	return d.PodUID != "" && v.PodUID != "" && d.PodUID != v.PodUID
-}
-
-func (d IdleDecline) Checked() time.Time {
-	if d.CheckedAt.Before(d.At) {
-		return d.At
-	}
-	return d.CheckedAt
 }

@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,10 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestAHeldEntryALaterEntrySupersededIsNotResentThroughMigration(t *testing.T) {
@@ -60,15 +57,13 @@ func supersededHeldEntry(t *testing.T, other obsoleteHoldOwe, resend bool) {
 	}
 	debt, runs := obsoleteHoldDebt(t, pool), obsoleteHoldRuns(t, pool, key)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	applyObsoleteHoldsByHand(t, st)
 	var taskState string
 	if err := pool.QueryRow(ctx, `select state from plan_tasks where issue=$1 and generation=$2 and task=$3`,
 		key, int64(generation), task).Scan(&taskState); err != nil {
 		t.Fatalf("read task %s after the migration: %v", task, err)
 	}
-	if issue := readIssue(t, pool, key); taskState != "running" || issue == nil || issue.Phase != phase.Testing {
+	if issue := predecessorIssue(t, st, key); taskState != "running" || issue == nil || issue.Phase != phase.Testing {
 		t.Fatalf("after the migration, task %s is %s and the issue is %+v; want the task running and the issue testing", task, taskState, issue)
 	}
 	if got := obsoleteHoldRuns(t, pool, key); got != runs {
@@ -121,8 +116,8 @@ const (
 
 func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 	t.Parallel()
-	working, failed := joinedClaim{state: supervise.StateWorking}, joinedClaim{state: supervise.StateFailed}
-	suspended := joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon}
+	working, failed := joinedClaim{state: string(supervise.StateWorking)}, joinedClaim{state: string(supervise.StateFailed)}
+	suspended := joinedClaim{state: "suspended", suspendedBy: "daemon"}
 	reported := []int32{3}
 	for _, tc := range []struct {
 		name             string
@@ -166,14 +161,14 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool := st.Pool()
-	var tester record.Run
+	var tester claim.Token
 	if waiting {
 		seedHeldJoinedWait(t, st)
 	} else {
-		tester, _ = seedHeldJoinedGroup(t, st, testerClaim, reviewerClaim, reported, sinks)
+		tester = seedHeldJoinedGroup(t, st, testerClaim, reviewerClaim, reported, sinks)
 	}
 	testerOwe := obsoleteHoldOwe{task: joinedTask, place: 2, role: claim.RoleTester, phase: phase.Testing,
-		entry: joinedTesterEntry, claim: tester.Claim}
+		entry: joinedTesterEntry, claim: tester}
 	runs, claims := obsoleteHoldRuns(t, pool, joinedKey), obsoleteHoldClaims(t, pool, joinedKey)
 
 	if strands {
@@ -196,9 +191,7 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 		}
 		return
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the held joined group: %v", err)
-	}
+	applyObsoleteHoldsByHand(t, st)
 	var taskState, reason, wait string
 	var joined []int32
 	var effect int64
@@ -210,18 +203,18 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 		t.Fatalf("after the migration, task %s is %s for %q with reports %v; want running with no hold and reports %v",
 			joinedTask, taskState, reason, joined, want)
 	}
-	issue := readIssue(t, pool, joinedKey)
-	switch {
-	case issue == nil || issue.Generation != joinedGeneration:
-		t.Fatalf("after the migration, issue = %+v; want %s at generation %d", issue, joinedKey, joinedGeneration)
-	case issue.Phase != phase.Testing:
-		t.Fatalf("after the migration, issue = %+v; want %s testing at generation %d, the phase of the group's lead", issue, joinedKey, joinedGeneration)
-	}
 	if got := obsoleteHoldRuns(t, pool, joinedKey); got != runs {
 		t.Fatalf("the migration changed the group's runs: before %s; after %s", runs, got)
 	}
 	if got := obsoleteHoldClaims(t, pool, joinedKey); got != claims {
 		t.Fatalf("the migration changed the group's claims: before %s; after %s", claims, got)
+	}
+	issue := readMigratedJoinedIssue(t, st, tester)
+	switch {
+	case issue == nil || issue.Generation != joinedGeneration:
+		t.Fatalf("after the migration, issue = %+v; want %s at generation %d", issue, joinedKey, joinedGeneration)
+	case issue.Phase != phase.Testing:
+		t.Fatalf("after the migration, issue = %+v; want %s testing at generation %d, the phase of the group's lead", issue, joinedKey, joinedGeneration)
 	}
 	subjects, starts := obsoleteHoldLiveSubjects(t, pool, joinedKey), entryStartRows(t, pool, joinedKey)
 	if waiting {
@@ -235,8 +228,8 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 			joinedKey, subject).Scan(&episode, &points); err != nil {
 			t.Fatalf("read the held start %s: %v", subject, err)
 		}
-		if !slices.Equal(subjects, []string{subject}) || len(starts) != 0 || wait != "agent" || effect <= 0 || effect != episode || points != 3 {
-			t.Fatalf("after the migration, %s has obligations %v, %d starts, and task %s waits for %q with mark %d (held start at episode %d, %d of its points); want only the lead's held start %s, its three points and no queued start",
+		if !slices.Equal(subjects, []string{subject}) || len(starts) != 0 || wait != "agent" || effect <= 0 || effect != episode || points != 0 {
+			t.Fatalf("after the migration, %s has obligations %v, %d starts, and task %s waits for %q with mark %d (held start at episode %d, %d of its points); want only the lead's held start %s, no point and no queued start",
 				joinedKey, subjects, len(starts), joinedTask, wait, effect, episode, points, subject)
 		}
 		return
@@ -276,15 +269,44 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 	}
 }
 
+func readMigratedJoinedIssue(t *testing.T, st *store.Store, tester claim.Token) *record.Issue {
+	t.Helper()
+	restore := openRetainedHistory(t, st)
+	defer restore()
+	if tester != "" {
+		for _, want := range []struct {
+			role   claim.Role
+			token  claim.Token
+			place  int
+			starts int64
+			entry  int64
+			work   string
+		}{
+			{claim.RoleTester, tester, 2, 2, joinedTesterEntry, joinedTesterWork},
+			{claim.RoleReviewer, mustClaimToken(t, joinedKey, claim.RoleReviewer), 3, 1, joinedReviewerEntry, joinedReviewerWork},
+		} {
+			run := roleEntryRun(t, st.Pool(), joinedKey, want.role)
+			if run.Mark != record.RunOpen || run.Ref.Issue() != joinedKey || run.Ref.Generation() != joinedGeneration ||
+				run.Ref.Task().String() != joinedTask || run.Ref.Kind() != record.PlaceStep || int(run.Ref.Position()) != want.place ||
+				run.Ref.Starts() != want.starts || run.Role != want.role || run.Claim != want.token ||
+				run.Entry.Entry != want.entry || run.Entry.Task != want.work || run.Entry.Given != want.work || run.Entry.From != phase.Implementing {
+				t.Fatalf("after the migration, the current reader found %+v for %s, want its original open run at place %d, start %d, entry %d",
+					run, want.role, want.place, want.starts, want.entry)
+			}
+		}
+	}
+	return readIssue(t, st.Pool(), joinedKey)
+}
+
 type joinedClaim struct {
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
+	state       string
+	suspendedBy string
 	givenOffset int64
 	tree        string
 }
 
 func releasedJoinedClaim(givenOffset int64, tree string) joinedClaim {
-	return joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, givenOffset: givenOffset, tree: tree}
+	return joinedClaim{state: "suspended", suspendedBy: "released", givenOffset: givenOffset, tree: tree}
 }
 
 func joinedHoldReason(sinks bool) string {
@@ -299,7 +321,8 @@ func heldJoinedPlan(t *testing.T, now time.Time) (record.PlanVersion, []record.P
 	version := record.PlanVersion{Issue: joinedKey, Generation: joinedGeneration, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "joined-plan", GivenBy: mustClaimToken(t, joinedKey, claim.RoleArchitect), GivenAt: now}
 	tasks := []record.PlanTask{{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, PlanVersion: 1,
-		BlockText: "Test and review the change together.", State: record.TaskWaiting}}
+		BlockText: "Test and review the change together.", State: record.TaskRunning,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Branch: claim.IssueBranch(joinedKey)}}
 	steps := []record.PlanStep{
 		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 2, Role: "tester", Type: "testing"},
@@ -311,26 +334,16 @@ func heldJoinedPlan(t *testing.T, now time.Time) (record.PlanVersion, []record.P
 
 func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 	t.Helper()
-	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
+	ctx, pool := t.Context(), st.Pool()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	version, tasks, steps := heldJoinedPlan(t, now)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
+		if err := putHeldPredecessorIssue(ctx, tx, record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: joinedGeneration,
-			Status: "in_progress", HandedOver: true}, phase.Admitted); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Admitted, OwnState: record.IssueAdmitted}); err != nil {
 			return err
 		}
-		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps, nil, nil); err != nil {
-			return err
-		}
-		id, err := recordtest.TaskOf(ctx, tx, records, joinedKey, joinedGeneration, joinedTask)
-		if err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-			return err
-		}
-		if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason='', step_wait='agent', step_wait_since=$4,
@@ -341,7 +354,7 @@ func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 			where key=$1 and generation=$2`, joinedKey, joinedGeneration); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
+		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
 		return err
 	}); err != nil {
 		t.Fatalf("load the predecessor's joined group held before its start: %v", err)
@@ -364,9 +377,9 @@ func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 	}
 }
 
-func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerClaim joinedClaim, reported []int32, sinks bool) (tester, reviewer record.Run) {
+func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerClaim joinedClaim, reported []int32, sinks bool) claim.Token {
 	t.Helper()
-	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
+	ctx, pool := t.Context(), st.Pool()
 	testerToken, reviewerToken := mustClaimToken(t, joinedKey, claim.RoleTester), mustClaimToken(t, joinedKey, claim.RoleReviewer)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	version, tasks, steps := heldJoinedPlan(t, now)
@@ -374,48 +387,26 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 		reported = []int32{}
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
+		issue := record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: joinedGeneration,
-			Status: "in_progress", HandedOver: true}, phase.Testing); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Testing}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		runs, err := records.OpenRuns(ctx, tx, []string{joinedKey})
-		if err != nil {
-			return err
-		}
-		at := slices.IndexFunc(runs, func(run record.Run) bool {
-			return run.Role == claim.RoleTester && run.Ref.Generation() == joinedGeneration
-		})
-		if at < 0 {
-			return errors.New("the seed has no open testing run")
-		}
-		if tester, err = restartRun(ctx, tx, records, runs[at], testerToken, record.RunEntry{Entry: joinedTesterEntry,
-			Task: joinedTesterWork, Given: joinedTesterWork, From: phase.Implementing}, now); err != nil {
-			return err
-		}
-		id, err := recordtest.TaskOf(ctx, tx, records, joinedKey, joinedGeneration, joinedTask)
-		if err != nil {
-			return err
-		}
-		place := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
-		if latest, found, err := records.LatestRun(ctx, tx, joinedKey, place.StepPlace(joinedTask)); err != nil {
-			return err
-		} else if found && latest.Mark == record.RunOpen {
-			if _, _, err := records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
+		for _, run := range []legacyStepRun{
+			{Step: steps[0], Claim: mustClaimToken(t, joinedKey, claim.RoleImplementer), Starts: 1, StartedAt: now.Add(-6 * time.Minute), Mark: record.RunEnded},
+			{Step: steps[1], Claim: testerToken, Starts: 1, StartedAt: now.Add(-5 * time.Minute), Mark: record.RunEnded},
+			{Step: steps[1], Claim: testerToken, Starts: 2, StartedAt: now, Mark: record.RunOpen,
+				Entry: record.RunEntry{Entry: joinedTesterEntry, Task: joinedTesterWork, Given: joinedTesterWork, From: phase.Implementing}},
+			{Step: steps[2], Claim: reviewerToken, Starts: 1, StartedAt: now, Mark: record.RunOpen,
+				Entry: record.RunEntry{Entry: joinedReviewerEntry, Task: joinedReviewerWork, Given: joinedReviewerWork, From: phase.Implementing}},
+		} {
+			if err := putLegacyStepRun(ctx, tx, version, tasks[0].Branch, run); err != nil {
 				return err
 			}
-		}
-		if reviewer, err = records.StartRun(ctx, tx, id, place, record.RunStart{Claim: reviewerToken, StartedAt: now,
-			Entry: record.RunEntry{Entry: joinedReviewerEntry, Task: joinedReviewerWork, Given: joinedReviewerWork, From: phase.Implementing},
-			Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: workflow.StepID(joinedKey, joinedGeneration, ref.Place(), ref.Starts()), Task: joinedTask,
-					Step: 3, Kind: record.PlaceStep, Role: string(claim.RoleReviewer), Type: "review", Agent: string(reviewerToken),
-					Generation: joinedGeneration, StartedAt: &now}
-			}}); err != nil {
-			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason='', join_reported=$4::integer[]
 			where issue=$1 and generation=$2 and task=$3`, joinedKey, joinedGeneration, joinedTask, reported); err != nil {
@@ -425,7 +416,7 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 			where key=$1 and generation=$2`, joinedKey, joinedGeneration, joinedHoldReason(sinks)); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
+		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
 		return err
 	}); err != nil {
 		t.Fatalf("load the predecessor's held joined group: %v", err)
@@ -441,15 +432,18 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 	}
 	for _, member := range members {
 		given := member.entry + member.claim.givenOffset
-		c := supervise.Claim{Token: member.token, Project: "legion", Issue: joinedKey, Tree: cmp.Or(member.claim.tree, joinedKey), TreeEpoch: 1,
-			Role: member.role, Generation: 1, ServingGeneration: joinedGeneration, GivenEntry: given, ServedEntry: given,
-			State: member.claim.state, SuspendedBy: member.claim.suspendedBy, Session: "ses-joined-" + string(member.role)}
-		if member.claim.state == supervise.StateFailed {
-			c.Failure, c.FailureCause, c.FailedAt = "the launch budget ran out", supervise.CauseLaunchRefused, now
-			c.Budgets = supervise.Budgets{LaunchFailures: 3}
+		failure, cause, launchFailures := "", "", 0
+		var failedAt *time.Time
+		if member.claim.state == string(supervise.StateFailed) {
+			failure, cause, launchFailures, failedAt = "the launch budget ran out", string(supervise.CauseLaunchRefused), 3, &now
 		}
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("record the %s %s claim: %v", member.claim.state, member.role, err)
+		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file,
+			state, suspended_by, serving_generation, given_entry, served_entry, failure, failure_cause, failed_at,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'legion', $2, $3, $4, 1, 1, $5, '', $6, $7, $8, $9, $9, $10, $11, $12, $13, 0, 0, 0)`,
+			string(member.token), cmp.Or(member.claim.tree, joinedKey), joinedKey, string(member.role), "ses-joined-"+string(member.role),
+			member.claim.state, member.claim.suspendedBy, int64(joinedGeneration), given, failure, cause, failedAt, launchFailures); err != nil {
+			t.Fatalf("record the %s %s claim as main's daemon did: %v", member.claim.state, member.role, err)
 		}
 	}
 
@@ -474,7 +468,7 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 		var state, by, tree string
 		var given int64
 		if err := pool.QueryRow(ctx, `select state, suspended_by, given_entry, tree from claims where token=$1`, string(member.token)).
-			Scan(&state, &by, &given, &tree); err != nil || state != string(member.claim.state) || by != string(member.claim.suspendedBy) ||
+			Scan(&state, &by, &given, &tree); err != nil || state != member.claim.state || by != member.claim.suspendedBy ||
 			given != member.entry+member.claim.givenOffset || tree != cmp.Or(member.claim.tree, joinedKey) {
 			t.Fatalf("predecessor claim %s is %q by %q, given entry %d, in tree %s (%v); want %+v at run entry %d",
 				member.token, state, by, given, tree, err, member.claim, member.entry)
@@ -486,7 +480,7 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 	if subjects := obsoleteHoldLiveSubjects(t, pool, joinedKey); len(subjects) != 0 {
 		t.Fatalf("the predecessor holds obligations %v for %s; want none", subjects, joinedKey)
 	}
-	return tester, reviewer
+	return testerToken
 }
 
 type obsoleteHoldOwe struct {
@@ -564,8 +558,8 @@ func obsoleteHoldOwedEpisode(t *testing.T, pool *store.Pool, key string, owe obs
 		key, subject, episode).Scan(&points); err != nil {
 		t.Fatalf("read the points of %s/%d: %v", subject, episode, err)
 	}
-	if points != 3 {
-		t.Fatalf("%s/%d has %d points; want its work, alert and outage points", subject, episode, points)
+	if points != 0 {
+		t.Fatalf("%s/%d has %d points; want none: an obligation asks for no time", subject, episode, points)
 	}
 	return episode
 }
@@ -584,11 +578,17 @@ func obsoleteHoldDebt(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var debt string
 	if err := pool.QueryRow(t.Context(), `select jsonb_build_object(
-		'tables', (select coalesce(jsonb_agg(to_jsonb(x) order by x.project), '[]'::jsonb) from core_obligation_tables x where x.core='workflow'),
+		'tables', (select coalesce(jsonb_agg(jsonb_set(to_jsonb(x), '{state,Table}',
+			((x.state->'Table') - 'Outage' - 'LastOutage') || jsonb_build_object('Entries', (
+				select coalesce(jsonb_agg(e - 'WorkPoint' - 'AlertPoint' - 'OutagePoint' - 'Deadline' - 'WorkDue' - 'OwnerTold' - 'Alerted' - 'Outage' order by n), '[]'::jsonb)
+				from jsonb_array_elements(case when jsonb_typeof(x.state->'Table'->'Entries') = 'array' then x.state->'Table'->'Entries' else '[]'::jsonb end)
+					with ordinality as y(e, n)))) order by x.project), '[]'::jsonb)
+			from core_obligation_tables x where x.core='workflow'),
 		'live', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject, x.episode), '[]'::jsonb) from core_live_obligations x where x.core='workflow'),
 		'effects', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject, x.id), '[]'::jsonb) from core_effects x where x.core='workflow'),
 		'subjects', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject), '[]'::jsonb) from core_subjects x where x.core='workflow'),
-		'points', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]'::jsonb) from outbox x where x.kind='core_point'))::text`).Scan(&debt); err != nil {
+		'points', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]'::jsonb) from outbox x where x.kind='core_point'
+			and x.payload->>'point' not in ('work', 'alert', 'outage')))::text`).Scan(&debt); err != nil {
 		t.Fatalf("read the workflow obligations: %v", err)
 	}
 	return debt

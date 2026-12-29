@@ -197,13 +197,13 @@ func TestARewriteRecordsWhenItsFirstWordsWereStored(t *testing.T) {
 		t.Fatalf("the run started at %v, stored its first words at %v and its rewrite at %v, want the first words at least %s before the rewrite",
 			row.startedAt, row.firstTextAt, row.finishedAt, every)
 	}
-	records := runRecords(t, logged, "rewrite")
-	if len(records) != 1 {
+	record := awaitRunRecord(t, logged, row.run)
+	if records := runRecords(t, logged, "rewrite"); len(records) != 1 {
 		t.Fatalf("the Rewrite logged %d run records, want one: %v", len(records), records)
 	}
-	piece, text := recordMS(t, records[0], "first_piece_ms"), recordMS(t, records[0], "first_text_ms")
+	piece, text := recordMS(t, record, "first_piece_ms"), recordMS(t, record, "first_text_ms")
 	if piece <= 0 || piece > text {
-		t.Fatalf("the run record is %v, want the model's first piece after the start and at or before the first words at %d ms", records[0], text)
+		t.Fatalf("the run record is %v, want the model's first piece after the start and at or before the first words at %d ms", record, text)
 	}
 }
 

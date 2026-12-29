@@ -207,8 +207,10 @@ session, and why (sjawhar/legion#2366). The run has three steps. Every step only
    runs them, or `envoy-dispatch delivery-audit`, which embeds them and writes the same bytes.
 2. `tq receipts` (in example-org/deployment `transcript-store/`) reads
    `comments.csv` and the transcript store. It writes `receipts.tsv`, one status for each pair,
-   and `receipts-counts.txt`, its counts. It owns the transcript rules: which transcript row is a
-   receipt of a comment, which sessions count as the pair's session, and each pair's status.
+   and `receipts-counts.txt`, its counts. It owns this report's transcript rules: which transcript
+   row is a receipt of a comment, which sessions count as the pair's session, and each pair's
+   status. Only a row of Oh My Pi is a receipt, so a pair of a Claude Code or Codex session that
+   the store holds is `not_received`, unless a mention went to it as a BTW.
 3. `report.ts` reads the three files and writes one markdown document and one TSV file of the
    document's pairs.
 
@@ -365,10 +367,9 @@ first that applies:
 An unknown pair is one that the report cannot judge. The transcript store cannot show whether the
 pair got the comment. The reason is one of these:
 
-- `session_not_in_store`: the store does not hold the session. The store holds the Oh My Pi
-  sessions of the dev boxes and of the Legion pods, and no Claude Code session of either. It loads
-  each machine on its own schedule, so a session newer than its machine's last load is not in it
-  yet.
+- `session_not_in_store`: the store does not hold the session. The store holds sessions of Oh My
+  Pi, Claude Code and Codex, from the machines that it imports. It loads each machine on its own
+  schedule, so a session newer than its machine's last load is not in it yet.
 - `role`: the pair is a role, and no mention of the role resolved to a session. No session's
   transcript can show the receipt.
 - `btw`: Dispatch delivered a mention as a BTW, and has no reply from the side turn. A BTW side
@@ -554,94 +555,103 @@ the issue's own row because its key and title are the only text Dispatch indexes
 query does share lexemes with its issue's spec, so a hit on a document the issue owns would be a
 keyword match, not meaning search.
 
-## Moved approval request check
+## Cases of an older plugin
 
-`moved-approval-production-check.ts` is a production check of the report a document version
-write carries when it takes an open approval request back from the person it was waiting on
-(`moved_approval_request`), and anyone can run it again. It proves, on the running build, that
-such a write names that request in its own answer: the ask the request stands on, the issue it
-was opened in, and every document it names with the version it asks about beside the version
-that document stands at now. It also proves the other half: a write of a document no open
-request names carries no report at all.
+`older-plugin-cases.ts` counts the comments that Dispatch sent to an agent's session and that the
+session was never shown, or was shown more than once, as can happen on an older plugin. It counts
+one window of time. For a window after a release it also counts the last working day before the
+release, so that the two can be compared. It reads Dispatch's database in read-only transactions
+and the stored transcripts, and writes nothing.
+
+It counts each comment on an issue or a document, and each message on an issue as a comment. A
+message on no issue is left out. A day before the release gives the same count whether the
+database still keeps messages apart or the release has already stored them as comments.
+
+### What the count needs
+
+- `OLDER_PLUGIN_CASES_DATABASE_URL`: the URL of a read-only login to Dispatch's database that can
+  read `comments`, `comment_mentions`, `comment_deliveries`, `messages`, `message_deliveries`,
+  `delivery_intents` and `events`. It is read from the environment alone, so that it stands in no
+  process list, and `tq` does not get it. The count reads six hours of comments at a time, each over
+  a connection of its own that is closed before `tq` runs. A query that passes the login's own time
+  limit ends the count.
+- `tq` on the `PATH`, which reads the transcript store.
+- For a window after the release, the sessions of each hub, each a saved
+  `GET /v1/sessions?include=unresponsive`: `--sessions-attached` from before the release, which is
+  required, and `--sessions-now` from the time of the count, without which no session counts as
+  live. Each repeats, one file for each hub.
+
+### Run the count
 
 ```bash
-bun scripts/dispatch/moved-approval-production-check.ts --project ACME
+# One working day before the release.
+bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z --day 2026-12-25
+
+# After the release, beside the last working day before it.
+bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z \
+  --from 2026-12-28T10:00:00Z --to 2026-12-30T00:00:00Z \
+  --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json
 ```
 
-`--project` is required and takes one project key. **The check writes in production**, in the
-project that key names: it makes a scratch issue of its own with a spec, uploads
-`verification.md` and `notes.md` to it, requests approval of the spec with its Verification
-document, writes the versions that move that request, and closes the scratch issue in a
-`finally`, with a reason naming INFRA-3096, so a step that fails leaves no open approval request
-in production. It touches no issue it did not itself create: an answer that is not the 201 of an
-issue of the named project stops the run before a request is opened. Dispatch is resolved as for
-the census above (`sessionDispatchSettings` over the envoy.json `command` reads, `DISPATCH_URL`
-and `DISPATCH_TOKEN_FILE` or `DISPATCH_TOKEN` first). With Dispatch off it prints
-`unavailable: config` and exits 2; it never prints the resolution's notices, which name files.
+`--release-at` is the time from which production runs the release. While that time is not known,
+give any time at or after the end of the window. Days are in UTC, and a working day is one from
+Monday to Friday; `--before-day` names another day to compare with, such as when that day was a
+holiday. `--json` prints the numbers and every pair as one JSON object. `--counted-at` sets the
+time of the count, which the report shows. A count after the release names case 2 among what it
+cannot see where that time is at most 72 hours after the release.
 
-The steps print one line each, in this order:
+To see that the count finds a missing card, put a `tq` of your own first on the `PATH`, which runs
+the real one and leaves out each line that holds the id of one comment. The count then has no card
+of that comment. Do not choose a reply to a question: its card holds no id of the comment.
 
-- **Build**, always: `GET /healthz`, sent no token, read on 200 and on 503. It prints
-  `build commit=<sha|null> schema=<n|null> ok=<true|false>`. This is no assertion of its own,
-  since whether that commit carries a given merge is decided outside the script, with
-  `gh api repos/cybermonklabs/legion/compare/<merge>...<commit> --jq .status` (`ahead` or
-  `identical`). An unreadable `/healthz` makes the run unavailable.
-- **Scratch**: the issue and its three documents, `scratch issue=<KEY>
-  documents=spec.md,verification.md,notes.md pass`. Its status write must leave the issue
-  `in_progress`: an issue that stands in any other status prints `status issue=<KEY>
-  status=other fail` in place of that line.
-- **Request**: `POST /api/v1/artifacts/{id}/approval-requests` with `include_verification`,
-  `request ask=<uuid> include-verification=yes pass`.
-- **Moved**, an assertion: `POST /api/v1/artifacts/{id}/edits` writes a new version of
-  `verification.md`, and its own answer must carry the report. It prints
-  `moved ask=<uuid|other> issue=<KEY|other> documents=<name>:<requested>/<version>,… pass|fail`:
-  the ask id when it is the one the request opened, the issue key when it is the scratch issue's
-  and no project stands beside it, and each document the report names with the version the
-  request asks about and the version that document stands at now. It passes when all three hold
-  and the entry for `verification.md` carries the version the request asks about beside the
-  version this write stored. An answer with no report prints `moved report=none fail`.
-- **Observed**: the same edit again, run through the pod's own `dispatch doc-edit` (`dispatch` on
-  `PATH`, resolving Dispatch from this process's environment), `observed cli-line=yes|no
-  exit=<status|none>`. This is an observation and no assertion, because a pod prints the line
-  only once the `@sjawhar/pi-envoy` pin of the worker image carries this change. `exit=none` says
-  the command could not be run at all.
-- **Control**, an assertion: the same edit on `notes.md`, the document of that issue no open
-  approval request names, whose answer must carry no report:
-  `control document=notes.md report=none|present pass|fail`.
-- **Close**, an assertion, in a `finally`: the closing reason as a message, then the close
-  itself, which is sent whatever that message did, since the close is what withdraws the
-  request: `close issue=<KEY> status=done|other pass|fail`. A reason that could not be posted
-  is not reported, and costs the issue its closing words alone.
+### Read the result
 
-A step that could not be carried out prints `<step> unavailable: <category>`
-(`auth|refused|transport|malformed|not-found|landed`) instead of its verdict and is never a pass;
-the close, the one step that names a value before `unavailable:`, prints
-`close issue=<KEY> unavailable: <category>`. A failed scratch or request stops the steps after
-it, and the close still runs for an issue the run made.
+Each number is a pair of a comment and a session. With two windows it reads
+`after the release / before it`. The windows differ in length and traffic, so compare each number
+with its `Comments read`, the comments whose cards the count could look for.
 
-A write that landed with no answer to give (`409 KEY_COMMITTED`, or a replayed 2xx reading
-`ANSWER_NOT_KEPT`) made what it was sent to make, so the step reads it back and goes on from it,
-printing `scratch|status|upload|request|close landed: read back` first: the scratch issue is the
-newest open issue of the project holding the scratch title (`GET /api/v1/issues?project=`), an
-upload the issue's document of that name (`GET /api/v1/issues/{key}/artifacts`), the request the
-issue's open approval ask on the spec (`GET /api/v1/issues/{key}/asks?state=open`), and a status
-write or the close the issue as it stands (`GET /api/v1/issues/{key}`), whose status is checked
-as the write's own answer would be. Where the read finds nothing, the step prints `unavailable:
-landed`. An edit that landed is `moved unavailable: landed` or `control unavailable: landed`: the
-report it is judged by was in the answer Dispatch no longer has.
+A card is a row that a plugin writes for a delivery. It is matched by the id of the comment or of
+its event, never by its words, so the output of `dispatch read` is no card. On Claude Code a card
+is a prompt of the plugin, which can quote several messages that the agent has not read, or a row
+in a turn. Claude Code can also show a card in a turn as an attachment, which the store does not
+hold.
 
-The last two lines are `result pass|fail|unavailable exit=<code>` and the count of the
-assertions, `all 3 assertions passed` or `assertions passed <n> of 3`, so a reader can tell a
-whole run from a cut one. Exit 0: every assertion passed. Exit 1: an assertion failed and no step
-was unavailable. Exit 2: a step was unavailable, or the scratch issue stood in another status
-(`status issue=<KEY> status=other fail`, no assertion, which stops the run as an unavailable
-step does), or a usage error.
+A card that a person pastes into a message is no card, so the count takes a card only from the place
+where the plugin puts one. Codex marks no such place in two rows. In a row of its hook, the count
+takes a card only before the first message of a person, since a later one can be pasted. A Codex
+prompt that begins with a pasted card looks like the plugin's own, and counts as a card.
 
-Output is allowlisted on stdout and stderr alike: the issue key the run made (checked against
-the key pattern and the project the flag named), the names of the documents it uploaded, version
-numbers, the ask id of the request it opened (checked as a uuid), a verdict word, a fixed failure
-category and the build commit. Anything the server answers that is none of these is printed as
-`other`, so a key, a name or an id of someone else's issue never appears. The script never prints
-a URL, the token, a response body, an exception's text, an issue title, or the output of the
-`dispatch` command it runs, of which only the exit status and whether the line appeared leave the
-run. This repository is public, and such a line carries private hosts and names.
+A missing card counts as lost only where the session wrote a row at most 72 hours after the send,
+and then began a later turn or is live and in no turn. The stream keeps a message for 72 hours, so
+a session that wrote nothing for longer could no longer get it, whatever its plugin. A send can
+wait for hours, so its time is the one at which Dispatch recorded that it was sent. Where Dispatch
+sent a comment to one session more than once, the last send counts, except on Claude Code, where the
+comment is "Not seen" if any of the sends came during a turn.
+
+| Finding | What the count takes for it |
+| --- | --- |
+| Lost | No card, not expired, and neither case 6 nor case 7 |
+| Expired | No card, and the session's first stored row after the send came more than 72 hours after it. It counts here before it counts as lost, case 6 or case 7 |
+| Case 6 | No card, on Oh My Pi or Claude Code, where another session of the same program, host and working directory had one, and that session ended before this one's next turn or, where this one had no later turn, is not live |
+| Case 7 | No card of the session's own copy, where a mention of a role was sent to another session |
+| Case 1 | A second card on Claude Code or Codex that meets no other case |
+| Case 2 | A second card more than 72 hours after the last one |
+| Case 3 | A card in a fork on Claude Code or Codex, where its parent had a card of the same version of the comment before the fork |
+| Case 4 | A card after the card of a Retry |
+| Case 5 | The card of a Retry, after an attempt in the same mode that is queued, or that failed with a cause that says it may have been delivered, where the session had the card of a mention before it or was sent no copy of its own |
+| With the rules loaded | A second card, or none, in a session whose plugin registers `comment-once` |
+| No case, No loss | An edit, any other Retry or repeat, a send that was refused, or a card under another id |
+| To read again | No card, and the session is live, in a turn, and began no later turn after the send. If it did, the comment counts as lost |
+| Not seen | No card, and the count cannot tell: no transcript is stored, Dispatch recorded no time of the send, the transcript has no row after the send, a turn of Claude Code ran at one of the sends, or the session is not live and had no later turn |
+
+No plugin registers `comment-once` yet, so no session counts as one with the rules loaded.
+
+"Not seen" is not zero losses. The last part of the report says how many sessions it holds and what
+else the count cannot see. After a release, "Report at once" lists each comment that counts as
+lost, case 6 or case 7, with its session. It leaves out a session whose program is not known or has
+no plugin of ours. For a window before the release, only `--json` names the pairs.
+
+This count and `tq receipts`, above, can differ on one comment. `tq receipts` takes only a row of
+Oh My Pi for a receipt, reads only what a person wrote as a new comment, and takes a card in a fork
+for one of its parent. This count also reads Claude Code and Codex, messages, edits and the
+comments of agents, and it judges each session by its own cards.

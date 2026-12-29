@@ -67,13 +67,13 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 			return err
 		}
 	}
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
+	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
 		if refusal != nil {
 			slog.Error("dispatch outbox: a given-up notice names no stretch of a role's kept lane; it is passed over",
 				"sequence", stored.sequence, "subject", stored.subject, "role", notice.Role, "error", refusal)
-			return nil, nil
+			return holderWrite{}, nil
 		}
-		return nil, noteGivenUp(ctx, tx, givenUpNote{
+		return holderWrite{}, noteGivenUp(ctx, tx, givenUpNote{
 			stream: notice.Stream, role: notice.Role, keepFor: notice.KeepFor, reason: notice.Reason,
 			from: notice.From, through: notice.Through, fromAt: fromAt, throughAt: throughAt,
 			forwardUnconfirmed: notice.ForwardUnconfirmed != 0, replaced: replaced,

@@ -3,18 +3,14 @@ package record_test
 import (
 	"context"
 	"fmt"
-	"maps"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -101,88 +97,61 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 	})
 }
 
-func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
+func TestMergePullReadersDistinguishOptOutFromDefault(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	issue, noPlan, noMerge := issueFixture(planIssue), issueFixture("LEGION-209"), issueFixture("LEGION-210")
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
-		must(t, recordtest.WriteIssue(ctx, tx, records, noPlan))
-		must(t, recordtest.WriteIssue(ctx, tx, records, noMerge))
-		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
-			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlan(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
-			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
-				Merges: true, State: TaskWaiting},
-		}, nil)
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
-				t.Fatalf("give task %s its branch: %v", task, err)
-			}
-		}
-		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "a", "legion/LEGION-208", 41)))
-		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 42)))
-		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)))
-		putPlan(t, tx, PlanVersion{Issue: noMerge.Key, Generation: noMerge.Generation, Version: 1, ArtifactID: planAuthor,
-			Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the gadget.", State: TaskRunning},
-			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the gadget.",
-				Needs: []string{"a"}, Merges: true, State: TaskWaiting},
-		}, nil)
-		for _, task := range []string{"a", "b"} {
-			_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, noMerge.Key, noMerge.Generation, task).ID)
-			must(t, err)
-		}
-		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noMerge.Key, "a", "legion/LEGION-210", 44)))
-	})
-	keys := []string{planIssue, noPlan.Key, noMerge.Key, "LEGION-404"}
-	inTx(t, st, func(tx pgx.Tx) {
-		projected, err := records.ProjectionPullRequests(ctx, tx, keys)
-		must(t, err)
-		merges, err := records.PullRequestsOf(ctx, tx, keys)
-		must(t, err)
-		if got, want := slices.Sorted(maps.Keys(projected)), []string{planIssue, noPlan.Key, noMerge.Key}; !slices.Equal(got, want) {
-			t.Fatalf("ProjectionPullRequests answers the issues %v, want %v: each issue with a merge, set or task pull request", got, want)
-		}
-		for _, key := range keys {
-			set := projected[key]
-			merge, merged := merges[key]
-			switch {
-			case !merged && set.Merge != nil:
-				t.Errorf("%s: ProjectionPullRequests names the merge #%d, PullRequestsOf none", key, set.Merge.Number)
-			case merged && (set.Merge == nil || !reflect.DeepEqual(WithoutReadBy(*set.Merge), WithoutReadBy(merge))):
-				t.Errorf("%s: ProjectionPullRequests names the merge %+v, want %+v, the one PullRequestsOf names", key, set.Merge, merge)
-			}
-			rows, err := records.TaskPullRequestRows(ctx, tx, key)
-			must(t, err)
-			want := map[string]PullRequest{}
-			for _, pr := range rows {
-				if pr.Task != "" {
-					want[pr.Task] = WithoutReadBy(pr)
+	for _, tc := range []struct {
+		name   string
+		optOut bool
+	}{
+		{name: "follow opts out", optOut: true},
+		{name: "follow takes the default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, st, records := t.Context(), migratedStore(t), NewStore()
+			issue := issueFixture(planIssue)
+			inTx(t, st, func(tx pgx.Tx) {
+				seedAt(t, tx, issue, phase.Admitted)
+				v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+					Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+				putPlan(t, tx, v, []PlanTask{
+					{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Deliver the change.",
+						Merges: true, State: TaskRunning},
+					{Issue: issue.Key, Generation: issue.Generation, Task: "f", PlanVersion: 1, BlockText: "Check the change.",
+						Needs: []string{"a"}, DoesNotMerge: tc.optOut, State: TaskWaiting},
+				}, nil)
+				for i, task := range []string{"a", "f"} {
+					branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, task).ID)
+					must(t, err)
+					must(t, records.PutPullRequest(ctx, tx, taskPullRequest(issue.Key, task, branch, 41+i)))
 				}
-			}
-			got := map[string]PullRequest{}
-			for task, pr := range set.Tasks {
-				got[task] = WithoutReadBy(*pr)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("%s: ProjectionPullRequests names the tasks' pull requests %+v, want %+v, the rows TaskPullRequestRows reads that hold a task", key, got, want)
-			}
-		}
-		if own := projected[planIssue]; own.Merge == nil || own.Merge.Number != 42 || len(own.Tasks) != 2 {
-			t.Fatalf("the projection of %s = %+v, want the merge #42 and two tasks' pull requests", planIssue, own)
-		}
-		if alone := projected[noPlan.Key]; alone.Merge == nil || alone.Merge.Number != 43 || len(alone.Tasks) != 0 {
-			t.Fatalf("the projection of %s = %+v, want the merge #43 and no task's pull request", noPlan.Key, alone)
-		}
-		if pending := projected[noMerge.Key]; pending.Merge != nil || len(pending.Set) != 1 || pending.Set[0].Number != 44 ||
-			len(pending.Tasks) != 1 || pending.Tasks["a"] == nil || pending.Tasks["a"].Number != 44 {
-			t.Fatalf("the projection of %s = %+v, want a's #44 in its set and tasks, and no merge", noMerge.Key, pending)
-		}
-	})
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				for _, read := range []struct {
+					name string
+					row  func(context.Context, pgx.Tx, string) (*PullRequest, error)
+				}{
+					{"merge summary", records.MergePullRequest},
+					{"merge row", records.MergePullRequestRow},
+					{"run-selected merge row", records.MergeRunPullRequestRow},
+				} {
+					got, err := read.row(ctx, tx, issue.Key)
+					must(t, err)
+					if tc.optOut && (got == nil || got.Number != 41 || got.Task != "a") {
+						t.Errorf("%s = %+v, want task a's #41 as the only merge", read.name, got)
+					}
+					if !tc.optOut && got != nil {
+						t.Errorf("%s = %+v, want no sole merge when both tasks merge", read.name, got)
+					}
+				}
+				got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "f").ID)
+				must(t, err)
+				if got == nil || got.Number != 42 || got.Task != "f" {
+					t.Errorf("follow's own pull request = %+v, want task f's #42 in either plan", got)
+				}
+			})
+		})
+	}
 }
 
 func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
@@ -278,7 +247,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	every("a second pull request opened on a's branch", []string{"a#LEGION-208", "a#LEGION-208", "b#LEGION-208.b"})
 }
 
-func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
+func TestTheMergeRunReadsTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -318,11 +287,13 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 	})
 	merged := func(issue Issue) bool {
 		t.Helper()
-		claims := []pods.IdleClaim{{Role: claim.RoleMerger}}
+		var pr *PullRequest
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, FillIdleClaims(ctx, records, tx, issue.Key, issue.Generation, pods.StepStanding{Phase: phase.Merging}, claims))
+			var err error
+			pr, err = records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			must(t, err)
 		})
-		return claims[0].MergedInMerging
+		return MergedInMerging(pr, phase.Merging)
 	}
 	if merged(issue) {
 		t.Fatalf("the merger of %s reads merged in merging while b's #%d is open, want not: a's merged #%d is the work of a task that does not merge",
@@ -576,60 +547,4 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 			})
 		}
 	}
-}
-
-func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	issue := issueFixture(planIssue)
-	step1 := TaskPlace{Kind: PlaceStep, Position: 1}
-	const agent claim.Token = "legion-legion-legion-208-implementer"
-	at := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
-	var a TaskID
-	var ended StepRef
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
-		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
-		tasks[0].State, tasks[0].Place = TaskRunning, step1
-		putPlan(t, tx, v, tasks, steps)
-		a = taskOf(t, tx, planIssue, issue.Generation, "a").ID
-		branch, err := records.AssignTaskBranch(ctx, tx, a)
-		must(t, err)
-		first := taskPullRequest(planIssue, "a", branch, 41)
-		first.Base = "feature/widget"
-		must(t, records.PutPullRequest(ctx, tx, first))
-		run, err := startTestRun(ctx, tx, a, step1, agent, string(claim.RoleImplementer), RunEntry{}, at)
-		must(t, err)
-		if done, err := endTestRun(ctx, tx, run.Ref); err != nil || !done {
-			t.Fatalf("end the implementer's run of task a = %t, %v; want it ended now", done, err)
-		}
-		ended = run.Ref
-		later := taskPullRequest(planIssue, "a", branch, 42)
-		later.Base = issue.DefaultBranch
-		must(t, records.PutPullRequest(ctx, tx, later))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		if ranked, err := records.PullRequestOfTask(ctx, tx, a); err != nil || ranked == nil || ranked.Number != 42 {
-			t.Fatalf("PullRequestOfTask of task a = %+v, %v; want #42, the pull request onto the default branch, the premise of the case", ranked, err)
-		}
-		if named, err := records.PullRequestRowOfRun(ctx, tx, ended); err != nil || named == nil || named.Number != 41 {
-			t.Fatalf("PullRequestRowOfRun of the ended run = %+v, %v; want #41, which the run kept", named, err)
-		}
-		projected, err := records.ProjectionPullRequests(ctx, tx, []string{planIssue})
-		must(t, err)
-		own := projected[planIssue].Tasks["a"]
-		if own == nil || own.Number != 41 {
-			t.Fatalf("the projection serves task a's own pull request %+v, want #41, the one its ended run names", own)
-		}
-		var set []int
-		for _, pr := range projected[planIssue].Set {
-			set = append(set, pr.Number)
-		}
-		slices.Sort(set)
-		if !slices.Equal(set, []int{41, 42}) {
-			t.Fatalf("the projection's set of %s = %v, want #41 and #42: the own pull request chooses no row out of it", planIssue, set)
-		}
-	})
 }

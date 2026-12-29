@@ -35,8 +35,8 @@ type proofWriter struct {
 	afterClear    func(bool)
 }
 
-func (w *proofWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
-	changed, err := w.Writer.RecordRuns(ctx, observations)
+func (w *proofWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
+	changed, err := w.Writer.RecordHeadRuns(ctx, head, observations)
 	if err == nil && w.afterRuns != nil {
 		w.afterRuns()
 	}
@@ -271,7 +271,7 @@ func (h *harness) requireProofReads(whole, pulls int) {
 		}
 	}
 	for _, request := range h.github.received() {
-		if request.ifNoneMatch != "" {
+		if request.route == pullRoute && request.ifNoneMatch != "" {
 			h.t.Errorf("proof evidence was read conditionally: %+v", request)
 		}
 	}

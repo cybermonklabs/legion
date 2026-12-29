@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/streamfloor"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -53,24 +52,34 @@ func TestTheKeptDeliveryRetentionsHourIsTheKeepWindow(t *testing.T) {
 	}
 }
 
-// The timing bound estimates how often a copy reaches a given-up notice. It is not evidence
-// that a stretch is empty: below the first sequence, the cursor still needs coverage or a notice.
+// TestAKeptCopyIsHandledLongBeforeTheStreamRemovesItByAge holds the bounds on a kept copy's life
+// to a timing bound: while listeners run and drains succeed, a copy is handled long before the
+// stream removes it by age, so few copies reach a given-up notice. It is a bound on how often the
+// notices come, not proof that a stretch holds no copy: a cursor moves past a sequence below the
+// stream's first only on the sweep's coverage or after a notice. A copy waits at most the longest
+// keep window (bus.KeptRoleWindowMax). A drain reads its lane from its cursor however old, with no
+// read floor, so the floor adds no age. A sweep pass, which hands over every lane holding a copy,
+// comes every roleWakeInterval, and a drain holds a lane for at most roleKeepDrainWindow and waits
+// at most roleKeepDrainRetryCap before it tries again. Their sum must stay within half the stream's
+// max_age as the bus declares it, the age at which the stream removes a copy. The control rows put
+// a keep window as long as the stream's age, and a 6-hour stream age, through the same check, which
+// must fail.
 func TestAKeptCopyIsHandledLongBeforeTheStreamRemovesItByAge(t *testing.T) {
 	t.Parallel()
-	floorAge, maxAge := listenerDeliveryHandlerConfig{}.keptFloorBounds().Window, bus.StreamConfig().MaxAge
+	maxAge := bus.StreamConfig().MaxAge
 	for _, row := range []struct {
-		name                    string
-		floorAge, window, limit time.Duration
-		holds                   bool
+		name          string
+		window, limit time.Duration
+		holds         bool
 	}{
-		{name: "the listener's bounds and the stream's age", floorAge: floorAge, window: bus.KeptRoleWindowMax, limit: maxAge, holds: true},
-		{name: "control: a keep window as long as the stream's age", floorAge: floorAge, window: maxAge, limit: maxAge},
-		{name: "control: a 12-hour stream age", floorAge: floorAge, window: bus.KeptRoleWindowMax, limit: 12 * time.Hour},
+		{name: "the listener's bounds and the stream's age", window: bus.KeptRoleWindowMax, limit: maxAge, holds: true},
+		{name: "control: a keep window as long as the stream's age", window: maxAge, limit: maxAge},
+		{name: "control: a 6-hour stream age", window: bus.KeptRoleWindowMax, limit: 6 * time.Hour},
 	} {
-		handled := row.floorAge + streamfloor.Reuse + row.window + roleWakeInterval + roleKeepDrainWindow + roleKeepDrainRetryCap
+		handled := row.window + roleWakeInterval + roleKeepDrainWindow + roleKeepDrainRetryCap
 		if holds := row.limit > 0 && 2*handled <= row.limit; holds != row.holds {
-			t.Errorf("%s: a copy is handled within %s (read floor %s, floor reuse %s, keep window %s, sweep interval %s, drain %s, retry pause %s), and the stream removes it at %s; within half that = %t, want %t",
-				row.name, handled, row.floorAge, streamfloor.Reuse, row.window, roleWakeInterval, roleKeepDrainWindow, roleKeepDrainRetryCap, row.limit, holds, row.holds)
+			t.Errorf("%s: a copy is handled within %s (keep window %s, sweep interval %s, drain %s, retry pause %s), and the stream removes it at %s; within half that = %t, want %t",
+				row.name, handled, row.window, roleWakeInterval, roleKeepDrainWindow, roleKeepDrainRetryCap, row.limit, holds, row.holds)
 		}
 	}
 }

@@ -112,6 +112,13 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 			paths = append(paths, args[i])
 		}
 	}
+	if !repoProgram {
+		for _, file := range manifest.GoRunFiles(in.Generate, shard, shard+1) {
+			if file != "" && manifest.RegularFile(filepath.Join(q.Root, file)) {
+				paths = append(paths, file)
+			}
+		}
+	}
 	tree, err := q.tree(ctx, q.model, treeOptions{extra: paths})
 	if err != nil {
 		if interrupted := interruptErr(ctx); interrupted != nil {

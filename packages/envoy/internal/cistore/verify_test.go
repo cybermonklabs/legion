@@ -76,7 +76,7 @@ func dispatchWriter(t *testing.T, conn *natsgo.Conn, opts ...WriterOption) *Writ
 
 func readyHead(t *testing.T, s *Store, caches ...*Store) {
 	t.Helper()
-	if err := s.Record(context.Background(), recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
+	if _, err := s.Record(context.Background(), recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	for _, cache := range append([]*Store{s}, caches...) {
@@ -89,6 +89,7 @@ func waiting(z *summarizer) (verifyWait, bool) {
 }
 
 func TestTurningVerifyOffDoesNotPublishARetiredHead(t *testing.T) {
+	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	_, at := h.retire(t)
 	h.deleteRequest(t)
@@ -99,7 +100,7 @@ func TestTurningVerifyOffDoesNotPublishARetiredHead(t *testing.T) {
 	const currentSHA = "1234567890abcdef1234567890abcdef12345678"
 	first := recordRunsCheck("ci-ok", 2, "completed", "success", at.Format(time.RFC3339))
 	first.SHA = currentSHA
-	if err := s.Record(t.Context(), first); err != nil {
+	if _, err := s.Record(t.Context(), first); err != nil {
 		t.Fatalf("record the pull request's current head: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, currentSHA, 1)
@@ -111,7 +112,7 @@ func TestTurningVerifyOffDoesNotPublishARetiredHead(t *testing.T) {
 	h.fake.Set(at.Add(30 * time.Minute))
 	later := recordRunsCheck("lint", 3, "completed", "success", h.fake.Now().Format(time.RFC3339))
 	later.SHA = currentSHA
-	if err := s.Record(t.Context(), later); err != nil {
+	if _, err := s.Record(t.Context(), later); err != nil {
 		t.Fatalf("record another check run on the current head: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, currentSHA, 2)
@@ -179,6 +180,7 @@ func waitHeadCached(t *testing.T, done func(State) bool, caches ...*Store) {
 }
 
 func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -208,6 +210,7 @@ func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
 }
 
 func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -271,6 +274,7 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 }
 
 func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeWindow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		mergeWindow string
@@ -294,7 +298,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 				recordRunsCheck("changes", 1, "completed", "success", "2026-11-22T00:05:00Z"),
 				mergeWindow,
 			} {
-				if err := s.Record(context.Background(), run); err != nil {
+				if _, err := s.Record(context.Background(), run); err != nil {
 					t.Fatalf("record %s: %v", run.CheckName, err)
 				}
 			}
@@ -320,7 +324,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 			}
 
 			if tc.inProgress {
-				if err := s.Record(context.Background(), recordRunsCheck("lint", 3, "in_progress", "", "2026-11-22T00:07:00Z")); err != nil {
+				if _, err := s.Record(context.Background(), recordRunsCheck("lint", 3, "in_progress", "", "2026-11-22T00:07:00Z")); err != nil {
 					t.Fatalf("record lint: %v", err)
 				}
 				waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 3)
@@ -367,6 +371,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 }
 
 func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openVerifyingStore(t, conn, verifyFake())
@@ -403,6 +408,7 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 }
 
 func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -456,6 +462,7 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -519,7 +526,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 		t.Fatalf("the given-up episode was claimed again: %+v", st.Claim)
 	}
 
-	if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+	if _, err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
@@ -538,6 +545,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 
 // If this test fails because it is brittle, delete it.
 func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
+	t.Parallel()
 	fake := verifyFake()
 	s, storeConn, z, pub, _ := answeredVerifyWait(t, fake)
 	storeConn.Close()
@@ -575,6 +583,7 @@ func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Con
 }
 
 func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -584,7 +593,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	for i := range 40 {
 		other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
 		other.SHA = "1111111111111111111111111111111111111111"
-		if err := s.Record(ctx, other); err != nil {
+		if _, err := s.Record(ctx, other); err != nil {
 			t.Fatalf("record another head: %v", err)
 		}
 	}
@@ -666,20 +675,21 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 }
 
 func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	ctx := context.Background()
 	s := openStore(t, conn)
 	writer := dispatchWriter(t, conn)
 	writerClock, steps, start := onBackoffFake(writer.store)
-	if err := s.Record(ctx, recordRunsCheck("ci-ok", 5, "completed", "failure", "2026-11-22T00:05:00Z")); err != nil {
+	if _, err := s.Record(ctx, recordRunsCheck("ci-ok", 5, "completed", "failure", "2026-11-22T00:05:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	attempts := 0
 	writer.store.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
-			if err := s.Record(ctx, recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:09:00Z")); err != nil {
+			if _, err := s.Record(ctx, recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:09:00Z")); err != nil {
 				t.Errorf("the write that lands between the batch's read and its write: %v", err)
 			}
 		}
@@ -706,6 +716,7 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 
 // If this test fails because it is brittle, delete it.
 func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -804,6 +815,7 @@ func (run *verifyRun) until(offset time.Duration) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadWhoseReadDispatchGivesUpIsAskedAgainAfterADoublingBackoffAndPublished(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -833,6 +845,7 @@ func TestAHeadWhoseReadDispatchGivesUpIsAskedAgainAfterADoublingBackoffAndPublis
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -857,7 +870,7 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 		t.Fatalf("the verify request after the TTL give-up: %v, want key not found", err)
 	}
 
-	if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+	if _, err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
@@ -871,6 +884,7 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	const statusAt = "2026-11-22T00:05:30Z"
 	for _, tc := range []struct {
@@ -881,7 +895,7 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 	}{
 		{name: "no observation in between", want: 1},
 		{name: "an observation adds a check run", change: func(t *testing.T, s *Store, _ *Writer) {
-			if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			if _, err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record lint: %v", err)
 			}
 		}},
@@ -967,6 +981,7 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 
 // If this test fails because it is brittle, delete it.
 func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -1014,6 +1029,7 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 }
 
 func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()

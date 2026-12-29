@@ -48,6 +48,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	listenerHostSeed, listenerHostKey := testnats.User(t)
 	hostSeed, hostKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
+	topologySeed, topologyKey := testnats.User(t)
 	hub.listener, hub.dispatch, hub.session, hub.shared, hub.daemon, hub.edge = listenerSeed, dispatchSeed, sessionSeed, sharedSeed, daemonSeed, edgeSeed
 	hub.listenerHost, hub.host, hub.reader = listenerHostSeed, hostSeed, readerSeed
 	listener, dispatch, daemon, shared := natsgrant.Listener("m"), natsgrant.Dispatch("m"), natsgrant.Daemon(), natsgrant.SessionPattern()
@@ -65,17 +66,21 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 		testnats.StaticUser{NKey: listenerHostKey, Publish: listenerHost.Publish, Subscribe: listenerHost.Subscribe},
 		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{"notifications.>"}},
+		testnats.StaticUser{NKey: topologyKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
 	hub.owner, err = bus.ConnectOwningStream([]string{hub.uri}, bus.WithName("listener"), seedEnvironment(listenerSeed))
 	require.NoError(t, err, "the listener's user creates the stream")
 	t.Cleanup(hub.owner.Close)
+	job, err := bus.Connect([]string{hub.uri}, bus.WithName("topology"), seedEnvironment(topologySeed))
+	require.NoError(t, err, "the topology Job's user connects")
+	t.Cleanup(job.Close)
+	require.NoError(t, bustest.ProvisionKeptNotices(job.JS(), 1), "the topology Job makes the kept-notices stream and Dispatch's durable")
 	return hub
 }
 
-func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
+func TestExpiryNoticeGrants(t *testing.T) {
 	hub := startExpiryGrantHub(t)
 	subject := expiryNoticeSubject
-	reader, _ := grantedConnection(t, hub.uri, hub.reader)
 	ctx := testnats.Context(t)
 
 	t.Run("the listener's user stores a message on the subject and Dispatch's user reads it back", func(t *testing.T) {
@@ -94,6 +99,7 @@ func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
 	})
 
 	t.Run("only the listener's, Dispatch's, a listener host's and a host's users publish on the subject", func(t *testing.T) {
+		reader, _ := grantedConnection(t, hub.uri, hub.reader)
 		received, err := reader.SubscribeSync("notifications.>")
 		require.NoError(t, err)
 		require.NoError(t, reader.FlushWithContext(ctx))
@@ -147,5 +153,8 @@ func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
 		require.NoError(t, conn.Publish("$JS.API.STREAM.MSG.GET."+bus.Stream, []byte(`{"seq":1,"next_by_subj":"`+expiryNoticeSubjects+`"}`)))
 		require.NoError(t, conn.FlushWithContext(ctx))
 		refusedNaming(t, errs, `Publish to "$JS.API.STREAM.MSG.GET.`+bus.Stream+`"`)
+	})
+	t.Run("the listener stores a typed expiry notice and Dispatch reads it back", func(t *testing.T) {
+		checkExpiryNoticeReadBack(t, hub)
 	})
 }

@@ -179,7 +179,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if tc.post {
 						wantKind = bus.KeptCopyDispatchDelivery
 					}
-					if n := notice.notice; n.KeepFor != "3h0m0s" || n.CopyKind() != wantKind || n.DedupeKey != copy.Keep.Key || n.Sequence != copy.Sequence || notice.stored.MsgID != bus.KeptExpiryMsgID(role, copy.Sequence) {
+					if n := notice.notice; n.KeepFor != "3h0m0s" || n.CopyKind() != wantKind || n.DedupeKey != copy.Keep.Key || n.Sequence != copy.Sequence || notice.stored.MsgID != bus.KeptExpiryMsgID(role, copy.Sequence, n.EventID) {
 						t.Fatalf("expiry notice = %s, id %q; want key %s from the header at %d, kind %v, kept for 3h0m0s", notice.stored.Data, notice.stored.MsgID, copy.Keep.Key, copy.Sequence, wantKind)
 					}
 				})
@@ -215,7 +215,6 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		}
 		copy := copies[0]
 		rig.settle(role)
-		// The keep's drain may have moved the cursor to just below the copy, which waits for a holder.
 		const cursorSubject = "notifications.envoy.kept.for.180.cursor." + role
 		written, err := readStored(rig.ctx, rig.client(), cursorSubject)
 		if err != nil {
@@ -423,6 +422,12 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 			}
 			return bus.ErrUnacknowledged
 		})
-		assertStopped(t, liveRole, publish(contracts.RoleTopicPrefix+liveRole, true))
+		answer := publish(contracts.RoleTopicPrefix+liveRole, true)
+		var got listenerwire.APIError
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || answer.Code != http.StatusServiceUnavailable || got.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("publish = %d %s (%v), want 503 with code %q: the forward was not acknowledged", answer.Code, answer.Body.String(), err, listenerwire.CodeMaybeStored)
+		}
+		assertNothingKept(t, client, liveRole)
+		requireNoWake(t, d.wakes, wakes, wakeKindRole, liveRole)
 	})
 }

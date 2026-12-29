@@ -23,12 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func readOnlyProbePath(pattern string) string {
 	path := routeProbePath(pattern)
-	for _, name := range patternWildcards(pattern) {
+	for _, name := range PatternWildcards(pattern) {
 		path = strings.ReplaceAll(path, "{"+name+"}", "x")
 		path = strings.ReplaceAll(path, "{"+name+"...}", "x")
 	}
@@ -48,12 +47,18 @@ func (token readOnlyWalkToken) presenting(t *testing.T, caller *brokerCaller, me
 func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route apiRoute) *http.Request {
 	t.Helper()
 	request := token.presenting(t, caller, route.Method, readOnlyProbePath(route.Pattern), routeProbePayload(route))
+	if slices.Contains(PatternWildcards(route.Pattern), "session_id") {
+		request.SetPathValue("session_id", routeProbePath("{session_id}"))
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
 
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
-var browserSignInCode = apicode.BrowserSignInRequired.Name()
+
+const readWalkRuleRefusal = "the caller rule's own refusal"
+
+const readWalkNoSession = "the caller rule's 400 of a bearer that proves no session"
 
 func gateRefusalOf(response *httptest.ResponseRecorder) refusalAnswer {
 	var refusal refusalAnswer
@@ -74,17 +79,26 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 	return ""
 }
 
+func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route apiRoute) string {
+	code, _ := renderCode(route.Version, callerRuleRefusalCode(route.Caller), 0)
+	return notTheGatesRefusal(response, code, "")
+}
+
 func readOnlyTable() []apiRoute {
 	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 }
 
 type readOnlyWalkToken struct {
-	name       string
-	token      string
-	cut        string
-	credential *model.Credential
-	personal   bool
+	name                      string
+	token                     string
+	cut                       string
+	actor                     model.Actor
+	credential                *model.Credential
+	personal                  bool
+	servesCoveredRepositories bool
 }
+
+var readOnlyServiceAloneTokens = []string{"the token narrowed from a pod-entry-no-person"}
 
 func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller) []readOnlyWalkToken {
 	t.Helper()
@@ -116,10 +130,16 @@ func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller)
 		if cut != "" {
 			cuts++
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, credential: actor.Credential})
+		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, actor: actor, credential: actor.Credential,
+			servesCoveredRepositories: slices.Contains(readOnlyServiceAloneTokens, name)})
 	}
 	if cuts == 0 {
 		t.Fatal("no token the walk sends carries a cut, and one must")
+	}
+	for _, name := range readOnlyServiceAloneTokens {
+		if _, sent := answers[name]; !sent {
+			t.Fatalf("readOnlyServiceAloneTokens names %q, which is no token the walk sends", name)
+		}
 	}
 	return append(tokens, readOnlyPersonalTokens(t, rig)...)
 }
@@ -148,7 +168,7 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 			t.Fatalf("%s: Dispatch's credential is %+v (%v), want a read-only one with no cut, holding person exactly where the token does and never read",
 				set.name, credential, err)
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, credential: actor.Credential, personal: true})
+		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, actor: actor, credential: actor.Credential, personal: true})
 	}
 	return tokens
 }
@@ -170,17 +190,38 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 			return contracts.DispatchReadOnlyToken
 		}
 	}
-	if route.Auth == authBrowser {
-		return browserSignInCode
-	}
-	for _, scope := range route.OAuthScopes {
+	for _, scope := range callerRuleScopes(route.Caller) {
 		if !token.credential.Holds(scope) {
 			return readWalkScopeCode
 		}
 	}
+	switch route.Caller.Kind {
+	case callerBrowser, callerBrowserSignIn, callerPrivacyStore, callerProjectRepositoryReader, callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove:
+		return readWalkRuleRefusal
+	case callerServiceAlone:
+		if !token.servesCoveredRepositories {
+			return readWalkRuleRefusal
+		}
+	case callerUnscoped:
+		if !token.personal && token.actor.Project != nil && *token.actor.Project != "" {
+			return readWalkRuleRefusal
+		}
+	case callerReportSession, callerReportDaemon:
+		if token.personal {
+			return readWalkNoSession
+		}
+		if route.Caller.Kind == callerReportDaemon {
+			// The walk's narrowed broker tokens lack the daemon's legion-status scope.
+			return readWalkRuleRefusal
+		}
+	case callerNamedSession:
+		if !token.personal {
+			return readWalkRuleRefusal
+		}
+	}
 	probe := &v2Request{}
 	for _, rule := range route.Authorities {
-		if !rule.holdsFor(probe) {
+		if !holdsFor(rule, probe) {
 			continue
 		}
 		for _, scope := range rule.Scopes {
@@ -197,7 +238,7 @@ func declaredClass(route apiRoute) readEntry {
 		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
 	}
 	name := route.Method + " " + route.Pattern
-	for _, declaration := range routeRegistry {
+	for _, declaration := range packageRegistries().declarations() {
 		if declaration.Method+" "+declaration.Pattern == name ||
 			(declaration.TestHook && declaration.Method+" "+testHookV2Pattern(declaration.Pattern) == name) {
 			return declaration.Read
@@ -222,7 +263,7 @@ func liveSocketAnswer(token readOnlyWalkToken) string {
 }
 
 type readOnlyTally struct {
-	walked, readOnly, cut, browser, scopes, served int
+	walked, readOnly, cut, scopes, rule, served int
 }
 
 func (tally *readOnlyTally) count(want string) {
@@ -232,10 +273,10 @@ func (tally *readOnlyTally) count(want string) {
 		tally.readOnly++
 	case contracts.DispatchAsOfTokenNotServed:
 		tally.cut++
-	case browserSignInCode:
-		tally.browser++
 	case readWalkScopeCode:
 		tally.scopes++
+	case readWalkRuleRefusal, readWalkNoSession:
+		tally.rule++
 	case "":
 		tally.served++
 	}
@@ -272,6 +313,19 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its scopes' 403 %s and no handler",
 						token.name, name, ran, response.Code, response.Body.String(), readWalkScopeCode)
 				}
+			case readWalkRuleRefusal:
+				if ran != 0 {
+					t.Errorf("%s: %s ran its handler %d times, want none", token.name, name, ran)
+				}
+				if why := notTheCallerRulesRefusal(response, route); why != "" {
+					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
+						token.name, name, why, callerRuleRefusalCode(route.Caller))
+				}
+			case readWalkNoSession:
+				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
+					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want 400 %s and no handler",
+						token.name, name, ran, response.Code, response.Body.String(), apicode.ActorKind)
+				}
 			default:
 				if ran != 0 {
 					t.Errorf("%s: %s ran its handler %d times, want none", token.name, name, ran)
@@ -298,11 +352,11 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		if tally.walked == 0 || tally.walked != mounted {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
-		if classified := tally.readOnly + tally.cut + tally.browser + tally.scopes + tally.served; classified != tally.walked {
+		if classified := tally.readOnly + tally.cut + tally.scopes + tally.rule + tally.served; classified != tally.walked {
 			t.Fatalf("%s: classified %d of %d walked rows", token.name, classified, tally.walked)
 		}
-		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d browser refusals, %d scope refusals, %d served",
-			token.name, tally.walked, tally.readOnly, tally.cut, tally.browser, tally.scopes, tally.served)
+		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d scope refusals, %d caller-rule refusals, %d served",
+			token.name, tally.walked, tally.readOnly, tally.cut, tally.scopes, tally.rule, tally.served)
 	}
 }
 
@@ -341,7 +395,12 @@ func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 	}
 }
 
-func registerRefusal(t *testing.T) (refusal string) {
+func registerRefusal(t *testing.T) string {
+	t.Helper()
+	return registerRefusalOf(t, packageRegistries())
+}
+
+func registerRefusalOf(t *testing.T, registries routeRegistries) (refusal string) {
 	t.Helper()
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -351,15 +410,23 @@ func registerRefusal(t *testing.T) (refusal string) {
 			}
 		}
 	}()
-	Register(http.NewServeMux(), t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
+	registerWith(http.NewServeMux(), t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")}, registries)
 	return ""
 }
 
-func withRouteRegistry(t *testing.T, routes []routeDecl) {
-	t.Helper()
-	kept := routeRegistry
-	routeRegistry = routes
-	testcleanup.Add(t, func() { routeRegistry = kept })
+func withRouteRegistry(routes []routeDecl) routeRegistries {
+	fresh := routeRegistries{
+		api:      &routeRegistry{module: apiRegistry.module, defaults: apiRegistry.defaults, rows: apiRegistry.rowBuilders()},
+		v1Legacy: &routeRegistry{module: v1LegacyRegistry.module, defaults: v1LegacyRegistry.defaults},
+	}
+	for _, route := range routes {
+		if route.TestHook {
+			fresh.api.decls = append(fresh.api.decls, route)
+		} else {
+			fresh.v1Legacy.decls = append(fresh.v1Legacy.decls, route)
+		}
+	}
+	return fresh
 }
 
 type routeChange struct {
@@ -369,7 +436,7 @@ type routeChange struct {
 
 func plantedRefusal(t *testing.T, changes ...routeChange) string {
 	t.Helper()
-	planted := slices.Clone(routeRegistry)
+	planted := slices.Clone(packageRegistries().declarations())
 	for _, change := range changes {
 		index := slices.IndexFunc(planted, func(route routeDecl) bool { return route.Method+" "+route.Pattern == change.route })
 		if index < 0 {
@@ -377,12 +444,11 @@ func plantedRefusal(t *testing.T, changes ...routeChange) string {
 		}
 		change.change(&planted[index])
 	}
-	withRouteRegistry(t, planted)
-	return registerRefusal(t)
+	return registerRefusalOf(t, withRouteRegistry(planted))
 }
 
-//nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (withRouteRegistry).
 func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
+	t.Parallel()
 	if refusal := registerRefusal(t); refusal != "" {
 		t.Fatalf("api.Register refused the read classes as they stand: %s", refusal)
 	}
@@ -420,6 +486,25 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 			refused(t, refusal, change.route)
 		}
 	})
+}
+
+// TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate: a route that states
+// TargetsPathIssue and creates no comment on an issue (issueTargetRows) is refused at start, by name.
+// The sight gate leaves the issue of such a route to what runs behind the hidden-target check, and
+// only the comment creates ask there whether their caller sees it: a claim that stated the fact would
+// claim a private project's issue for a caller that does not see it.
+func TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{
+		"POST /api/v1/issues/{key}/claim", "GET /api/v1/issues/{key}/comments", "GET /api/v1/issues/{key}",
+		"POST /api/v1/projects/{key}/artifacts", "POST /api/v1/priorities",
+		"GET /api/v1/asks/{id}", "POST /api/v1/asks/{id}/answer", "PUT /api/v1/me/threads/{id}/read",
+	} {
+		refusal := plantedRefusal(t, routeChange{route, func(declaration *routeDecl) { declaration.TargetsPathIssue = true }})
+		if !strings.Contains(refusal, "states TargetsPathIssue") || !strings.Contains(refusal, route) {
+			t.Errorf("api.Register refused %q, want a refusal of a stated TargetsPathIssue naming %s", refusal, route)
+		}
+	}
 }
 
 func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
@@ -551,10 +636,17 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 			} else if refusal := gateRefusalOf(response); response.Code != http.StatusUnauthorized || refusal.Code != bearer.code {
 				t.Errorf("%s: status=%d body=%s, want 401 %s", name, response.Code, response.Body.String(), bearer.code)
 			}
+			lookups := 0
 			for _, statement := range marked.take() {
 				if writes, readable := writesOf(statement); len(writes) > 0 || !readable {
 					t.Errorf("%s: the request wrote %v: %s", name, writes, statement)
 				}
+				if agentTokenLookup.MatchString(statement) {
+					lookups++
+				}
+			}
+			if lookups != 1 {
+				t.Errorf("%s: the request looked the token up %d times, want once", name, lookups)
 			}
 		}
 	}
@@ -595,8 +687,28 @@ func writesOf(statement string) ([]string, bool) {
 	return slices.Clone(answer.writes), answer.readable
 }
 
+func TestReadAuditDistinguishesQuotedMergeEvidenceFromWrites(t *testing.T) {
+	for _, example := range []struct {
+		name, statement string
+		writes          []string
+	}{
+		{name: "only reads", statement: `select jsonb_build_object('merge', head, 'notes', 'don''t update it') from pull_request_heads`},
+		{name: "writes despite a quoted verb", statement: `with held as (update issues set title = 'merge' returning key) select key from held`,
+			writes: []string{"update issues"}},
+		{name: "writes inside a dollar-quoted body", statement: `do $$ begin delete from issues where title = 'merge'; end $$`,
+			writes: []string{"delete issues"}},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			writes, readable := writesOf(example.statement)
+			if !readable || !slices.Equal(writes, example.writes) {
+				t.Fatalf("writes = %v, readable = %t, want %v and readable", writes, readable, example.writes)
+			}
+		})
+	}
+}
+
 func readWritesOf(statement string) ([]string, bool) {
-	read := pgmigrate.WithoutComments(statement)
+	read := pgmigrate.WithoutCommentsAndStrings(statement)
 	read = upsertUpdate.ReplaceAllString(read, "do upsert")
 	if mergeInto.MatchString(read) {
 		read = mergeAction.ReplaceAllString(read, "then merge_action")

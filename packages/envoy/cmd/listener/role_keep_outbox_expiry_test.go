@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,7 +68,7 @@ func assertNoticeOf(t *testing.T, notice storedNotice, role string, held laneCop
 	if dropped := time.UnixMilli(got.DroppedAt); dropped.Before(droppedAfter.Truncate(time.Millisecond)) || dropped.After(droppedBy) {
 		t.Fatalf("the expiry notice says the copy was dropped at %s, want between %s and %s", dropped, droppedAfter, droppedBy)
 	}
-	if want := "envoy.kept-expired." + role + "." + strconv.FormatUint(held.sequence, 10); notice.stored.MsgID != want {
+	if want := "envoy.kept-expired." + role + "." + strconv.FormatUint(held.sequence, 10) + "." + held.item.EventID; notice.stored.MsgID != want {
 		t.Fatalf("the expiry notice is stored under message id %q, want %q", notice.stored.MsgID, want)
 	}
 }
@@ -231,7 +232,7 @@ func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *test
 				t.Fatalf("the calls came from listeners %d and %d, want the stopped listener 1 and then the other", calls[0].listener, calls[1].listener)
 			}
 			for i, call := range calls {
-				if call.cursor.DeadLetter != string(deadLetterExpired) {
+				if call.cursor.DeadLetter != string(rolenotice.Expired) {
 					t.Fatalf("call %d of the notice's publish found the claim %+v, want an expired claim", i+1, call.cursor)
 				}
 			}

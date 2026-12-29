@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -19,8 +20,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,10 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -47,8 +48,6 @@ const promptWord = "--append-system-prompt"
 const argvWordShown = 80
 
 const ruleControllerProvider = "controllerpane"
-
-const architectAboveYou = "the architect above you is `"
 
 type rolePromptRuleLive struct {
 	liveAgentProof
@@ -89,7 +88,6 @@ type composedSize struct {
 const (
 	startedByDaemon     = "the daemon's launch"
 	startedByController = "legion controller start"
-	startedByProof      = "this proof (no launch path at this head)"
 )
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -103,8 +101,7 @@ func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 	r.step("step5-each-phase-worker-was-launched-with-the-prompt-composed-for-its-role", r.workersCarryTheirCompositions)
 	r.step("step6-the-controller-the-daemon-launches-was-launched-with-the-prompt-composed-for-it", r.controllerCarriesItsComposition)
 	r.step("step7-the-controller-an-operator-starts-runs-legion-controller-start-with-the-prompt-composed-for-it", r.operatorControllerRuns)
-	r.step("step8-each-sub-owner-composition-runs-in-a-process-with-its-composition", r.unlaunchedCompositionsRun)
-	r.step("step9-every-composition-prints-its-composed-size", r.everyCompositionPrintsItsSize)
+	r.step("step8-every-composition-prints-its-composed-size", r.everyCompositionPrintsItsSize)
 }
 
 func (r *rolePromptRuleLive) step(name string, body func()) {
@@ -337,13 +334,13 @@ func (r *rolePromptRuleLive) subArchitectCarriesItsComposition() {
 	at := r.carriesItsComposition(child)
 	sub, root := r.token(child.issue, claim.RoleArchitect), r.token(r.issue, claim.RoleArchitect)
 	read := r.launched[sub]
-	above := architectAboveYou + notify.RoleTopicPrefix + string(root) + "`"
-	found := strings.Index(read.prompt[at:], above)
-	if found < 0 {
-		t.Fatalf("the %s %s ran Oh My Pi as pid %d, launched with a prompt whose addressing, from byte %d, does not name the root's architect as the architect above it: %q",
-			child.name, sub, read.pid, at, above)
+	topics := roleAddressingTopics(read.prompt[at:])
+	above := notify.RoleTopicPrefix + string(root)
+	if len(topics) < 2 || topics[1] != above {
+		t.Fatalf("the %s %s ran Oh My Pi as pid %d with role topics %q, want its root architect's topic %q second",
+			child.name, sub, read.pid, topics, above)
 	}
-	r.note("the %s's addressing names the root's architect as the architect above it at byte %d: %q", child.name, at+found, above)
+	r.note("the %s's addressing names its root architect's topic %q", child.name, above)
 }
 
 func (r *rolePromptRuleLive) workersCarryTheirCompositions() {
@@ -486,7 +483,7 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 			r.fails("controller-start", "legion controller start exited before its Oh My Pi ran; its terminal shows:\n%s", terminalOut)
 		default:
 		}
-		pid = descendantCarrying(start.Process.Pid, promptWord)
+		pid = descendantCarrying(os.DirFS("/proc"), start.Process.Pid, promptWord)
 		return pid != 0
 	})
 	read := r.promptOf(pid, start.Process.Pid, "the Oh My Pi of legion controller start")
@@ -499,149 +496,19 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 		start.Process.Pid, pid, pid, len(read.prompt), composition, len(guidance))
 }
 
-type subOwnerComposition struct {
-	role        claim.Role
-	composition string
-}
-
-func subOwnerCompositions() []subOwnerComposition {
-	return []subOwnerComposition{
-		{claim.RoleArchitect, "sub-owner of an architect's task"},
-		{claim.RolePlanner, "sub-owner of a planner's task"},
-		{claim.RoleImplementer, "sub-owner of an implementer's task"},
-		{claim.RoleTester, "sub-owner of a tester's task"},
-		{claim.RoleReviewer, "sub-owner of a reviewer's task"},
-	}
-}
-
-func (r *rolePromptRuleLive) unlaunchedCompositionsRun() {
-	t := r.t
-	t.Helper()
-	home := r.bareHome()
-	dir := t.TempDir()
-	for i, c := range subOwnerCompositions() {
-		parts, err := r.composer.ComposeSubOwner(c.role)
-		if err != nil {
-			t.Fatalf("compose the %s: %v", c.composition, err)
-		}
-		text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
-		if err != nil {
-			t.Fatalf("compose the %s: %v", c.composition, err)
-		}
-		file, err := runtime.WriteSystemPrompt(dir, "unlaunched-"+strconv.Itoa(i), text, paneuser.Modes{})
-		if err != nil {
-			t.Fatalf("write the %s's prompt file: %v", c.composition, err)
-		}
-		read := r.startComposition(home, file)
-		if read.prompt != text {
-			t.Fatalf("the %s's Oh My Pi (pid %d) read a prompt of %d bytes from its file, where the composition is %d", c.composition, read.pid, len(read.prompt), len(text))
-		}
-		r.sizes[c.composition] = composedSize{pid: read.pid, file: len(read.prompt), composed: len(read.prompt), by: startedByProof}
-		r.note("the %s runs as Oh My Pi pid %d, whose own /proc/%d/cmdline names a prompt file of %d bytes, the composition whole",
-			c.composition, read.pid, read.pid, len(read.prompt))
-	}
-}
-
-func (r *rolePromptRuleLive) bareHome() string {
-	t := r.t
-	t.Helper()
-	home := filepath.Join(t.TempDir(), "omp-bare")
-	agent := filepath.Join(home, ".omp", "profiles", "legion-bare", "agent")
-	if err := os.MkdirAll(agent, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stand := newPaneStandin(t, "barepane")
-	writeProofFile(t, filepath.Join(agent, "models.yml"), "# Written by role_prompt_rule_live_test.go.\nproviders:\n"+
-		standinProviderEntry("barepane", stand.url, false))
-	writeProofFile(t, filepath.Join(agent, "config.yml"), "# Written by role_prompt_rule_live_test.go.\nenabledModels:\n  - "+
-		standinModel("barepane")+"\nstartup:\n  setupWizard: false\n")
-	return home
-}
-
-func (r *rolePromptRuleLive) startComposition(home, file string) launchedPrompt {
-	t := r.t
-	t.Helper()
-	cmd := exec.Command(r.omp, "--mode", "rpc", promptWord, file)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "OMP_PROFILE=legion-bare", "LANG=C.UTF-8", "TMPDIR=" + t.TempDir()}
-	if run := os.Getenv(rigRunEnv); run != "" {
-		cmd.Env = append(cmd.Env, rigRunEnv+"="+run)
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	logPath := file + ".log"
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		_ = stdin.Close()
-		t.Fatalf("open Oh My Pi's output for %s: %v", file, err)
-	}
-	cmd.Stdout, cmd.Stderr = logFile, logFile
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = logFile.Close()
-		t.Fatalf("start Oh My Pi for %s: %v", file, err)
-	}
-	ended := make(chan struct{})
-	var waitErr error
-	go func() {
-		waitErr = cmd.Wait()
-		_ = logFile.Close()
-		close(ended)
-	}()
-	failExit := func() {
-		output, readErr := os.ReadFile(logPath)
-		r.fails("composition-process", "Oh My Pi for %s (pid %d) exited before the proof stopped it: %s (Wait: %v); output from %s (read error: %v):\n%s",
-			file, cmd.Process.Pid, cmd.ProcessState, waitErr, logPath, readErr, output)
-	}
-	checkExit := func() {
-		select {
-		case <-ended:
-			failExit()
-		default:
-		}
-	}
-	t.Cleanup(func() {
-		defer stdin.Close()
-		checkExit()
-		killErr := cmd.Process.Kill()
-		<-ended
-		status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
-		if killErr != nil || !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
-			failExit()
-		}
-	})
-	pid := cmd.Process.Pid
-	path := "/proc/" + strconv.Itoa(pid) + "/cmdline"
-	var read launchedPrompt
-	r.await("a readable, nonempty "+path+" carrying the prompt for "+file+" (output: "+logPath+")",
-		testwait.Bounded(t, paneReady, 30*time.Second), func() bool {
-			checkExit()
-			raw, err := os.ReadFile(path)
-			checkExit()
-			if err != nil || len(raw) == 0 || raw[0] == 0 {
-				return false
-			}
-			read = r.promptFromCmdline(pid, 0, "the process started for "+file, raw)
-			checkExit()
-			return true
-		})
-	return read
-}
-
-func descendantCarrying(root int, word string) int {
-	entries, err := os.ReadDir("/proc")
+func descendantCarrying(proc fs.FS, root int, word string) int {
+	entries, err := fs.ReadDir(proc, ".")
 	if err != nil {
 		return 0
 	}
 	parents := map[int]int{}
 	var pids []int
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil {
 			continue
 		}
-		status, err := os.ReadFile("/proc/" + entry.Name() + "/status")
+		status, err := fs.ReadFile(proc, entry.Name()+"/status")
 		if err != nil {
 			continue
 		}
@@ -660,12 +527,44 @@ func descendantCarrying(root int, word string) int {
 		if !below(pid) {
 			continue
 		}
-		raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		raw, err := fs.ReadFile(proc, strconv.Itoa(pid)+"/cmdline")
 		if err == nil && slices.Contains(strings.Split(string(raw), "\x00"), word) {
 			return pid
 		}
 	}
 	return 0
+}
+
+type repeatedDescendantProc struct {
+	fstest.MapFS
+	files []string
+}
+
+func (p *repeatedDescendantProc) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := p.MapFS.ReadDir(name)
+	if err != nil || len(entries) == 0 {
+		return entries, err
+	}
+	return append([]fs.DirEntry{entries[0]}, entries...), nil
+}
+
+func (p *repeatedDescendantProc) ReadFile(name string) ([]byte, error) {
+	p.files = append(p.files, name)
+	return p.MapFS.ReadFile(name)
+}
+
+func TestDescendantCarryingReadsEachProcessOnce(t *testing.T) {
+	proc := &repeatedDescendantProc{MapFS: fstest.MapFS{
+		"42/status":  {Data: []byte("PPid:\t41\n")},
+		"42/cmdline": {Data: []byte("omp\x00another-word\x00")},
+		"43/status":  {Data: []byte("PPid:\t42\n")},
+		"43/cmdline": {Data: []byte("omp\x00wanted\x00")},
+	}}
+	pid := descendantCarrying(proc, 41, "wanted")
+	want := []string{"42/status", "43/status", "42/cmdline", "43/cmdline"}
+	if pid != 43 || !slices.Equal(proc.files, want) {
+		t.Fatalf("descendant = %d, read %v, want 43 and %v", pid, proc.files, want)
+	}
 }
 
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
@@ -686,23 +585,12 @@ func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 				r.fails("composition-ran", "the composer composes %s (root %t), and no process of this proof ran that composition", role, root)
 			}
 		}
-		if _, err := r.composer.ComposeSubOwner(role); err != nil {
-			continue
-		}
-		if !slices.ContainsFunc(subOwnerCompositions(), func(c subOwnerComposition) bool {
-			return c.role == role && ran(c.composition)
-		}) {
-			r.fails("composition-ran", "the composer composes the sub-owner of a %s's task, and no process of this proof ran that composition", role)
-		}
 	}
 	names := slices.Sorted(maps.Keys(r.sizes))
 	for _, name := range names {
 		size := r.sizes[name]
 		r.note("composed size: %-40s process %-7d prompt file %6d bytes, composed %6d bytes, started by %s",
 			strconv.Quote(name), size.pid, size.file, size.composed, size.by)
-		if size.by == startedByProof {
-			r.note("departure: the %s has no launch path at this head (prompts.Composer.ComposeSubOwner has no caller outside tests, and claim.RoleSubOwner builds no claim token), so this proof started its Oh My Pi itself", name)
-		}
 	}
 	r.note("all %d compositions ran in a process of their own", len(names))
 }
@@ -817,21 +705,6 @@ func (r *rolePromptRuleLive) ompChildOf(token claim.Token, shim int) int {
 	}
 	t.Fatalf("the shim of %s (pid %d) has no live child whose argv[0] is %s, the Oh My Pi this run launches; its children are %v, and that pane's own output is under %s",
 		token, shim, r.omp, ofTheShim, r.rt.paneLogs)
-	return 0
-}
-
-func parentOf(status string) int {
-	for _, line := range strings.Split(status, "\n") {
-		rest, found := strings.CutPrefix(line, "PPid:")
-		if !found {
-			continue
-		}
-		parent, err := strconv.Atoi(strings.TrimSpace(rest))
-		if err != nil {
-			return 0
-		}
-		return parent
-	}
 	return 0
 }
 

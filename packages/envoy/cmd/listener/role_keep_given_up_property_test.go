@@ -89,6 +89,10 @@ type givenUpRun struct {
 	removed  int
 }
 
+// givenUpFloorBytes bounds the floor of each listener's sweep's own reads (cfg.keptFloorBytes) to
+// the stream's newest 16 KB, about eight filler messages: a pass that would walk from below it lists
+// the kept lanes in place of the walk, and reads no open stretch below it. No drain reads at that
+// floor: a drain reads a lane from its cursor, however old, and gives nothing up there.
 const givenUpFloorBytes = 16_000
 
 func newGivenUpRun(t *testing.T, name string) *givenUpRun {
@@ -203,7 +207,7 @@ func (r *givenUpRun) apply(op givenUpOp) {
 			r.t.Fatalf("%v: read the stream's first sequence: %v", op, err)
 		}
 		if read.Seq != first {
-			r.t.Fatalf("UNKNOWN: listener %d's read floor is %d and the stream's first sequence %d; the row needs them equal, so a drain's give-up below the floor ends at the stream's first sequence", op.listener, read.Seq, first)
+			r.t.Fatalf("UNKNOWN: listener %d's read floor is %d and the stream's first sequence %d; the row needs them equal, so the floor of the pass's own reads lies at the stream's first sequence, past the copy that aged out", op.listener, read.Seq, first)
 		}
 	default:
 		r.t.Fatalf("unknown step %v", op)
@@ -264,12 +268,21 @@ func (r *givenUpRun) namedEverywhere(ctx context.Context, lane keptLane) []uint6
 	return named
 }
 
+// failWalk runs a pass of listener 0, holds its walk's read of the kept prefix from one past the
+// second newest copy the run kept (bus.Client.NextStoredMessage, as walkKeptCopies sends it), and
+// reconnects listener 0 while that read waits, so the walk loses it with its connection. A drain
+// reads a kept copy back at its own sequence with the same request (bus.Client.KeptMessageAt), so
+// the message one past that copy must not be a kept copy: the proxy would hold that drain's read
+// too, and the pass, which waits for its drains, would not end.
 func (r *givenUpRun) failWalk(ctx context.Context, op givenUpOp) {
 	r.t.Helper()
 	if len(r.kept) < 2 {
 		r.t.Fatalf("%v: the step needs two copies kept before it, and the run kept %d", op, len(r.kept))
 	}
 	first := r.kept[len(r.kept)-2]
+	if slices.Contains(r.kept, first+1) {
+		r.t.Fatalf("%v: the run kept a copy at %d, one past the copy at %d, so the held read would hold a drain's read of that copy too; store a message between them", op, first+1, first)
+	}
 	filter, err := json.Marshal(bus.KeptTopicPrefix + ">")
 	if err != nil {
 		r.t.Fatal(err)
@@ -371,17 +384,29 @@ func (r *givenUpRun) check(step int, op givenUpOp, label string) {
 	}
 }
 
-func (r *givenUpRun) play(ops []givenUpOp, label string, removes bool) {
+// givenUpWant names the kinds of judged copy a run's steps exist to cause, each one at or below a
+// lane's cursor: one a given-up notice holds, one with a dead letter or expiry notice, one that
+// left the stream. A run that judged none of a kind it wants is not evidence of that kind.
+type givenUpWant struct {
+	given, ended, removed bool
+}
+
+func (r *givenUpRun) play(ops []givenUpOp, label string, want givenUpWant) {
 	r.t.Helper()
 	for i, op := range ops {
 		r.apply(op)
 		r.check(i, op, label)
 	}
-	if r.copies == 0 || r.below == 0 || r.given == 0 || r.ended == 0 {
-		r.t.Fatalf("UNKNOWN: enumerated nothing to judge in %s: %d copies judged, %d at or below a cursor, %d given up, %d with a dead letter or expiry notice", label, r.copies, r.below, r.given, r.ended)
-	}
-	if removes && r.removed == 0 {
-		r.t.Fatalf("UNKNOWN: %s removes copies from the stream, and judged none that left it at or below a cursor", label)
+	judged := fmt.Sprintf("%d copies judged, %d at or below a cursor, %d given up, %d with a dead letter or expiry notice, %d that left the stream", r.copies, r.below, r.given, r.ended, r.removed)
+	switch {
+	case r.copies == 0 || r.below == 0:
+		r.t.Fatalf("UNKNOWN: %s enumerated nothing to judge: %s", label, judged)
+	case want.given && r.given == 0:
+		r.t.Fatalf("UNKNOWN: %s gives a stretch up, and judged no copy a given-up notice holds: %s", label, judged)
+	case want.ended && r.ended == 0:
+		r.t.Fatalf("UNKNOWN: %s ends copies, and judged none with a dead letter or expiry notice: %s", label, judged)
+	case want.removed && r.removed == 0:
+		r.t.Fatalf("UNKNOWN: %s removes copies from the stream, and judged none that left it at or below a cursor: %s", label, judged)
 	}
 }
 
@@ -430,18 +455,20 @@ func givenUpRow(ops ...givenUpOp) []givenUpOp {
 
 // TestNoKeptCopyIsSkippedWithoutANotice plays fixed and seeded sequences of steps over two
 // listeners, the first behind a proxy and the second with a pass budget too small to read a lane
-// no read has read: keep a copy on one of four lanes, store filler that moves the read floor (a few
-// filler messages back, by bytes), move the clock past the keep windows or back, run a sweep pass,
-// drain a role, restart a listener, snapshot and restore the stream (its sequences go back), replace
-// it (a new identity), remove all but its newest messages as age does, delete a copy from inside it,
-// or lose a walk's read with its connection. After every step, no lane's stored cursor may stand at
-// or past any copy ever kept on it, removed from the stream since or not, that has neither its dead
-// letter or expiry notice nor a given-up notice whose stretch holds it. A seeded run deletes only a
-// copy both listeners' sweeps and the record name, the copies the sweep can know were there. A run
-// that judged no copy at or below a cursor, none given up or none ended fails as UNKNOWN, a fixed
-// row that removes copies and judged none removed also, and the seeded runs together must judge a
-// removed copy. The control row writes a cursor past copies deleted from the stream, one a notice
-// covers and one none does, and the checker must report exactly the one no notice covers.
+// no read has read: keep a copy on one of four lanes, store filler that moves the floor of the
+// sweep's own reads (a few filler messages back, by bytes; a drain reads from its cursor however
+// old), move the clock past the keep windows or back, run a sweep pass, drain a role, restart a
+// listener, snapshot and restore the stream (its sequences go back), replace it (a new identity),
+// remove all but its newest messages as age does, delete a copy from inside it, or lose a walk's
+// read with its connection. After every step, no lane's stored cursor may stand at or past any copy
+// ever kept on it, removed from the stream since or not, that has neither its dead letter or expiry
+// notice nor a given-up notice whose stretch holds it. A seeded run deletes only a copy both
+// listeners' sweeps and the record name, the copies the sweep can know were there. A run that
+// judged no copy at or below a cursor enumerated nothing and fails as UNKNOWN, and so does a fixed
+// row that judged none of a kind its steps exist to cause (givenUpWant). A seeded run must end
+// copies and need not give any up; the seeded runs together must judge a removed copy. The control
+// row writes a cursor past copies deleted from the stream, one a notice covers and one none does,
+// and the checker must report exactly the one no notice covers.
 func TestNoKeptCopyIsSkippedWithoutANotice(t *testing.T) {
 	t.Parallel()
 	t.Run("control: the checker reports a cursor written past a copy that left the stream with no notice", func(t *testing.T) {
@@ -453,7 +480,7 @@ func TestNoKeptCopyIsSkippedWithoutANotice(t *testing.T) {
 			run.apply(givenUpOp{kind: opKeep})
 		}
 		covered, skipped, pending := run.kept[0], run.kept[1], run.kept[2]
-		if err := run.client().PublishKeptLaneGivenUp(ctx, bus.KeptLaneGivenUp{Role: lane.role, From: covered, Through: covered, Floor: covered + 1}); err != nil {
+		if err := run.client().PublishKeptLaneGivenUp(ctx, bus.KeptLaneGivenUp{Role: lane.role, From: covered, Through: covered, Reason: bus.KeptGivenUpMissing}); err != nil {
 			t.Fatalf("write a given-up notice of the copy at %d: %v", covered, err)
 		}
 		run.apply(givenUpOp{kind: opDelete, n: 0})
@@ -470,58 +497,56 @@ func TestNoKeptCopyIsSkippedWithoutANotice(t *testing.T) {
 
 	l0, l1 := 0, 1
 	other := 2
+	ends := givenUpWant{ended: true}
+	givesUp := givenUpWant{given: true, ended: true, removed: true}
 	fixed := []struct {
-		name    string
-		ops     []givenUpOp
-		removes bool
+		name string
+		ops  []givenUpOp
+		want givenUpWant
 	}{
-		{name: "r17: a copy the floor passed, then one a drain ends", ops: []givenUpOp{
-			{kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep}, {kind: opExpired}, {kind: opDrain},
-		}},
-		{name: "a pass over a lane with copies on both sides of the floor", ops: []givenUpOp{
+		{name: "a pass over a lane with copies on both sides of the floor", want: ends, ops: []givenUpOp{
 			{kind: opFresh}, {kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep}, {kind: opPass, listener: l0},
 			{kind: opPass, listener: l1}, {kind: opExpired}, {kind: opPass, listener: l0},
 		}},
-		{name: "r18: the floor moves past a waiting copy, drains on both listeners", ops: []givenUpOp{
-			{kind: opFresh}, {kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep}, {kind: opDrain},
-			{kind: opFill, n: 20}, {kind: opKeep}, {kind: opDrain, listener: l0}, {kind: opDrain, listener: l1},
-			{kind: opExpired}, {kind: opDrain, listener: l1},
-		}},
-		{name: "r19-replace: a give-up, then a new stream", ops: givenUpR19(givenUpOp{kind: opReplace}, nil, givenUpOp{kind: opDrain, listener: l0})},
-		{name: "r19-restore: a give-up, then the stream's sequences go back", ops: append([]givenUpOp{{kind: opFill, n: 1}, {kind: opSnapshot}},
+		{name: "r19-replace: a give-up, then a new stream", want: givesUp, ops: givenUpR19(givenUpOp{kind: opReplace}, nil, givenUpOp{kind: opDrain, listener: l0})},
+		{name: "r19-restore: a give-up, then the stream's sequences go back", want: givesUp, ops: append([]givenUpOp{{kind: opFill, n: 1}, {kind: opSnapshot}},
 			givenUpR19(givenUpOp{kind: opRestore}, nil, givenUpOp{kind: opDrain, listener: l0})...)},
-		{name: "r19-record: a give-up, a new stream, a pass, then the other listener's drain", ops: givenUpR19(givenUpOp{kind: opReplace},
+		{name: "r19-record: a give-up, a new stream, a pass, then the other listener's drain", want: givesUp, ops: givenUpR19(givenUpOp{kind: opReplace},
 			[]givenUpOp{{kind: opPass, listener: l0}}, givenUpOp{kind: opDrain, listener: l1})},
-		{name: "r19 with a restart before the last drain", ops: givenUpR19(givenUpOp{kind: opReplace},
+		{name: "r19 with a restart before the last drain", want: givesUp, ops: givenUpR19(givenUpOp{kind: opReplace},
 			[]givenUpOp{{kind: opRestart, listener: l0}}, givenUpOp{kind: opDrain, listener: l0})},
-		{name: "r19 with the last drain on the other listener", ops: givenUpR19(givenUpOp{kind: opReplace}, nil, givenUpOp{kind: opDrain, listener: l1})},
-		{name: "a copy ages out before any pass lists its lane", removes: true, ops: givenUpRow(
+		{name: "r19 with the last drain on the other listener", want: givesUp, ops: givenUpR19(givenUpOp{kind: opReplace}, nil, givenUpOp{kind: opDrain, listener: l1})},
+		{name: "a copy ages out before any pass lists its lane", want: givesUp, ops: givenUpRow(
 			givenUpOp{kind: opFresh}, givenUpOp{kind: opKeep}, givenUpOp{kind: opFill, n: 3}, givenUpOp{kind: opAge, n: 2},
 			givenUpOp{kind: opKeep, lane: other}, givenUpOp{kind: opRestart, listener: l0}, givenUpOp{kind: opPass, listener: l0},
 			givenUpOp{kind: opKeep}, givenUpOp{kind: opDrain, listener: l0})},
-		{name: "a copy ages out before a pass reads its listed lane, and the floor is the first sequence", removes: true, ops: givenUpRow(
+		{name: "a copy ages out before a pass reads its listed lane, and the floor is the first sequence", want: givesUp, ops: givenUpRow(
 			givenUpOp{kind: opFresh}, givenUpOp{kind: opKeep}, givenUpOp{kind: opFill, n: 3}, givenUpOp{kind: opKeep}, givenUpOp{kind: opAge, n: 3},
 			givenUpOp{kind: opFloorAtFirst, listener: l1}, givenUpOp{kind: opPass, listener: l1}, givenUpOp{kind: opDrain, listener: l1})},
-		{name: "a named copy deleted from inside the stream before a copy that waits", removes: true, ops: givenUpRow(
+		{name: "a named copy deleted from inside the stream before a copy that waits", want: givesUp, ops: givenUpRow(
 			givenUpOp{kind: opFresh}, givenUpOp{kind: opKeep, lane: other}, givenUpOp{kind: opPass, listener: l0},
 			givenUpOp{kind: opKeep}, givenUpOp{kind: opKeep}, givenUpOp{kind: opPass, listener: l0},
 			givenUpOp{kind: opDelete, n: 0}, givenUpOp{kind: opDrain, listener: l0})},
-		{name: "a named copy deleted from inside the stream before a copy whose hour ended", removes: true, ops: givenUpRow(
+		{name: "a named copy deleted from inside the stream before a copy whose hour ended", want: givesUp, ops: givenUpRow(
 			givenUpOp{kind: opFresh}, givenUpOp{kind: opKeep, lane: other}, givenUpOp{kind: opPass, listener: l0},
 			givenUpOp{kind: opKeep}, givenUpOp{kind: opKeep}, givenUpOp{kind: opPass, listener: l0},
 			givenUpOp{kind: opDelete, n: 0}, givenUpOp{kind: opExpired}, givenUpOp{kind: opDrain, listener: l0})},
-		{name: "a drain's read by subject starts below the stream's first sequence", removes: true, ops: givenUpRow(
+		// A drain whose next copy waits writes no cursor, so the filler after the first drain is the
+		// newest message, which age keeps, and the copy before it leaves the stream.
+		{name: "a drain's read by subject starts below the stream's first sequence", want: givesUp, ops: givenUpRow(
 			givenUpOp{kind: opFresh}, givenUpOp{kind: opFill, n: 1}, givenUpOp{kind: opKeep}, givenUpOp{kind: opDrain, listener: l0},
-			givenUpOp{kind: opAge, n: 1}, givenUpOp{kind: opKeep}, givenUpOp{kind: opExpired}, givenUpOp{kind: opDrain, listener: l0})},
-		{name: "an adopted record, then a walk that fails part way", ops: givenUpRow(
+			givenUpOp{kind: opFill, n: 1}, givenUpOp{kind: opAge, n: 1}, givenUpOp{kind: opKeep}, givenUpOp{kind: opExpired}, givenUpOp{kind: opDrain, listener: l0})},
+		// The filler between the two copies keeps the walk's held read (failWalk) from also holding a
+		// drain's read of the second copy back at its sequence.
+		{name: "an adopted record, then a walk that fails part way", want: ends, ops: givenUpRow(
 			givenUpOp{kind: opFresh}, givenUpOp{kind: opKeep, lane: other}, givenUpOp{kind: opPass, listener: l0}, givenUpOp{kind: opRestart, listener: l0},
-			givenUpOp{kind: opKeep}, givenUpOp{kind: opKeep}, givenUpOp{kind: opFailWalk}, givenUpOp{kind: opPass, listener: l0},
+			givenUpOp{kind: opKeep}, givenUpOp{kind: opFill, n: 1}, givenUpOp{kind: opKeep}, givenUpOp{kind: opFailWalk}, givenUpOp{kind: opPass, listener: l0},
 			givenUpOp{kind: opDrain, listener: l0})},
 	}
 	for i, row := range fixed {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			newGivenUpRun(t, "fixed-"+strconv.Itoa(i)).play(row.ops, row.name, row.removes)
+			newGivenUpRun(t, "fixed-"+strconv.Itoa(i)).play(row.ops, row.name, row.want)
 		})
 	}
 	var removed atomic.Int64
@@ -537,15 +562,21 @@ func TestNoKeptCopyIsSkippedWithoutANotice(t *testing.T) {
 			ops := givenUpSeed(seed, 24, 4)
 			t.Logf("seed %d plays %v", seed, ops)
 			run := newGivenUpRun(t, "seed-"+strconv.FormatUint(seed, 10))
-			run.play(ops, fmt.Sprintf("seed %d", seed), false)
+			run.play(ops, fmt.Sprintf("seed %d", seed), ends)
 			removed.Add(int64(run.removed))
 		})
 	}
 }
 
+// givenUpR19 keeps a copy, stores a filler past it and removes every message below the filler, as
+// age removes them, then keeps a second copy and drains the lane on listener 0: the drain's read
+// from the lane's cursor starts below the stream's first sequence, so it gives the stretch that
+// held the first copy up (below_base), and the second copy waits. The stream then changes, two
+// copies are kept with filler between them, the steps between run, the keep windows end, and the
+// last drain runs.
 func givenUpR19(change givenUpOp, between []givenUpOp, last givenUpOp) []givenUpOp {
 	ops := []givenUpOp{
-		{kind: opFresh}, {kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep}, {kind: opDrain, listener: 0},
+		{kind: opFresh}, {kind: opKeep}, {kind: opFill, n: 1}, {kind: opAge, n: 1}, {kind: opKeep}, {kind: opDrain, listener: 0},
 		change, {kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep},
 	}
 	ops = append(ops, between...)

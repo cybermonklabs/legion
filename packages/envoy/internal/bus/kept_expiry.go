@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/streamfloor"
 )
 
@@ -33,18 +34,26 @@ type Keep struct {
 	Since    time.Time
 	Receipts bool
 	Receipt  KeptReceipt
+	Origin   string
+	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
+	// header took it past the server's max payload, and is given that copy. No header carries it.
+	OriginDropped func(contracts.Envelope)
 }
 
 const (
-	KeptSinceHeader       = "Envoy-Keep-Since"
-	KeptReceiptsHeader    = "Envoy-Keep-Receipts"
-	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
-	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
-	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
+	KeptSinceHeader          = "Envoy-Keep-Since"
+	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
+	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
+	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
+	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
+	KeptReceiptProjectHeader = "Envoy-Receipt-Project"
 )
 
 type KeptReceipt struct {
 	ID, Key, Role string
+	// Project is the authenticated recipient of a take receipt for an anonymous daemon outbox frame.
+	// Older stored receipts have no project header and still name their sender in the frame.
+	Project string
 }
 
 func KeepFor(keepFor time.Duration, key string) Keep {
@@ -54,19 +63,34 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 	return Keep{For: keepFor, Key: key}
 }
 
-func KeepOf(header nats.Header) Keep {
-	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true"}
+func ForwardKeep(origin string, keep Keep) Keep {
+	keep.Origin = origin
+	return keep
+}
+
+func KeepOf(subject string, header nats.Header) Keep {
+	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
 	if receipt := (KeptReceipt{ID: header.Get(KeptReceiptIDHeader), Key: header.Get(KeptReceiptKeyHeader),
-		Role: header.Get(KeptReceiptRoleHeader)}); receipt.ID != "" && receipt.Key != "" && receipt.Role != "" {
+		Role: header.Get(KeptReceiptRoleHeader), Project: header.Get(KeptReceiptProjectHeader)}); receipt.ID != "" && receipt.Key != "" && receipt.Role != "" {
 		keep.Receipt = receipt
 	}
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
+	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && originHeaderTrusted(subject) {
+		keep.Origin = origin
+	}
 	return keep
+}
+
+func originHeaderTrusted(subject string) bool {
+	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
+		return session != "" && !strings.Contains(session, ".")
+	}
+	return ListenerOwnLaneOf(subject) != ""
 }
 
 func (k Keep) header() nats.Header {
@@ -77,9 +101,9 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() {
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
 		if header == nil {
-			header = make(nats.Header, 5)
+			header = make(nats.Header, 6)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
@@ -91,6 +115,12 @@ func (k Keep) header() nats.Header {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
 			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
 			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
+			if k.Receipt.Project != "" {
+				header.Set(KeptReceiptProjectHeader, k.Receipt.Project)
+			}
+		}
+		if k.Origin != "" {
+			header.Set(native.HeaderOriginSubject, k.Origin)
 		}
 	}
 	return header
@@ -187,8 +217,12 @@ func ValidDispatchPost(post listenerwire.DispatchPost) bool {
 	return err == nil && parsed.String() == post.ID
 }
 
-func KeptExpiryMsgID(role string, seq uint64) string {
-	return "envoy.kept-expired." + role + "." + strconv.FormatUint(seq, 10)
+// KeptExpiryMsgID is the message id of the expiry notice of role's kept copy at seq, which carries
+// the event eventID. The event names the copy beside its sequence: a notification stream restored
+// or made again can store another event at the same sequence within the kept-notices stream's
+// duplicate window, and that event's notice must be stored as a notice of its own.
+func KeptExpiryMsgID(role string, seq uint64, eventID string) string {
+	return "envoy.kept-expired." + role + "." + strconv.FormatUint(seq, 10) + "." + eventID
 }
 
 const keptAttemptSeparator = ":attempt:"
@@ -247,7 +281,7 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
+	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence, notice.EventID)
 	if _, err := c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID)); err != nil {
 		return err
 	}
@@ -257,7 +291,9 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 // The reasons a drain gives a stretch up (KeptLaneGivenUp.Reason).
 const (
 	// KeptGivenUpBelowFloor: a read by the lane's subject would start below the read floor, so the
-	// stretch may still hold copies, unread.
+	// stretch may still hold copies, unread. A listener of this build reads a lane from its cursor
+	// however old and writes no such notice; Dispatch still reads the reason in a notice an older
+	// listener stored.
 	KeptGivenUpBelowFloor = "below_floor"
 	// KeptGivenUpBelowBase: the stretch starts below the stream's first sequence, or below the
 	// first sequence the sweep's coverage starts at, so it may have held copies that left the
@@ -275,7 +311,8 @@ const (
 // lies in a notice stored before it. The stretch may hold copies no read named, or none: the drain
 // cannot tell. Every copy there leaves with no dead letter or expiry notice of its own. Floor is
 // the read floor, the first sequence a read by subject may start at, stored at FloorAt (Unix
-// milliseconds, 0 when unknown), when the drain read it for this notice, and 0 otherwise.
+// milliseconds, 0 when unknown), when the drain read it for this notice, and 0 otherwise: only an
+// older listener's below_floor notice carries one.
 // Claiming and ForwardUnconfirmed carry the cursor's claim when the copy it names lies in the
 // stretch: a copy a forward to the role's holder began and no walk confirmed. KeepFor is the lane's
 // keep time, empty for the role's default lane.

@@ -178,11 +178,13 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	merged := parentPullJSON(9, "the work", "legion/work", headOf(9), "closed")
 	merged["merged_at"], merged["merge_commit_sha"] = "2026-12-04T00:00:00Z", fmt.Sprintf("%040x", 0xa009)
 	transferred := parentPullJSON(12, "the work", "legion/work", headOf(12), "open")
-	transferred["head"].(map[string]any)["repo"] = map[string]any{"full_name": "elsewhere/widgets"}
-	transferred["base"].(map[string]any)["repo"] = map[string]any{"full_name": "elsewhere/widgets"}
+	transferred["id"] = testPullRequestID("elsewhere/widgets", 12)
+	transferred["head"].(map[string]any)["repo"] = repositoryJSON("elsewhere/widgets", testRepositoryID("elsewhere/widgets"))
+	transferred["base"].(map[string]any)["repo"] = repositoryJSON("elsewhere/widgets", testRepositoryID("elsewhere/widgets"))
 	renamed := parentPullJSON(8, "the work", "legion/work", headOf(8), "open")
-	renamed["head"].(map[string]any)["repo"] = map[string]any{"full_name": "acme/renamed"}
-	renamed["base"].(map[string]any)["repo"] = map[string]any{"full_name": "acme/renamed"}
+	renamed["id"] = testPullRequestID(forkRepo, 8)
+	renamed["head"].(map[string]any)["repo"] = repositoryJSON("acme/renamed", testRepositoryID(forkRepo))
+	renamed["base"].(map[string]any)["repo"] = repositoryJSON("acme/renamed", testRepositoryID(forkRepo))
 	servePulls(t, fake, reads, map[string]map[string]any{
 		parentRepo + "#22415":  parentPullJSON(22415, "the work", "legion/work", headOf(22415), "open"),
 		parentRepo + "#9":      merged,
@@ -378,7 +380,7 @@ func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 		if row.state == "merged" {
 			head.MergeCommitSHA, head.MergedAt = fmt.Sprintf("%040x", 0xa000+row.number), &updated
 		}
-		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(head)); err != nil {
 			t.Fatalf("store (%s, %d): %v", repo, row.number, err)
 		}
 	}
@@ -389,7 +391,7 @@ func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 	for number := 9; number <= 13; number++ {
 		pulls[fmt.Sprintf("%s#%d", parentRepo, number)] = parentPullJSON(number, "the work", "legion/"+issue, fmt.Sprintf("%040x", number), "open")
 		own := parentPullJSON(number, "the work", "legion/"+issue, fmt.Sprintf("%040x", number), "open")
-		own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+		own["id"], own["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, number), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 		pulls[fmt.Sprintf("%s#%d", forkRepo, number)] = own
 	}
 	servePulls(t, fake, reads, pulls)
@@ -798,7 +800,7 @@ func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	serveForkOf(t, fake, forkRepo, parentRepo)
 	pull := parentPullJSON(14, "the work", "legion/work", fmt.Sprintf("%040x", 14), "open")
 	pull["html_url"] = "https://github.com/" + sibling + "/pull/14"
-	pull["base"].(map[string]any)["repo"] = map[string]any{"full_name": sibling}
+	pull["id"], pull["base"].(map[string]any)["repo"] = testPullRequestID(sibling, 14), repositoryJSON(sibling, testRepositoryID(sibling))
 	reads := &parentReads{}
 	servePulls(t, fake, reads, map[string]map[string]any{sibling + "#14": pull})
 	var buffer lockedBuffer

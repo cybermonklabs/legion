@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,13 +88,16 @@ func TestNoListenerStoresMoreGivenUpNoticesThanItsHourlyCap(t *testing.T) {
 }
 
 // TestAGiveUpPastTheCapLeavesTheStretchUnreadAndCountsIt keeps one copy no drain ended on each of
-// two lanes, lets the floor pass both, and runs two passes with one token in the listener's
-// given-up budget. Before the first walk the refusal series must already be exported at 0, as the
-// listener declares it at its start (a series whose first sample is its first refusal is dropped by
-// Managed Prometheus). One lane must get its notice; the other must get none, keep its cursor
-// before its stretch, and the refusal must be counted. Once the budget holds a token again, a pass
-// must give the second lane up. The control row has no budget: both lanes get their notices in the
-// first passes and nothing is counted.
+// two lanes, then a filler and an ended copy of another role past them, and runs a pass, which names
+// both copies and leaves them waiting for a holder. The stream then removes every message below the
+// filler, as age removes them, so a drain of either lane reads from its cursor below the stream's
+// first sequence and gives the stretch that held its copy up (below_base). Two passes then run with
+// one token in the listener's given-up budget. Before the first walk the refusal series must already
+// be exported at 0, as the listener declares it at its start (a series whose first sample is its
+// first refusal is dropped by Managed Prometheus). One lane must get its notice; the other must get
+// none, keep its cursor before its copy, and the refusal must be counted. Once the budget holds a
+// token again, a pass must give the second lane up. The control row has no budget: both lanes get
+// their notices in the two passes after the removal and nothing is counted.
 func TestAGiveUpPastTheCapLeavesTheStretchUnreadAndCountsIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -106,17 +110,20 @@ func TestAGiveUpPastTheCapLeavesTheStretchUnreadAndCountsIt(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			harness := newListenerDeliveryHarness(t)
-			cfg := harness.config
-			ctx := testwait.Context(t)
+			cfg, client, ctx := harness.config, harness.client, testwait.Context(t)
 			roles := []string{"given-up-cap-first", "given-up-cap-second"}
+			stuck := make(map[string]uint64, len(roles))
 			for _, role := range roles {
-				keepUnended(t, harness.client, role)
+				stuck[role] = keepUnended(t, client, role)
 			}
-			time.Sleep(2 * time.Second)
-			cfg.keptFloorAge = time.Second
-			if _, err := harness.client.JS().Publish(sweepBlockFiller, []byte("{}"), natsgo.Context(ctx)); err != nil {
+			filler, err := client.JS().Publish(sweepBlockFiller, []byte("{}"), natsgo.Context(ctx))
+			if err != nil {
 				t.Fatalf("store a message past the copies: %v", err)
 			}
+			// A kept message past the filler, which the first pass reads through: the passes after the
+			// removal go on from that pass's state, which names both copies, rather than list the
+			// lanes again.
+			keepEnded(t, client, "given-up-cap-other", 0)
 			var budget *keptGivenUpBudget
 			if row.capped {
 				budget = &keptGivenUpBudget{tokens: 1, at: time.Now().Add(time.Hour)}
@@ -144,6 +151,21 @@ func TestAGiveUpPastTheCapLeavesTheStretchUnreadAndCountsIt(t *testing.T) {
 			}
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, cfg, sweep)
+			for _, role := range roles {
+				if !slices.ContainsFunc(sweep.held.lanes[role][0], func(c walkedKeptCopy) bool { return c.seq == stuck[role] }) {
+					t.Fatalf("UNKNOWN: after the first pass the sweep does not name role %s's copy at %d, so no drain need read the lane once the copy leaves the stream", role, stuck[role])
+				}
+			}
+			if got, counted := noticed(), countedCapped(); got != 0 || counted != 0 {
+				t.Fatalf("UNKNOWN: the first pass, with both copies still in the stream, gave up %d lanes and counted %d refusals, want none", got, counted)
+			}
+			if err := client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: filler.Sequence}, natsgo.Context(ctx)); err != nil {
+				t.Fatalf("remove the messages below %d from the stream, as age removes them: %v", filler.Sequence, err)
+			}
+			if _, first, _, err := client.StreamPosition(ctx); err != nil || first != filler.Sequence {
+				t.Fatalf("UNKNOWN: the stream's first sequence is %d (%v), want %d, past both copies %v", first, err, filler.Sequence, stuck)
+			}
+			sweepAgain(t, cfg, sweep)
 			sweepAgain(t, cfg, sweep)
 			if !row.capped {
 				if got, counted := noticed(), countedCapped(); got != len(roles) || counted != 0 {
@@ -153,6 +175,18 @@ func TestAGiveUpPastTheCapLeavesTheStretchUnreadAndCountsIt(t *testing.T) {
 			}
 			if got, counted := noticed(), countedCapped(); got != 1 || counted < 1 {
 				t.Fatalf("with one token the passes gave up %d lanes and counted %d refusals, want one lane and at least one refusal", got, counted)
+			}
+			for _, role := range roles {
+				if len(givenUpNoticesOf(t, client, role)) != 0 {
+					continue
+				}
+				cursor, err := client.ReadKeptRoleCursor(ctx, role)
+				if err != nil {
+					t.Fatalf("read role %s's cursor: %v", role, err)
+				}
+				if cursor.Cursor.Kept >= stuck[role] || cursor.Cursor.GivenUp != "" {
+					t.Fatalf("past the cap role %s's cursor is %+v, want it left before its copy at %d, which no notice holds", role, cursor.Cursor, stuck[role])
+				}
 			}
 			budget.mu.Lock()
 			budget.tokens = 1

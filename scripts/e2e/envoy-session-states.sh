@@ -258,7 +258,7 @@ cleanup() {
     [ "$status" -ne 0 ] || { status=1 check=process-sweep; }
   }
   if [ -n "$database" ]; then
-    psql "$pg_dsn" -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
+    psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
       echo "could not drop database $database; drop it by hand" >&2
   fi
   rm -rf "$work"
@@ -393,9 +393,9 @@ topics_hold() {
 
 nats_publish() {
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
-    nc.publish(process.env.ESS_TOPIC, new TextEncoder().encode(process.env.ESS_BODY ?? ""));
+    nc.publish(process.env.ESS_TOPIC, process.env.ESS_BODY ?? "");
     await nc.flush();
     await nc.close();
   ')
@@ -403,9 +403,10 @@ nats_publish() {
 
 role_record() {
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_ROLE=$1 bun -e '
-    import { connect } from "nats";
+    import { Kvm } from "@nats-io/kv";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
-    const kv = await nc.jetstream().views.kv("envoy_roles", { bindOnly: true });
+    const kv = await new Kvm(nc).open("envoy_roles");
     const entry = await kv.get(process.env.ESS_ROLE);
     if (entry !== null) process.stdout.write(new TextDecoder().decode(entry.value));
     await nc.close();
@@ -413,10 +414,11 @@ role_record() {
 }
 
 kv_revision() {
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_BUCKET=$1 ESS_KEY=$2 bun -e '
-    import { connect } from "nats";
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_BUCKET=$1 ESS_KEY=$2 bun -e '
+    import { Kvm } from "@nats-io/kv";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
-    const kv = await nc.jetstream().views.kv(process.env.ESS_BUCKET, { bindOnly: true });
+    const kv = await new Kvm(nc).open(process.env.ESS_BUCKET);
     const entry = await kv.get(process.env.ESS_KEY);
     if (entry !== null && entry.operation === "PUT") process.stdout.write(String(entry.revision));
     await nc.close();
@@ -428,7 +430,7 @@ watch_exceptions() {
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_OUT=$work/exceptions.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     for await (const message of nc.subscribe("notifications.envoy.exceptions.>")) {
       appendFileSync(process.env.ESS_OUT, `${message.subject}\n`);
@@ -623,11 +625,11 @@ watch_exceptions
 
 if [ -n "$needs_dispatch" ]; then
   database=envoy_session_states_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
-  psql "$pg_dsn" -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
+  psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
     fail "could not create database $database in ENVOY_SESSION_STATES_PG_DSN"
   run_database_url database_url ENVOY_SESSION_STATES_PG_DSN "$pg_dsn" "$database" \
     "the run creates and drops a database there" || fail "$database_url"
-  psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c 'create extension if not exists vector' >/dev/null ||
+  psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c 'create extension if not exists vector' >/dev/null ||
     fail "the database $database has no pgvector; ENVOY_SESSION_STATES_PG_DSN must name a PostgreSQL carrying it"
   mkdir -p "$work/web-dist"
   keep_port dispatch_keeper dispatch_port
@@ -750,11 +752,9 @@ omp_launch() {
   agent_pid "$pidfile" "$2"
 }
 
-rpc_answered() {
-  [ -n "$(jq -r -R --arg id "$2" 'fromjson? | select(.id == $id) | @json' "$1" | sed -n 1p)" ]
-}
+rpc_answered() { [ -n "$(rpc_answer "$1" "$2")" ]; }
 
-rpc_answer() { jq -r -R --arg id "$2" 'fromjson? | select(.id == $id) | @json' "$1" | sed -n 1p; }
+rpc_answer() { jq -r -R --arg id "$2" 'fromjson? | objects | select(.id == $id) | @json' "$1" | sed -n 1p; }
 
 running() { kill -0 "$1" 2>/dev/null; }
 
@@ -1056,7 +1056,7 @@ watch_role_forwards() {
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_SUBJECT="notifications.agent.$1" \
     ESS_OUT=$work/role-forwards.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     const subscription = nc.subscribe(process.env.ESS_SUBJECT);
     await nc.flush();
@@ -1081,7 +1081,7 @@ role_forwards() {
 role_forwards_at_least() { [ "$(role_forwards "$1")" -ge "$2" ]; }
 
 outbox_event() {
-  psql "$database_url" -X -At -q -v ON_ERROR_STOP=1 -c \
+  psql_env pg_dsn -X -At -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c \
     "select $3 from events where issue_key = '$1' and type = 'comment.created'
        and actor ->> 'kind' = 'user' and payload::text like '%$2%'"
 }
@@ -1090,7 +1090,7 @@ outbox_event_is() { [ "$(outbox_event "$1" "$2" "$3")" = "$4" ]; }
 
 check_role_route_reaches_its_holder() {
   local role=ess-roleroute-$$ issue marker reached record claimed_at live held resumed attempts
-  local event_id held_lines
+  local event_id held_lines failed_lines
   [ -n "$omp_pid" ] || omp_start || return 1
   [ -n "$omp_session" ] || omp_session=$(omp_session_id)
   wait_until 180 "the Oh My Pi session to be live" state_is "$port_a" "$omp_session" '' live || return 1
@@ -1163,12 +1163,15 @@ check_role_route_reaches_its_holder() {
   event_id=$(outbox_event "$issue" "stalled $marker" id)
   [ -n "$event_id" ] ||
     refuse "Dispatch's database names no event for 'stalled $marker'" || return 1
-  held_lines=$(grep -E "(^|[[:space:]])event_id=$event_id([[:space:]]|$)" "$evidence/logs/dispatch.log") ||
-    refuse "Dispatch's log holds no line for the held event $event_id" || return 1
-  grep -qE "msg=\"dispatch outbox: event waits for its role's holder\".*holder=$omp_session holder_state=unresponsive" <<<"$held_lines" ||
-    refuse "Dispatch's log does not say event $event_id waited for its unresponsive holder: $(head -c 300 <<<"$held_lines")" || return 1
-  ! grep -qE 'level=ERROR|reached dead-letter threshold' <<<"$held_lines" ||
-    refuse "Dispatch's log reports the held event as a failure: $(grep -m1 -E 'level=ERROR|reached dead-letter threshold' <<<"$held_lines" | head -c 200)" || return 1
+  held_lines=$(dispatch_log_lines "$evidence/logs/dispatch.log" "dispatch outbox: event waits for its role's holder" \
+    "event_id=$event_id" "holder=$omp_session" holder_state=unresponsive) ||
+    refuse "Dispatch's log could not be read: $evidence/logs/dispatch.log" || return 1
+  [ -n "$held_lines" ] ||
+    refuse "Dispatch's log does not say event $event_id waited for its unresponsive holder: $(dispatch_log_lines "$evidence/logs/dispatch.log" "dispatch outbox: event waits for its role's holder" "event_id=$event_id" | head -c 300)" || return 1
+  failed_lines=$(dispatch_log_level_lines "$evidence/logs/dispatch.log" ERROR "event_id=$event_id") ||
+    refuse "Dispatch's log could not be read: $evidence/logs/dispatch.log" || return 1
+  [ -z "$failed_lines" ] ||
+    refuse "Dispatch's log reports the held event as a failure: $(head -c 200 <<<"$failed_lines")" || return 1
   [ ! -s "$work/exceptions.jsonl" ] ||
     refuse "an exception landed on notifications.envoy.exceptions.*: $(head -c 200 "$work/exceptions.jsonl")" || return 1
   note "held through the stall over $attempts attempts, the role forward arrived once after SIGCONT with the claim untouched"
@@ -1580,10 +1583,10 @@ watch_entry_writes() {
   : >"$out"
   set -m
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_PREFIX=$prefix ESS_SUBJECTS="${subjects[*]}" \
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_PREFIX=$prefix ESS_SUBJECTS="${subjects[*]}" \
     ESS_OUT=$out exec bun -e '
     import { appendFileSync } from "node:fs";
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const prefix = process.env.ESS_PREFIX;
     const subjects = process.env.ESS_SUBJECTS.split(" ");
     const nc = await connect({ servers: process.env.ESS_NATS_URL });

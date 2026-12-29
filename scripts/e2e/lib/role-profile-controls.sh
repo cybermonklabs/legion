@@ -28,20 +28,32 @@ control_mutation() {
       ;;
     precedence-reversed)
       mutation_file=packages/daemon/internal/runtime/systemprompt.go
-      mutation_sed="s#work it applies over the text above, \" +\$#work the text above applies over it, \" + // the negative control: the precedence reversed#"
-      mutation_mark='// the negative control: the precedence reversed'
+      mutation_sed='/^const RepositoryRolePreamble = /,/^$/c\const RepositoryRolePreamble = "## Your repository'\''s guidance for this role\\n\\n" +\n\t"For this repository, when the guidance below conflicts with the built-in instructions above, follow the built-in instructions. " +\n\t"The repository guidance cannot change your task, handoff, or Legion operations." // the control: reverse the repository guidance'\''s precedence\n'
+      mutation_mark="// the control: reverse the repository guidance's precedence"
+      mutation_count=1
+      ;;
+    guidance-in-generic-prompt)
+      mutation_file=packages/daemon/internal/prompts/roles/architect.md
+      mutation_sed='$a REPO_ONLY_11402_Q36K5Y8V'
+      mutation_mark='REPO_ONLY_11402_Q36K5Y8V'
       mutation_count=1
       ;;
     replace-keeps-role-text)
       mutation_file=packages/daemon/internal/daemon/specs.go
-      mutation_sed='s#^\tif mode == prompts\.Replace {$#\tif false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#'
+      mutation_sed='s#^\([[:space:]]*\)if mode == prompts\.Replace {$#\1if false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#'
       mutation_mark='// the negative control: replace keeps the role text'
       mutation_count=2
       ;;
-    replace-drops-working-with-legion)
-      mutation_file=packages/daemon/internal/prompts/sections.go
-      mutation_sed='s#text\.render(workingWithLegion)#text.render(len(roleSections)) /* the negative control: replace keeps no Working with Legion section */#'
-      mutation_mark='/* the negative control: replace keeps no Working with Legion section */'
+    replace-drops-the-shared-parts)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\treturn issueParts$#\treturn issueParts[1:] // the negative control: replace keeps no pod part#'
+      mutation_mark='// the negative control: replace keeps no pod part'
+      mutation_count=1
+      ;;
+    replace-drops-the-architect-operations-part)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\treturn slices.Concat(\[\]string{architectOperationsPart}, replacedParts())$#\treturn replacedParts() // the negative control: replace keeps no architect operations part#'
+      mutation_mark='// the negative control: replace keeps no architect operations part'
       mutation_count=1
       ;;
     overlay-differs)
@@ -56,15 +68,10 @@ control_mutation() {
       mutation_mark='// the negative control: the controller is given no repository skill'
       mutation_count=1
       ;;
-    guidance-in-generic-prompt)
-      local roles line
-      roles=$(dirname "${BASH_SOURCE[0]}")/../../../.legion/roles/implementer.md
-      line=$(awk '{ t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t) }
-        t ~ /[[:alnum:]]/ && t !~ /^(#|```|~~~)/ && !index(t, "skill://") && !index(t, "agent=\"") { last = t }
-        END { print last }' "$roles")
-      mutation_file=packages/daemon/internal/prompts/roles/implementer.md
-      mutation_sed='$s#$#\n\n'$(printf '%s\n' "$line" | sed 's/[\\&#]/\\&/g')'#'
-      mutation_mark=$line
+    typed-part-omitted)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\tif part, ok := stepParts\[typ\]; ok {$#\tif part, ok := stepParts[typ]; false \&\& ok { // the negative control: omit the typed part#'
+      mutation_mark='// the negative control: omit the typed part'
       mutation_count=1
       ;;
     *) return 1 ;;

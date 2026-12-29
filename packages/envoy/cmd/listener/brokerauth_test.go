@@ -162,7 +162,9 @@ func jobAnswer(session, scope, jkt string, projects ...string) ciphertoken.Intro
 func brokerTokenRequest(t *testing.T, caller *ciphertokentest.Caller, method, path, token, body string) *http.Request {
 	t.Helper()
 	signed := caller.Signed(t, method, listenerBrokerOrigin+path, token)
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	ctx, hangUp := context.WithCancel(context.Background())
+	context.AfterFunc(testwait.Context(t), hangUp)
+	request := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", signed.Header.Get("Authorization"))
@@ -650,6 +652,15 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 				Origin:           "http://listener.example-tailnet.ts.net:9020",
 				ProofOrigins:     []string{"https://listener.internal.example", "http://10.0.0.7:9020"},
 			},
+		},
+		{
+			name: "a broker at a spelling of localhost that Go sends to HTTP_PROXY",
+			env: map[string]string{
+				EnvBrokerURL:              "http://LOCALHOST:8443",
+				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				EnvPublicURL:              "https://listener.example",
+			},
+			wantMissing: []string{EnvBrokerURL, "HTTP_PROXY"},
 		},
 		{
 			name:        "proof origins alone name the broker",

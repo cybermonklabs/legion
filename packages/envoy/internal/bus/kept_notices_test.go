@@ -2,7 +2,9 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -154,6 +156,42 @@ func TestANoticeTheMissingKeptNoticesStreamCannotStoreIsUnavailable(t *testing.T
 	}
 	if got := stored.State.Subjects; len(got) != 2 || got[KeptNoticeGivenUpSubject(role)] != 1 || got[KeptNoticeExpiredSubject(role)] != 1 {
 		t.Fatalf("%s holds %v, want one notice of each kind", topology.KeptNoticesStream, got)
+	}
+}
+
+// TestTwoEventsExpiredAtOneReusedSequenceEachStoreANotice stores the expiry notice of event A at
+// role reviewer's copy 42, then the notice of event B at the same sequence, as after the
+// notification stream was restored to a snapshot before 42 or made again and B was stored there,
+// within the kept-notices stream's duplicate window. Dispatch's durable must hand over both
+// notices, A's and then B's: a message id that names only the role and the sequence makes the
+// stream answer B's publish with A's stored notice, and B's copy ends with no notice of its own.
+// The control repeats A's notice, which the stream stores once.
+func TestTwoEventsExpiredAtOneReusedSequenceEachStoreANotice(t *testing.T) {
+	t.Parallel()
+	client, ctx := keptNoticesClient(t)
+	makeKeptNotices(t, client, true)
+	const role = "reviewer"
+	a := KeptCopyExpiry{EventID: "event-a", SourceEventID: "1", Role: role, Attempt: 1, DedupeKey: "d-a", Sequence: 42, KeptAt: 1, DroppedAt: 2}
+	b := KeptCopyExpiry{EventID: "event-b", SourceEventID: "2", Role: role, Attempt: 1, DedupeKey: "d-b", Sequence: 42, KeptAt: 3, DroppedAt: 4}
+	for _, notice := range []KeptCopyExpiry{a, a, b} {
+		if err := client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+			t.Fatalf("store the expiry notice of event %s at %d: %v", notice.EventID, notice.Sequence, err)
+		}
+	}
+	taken, err := client.TakeKeptNotices(ctx, 10)
+	if err != nil {
+		t.Fatalf("take the notices: %v", err)
+	}
+	var events []string
+	for _, msg := range taken {
+		var notice KeptCopyExpiry
+		if err := json.Unmarshal(msg.Data, &notice); err != nil {
+			t.Fatalf("decode the notice at %d: %v", msg.StreamSeq, err)
+		}
+		events = append(events, notice.EventID)
+	}
+	if want := []string{a.EventID, b.EventID}; !slices.Equal(events, want) {
+		t.Fatalf("Dispatch's durable hands over the notices of events %v, want %v: one notice for each event expired at sequence %d", events, want, a.Sequence)
 	}
 }
 

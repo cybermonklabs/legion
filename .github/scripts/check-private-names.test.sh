@@ -458,8 +458,8 @@ check "names docs-pages.yaml's site_names job, over the built site" \
   "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
 check "names the two publish jobs that scan release notes" \
   "$(contains "$out" "the publish jobs in worker-image\.yaml and release-envoy-listener\.yaml over their changelog entries")"
-check "names the publisher that scans the packed Pi Legion package" \
-  "$(contains "$out" "worker-image\.yaml's publish job over the whole packed pi-legion package")"
+check "names the publisher that scans the packed Pi Legion and Pi Dispatch packages" \
+  "$(contains "$out" "worker-image\.yaml's publish job over the whole packed pi-legion and pi-dispatch packages")"
 check "names the Claude Code plugin paths and the packed Codex plugin" \
   "$(contains "$out" "the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
 check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
@@ -521,6 +521,25 @@ check "the linked violation is reported at its logical path" \
   "$(is "$status:$(contains "$out" 'docs/planted\.md:1: names a private internal host')" 1:true)"
 check "the clean link and lockfile pass" "$(is "$(contains "$out" 'docs/(clean\.md|go\.sum):')" false)"
 check "the runfiles tree is not copied" "$(test ! -e "$run_tmp/root" && echo true || echo false)"
+
+echo "case: a prefilter worker's failed search refuses the scan"
+# Fail grep only inside a prefilter worker. Other searches still use the real grep.
+mkdir -p "$work/prefilter-fails"
+{
+  printf '#!/usr/bin/env bash\nREAL_GREP=%q\n' "$(command -v grep)"
+  cat <<'GREP'
+[ -z "${PRIVATE_NAME_SCAN_SLOT:-}" ] || { echo "grep: the case refuses this search" >&2; exit 2; }
+exec "$REAL_GREP" "$@"
+GREP
+} > "$work/prefilter-fails/grep"
+chmod +x "$work/prefilter-fails/grep"
+status=0
+out=$(PATH="$work/prefilter-fails:$PATH" run_bazel_scan 2>&1) || status=$?
+check "a failed prefilter worker refuses the scan" "$(is "$status" 2)"
+check "names the prefilter search that failed" \
+  "$(contains "$out" '^check-private-names: the search with xargs failed (exit 123)$')"
+
+echo "case: an unresolved runfile refuses the scan"
 ln -s "$runroot/docs/no-such-input" "$runroot/docs/broken.md"
 status=0
 out=$(run_bazel_scan 2>&1) || status=$?

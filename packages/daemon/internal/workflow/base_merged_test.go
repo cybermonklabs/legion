@@ -1,20 +1,16 @@
 package workflow
 
 import (
-	"context"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
@@ -35,7 +31,6 @@ func TestPullRequestMergeLeavesOtherIssuesUnchanged(t *testing.T) {
 	}{
 		{name: "case 1: Y in merging alone waits in verifying", at: phase.Merging},
 		{name: "case 2: Y in merging with its child Z waits in verifying", at: phase.Merging, child: true},
-		{name: "case 3: Y in reviewing with its child Z", at: phase.Reviewing, child: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,16 +46,8 @@ func TestPullRequestMergeLeavesOtherIssuesUnchanged(t *testing.T) {
 			}
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 12, MergeSHA: "merge-12"}
-			applyMerge := func(id string) {
-				t.Helper()
-				if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", id, merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
-					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
-				}
-			}
-
-			applyMerge("merged")
-			applyMerge("merged-again")
+			takeMergeIssue(t, pool, engine, bmY, "sjawhar/legion", 12, "merge-12", bmY+"-head")
+			settleOnce(t, pool, engine, bmY)
 
 			for _, key := range bystanders {
 				if after := bystanderOf(t, pool, key); !reflect.DeepEqual(after, before[key]) {
@@ -68,22 +55,11 @@ func TestPullRequestMergeLeavesOtherIssuesUnchanged(t *testing.T) {
 				}
 			}
 
-			merged := noticesOf(t, pool, bmY, "pr-merged")
-			switch {
-			case tc.at == phase.Reviewing:
-				if got := issueAt(t, pool, bmY); got != phase.Reviewing {
-					t.Fatalf("Y stands in %s after its merge, want reviewing", got)
-				}
-				if len(merged) != 1 || !strings.Contains(merged[0].Reason, "sjawhar/legion#12") {
-					t.Fatalf("Y's pr-merged notices = %+v, want one naming sjawhar/legion#12", merged)
-				}
-			default:
-				if got := issueAt(t, pool, bmY); got != phase.Verifying {
-					t.Fatalf("Y stands in %s after its merge, want verifying", got)
-				}
-				if len(merged) != 0 {
-					t.Fatalf("Y's pr-merged notices = %+v, want none: the merge takes the awaitsMerge path", merged)
-				}
+			if got := issueAt(t, pool, bmY); got != phase.Verifying {
+				t.Fatalf("Y stands in %s after its recorded merge, want verifying", got)
+			}
+			if got := noticesOf(t, pool, bmY, "pr-merged"); len(got) != 0 {
+				t.Fatalf("the recorded final merge queued premature notices: %+v", got)
 			}
 		})
 	}
@@ -113,7 +89,7 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: bmZ, Index: 2})
 		})
-		seedArchitectClaimIn(t, pool, bmY, bmZ, 3, supervise.StateWorking, "")
+		seedArchitectClaimIn(t, pool, bmY, bmZ, 3, supervise.StateWorking)
 		seedPR(t, pool, pullRequest(bmZ, 13, bmBranch))
 	}
 }

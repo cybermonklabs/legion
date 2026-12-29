@@ -16,6 +16,7 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestASettlementAtItsBoundIsStored(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
