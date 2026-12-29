@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +55,9 @@ var taskCopiesFaults = map[string]string{
 	"a-results-omitted": "d-starts-from-the-join",
 	"a-review-omitted":  "d-starts-from-the-join",
 	"one-launch-unread": "one-pod",
+	"d-omits-c":         "d-starts-from-the-join",
+	"e-wrong-opener":    "e-publishes-tested-delivery",
+	"e-tester-main":     "e-publishes-tested-delivery",
 }
 
 var taskCopiesInputLine = regexp.MustCompile(`(?m)^Input (\S+) at ([0-9a-f]{40}): `)
@@ -67,6 +71,7 @@ type taskCopiesLive struct {
 	receipts     map[string]report.Receipt
 	steps        map[string]taskStep
 	participants map[string][]composedWorkerStart
+	deliverE     bool
 }
 
 //nolint:paralleltest // The script supplies one broker and evidence directory.
@@ -80,7 +85,11 @@ func TestTaskCopiesLive(t *testing.T) {
 		evidence = filepath.Join(t.TempDir(), "daemon.log")
 	}
 	t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", filepath.Dir(evidence))
-	f := newComposedOutsideWithServices(t, "task-copies", nil, true, liveCheckout(t), nats)
+	var gitRig atomic.Pointer[tasksRig]
+	f := newComposedOutsideWithServices(t, "task-copies", func(w http.ResponseWriter, req *http.Request) bool {
+		r := gitRig.Load()
+		return r != nil && r.serveTaskGitCommit(w, req, composedSourceRepo)
+	}, true, liveCheckout(t), nats)
 	f.home.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
@@ -100,6 +109,7 @@ func TestTaskCopiesLive(t *testing.T) {
 		repo: f.gitHome, root: t.TempDir(),
 	}
 	r.git = fixturegit.Isolated(t, filepath.Join(r.root, "home"))
+	gitRig.Store(r)
 	control := liveControlOf(t, taskCopiesControlEnv, taskCopiesControls)
 	variable, controls := taskCopiesControlEnv, taskCopiesControls
 	if fault := liveControlOf(t, taskCopiesFaultEnv, taskCopiesFaults); fault != "" {
@@ -115,6 +125,7 @@ func TestTaskCopiesLive(t *testing.T) {
 	l := &taskCopiesLive{
 		liveTasksRun: &liveTasksRun{tasksRig: r, variable: variable, controls: controls, control: control},
 		fixture: f, processes: processes, main: main, participants: map[string][]composedWorkerStart{},
+		deliverE: control == "" || control == "e-wrong-opener" || control == "e-tester-main",
 	}
 	example := f.issue(f.home, "Independent tasks and their joined inputs", "backlog", "")
 	conflict := f.issue(f.home, "Conflicting task inputs", "backlog", "")
@@ -124,12 +135,16 @@ func TestTaskCopiesLive(t *testing.T) {
 		l.selectPlan(example, false)
 		l.twoTasksTwoCopies()
 	})
-	l.check("d-starts-from-the-join", l.dStartsFromTheJoin)
+	var finishExample func()
+	l.check("d-starts-from-the-join", func() { finishExample = l.dStartsFromTheJoin() })
 	l.check("join-conflict-repaired", func() {
 		l.selectPlan(conflict, true)
 		l.twoTasksTwoCopies()
 		l.joinConflictRepaired()
 	})
+	if l.deliverE {
+		l.check("e-publishes-tested-delivery", finishExample)
+	}
 	l.check("one-pod", func() { l.onePod(example.Key, conflict.Key) })
 }
 
@@ -168,6 +183,9 @@ func (l *taskCopiesLive) selectPlan(issue scratchIssue, conflicting bool) {
 		text := fmt.Sprintf("Write %s.txt, the work of task %s.", id, id)
 		if id == "e" {
 			text = "Prepare the branch from its inputs without changing the tree."
+			if !conflicting && l.deliverE {
+				text = "Publish the unchanged joined branch and open its pull request into main."
+			}
 		}
 		from := ""
 		if id != "a" && id != "b" && (id != "c" || len(needs["c"]) != 0) {
@@ -180,6 +198,9 @@ func (l *taskCopiesLive) selectPlan(issue scratchIssue, conflicting bool) {
 		fmt.Fprintf(&markdown, ":::plan_task{#%s%s}\n`legion working-copy --branch %s%s`\n\n%s\n:::\n\n", id, placement, l.branch(id), from, text)
 		task := composedOutsideTask(id, needs[id]...)
 		task["agent"] = id
+		if id == "e" && !conflicting && l.deliverE {
+			task["merges"] = true
+		}
 		plan = append(plan, task)
 		if id != "e" {
 			review := "review-" + id
@@ -189,6 +210,12 @@ func (l *taskCopiesLive) selectPlan(issue scratchIssue, conflicting bool) {
 			task["attests"] = []string{id}
 			plan = append(plan, task)
 		}
+	}
+	if !conflicting && l.deliverE {
+		markdown.WriteString(":::plan_task{#test-e}\nTest the published E branch and report its exact head.\n:::\n\n")
+		test := composedTaskAs("test-e", "tester", "e")
+		test["agent"], test["attests"] = "test-e", []string{"e"}
+		plan = append(plan, test)
 	}
 	doc := l.fixture.home.uploadDocument(l.key, "plan.md", markdown.String())
 	selected := l.fixture.ownerPlan("select-"+l.key, l.key, doc, 1, plan...)
@@ -401,9 +428,18 @@ func (l *taskCopiesLive) prepare(id string, worker composedWorker, baseID string
 		if _, err := os.Stat(l.local(l.key, dir)); !os.IsNotExist(err) {
 			l.t.Fatalf("task %s's copy already exists or could not be checked before the agent opened it: %v", id, err)
 		}
-		l.git.Run(l.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, base)
-		if err := l.pod.runWorkingCopy(worker.start.Claim, branch, false); err != nil {
-			l.t.Fatal(err)
+		if id == "e" && l.deliverE {
+			if remote := l.repo.Head(l.t, branch); remote != "" {
+				l.t.Fatalf("E's branch %s already exists on origin at %s before the producer published it", branch, remote)
+			}
+			if err := l.pod.runWorkingCopyAt(worker.start.Claim, branch, base); err != nil {
+				l.t.Fatal(err)
+			}
+		} else {
+			l.git.Run(l.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, base)
+			if err := l.pod.runWorkingCopy(worker.start.Claim, branch, false); err != nil {
+				l.t.Fatal(err)
+			}
 		}
 		if made, ok := l.copyOf(branch); !ok || made.dir != dir || made.start != base || made.dir == issueDir {
 			l.t.Fatalf("task %s's working-copy command made %+v, want %s at %s in its own directory", id, made, dir, base)
@@ -426,7 +462,7 @@ func (l *taskCopiesLive) prepare(id string, worker composedWorker, baseID string
 	if step.text != "" {
 		step.text = " Input revisions:" + step.text
 	}
-	if l.conflicting && l.control == "no-repair" && id == "d" {
+	if id == "d" && (l.conflicting && l.control == "no-repair" || !l.conflicting && l.control == "d-omits-c") {
 		step.text = ""
 	}
 	l.inPod(dir, "fetch", "--quiet", "origin")
@@ -506,7 +542,7 @@ func (l *taskCopiesLive) walkToD() composedWorker {
 	return d
 }
 
-func (l *taskCopiesLive) dStartsFromTheJoin() {
+func (l *taskCopiesLive) dStartsFromTheJoin() func() {
 	l.t.Helper()
 	d := l.walkToD()
 	l.commitAndReport("d", d, l.prepare("d", d, "a", "c"))
@@ -517,7 +553,7 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 		needs = append(needs, "b")
 	}
 	e := l.start("e", claim.RoleImplementer, needs...)
-	l.prepare("e", e, "d")
+	stepE := l.prepare("e", e, "d")
 	starts := maps.Clone(l.preparedHeads)
 	if l.control == "starts-unrecorded" {
 		delete(starts, "d")
@@ -525,7 +561,7 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 	for _, from := range []struct {
 		task  string
 		holds []string
-	}{{"d", []string{"a", "b", "c"}}, {"e", []string{"a", "b", "c", "d"}}} {
+	}{{"d", []string{"a", "c", "b"}}, {"e", []string{"a", "b", "c", "d"}}} {
 		start := starts[from.task]
 		for _, need := range from.holds {
 			last := l.lasts[need]
@@ -538,6 +574,145 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 		}
 		l.note("%s: %s began at %s with the commits of %v", l.key, from.task, start, from.holds)
 	}
+	issue, receipts := l.key, l.receipts
+	return func() {
+		l.key, l.receipts = issue, receipts
+		l.publishAndTestE(e, stepE)
+	}
+}
+
+func (l *taskCopiesLive) publishAndTestE(e composedWorker, step taskStep) {
+	l.t.Helper()
+	head := l.receipts["d"].Commit
+	if remote := l.repo.Head(l.t, step.branch); remote != "" {
+		l.t.Fatalf("E's origin branch %s was already published at %s", step.branch, remote)
+	}
+	l.inTurn(e)
+	l.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
+	if remote := l.repo.Head(l.t, step.branch); head == "" || remote != head {
+		l.t.Fatalf("E published %s at %s, want D's unchanged accepted head %s", step.branch, remote, head)
+	}
+	credential, err := l.pod.producerCredential(e.start.Claim, e.start.Generation)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	token := credential
+	if l.control == "e-wrong-opener" {
+		token = "fixture-review-credential"
+	}
+	listener := l.fixture.deliveryListener()
+	status, body := dispatchAnswerWith(l.t, l.fixture.home.github, http.MethodPost, "/repos/"+composedSourceRepo+"/pulls", map[string]string{
+		"head": step.branch, "base": "main", "title": l.key + " joined work", "body": l.key,
+	}, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+token) })
+	var object map[string]any
+	if status != http.StatusCreated || json.Unmarshal(body, &object) != nil {
+		l.t.Fatalf("E's producer could not open the pull request: HTTP %d %s", status, body)
+	}
+	number, _ := object["number"].(float64)
+	matching := 0
+	for _, pull := range l.repo.PullRequests() {
+		if pull.Head != step.branch {
+			continue
+		}
+		matching++
+		if pull.OpenedWith != credential || pull.Base != "main" || pull.Number != int(number) || pull.State != "open" {
+			l.t.Fatalf("E's pull request #%d did not record the producer credential and %s into main", pull.Number, step.branch)
+		}
+	}
+	if matching != 1 || number < 1 {
+		l.t.Fatalf("E opened %d pull requests from %s, want exactly one numbered pull", matching, step.branch)
+	}
+	pull := composedPull{issue: l.key, branch: step.branch, base: "main", head: head, number: int(number), object: object}
+	object["user"] = map[string]any{"login": "composed-worker", "type": "User"}
+	object["updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	l.fixture.deliveryObservation(listener, "opened", pull, object)
+	l.held("e-pull-open-before-producer-report", "test-e")
+	l.receipts["e"] = l.fixture.report(e, report.Facts{Summary: "Published the unchanged joined head", Commit: head, Body: "{}", PullRequest: pull.result()})
+	l.fixture.completed(l.key+"-reported-e", l.key, e, l.receipts["e"])
+	testwait.WithinPolling(l.t, 30*time.Second, testwait.Poll, "Dispatch to observe E's opened pull at the published head", func() bool {
+		return slices.ContainsFunc(l.workflow("e-open-pull").PullRequests, func(got composedOutsidePull) bool {
+			return got.Repository == composedSourceRepo && got.Number == pull.number && got.Head == pull.head
+		})
+	})
+
+	tester := l.start("test-e", claim.RoleTester, "e")
+	if tester.start.Claim == e.start.Claim || tester.start.Session == e.start.Session {
+		l.t.Fatal("E's tester and producer share a claim or session")
+	}
+	l.inPod(step.dir, "fetch", "--quiet", "origin")
+	revision := "origin/" + step.branch
+	if l.control == "e-tester-main" {
+		revision = "origin/main"
+	}
+	dir := step.dir + "-tester"
+	l.inPod(step.dir, "worktree", "add", "--quiet", "--detach", l.local(l.key, dir), revision)
+	if tested := l.inPod(dir, "rev-parse", "HEAD"); tested != head || tested != l.repo.Head(l.t, step.branch) {
+		l.t.Fatalf("E's tester checked out %s at %s, want the published %s at %s", revision, tested, step.branch, head)
+	}
+	for _, file := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "x.txt"} {
+		want := "the work of task " + strings.TrimSuffix(file, ".txt") + "\n"
+		if file == "x.txt" {
+			want = tasksMainLine
+		}
+		got, err := os.ReadFile(filepath.Join(l.local(l.key, dir), file))
+		if err != nil || string(got) != want {
+			l.t.Fatalf("E's tester read %s as %q at %s, want %q (%v)", file, got, head, want, err)
+		}
+	}
+	l.receipts["test-e"] = l.fixture.report(tester, report.Facts{Summary: "Tested E's published joined tree", Verdict: "pass", Commit: head, Body: "{}"})
+	l.waitForEReport("e-independent-test", l.receipts["test-e"], func(attempt dispatch.WorkflowAttempt) bool {
+		return attempt.PassStands && slices.Contains(attempt.Independent, e.start.Task)
+	})
+	l.deliverTestedE(listener, pull)
+}
+
+func (l *taskCopiesLive) deliverTestedE(listener *statesListener, pull composedPull) {
+	l.t.Helper()
+	if close := l.fixture.readClose("before-e-protected-merge", l.key); close.State != "open" || l.repo.Head(l.t, "main") != l.main {
+		l.t.Fatalf("E was delivered before its tested pull request merged: %+v", close)
+	}
+	e := l.workflow("tested-e").slot(l.t, "e").Key
+	need := []string{"e", "review-a", "review-b", "review-c", "review-d", "test-e"}
+	mergerID, retroID := "generated/merger/1/"+e, "generated/retro/1/"+e
+	testwait.WithinPolling(l.t, 30*time.Second, testwait.Poll, "E's generated merger and retro after the separate test", func() bool {
+		view := l.workflow("e-ready-to-merge")
+		for _, id := range []string{mergerID, retroID} {
+			if !slices.ContainsFunc(view.Tasks, func(task composedOutsideSlot) bool {
+				return task.ID == id && (task.Ready || task.Attempt != "")
+			}) {
+				return false
+			}
+		}
+		return true
+	})
+	merger := l.start(mergerID, claim.RoleMerger, need...)
+	retro := l.start(retroID, claim.RoleRetro, need...)
+	l.fixture.report(retro, report.Facts{Summary: "Recorded the walk through E's independent test"})
+	landed := l.fixture.landDeliveryPull(listener, "e-protected-merge", pull, true)
+	l.waitForEReport("e-delivered", l.receipts["e"], func(attempt dispatch.WorkflowAttempt) bool { return attempt.Delivered })
+	target := pull.result()
+	target.MergeCommit = landed.Merge
+	receipt := l.fixture.report(merger, report.Facts{Summary: "Delivered the tested joined tree", Commit: pull.head, PullRequest: target})
+	l.fixture.completed(l.key+"-reported-e-merge", l.key, merger, receipt)
+	l.fixture.verifyClose(composedTeam{rig: l.fixture.home, issue: l.key})
+	l.note("%s: E published %s on %s, its separate tester passed the exact head, and protected merge %s verified delivery",
+		l.key, pull.head, pull.branch, landed.Merge)
+}
+
+func (l *taskCopiesLive) waitForEReport(label string, receipt report.Receipt, ready func(dispatch.WorkflowAttempt) bool) {
+	l.t.Helper()
+	testwait.WithinPolling(l.t, 30*time.Second, testwait.Poll, label, func() bool {
+		for _, raw := range l.workflow(label).Attempts {
+			var attempt dispatch.WorkflowAttempt
+			if err := json.Unmarshal(raw, &attempt); err != nil {
+				l.t.Fatal(err)
+			}
+			if attempt.ID == receipt.Run && attempt.Report != nil && attempt.Report.ID == receipt.ID && ready(attempt) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func (l *taskCopiesLive) joinConflictRepaired() {
