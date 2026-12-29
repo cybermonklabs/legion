@@ -643,6 +643,6 @@ test("recovers a delayed completed client id after restart", async () => {
   await run.kill()
   const takenAt = Date.now() + 45_000
   journal.append(...inputRows(taken.message, taken.clientId, takenAt))
-  await run.start(journal)
+  await run.start(journal, { preload: run.clockAhead() })
   expect(await run.fates(sends)).toEqual({ taken: "done", waiting: "queued" })
 })

@@ -341,7 +341,7 @@ test("a row of an archived rollout stays the message it was recorded for, and an
 
   await run.kill()
   renameSync(journal.path, archived(run, journal))
-  await run.start(journal)
+  await run.start(journal, { preload: run.clockAhead() })
   expect(await run.fates({ older, newer })).toEqual({ older: "done", newer: "queued" })
 })
 

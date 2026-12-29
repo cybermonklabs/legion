@@ -779,7 +779,25 @@ test("a card that a person pastes at the terminal does not answer the card itsel
   const queued = await run.handOver(card, NO_ANSWER)
   await run.kill()
   journal.append(...typedRows(queued.message))
+  await run.start(journal, { preload: run.clockAhead() })
+  expect(await run.relay(card)).toBe("queued")
+})
+
+test("a message whose queue run a kill cut off is given to Codex again only once that run cannot store it any more", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
   await run.start(journal)
+  const card = run.mail("evt-cut-off", "the build is green")
+  await run.handOver(card, NO_ANSWER)
+  await run.kill()
+
+  await run.start(journal)
+  run.send(card)
+  await span(LOOKS_MS, NO_ANSWER_COMES)
+  expect(run.queuedRuns()).toBe(1)
+  await run.kill()
+
+  await run.start(journal, { preload: run.clockAhead() })
   expect(await run.relay(card)).toBe("queued")
 })
 
@@ -797,7 +815,7 @@ test("words typed at the terminal take no run with the same words", async () => 
   await run.handOver(sends.unknown, NO_ANSWER)
   await run.kill()
   journal.append(...typedRows("Ship it."), ...inputRows(shown.message, shown.clientId))
-  await run.start(journal)
+  await run.start(journal, { preload: run.clockAhead() })
   expect(await run.fates(sends)).toEqual({ shown: "done", refused: "queued", unknown: "queued" })
 })
 
@@ -814,12 +832,12 @@ test.each(["the host restarts again", "Codex writes the row with its client id l
     await run.handOver(newer, NO_ANSWER)
     await run.kill()
     journal.append(userRow(first.message))
-    await run.start(journal)
+    await run.start(journal, { preload: run.clockAhead() })
     expect(await run.relay(older)).toBe("done")
 
     if (then === "the host restarts again") {
       await run.kill()
-      await run.start(journal)
+      await run.start(journal, { preload: run.clockAhead() })
     } else {
       journal.append(completedRow(first.message, first.clientId))
     }
@@ -839,7 +857,7 @@ test("a row without its client id passes over an older run that Codex refused", 
   const taken = await run.handOver(sends.taken, NO_ANSWER)
   await run.kill()
   journal.append(userRow(taken.message))
-  await run.start(journal)
+  await run.start(journal, { preload: run.clockAhead() })
   expect(await run.fates(sends)).toEqual({ refused: "queued", taken: "done" })
 })
 
