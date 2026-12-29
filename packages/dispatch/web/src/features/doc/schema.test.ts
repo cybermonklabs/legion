@@ -281,7 +281,7 @@ test("the creatable version of each manifest pmdoc holds SchemaCreatable to is G
   expect(schemaCreatable(withImageAttributes(compiledBlockSchema, staged))).toBe(18);
 });
 
-test("the reader stages the five task attributes for schema 27", () => {
+test("the reader stages seven task attributes for schema 27", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
@@ -306,6 +306,9 @@ test("the reader stages the five task attributes for schema 27", () => {
     since: 24,
     creatable_since: 27,
   });
+  for (const name of ["role", "agent", "model"]) {
+    expect(task?.attributes[name]).toEqual({ kind: "string", since: 25, creatable_since: 27 });
+  }
   expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 25 })).toBe(18);

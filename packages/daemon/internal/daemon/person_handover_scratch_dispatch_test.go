@@ -151,15 +151,11 @@ func taskForm(t *testing.T, baseURL, issue, markdown string) string {
 	}
 	status, answer := dispatchAnswerAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
 		map[string]any{"name": "authored-plan.md", "content": markdown}, asPerson)
-	var refusal struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+	refusal := refusedAs(t, "the authored plan of "+issue, status, answer, http.StatusBadRequest, "INVALID_MARKDOWN")
+	if !slices.ContainsFunc(refusals, func(words string) bool { return strings.Contains(refusal, words) }) {
+		t.Fatalf("Dispatch at block schema %d refuses the authored plan of %s: %s, want one of the refusals %q", served.Version, issue, refusal, refusals)
 	}
-	if err := json.Unmarshal(answer, &refusal); err != nil || status != http.StatusBadRequest || refusal.Code != "INVALID_MARKDOWN" ||
-		!slices.ContainsFunc(refusals, func(words string) bool { return strings.Contains(refusal.Error, words) }) {
-		t.Fatalf("Dispatch at block schema %d answers a new plan on %s: %d %s (%v), want one of the refusals %q", served.Version, issue, status, answer, err, refusals)
-	}
-	t.Skipf("NOT RUN at block schema %d: the authored plan of %s waits for version %d; Dispatch refused it: %s", served.Version, issue, taskFormVersion, refusal.Error)
+	t.Skipf("NOT RUN at block schema %d: the authored plan of %s waits for version %d; Dispatch refused it: %s", served.Version, issue, taskFormVersion, refusal)
 	return ""
 }
 

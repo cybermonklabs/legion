@@ -220,11 +220,12 @@ Use an explicit `joiner` task to combine multiple unmerged inputs and resolve co
 
 The document writer accepts `role`, `agent`, `model`, `fixes_defect` and same-document `attests` from block schema 27 on.
 `GET /api/v1/schema/blocks` gives the version that your deployment serves.
-Below 27, Dispatch refuses a document that newly writes one of them and names the version that takes it. A document that holds one already keeps it.
+Below 27, Dispatch refuses a document that newly writes one of them and names the version that takes it.
+A document that holds one already keeps it.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
 
-This example adds JSON output to the `inventory list` command. It needs block schema 27.
+This example adds JSON output to the `inventory list` command.
 Substitute your issue key for `WIDGETS-42` in the references.
 Publish it to Dispatch as Markdown named `plan.md` and select that version with the `legion` tool's `register_plan`.
 

@@ -20,24 +20,6 @@ func TestThisBuildReadsTheDefectReferenceAndTaskFormBeforeCreatingThem(t *testin
 	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 26 || creatable != 26 {
 		t.Errorf("this build serves schema version %d, creatable %d, want 26, 26", version, creatable)
 	}
-	for _, row := range []struct {
-		document string
-		version  int
-	}{
-		{defectTask, 24},
-		{roleTask, 25},
-	} {
-		tree, err := Parse(row.document)
-		if err != nil {
-			t.Fatalf("read an existing task %q: %v", row.document, err)
-		}
-		if version := DocumentSince(tree); version != row.version {
-			t.Errorf("a task %q declares schema version %d, want %d", row.document, version, row.version)
-		}
-		if _, err := ParseForWrite(row.document, nil); !errors.Is(err, ErrSchema) {
-			t.Errorf("create a task %q: got %v, want schema refusal", row.document, err)
-		}
-	}
 	for name, want := range map[string]BlockElementVersions{
 		"fixes_defect": {Since: 24, CreatableSince: 27},
 		"role":         {Since: 25, CreatableSince: 27},

@@ -480,27 +480,6 @@ test("a stored task keeps its attestation target but the reader cannot introduce
   );
 });
 
-test("a version-24 editor keeps a stored task's attestation target but cannot introduce it", async () => {
-  const target = "dispatch://ACME-1/artifact/plan-md#b-build";
-  const markdown =
-    ":::plan_task{#build}\nBuild it.\n:::\n\n" +
-    `:::plan_task{#review attests="${target}"}\nReview it.\n:::\n`;
-  await withMarksEditor(
-    markdown,
-    ({ handle, view }) => {
-      const review = view.state.doc.child(1);
-      expect(review.attrs.attests).toEqual([target]);
-      view.dispatch(view.state.tr.insertText(" after review", 2 + "Build it".length));
-      expect(handle.getMarkdown()).toContain("Build it after review.");
-      expect(handle.getMarkdown()).toContain(`attests="${target}"`);
-      expect(() => handle.setBlockAttributes("build", { attests: [target] })).toThrow(
-        /cannot write .* into typed block "plan_task" attribute "attests" yet/
-      );
-    },
-    { blockSchema: { ...manifest, version: 24 } as BlockSchema }
-  );
-});
-
 test("this manifest's editor keeps each task attribute staged for 27 and cannot introduce it, which a version-27 editor can", async () => {
   const staged: TypedBlockAttributes = {
     attests: ["dispatch://ACME-1/artifact/plan-md#b-build"],

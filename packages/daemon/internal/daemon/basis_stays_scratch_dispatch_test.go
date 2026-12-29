@@ -975,6 +975,11 @@ func TestPendingBasisOnTreesThatRun(t *testing.T) {
 	if after := r.basisTaskAttempt(before.root.Key); after != before.checkAttempt {
 		t.Fatalf("reopening the basis gate changed %s's check custody from %s to %s", before.root.Key, before.checkAttempt, after)
 	}
+}
+
+func TestPendingBasisOnATreeWithARunningMember(t *testing.T) {
+	t.Parallel()
+	r := newPendingBasisRig(t, nil)
 
 	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
 	r.registerOn(member.basisRun)
@@ -987,7 +992,7 @@ func TestPendingBasisOnTreesThatRun(t *testing.T) {
 	r.basisOpenChild(member.root.Key, member.member.Key)
 }
 
-func TestPendingBasisUnderANestedAndABackloggedAncestor(t *testing.T) {
+func TestPendingBasisUnderABackloggedAncestor(t *testing.T) {
 	t.Parallel()
 	r := newPendingBasisRig(t, nil)
 
@@ -1001,6 +1006,11 @@ func TestPendingBasisUnderANestedAndABackloggedAncestor(t *testing.T) {
 	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Admitted)
 	t.Logf("the person's approval of %s on the backlog opened %s and admitted %s, whose architect holds its start task %s of generation %d while %s rests on it",
 		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
+}
+
+func TestPendingBasisUnderANestedAncestor(t *testing.T) {
+	t.Parallel()
+	r := newPendingBasisRig(t, nil)
 
 	nested := r.pendingWorld([]string{"Weather balloon tracker", "Atmospheric sampling", "National forecasting overhaul"}, pendingOptions{place: ancestorMember})
 	r.registerOn(nested.basisRun)
@@ -1065,18 +1075,7 @@ func TestPendingBasisChangesRequestsReachTheRoot(t *testing.T) {
 	pause := &callHold{}
 	r := newPendingBasisRig(t, func(o *overrides) { o.gateRegistrationRead = pause.hook })
 
-	reachesTheRoot := func(place pendingPlace, names ...string) {
-		header := r.pendingWorld(names, pendingOptions{place: place})
-		r.registerOn(header.basisRun)
-		r.pendingRegistered(header.basisRun, header.ask, phase.Admitted)
-		r.approve(header.parent.PrimaryArtifactID)
-		r.basisGateOpened(header.root, header.parent, 1, header.basisVersion)
-		r.dispatchRowsDone(header.root.Key)
-		asked := r.requestChanges(header.parent.PrimaryArtifactID, "Split p4 into two.")
-		r.quiet(header.parent.Key)
-		r.basisChangesTold(header.basisRun, asked, place.recorded())
-	}
-	reachesTheRoot(ancestorUnrecorded, "Sand dune fence", "Coastal erosion study")
+	r.basisChangesReachTheRoot(ancestorUnrecorded, "Sand dune fence", "Coastal erosion study")
 
 	inside := r.pendingWorld([]string{"Glasshouse vent opener", "Botanical garden renewal"}, pendingOptions{place: ancestorLive, noV4: true})
 	reached, release := pause.arm(t, inside.root.Key)
@@ -1110,8 +1109,26 @@ func TestPendingBasisChangesRequestsReachTheRoot(t *testing.T) {
 		t.Fatalf("Dispatch lists no review of %s's primary document after the person's answer", later.parent.Key)
 	}
 	r.basisChangesTold(later.basisRun, reviews[0], true)
+}
 
-	reachesTheRoot(ancestorMember, "Avalanche beacon tester", "Alpine rescue coordination", "Mountain safety federation")
+func TestPendingBasisChangesRequestsReachARootBelowAMember(t *testing.T) {
+	t.Parallel()
+	r := newPendingBasisRig(t, nil)
+
+	r.basisChangesReachTheRoot(ancestorMember, "Avalanche beacon tester", "Alpine rescue coordination", "Mountain safety federation")
+}
+
+func (r *personHandoverRig) basisChangesReachTheRoot(place pendingPlace, names ...string) {
+	r.t.Helper()
+	header := r.pendingWorld(names, pendingOptions{place: place})
+	r.registerOn(header.basisRun)
+	r.pendingRegistered(header.basisRun, header.ask, phase.Admitted)
+	r.approve(header.parent.PrimaryArtifactID)
+	r.basisGateOpened(header.root, header.parent, 1, header.basisVersion)
+	r.dispatchRowsDone(header.root.Key)
+	asked := r.requestChanges(header.parent.PrimaryArtifactID, "Split p4 into two.")
+	r.quiet(header.parent.Key)
+	r.basisChangesTold(header.basisRun, asked, place.recorded())
 }
 
 func TestPendingBasisRefusesInvalidRequests(t *testing.T) {

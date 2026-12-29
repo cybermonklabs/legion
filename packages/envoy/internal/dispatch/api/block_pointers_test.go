@@ -645,6 +645,7 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 	targetPlan := ":::plan_task{#build role=\"implementer\"}\nBuild it.\n:::\n\n" +
 		":::requirement{#rule}\nThe build works.\n:::\n"
 	restoreReader := pmdoc.CreateStagedForTest()
+	t.Cleanup(restoreReader)
 	for _, issue := range []model.Issue{target, private} {
 		wantStatus(t, "publish the target plan", publish(issue, "plan.md", targetPlan, "alice"), http.StatusCreated)
 	}

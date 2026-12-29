@@ -259,10 +259,10 @@ func TestEachSchemaMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(t *te
 	for _, migration := range []struct {
 		file            string
 		version, before int
-		types, back     int
+		back            int
 	}{
-		{linkedImagesMigrationFile, linkedImagesTypeMigration, releaseBeforeLinkedImages, 26, 25},
-		{stagedTaskAttributesMigrationFile, stagedTaskAttributesMigration, linkedImagesTypeMigration, 26, 26},
+		{linkedImagesMigrationFile, linkedImagesTypeMigration, releaseBeforeLinkedImages, 25},
+		{stagedTaskAttributesMigrationFile, stagedTaskAttributesMigration, linkedImagesTypeMigration, 26},
 	} {
 		t.Run(migration.file, func(t *testing.T) {
 			t.Parallel()
@@ -301,7 +301,7 @@ func TestEachSchemaMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(t *te
 			if err := database.Migrate(ctx); err != nil {
 				t.Fatalf("apply %d again after its down file: %v", migration.version, err)
 			}
-			requireEveryBlockTypeCarriesVersion(t, ctx, pool, migration.types)
+			requireEveryBlockTypeCarriesVersion(t, ctx, pool, pmdoc.BuiltSchemaVersion())
 
 			requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 		})
