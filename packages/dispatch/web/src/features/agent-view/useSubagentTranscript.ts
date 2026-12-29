@@ -84,7 +84,7 @@ function withNewest(held: HeldRows, newest: HistoryPageFrames): HeldRows {
       replaced: held.replaced + 1,
     };
   }
-  const older = at < 0 ? [] : ordered.slice(0, at);
+  const older = at < 0 || newest.earlier === undefined ? [] : ordered.slice(0, at);
   return {
     ...held,
     earlier: older.length === 0 ? newest.earlier : held.earlier,
@@ -204,7 +204,7 @@ export function useSubagentTranscript(
           sessionId
         );
         if (request.signal.aborted) return;
-        if (heldNow.current.replaced === replaced) {
+        if (heldNow.current.replaced === replaced && heldNow.current.earlier === earlier) {
           beforePrepend();
           hold((previous) => withEarlier(previous, page));
         }

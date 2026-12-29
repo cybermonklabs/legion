@@ -302,11 +302,97 @@ test("turns loaded in two presses keep their order, so a newest page that cuts t
   }
   expect(shown(result)).toHaveLength(25);
 
-  newest = page(turns(5, 8));
+  newest = page(turns(5, 8), `${CURSOR}.older0`);
   rerender({ entry: "1", front: true });
   await waitFor(() => expect(shown(result)).toHaveLength(8));
   expect(shown(result)).toEqual(
     turns(0, 8).map((frame) => (frame.kind === "message" ? frame.message.id : ""))
   );
   expect(result.current.replaced).toBe(0);
+});
+
+test("a newest page that holds the whole record drops the earlier turns the record no longer holds", async () => {
+  const BEFORE = `${CURSOR}.before`;
+  let newest = page(turns(5, 10), BEFORE);
+  answer((before) => (before === BEFORE ? page(turns(0, 5)) : newest));
+  const { rerender, result } = watch();
+  await waitFor(() => expect(shown(result)).toHaveLength(5));
+  const { earlierTurns } = result.current;
+  if (earlierTurns?.kind !== "page") throw new Error("no earlier page is offered");
+  await act(async () => earlierTurns.load(() => {}));
+  expect(shown(result)).toHaveLength(10);
+
+  newest = page(turns(5, 10));
+  rerender({ entry: "1", front: true });
+  await waitFor(() => expect(shown(result)).toHaveLength(5));
+  expect(shown(result)).toEqual(
+    turns(5, 10).map((frame) => (frame.kind === "message" ? frame.message.id : ""))
+  );
+  expect(result.current.earlierTurns).toBeUndefined();
+  expect(result.current.replaced).toBe(0);
+});
+
+test("an earlier page is refused when a whole record arrived while it ran, and it moves nothing", async () => {
+  const BEFORE = `${CURSOR}.before`;
+  const older = Promise.withResolvers<PageAnswer>();
+  const again = Promise.withResolvers<PageAnswer>();
+  let newest: PageAnswer | Promise<PageAnswer> = page(turns(5, 10), BEFORE);
+  answer((before) => (before === BEFORE ? older.promise : newest));
+  const { rerender, result } = watch();
+  await waitFor(() => expect(shown(result)).toHaveLength(5));
+  let moved = 0;
+  const { earlierTurns } = result.current;
+  if (earlierTurns?.kind !== "page") throw new Error("no earlier page is offered");
+  act(() => {
+    void earlierTurns.load(() => {
+      moved += 1;
+    });
+  });
+  newest = again.promise;
+  rerender({ entry: "1", front: true });
+  await drain();
+  await act(async () => {
+    again.resolve(page(turns(5, 10)));
+    for (let hop = 0; hop < 20; hop += 1) await Promise.resolve();
+    older.resolve(page(turns(0, 5)));
+  });
+  await drain();
+  expect(moved).toBe(0);
+  expect(shown(result)).toHaveLength(5);
+  expect(result.current.earlierTurns).toBeUndefined();
+});
+
+test("an earlier page is refused when the record was replaced under it, though the new record offers the same cursor", async () => {
+  const BEFORE = `${CURSOR}.before`;
+  const older = Promise.withResolvers<PageAnswer>();
+  const again = Promise.withResolvers<PageAnswer>();
+  let newest: PageAnswer | Promise<PageAnswer> = page(turns(5, 10), BEFORE);
+  let asked = 0;
+  answer((before) => {
+    if (before !== BEFORE) return newest;
+    asked += 1;
+    return asked === 1 ? older.promise : page([forked(90, "f90")]);
+  });
+  const { rerender, result } = watch();
+  await waitFor(() => expect(shown(result)).toHaveLength(5));
+  let moved = 0;
+  const { earlierTurns } = result.current;
+  if (earlierTurns?.kind !== "page") throw new Error("no earlier page is offered");
+  act(() => {
+    void earlierTurns.load(() => {
+      moved += 1;
+    });
+  });
+  newest = again.promise;
+  rerender({ entry: "1", front: true });
+  await drain();
+  await act(async () => {
+    again.resolve(page([forked(100, "f100")], BEFORE));
+    for (let hop = 0; hop < 20; hop += 1) await Promise.resolve();
+    older.resolve(page(turns(0, 5)));
+  });
+  await drain();
+  expect(result.current.replaced).toBe(1);
+  expect(moved).toBe(0);
+  expect(shown(result)).toEqual(["f100"]);
 });
