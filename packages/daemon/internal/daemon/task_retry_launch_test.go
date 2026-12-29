@@ -1,14 +1,21 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -22,130 +29,410 @@ const taskRetryStart = 90 * time.Second
 
 const taskRetryLegacyRestart = "api: a retry restarted a phase"
 
-// TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch stops a worker that holds the delivery of
-// the task launch it took, the way `legion claims stop` does, and then retries it, the way `legion claims
-// retry` does, through the operator routes of a running daemon. The stop keeps that delivery, and the
-// supervisor refuses every other delivery while it is held, so a phase start row reaches the worker no
-// more: the retry must give the task back to its reconcile, which retires the launch the worker held and
-// starts the next one. Four things are checked: that the stop holds against the reads queued before the
-// retry, that a replayed retry adds no second launch, that no stale work takes the next launch's process
-// away, and, in a run of this test on a daemon without the fix, that the retry answers 202 and starts
-// nothing.
-func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
-	t.Parallel()
-	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+const taskRetryStopHeld = "supervise: a person or the controller stopped this claim, and this start was written before the stop; it starts nothing"
+
+const taskRetryRowWaits = "outbox row waits"
+
+const taskRetryDeliveryPending = "a delivery is already pending"
+
+type taskRetryHeldRows struct {
+	mu   sync.Mutex
+	held map[int64]bool
+}
+
+func (h *taskRetryHeldRows) holds(row record.OutboxRow) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.held[row.ID]
+}
+
+func (h *taskRetryHeldRows) release(id int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.held[id] = false
+}
+
+type taskRetryFront struct {
+	proxy *httputil.ReverseProxy
+	url   string
+
+	mu      sync.Mutex
+	reads   int
+	match   func(*http.Request) bool
+	entered chan struct{}
+	release chan struct{}
+	once    *sync.Once
+}
+
+func newTaskRetryFront(t *testing.T, to string) *taskRetryFront {
+	t.Helper()
+	target, err := url.Parse(to)
+	if err != nil {
+		t.Fatalf("read the task work front's address %q: %v", to, err)
+	}
+	f := &taskRetryFront{proxy: httputil.NewSingleHostReverseProxy(target)}
+	server := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(server.Close)
+	t.Cleanup(f.releaseHeld)
+	f.url = server.URL
+	return f
+}
+
+func (f *taskRetryFront) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	if strings.HasSuffix(r.URL.Path, "/workflow") {
+		f.reads++
+	}
+	holds := f.match != nil && f.match(r)
+	entered, release := f.entered, f.release
+	if holds {
+		f.match = nil
+	}
+	f.mu.Unlock()
+	if holds {
+		close(entered)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}
+	f.proxy.ServeHTTP(w, r)
+}
+
+func (f *taskRetryFront) hold(match func(*http.Request) bool) (<-chan struct{}, func()) {
+	entered, release, once := make(chan struct{}), make(chan struct{}), &sync.Once{}
+	f.mu.Lock()
+	f.match, f.entered, f.release, f.once = match, entered, release, once
+	f.mu.Unlock()
+	return entered, func() { once.Do(func() { close(release) }) }
+}
+
+func (f *taskRetryFront) releaseHeld() {
+	f.mu.Lock()
+	release, once := f.release, f.once
+	f.match = nil
+	f.mu.Unlock()
+	if once != nil {
+		once.Do(func() { close(release) })
+	}
+}
+
+func (f *taskRetryFront) passes() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
+func taskRetryWorkflowRead(issue string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/issues/"+issue+"/workflow")
+	}
+}
+
+func taskRetryLaunchBind(launch uint64) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/launches/%d", launch))
+	}
+}
+
+type taskRetryRig struct {
+	*pauseDaemonRig
+	issue   string
+	token   claim.Token
+	front   *taskRetryFront
+	rows    *taskRetryHeldRows
+	took    claim.TaskLaunch
+	binding string
+	spawned int
+}
+
+func newTaskRetryRig(t *testing.T) *taskRetryRig {
+	t.Helper()
+	p := newPauseDaemonRig(t, func(cfg *config.Config) {
 		cfg.AdmissionCap = 8
 		cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 1200, 1
 	})
-	issue := r.issue(1)
-	token := r.token(issue, claim.RoleImplementer)
-	root := r.root(issue, phase.Implementing)
+	r := &taskRetryRig{pauseDaemonRig: p, issue: p.issue(1), rows: &taskRetryHeldRows{held: map[int64]bool{}}}
+	r.token = p.token(r.issue, claim.RoleImplementer)
+	root := p.root(r.issue, phase.Implementing)
 	root.LastDispatchSeq = pauseTaskWorkRevision
-	r.seed(root, inIssueWorkspace(r.running(issue, claim.RoleImplementer, supervise.StateIdle)))
-	work := r.taskWork()
-	work.give(issue, claim.RoleImplementer)
-	r.boot()
-
-	var took claim.TaskLaunch
-	var binding string
-	r.eventually("the boot to bind the implementer of "+issue+" to the launch of its task", func() bool {
-		c := r.claim(token)
-		if c.Pending == nil || c.Pending.TaskLaunch == nil || !work.bound(issue, c.Session) {
+	p.seed(root, inIssueWorkspace(p.running(r.issue, claim.RoleImplementer, supervise.StateIdle)))
+	work := p.taskWork()
+	work.give(r.issue, claim.RoleImplementer)
+	r.front = newTaskRetryFront(t, p.cfg.DispatchURL)
+	p.cfg.DispatchURL = r.front.url
+	p.o.holdOutbox = r.rows.holds
+	p.boot()
+	p.eventually("the boot to bind the implementer of "+r.issue+" to the launch of its task", func() bool {
+		c := p.claim(r.token)
+		if c.Pending == nil || c.Pending.TaskLaunch == nil || !work.bound(r.issue, c.Session) {
 			return false
 		}
-		took, binding = *c.Pending.TaskLaunch, c.Pending.ID
+		r.took, r.binding = *c.Pending.TaskLaunch, c.Pending.ID
 		return true
 	})
-	latest := func() store.SavedTaskLaunch {
-		t.Helper()
-		l, found, err := r.st.LatestTaskLaunch(r.ctx, took.Issue, took.Task, took.Attempt)
-		if err != nil {
-			t.Fatalf("read the latest launch of the %s task of %s: %v", took.Task, took.Issue, err)
+	r.spawned = r.launches()
+	return r
+}
+
+func (r *taskRetryRig) launchesOfTask() []store.SavedTaskLaunch {
+	r.t.Helper()
+	all, err := r.st.TaskLaunches(r.ctx, r.took.Issue, r.took.Task)
+	if err != nil {
+		r.t.Fatalf("read the launches of the %s task of %s: %v", r.took.Task, r.took.Issue, err)
+	}
+	return all
+}
+
+func (r *taskRetryRig) latest() store.SavedTaskLaunch {
+	r.t.Helper()
+	var last store.SavedTaskLaunch
+	for _, l := range r.launchesOfTask() {
+		if l.Attempt == r.took.Attempt && l.Launch >= last.Launch {
+			last = l
 		}
-		if !found {
-			return store.SavedTaskLaunch{}
+	}
+	return last
+}
+
+func (r *taskRetryRig) first() store.SavedTaskLaunch {
+	r.t.Helper()
+	for _, l := range r.launchesOfTask() {
+		if l.TaskLaunch == r.took {
+			return l
 		}
-		return l
 	}
-	launches := func() int { return len(r.rt.launchesOf(token)) }
-	phaseStarts := func() int {
-		return r.count(`select count(*) from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start'`,
-			issue, string(record.OutboxKindSupervise))
-	}
-	say := func(what string) string {
-		c := r.claim(token)
-		l := latest()
-		return fmt.Sprintf("%s: %s stands %s, generation %d, process %+v, stop mark %d at last start row %d, delivery %+v; "+
-			"the latest launch of its task is %d (binding %s, ended %v, process generation %d); it made %d runtime launches in all; "+
-			"%d phase start rows wait in the outbox", what, token, c.State, c.Generation, c.Locator, c.StoppedStartRow, c.LastStartRow,
-			c.Pending, l.Launch, l.BindingID, l.EndedAt, l.ProcessGeneration, launches(), phaseStarts())
-	}
-	spawned := launches()
+	return store.SavedTaskLaunch{}
+}
 
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status/100 != 2 {
-		t.Fatalf("the operator's stop of %s = %d; body %s", token, status, body)
-	}
-	stopped := r.awaitState(token, supervise.StateQueued, "the operator's stop ends its session and keeps its task")
-	if stopped.Locator != nil || !stopped.StopHolds() || stopped.Pending == nil || stopped.Pending.TaskLaunch == nil ||
-		*stopped.Pending.TaskLaunch != took || stopped.Pending.ID != binding {
-		t.Fatalf("the premise does not stand. %s; want it queued with no process, the stop mark holding and the delivery %s of launch %d kept",
-			say("after the operator's stop"), binding, took.Launch)
-	}
+func (r *taskRetryRig) launches() int { return len(r.rt.launchesOf(r.token)) }
 
-	r.applyFact("listener", "a-wake-queued-after-the-stop", intake.ListenerWake{Kind: intake.ListenerWakeRole,
-		Role: string(token), At: r.clock.Now(), Report: "a message for the stopped worker"})
-	ranAPassAfterTheStop := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return latest().EndedAt != nil })
-	if again := launches() - spawned; again != 0 || latest().Launch != took.Launch || r.claim(token).State != supervise.StateQueued {
-		t.Fatalf("the reads queued after the stop brought the worker back. %s; want no runtime launch, no launch past %d and the worker left queued: "+
-			"an explicit stop holds until a newly authorized retry", say("after a wake and the task roster's own pass"), took.Launch)
-	}
-	if !ranAPassAfterTheStop {
-		t.Fatalf("no pass of the task roster reached the launch %s holds within %s: the end of launch %d is still unwritten, so this run cannot say "+
-			"whether a queued read is refused while the stop holds. %s", token, taskRetryHold, took.Launch, say("after the stop"))
-	}
+func (r *taskRetryRig) phaseStarts() int {
+	return r.count(`select count(*) from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start'`,
+		r.issue, string(record.OutboxKindSupervise))
+}
 
-	mark := r.mark()
-	rows := phaseStarts()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true)
+func (r *taskRetryRig) say(what string) string {
+	c := r.claim(r.token)
+	l := r.latest()
+	return fmt.Sprintf("%s: %s stands %s, generation %d, process %+v, stop mark %d at last start row %d, delivery %+v; "+
+		"the latest launch of its task is %d (binding %s, ended %v, process generation %d); it made %d runtime launches in all; "+
+		"%d phase start rows wait in the outbox after %d task reads", what, r.token, c.State, c.Generation, c.Locator,
+		c.StoppedStartRow, c.LastStartRow, c.Pending, l.Launch, l.BindingID, l.EndedAt, l.ProcessGeneration, r.launches(),
+		r.phaseStarts(), r.front.passes())
+}
+
+func (r *taskRetryRig) queueStart() int64 {
+	r.t.Helper()
+	row := mustOutboxRow(r.t, r.issue, record.SuperviseRequest{Op: "start", Tree: r.issue, Role: claim.RoleImplementer,
+		Claim: r.token, Generation: 1}, r.clock.Now())
+	var id int64
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if id, err = r.records.EnqueueID(ctx, tx, row); err != nil {
+			return err
+		}
+		r.rows.mu.Lock()
+		r.rows.held[id] = true
+		r.rows.mu.Unlock()
+		return nil
+	}); err != nil {
+		r.t.Fatalf("queue a start of %s: %v", r.token, err)
+	}
+	return id
+}
+
+func (r *taskRetryRig) rowRan(id int64) bool {
+	if r.count(`select count(*) from outbox where id = $1`, id) == 0 {
+		return true
+	}
+	for _, line := range r.lines(taskRetryRowWaits) {
+		if row, ok := line["row"].(float64); ok && int64(row) == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *taskRetryRig) stop(why string) supervise.Claim {
+	r.t.Helper()
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/stop", nil, true); status/100 != 2 {
+		r.t.Fatalf("the operator's stop of %s = %d; body %s", r.token, status, body)
+	}
+	stopped := r.awaitState(r.token, supervise.StateQueued, why)
+	if stopped.Locator != nil || !stopped.StopHolds() {
+		r.t.Fatalf("the operator's stop of %s did not stand. %s; want it queued with no process and the stop mark holding",
+			r.token, r.say("after the stop"))
+	}
+	return stopped
+}
+
+func (r *taskRetryRig) retry(what string) {
+	r.t.Helper()
+	mark, queued := r.mark(), r.phaseStarts()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/retry", nil, true)
 	if status != http.StatusAccepted {
-		t.Fatalf("the operator's retry of %s = %d; body %s, want 202", token, status, body)
+		r.t.Fatalf("%s: the operator's retry of %s = %d; body %s, want 202. %s", what, r.token, status, body, r.say("after the retry"))
 	}
-	replayed, replayedBody := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true)
-	started := testwait.Holds(taskRetryStart, testwait.Poll, func() bool {
-		l := latest()
-		return l.Launch > took.Launch && l.ProcessLocator != nil && launches() > spawned
+	legacy := len(r.linesAfter(mark, taskRetryLegacyRestart))
+	if legacy == 0 && r.phaseStarts() == queued {
+		return
+	}
+	refused := testwait.Holds(taskRetryStart, testwait.Poll, func() bool {
+		for _, line := range r.linesAfter(mark, taskRetryRowWaits) {
+			if failure, ok := line["error"].(string); ok && strings.Contains(failure, taskRetryDeliveryPending) {
+				return true
+			}
+		}
+		return false
 	})
-	if !started {
-		t.Fatalf("the operator's retry of %s answered %d and started nothing in %s; the retry sent again answered %d (%s); "+
-			"the daemon restarted its phase the legacy way %d times. %s; want the retry to retire launch %d and start launch %d through its task",
-			token, status, taskRetryStart, replayed, replayedBody, len(r.linesAfter(mark, taskRetryLegacyRestart)),
-			say("after the retry"), took.Launch, took.Launch+1)
+	if made := r.launches() - r.spawned; made != 0 {
+		r.t.Fatalf("%s: the retry of %s restarted its phase the legacy way %d times, and the runtime started %d processes. %s; "+
+			"want the retry to give the task back to its reconcile", what, r.token, legacy, made, r.say("after the retry"))
 	}
+	if !refused {
+		r.t.Fatalf("%s: the retry of %s restarted its phase the legacy way %d times, leaving %d phase start rows (%d before it), and no refusal "+
+			"of that start's delivery was seen in %s. %s; want the retry to give the task back to its reconcile",
+			what, r.token, legacy, r.phaseStarts(), queued, taskRetryStart, r.say("after the retry"))
+	}
+	r.t.Fatalf("%s: the operator's retry of %s answered %d and no physical restart followed: it restarted its phase the legacy way %d times, "+
+		"the runtime started 0 processes, and the supervisor refused the legacy start's delivery (%q) while the worker holds its task launch. %s; "+
+		"want the retry to give the task back to its reconcile, which retires launch %d and starts launch %d",
+		what, r.token, status, legacy, taskRetryDeliveryPending, r.say("after the retry"), r.took.Launch, r.took.Launch+1)
+}
 
-	next := latest()
-	if made := launches() - spawned; made != 1 || next.Launch != took.Launch+1 || next.Claim != token || next.BindingID == binding {
-		t.Fatalf("the retry of %s did not start exactly one next launch of its task. %s; want one runtime launch, launch %d of the same attempt "+
-			"and a binding of its own, from the retry and its replay (%d, %d)", token, say("after the retry"), took.Launch+1, status, replayed)
+func (r *taskRetryRig) awaitNext(what string) (store.SavedTaskLaunch, supervise.Claim) {
+	r.t.Helper()
+	if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool {
+		c := r.claim(r.token)
+		return r.latest().Launch > r.took.Launch && r.launches() > r.spawned && c.Locator != nil
+	}) {
+		r.t.Fatalf("%s: the operator's retry of %s started nothing in %s. %s; want it to retire launch %d and start launch %d through its task",
+			what, r.token, taskRetryStart, r.say("after the retry"), r.took.Launch, r.took.Launch+1)
 	}
-	if legacy := len(r.linesAfter(mark, taskRetryLegacyRestart)); legacy != 0 || phaseStarts() != rows {
-		t.Fatalf("the retry of %s restarted its phase the legacy way %d times and left %d phase start rows in the outbox (%d before the retry). %s; "+
-			"want neither: a worker that holds a task launch is started again by its task, and a phase start row would be refused while it holds the delivery",
-			token, legacy, phaseStarts(), rows, say("after the retry"))
+	next, c := r.latest(), r.claim(r.token)
+	if made := r.launches() - r.spawned; made != 1 || next.Launch != r.took.Launch+1 || next.Claim != r.token ||
+		next.BindingID == r.binding || r.first().EndedAt == nil || c.Pending == nil || c.Pending.TaskLaunch == nil ||
+		*c.Pending.TaskLaunch != next.TaskLaunch {
+		r.t.Fatalf("%s: the retry of %s did not start exactly one next launch of its task over the ended launch %d. %s; "+
+			"want one runtime launch, launch %d of the same attempt with a binding of its own, and the worker holding its delivery",
+			what, r.token, r.took.Launch, r.say("after the retry"), r.took.Launch+1)
 	}
+	return next, c
+}
 
-	successor := r.claim(token)
-	if successor.Pending == nil || successor.Pending.TaskLaunch == nil || *successor.Pending.TaskLaunch != next.TaskLaunch {
-		t.Fatalf("the worker does not hold the delivery of its next launch. %s; want the delivery of launch %d",
-			say("after the retry"), next.Launch)
+func (r *taskRetryRig) keeps(next store.SavedTaskLaunch, successor supervise.Claim) bool {
+	c := r.claim(r.token)
+	return r.launches()-r.spawned == 1 && r.latest().Launch == next.Launch && c.Generation == successor.Generation &&
+		c.Locator != nil && c.Locator.Incarnation == successor.Locator.Incarnation && c.State != supervise.StateQueued &&
+		c.Pending != nil && c.Pending.ID == next.BindingID && len(taskRetryStopsOf(r, successor.Locator.Incarnation)) == 0
+}
+
+func taskRetryStopsOf(r *taskRetryRig, incarnation string) []string {
+	var named []string
+	for _, call := range r.rt.CallsOf("Stop") {
+		if call.Locator.Incarnation == incarnation {
+			named = append(named, call.Method)
+		}
 	}
-	again, againBody := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true)
-	if lost := testwait.Holds(taskRetryHold, testwait.Poll, func() bool {
-		c := r.claim(token)
-		return launches()-spawned > 1 || latest().Launch > next.Launch || c.Generation != successor.Generation ||
-			c.Locator == nil || c.State == supervise.StateQueued
-	}); lost {
-		t.Fatalf("the work left over from launch %d took the next launch away. %s; the retry was replayed before the launch (%d) and after it (%d, %s); "+
-			"want launch %d left with its process, its generation %d and one runtime launch: no replay starts a second launch, and no stale request "+
-			"stops the launch that followed it", took.Launch, say("after the replayed retry"), replayed, again, againBody, next.Launch, successor.Generation)
+	for _, call := range r.rt.CallsOf("Release") {
+		if call.Released.Locator != nil && call.Released.Locator.Incarnation == incarnation {
+			named = append(named, call.Method)
+		}
 	}
+	return named
+}
+
+func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an explicit stop holds until a newly authorized retry", func(t *testing.T) {
+		t.Parallel()
+		r := newTaskRetryRig(t)
+		older := r.queueStart()
+		stopped := r.stop("the operator's stop ends its session and keeps its task")
+		if stopped.StoppedStartRow < older || stopped.Pending == nil || stopped.Pending.ID != r.binding {
+			t.Fatalf("the premise does not stand. %s; want the stop mark at row %d or past it and the delivery %s kept",
+				r.say("after the stop"), older, r.binding)
+		}
+		mark := r.mark()
+		r.rows.release(older)
+		refused := testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return len(r.linesAfter(mark, taskRetryStopHeld)) != 0 })
+		after := r.claim(r.token)
+		if !refused || r.launches() != r.spawned || r.latest().Launch != r.took.Launch || after.State != supervise.StateQueued ||
+			!after.StopHolds() || after.Locator != nil || after.Pending == nil || after.Pending.ID != r.binding {
+			t.Fatalf("the retry row %d queued before the stop was not refused by the stop: the daemon logged that refusal %d times. %s; "+
+				"want the row refused, no runtime launch and the worker left queued with its stop holding and its delivery %s",
+				older, len(r.linesAfter(mark, taskRetryStopHeld)), r.say("after the older retry ran"), r.binding)
+		}
+
+		heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+		r.retry("the retry before the second stop")
+		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
+		second := r.stop("the second stop marks the worker stopped again")
+		releaseRead()
+		if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool {
+			return r.latest().Launch > r.took.Launch || r.launches() != r.spawned || !r.claim(r.token).StopHolds()
+		}); brought {
+			t.Fatalf("the read queued before the second stop (mark %d) brought the worker back. %s; want no launch past %d, no runtime launch "+
+				"and the stop holding", second.StoppedStartRow, r.say("after the second stop's read"), r.took.Launch)
+		}
+		if r.first().EndedAt == nil {
+			t.Fatalf("the retry of %s did not record the end of launch %d, which the operator's stop ended. %s",
+				r.token, r.took.Launch, r.say("after the retry"))
+		}
+
+		r.retry("the retry after the second stop")
+		r.awaitNext("the retry after the second stop")
+	})
+
+	t.Run("a replayed retry adds no second launch", func(t *testing.T) {
+		t.Parallel()
+		r := newTaskRetryRig(t)
+		r.stop("the operator's stop ends its session and keeps its task")
+		heldBind, releaseBind := r.front.hold(taskRetryLaunchBind(r.took.Launch + 1))
+		r.retry("the first retry")
+		testwait.Receive(t, fmt.Sprintf("the reconcile of %s to bind launch %d after the retry", r.issue, r.took.Launch+1), heldBind)
+		between := r.claim(r.token)
+		r.retry("the retry replayed between the bindings")
+		if between.Pending != nil && between.Pending.TaskLaunch != nil {
+			t.Fatalf("the replay did not land between the bindings: the worker still held the delivery %+v. %s",
+				between.Pending, r.say("at the replay"))
+		}
+		releaseBind()
+		next, successor := r.awaitNext("the retry and its replay")
+		replayed, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/retry", nil, true)
+		if changed := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return !r.keeps(next, successor) }); changed {
+			t.Fatalf("a retry replayed after launch %d bound (%d, %s) changed the worker. %s; want one runtime launch, no launch past %d, "+
+				"and the process, generation %d and delivery %s of launch %d kept", next.Launch, replayed, body,
+				r.say("after the replays"), next.Launch, successor.Generation, next.BindingID, next.Launch)
+		}
+	})
+
+	t.Run("a stale request stops no successor", func(t *testing.T) {
+		t.Parallel()
+		r := newTaskRetryRig(t)
+		stale := r.queueStart()
+		r.stop("the operator's stop ends its session and keeps its task")
+		r.retry("the retry")
+		next, successor := r.awaitNext("the retry")
+		r.rows.release(stale)
+		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.rowRan(stale) }) {
+			t.Fatalf("the start row %d queued before the stop did not run once released. %s", stale, r.say("after its release"))
+		}
+		if lost := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return !r.keeps(next, successor) }); lost {
+			t.Fatalf("the start row %d left over from launch %d took the next launch away: the runtime was asked %v against the process of launch %d. %s; "+
+				"want launch %d left with its process, its generation %d, its delivery %s and one runtime launch",
+				stale, r.took.Launch, taskRetryStopsOf(r, successor.Locator.Incarnation), next.Launch, r.say("after the stale start ran"),
+				next.Launch, successor.Generation, next.BindingID)
+		}
+	})
+
+	t.Run("the retry answers 202 and a physical restart follows", func(t *testing.T) {
+		t.Parallel()
+		r := newTaskRetryRig(t)
+		r.stop("the operator's stop ends its session and keeps its task")
+		r.retry("the retry")
+		r.awaitNext("the retry")
+	})
 }
