@@ -8,6 +8,8 @@ import {
 } from "./envoy-native-records";
 import {
   count,
+  gapsFull,
+  hexId,
   mailboxes,
   mapText,
   milliseconds,
@@ -37,8 +39,11 @@ export type HeartbeatMailRequest =
  * Mail is read apart from presence. Unreadable mail, including a later release's state, gives
  * `mail_fault` instead; the library treats it as unknown and waits for its next regular heartbeat.
  * A mailbox absent from `known.newest` is no longer read; the library forgets its number and drops
- * its copies that the host does not have yet. `list_read` is true where fan-out copies by the list in
- * `list_seq`: only then is the list sure to have stood when the library sent this heartbeat.
+ * its copies that the host does not have yet. `list_write` is the id of the list in `list_seq`; both are
+ * null when no list is in force. A number or id different from the library's own is a reason for `list`.
+ * `list_read` says fan-out read that number and id; only with the library's own list and `gaps` false does
+ * this heartbeat confirm the list stood when sent. `unknown.gaps_full` means the record has no room for
+ * another gap, so the library can read and confirm its recorded gaps before its list is answered.
  */
 export type HeartbeatMail =
   | {
@@ -46,6 +51,7 @@ export type HeartbeatMail =
       readonly mailbox_id: string;
       readonly log_id: string;
       readonly list_seq: bigint | null;
+      readonly list_write: string | null;
       readonly list_read: boolean;
       readonly newest: ReadonlyMap<string, bigint>;
       readonly taken_off: ReadonlyMap<string, readonly string[]>;
@@ -53,7 +59,7 @@ export type HeartbeatMail =
       readonly given_again: boolean;
       readonly replaces_wanted: boolean;
     }
-  | { readonly state: "unknown"; readonly retry_after_ms: number };
+  | { readonly state: "unknown"; readonly retry_after_ms: number; readonly gaps_full?: true };
 
 export const HEARTBEAT_PRESENCES = ["stands", "ended"] as const;
 export type HeartbeatPresence = (typeof HEARTBEAT_PRESENCES)[number];
@@ -111,17 +117,22 @@ function readMailRequest(reader: RecordReader): HeartbeatMailRequest {
 
 function readMail(reader: RecordReader): HeartbeatMail {
   const state = word(reader, "state");
-  if (state === "unknown") return { state, retry_after_ms: milliseconds(reader, "retry_after_ms") };
+  if (state === "unknown")
+    return { state, retry_after_ms: milliseconds(reader, "retry_after_ms"), ...gapsFull(reader) };
   if (state !== "known") reader.fail(`state ${quoted(state)} is none of known, unknown`);
   const mailbox_id = storeId(reader, "mailbox_id");
   const log_id = storeId(reader, "log_id");
   const list_seq = reader.isNull("list_seq") ? null : count(reader, "list_seq");
+  const list_write = reader.isNull("list_write") ? null : hexId(reader, "list_write");
+  if ((list_seq === null) !== (list_write === null))
+    reader.fail("only one of list_seq and list_write is null");
   const newest = mailboxes(reader, "newest", (members, session) => count(members, session, 0));
   return {
     state,
     mailbox_id,
     log_id,
     list_seq,
+    list_write,
     list_read: reader.boolean("list_read"),
     newest,
     taken_off: takenOff(reader),
@@ -169,11 +180,12 @@ function mailText(mail: HeartbeatMail): string {
   }
   const otherFields =
     mail.state === "known"
-      ? ["retry_after_ms"]
+      ? ["retry_after_ms", "gaps_full"]
       : [
           "mailbox_id",
           "log_id",
           "list_seq",
+          "list_write",
           "list_read",
           "newest",
           "taken_off",
@@ -192,12 +204,14 @@ function mailText(mail: HeartbeatMail): string {
     ? objectText([
         ["state", quoted(mail.state)],
         ["retry_after_ms", number(mail.retry_after_ms)],
+        ...present("gaps_full", mail.gaps_full, String),
       ])
     : objectText([
         ["state", quoted(mail.state)],
         ["mailbox_id", quoted(mail.mailbox_id)],
         ["log_id", quoted(mail.log_id)],
         ["list_seq", mail.list_seq === null ? "null" : number(mail.list_seq)],
+        ["list_write", mail.list_write === null ? "null" : quoted(mail.list_write)],
         ["list_read", String(mail.list_read)],
         ["newest", mapText(mail.newest, number)],
         ["taken_off", mapText(mail.taken_off, textsText)],
