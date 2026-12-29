@@ -1547,7 +1547,7 @@ describe("startTask typed public API", () => {
     const secretToken = "xdp_live_throw_leak";
     const { socketPath } = mockLauncherSocket(dir, (kind) => {
       if (kind === "start-task") {
-        throw new Error(`start-task refused: error (${secretToken})`);
+        return { id: "", state: "error", code: secretToken };
       }
       return { id: "", state: "ok", ...IDENTITY, saved: dir };
     });
