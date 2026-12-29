@@ -17,3 +17,6 @@ env -u DISPATCH_E2E_MODELS "${browser[@]}" e2e/going-answer.e2e.ts \
 
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake "${browser[@]}" --project=iphone \
   e2e/going-page-parts.e2e.ts --output "$output/page-parts"
+
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake "${browser[@]}" --project=iphone \
+  e2e/going-history.e2e.ts --output "$output/history"

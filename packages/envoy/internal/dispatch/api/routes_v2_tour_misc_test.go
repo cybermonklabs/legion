@@ -234,6 +234,20 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/going-conversations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.goingRun(t)
+				return tourRequest{As: tourBearer(tour.personToken)}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-conversations/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,
 			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: tourBearer(tour.personToken)}

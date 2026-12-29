@@ -235,7 +235,7 @@ function undoOpenOf(live: Run): boolean {
   return live.phase === "result" && live.run?.undoable === true && live.local.undo === undefined;
 }
 
-function restingModel(
+export function restingModel(
   live: Run,
   login: string | undefined,
   toBox: () => void,

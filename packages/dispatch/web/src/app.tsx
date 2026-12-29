@@ -48,6 +48,7 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { HISTORY_PATH } from "./features/going/history/history-route";
 import { GoingOnPage } from "./features/going/page/GoingOnPage";
 import { SidePanel, usePanelCovers } from "./features/going/panel/SidePanel";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
@@ -843,6 +844,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       keys: "g s",
       label: "Go to Settings",
       run: () => goTo("/settings"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-command-bar",
+      keys: "g h",
+      label: "Go to the command bar's History",
+      run: () => goTo(HISTORY_PATH),
     },
     {
       effect: "moves the reader",

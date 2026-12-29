@@ -53,6 +53,7 @@ import {
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
+import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
 import { KeptRunLine, RunHead } from "../going/plan-card/PlanCard";
@@ -1202,6 +1203,10 @@ function PaletteDialog({
             <RunHead
               issue={changeBar.head.issue}
               onClose={onClose}
+              onHistory={() => {
+                onClose();
+                void navigate(HISTORY_PATH);
+              }}
               onSide={changeBar.handOff === undefined ? undefined : keepAtTheSide}
               title={changeBar.head.title}
             />

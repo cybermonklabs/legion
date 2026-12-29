@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -94,9 +95,12 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(wire.PendingEntry{}):      "CredentialPendingRow",
 	reflect.TypeOf(wire.RecordSessionResp{}): "CredentialSession",
 
-	reflect.TypeOf(goingplan.Plan{}):   "GoingPlan",
-	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",
-	reflect.TypeOf(goingplan.Holder{}): "GoingPlanHolder",
+	reflect.TypeOf(goingplan.Plan{}):     "GoingPlan",
+	reflect.TypeOf(goingplan.Row{}):      "GoingPlanRow",
+	reflect.TypeOf(goingplan.Holder{}):   "GoingPlanHolder",
+	reflect.TypeOf(goingrun.Context{}):   "GoingRunContext",
+	reflect.TypeOf(goingrun.PlanCount{}): "GoingPlanCount",
+	reflect.TypeOf(goingrun.TurnStep{}):  "GoingRunStep",
 
 	reflect.TypeOf(delivery.DeliveryComponentView{}):     "DeliveryComponent",
 	reflect.TypeOf(measures.DailyPoint{}):                "DeliveryDailyPoint",

@@ -33,6 +33,7 @@ import {
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
+import { HISTORY_LABEL } from "../history/history-route";
 import { Sparkle } from "./DoRow";
 import {
   CHIP,
@@ -956,11 +957,13 @@ export function TurnView({
 export function RunHead({
   issue,
   onClose,
+  onHistory,
   onSide,
   title,
 }: {
   readonly issue: string | undefined;
   readonly onClose: () => void;
+  readonly onHistory?: () => void;
   readonly onSide?: () => void;
   readonly title: string;
 }): ReactNode {
@@ -982,6 +985,11 @@ export function RunHead({
       {onSide === undefined ? null : (
         <Button onClick={onSide} variant="secondary-compact">
           Keep at the side
+        </Button>
+      )}
+      {onHistory === undefined ? null : (
+        <Button data-plan-history="" onClick={onHistory} variant="secondary-compact">
+          {HISTORY_LABEL}
         </Button>
       )}
       <Button onClick={onClose} variant="secondary-compact">
