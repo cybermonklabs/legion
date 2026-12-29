@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
@@ -59,7 +60,7 @@ func ReadCases(t testing.TB, path string) []Case {
 	return table.Cases
 }
 
-var queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,64}$`)
+var queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-` + commitid.PrefixHex + `$`)
 
 func ParseRead(removedRef, lines string) (mergegroupcancel.Read, error) {
 	branch := queueBranch.FindStringSubmatch(removedRef)

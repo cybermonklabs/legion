@@ -3,8 +3,6 @@ package workspace
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -133,18 +131,14 @@ func fillFromKeptDownload(ctx context.Context, run Runner, request FetchRequest,
 	if ref != listing.Head {
 		return drop(fmt.Sprintf("it is of %s, and GitHub's default branch is %s", ref, listing.Head))
 	}
-	format, ok := objectFormatOf(id)
-	if !ok || !commitid.Valid(id) {
+	format, ok := commitid.FormatOf(id)
+	if !ok {
 		return drop(fmt.Sprintf("its tip %q is no whole commit id", id))
 	}
 	if listed, known := listing.Format(); known && listed != format {
-		return drop(fmt.Sprintf("its objects are named with %s, and GitHub's with %s", format, listed))
+		return drop(fmt.Sprintf("its objects are named with %s, and GitHub's with %s", format.Name(), listed.Name()))
 	}
-	newHash := sha1.New
-	if format == "sha256" {
-		newHash = sha256.New
-	}
-	name, size, err := completePack(filepath.Join(kept, keptPackFile), newHash)
+	name, size, err := completePack(filepath.Join(kept, keptPackFile), format.Hash())
 	if err != nil {
 		return drop(err.Error())
 	}

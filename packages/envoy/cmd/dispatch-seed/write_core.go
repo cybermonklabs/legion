@@ -88,7 +88,7 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 			if _, err := tx.Exec(ctx, `
 				insert into architecture_snapshots (id, project_key, commit, imported_at, files)
 				values ($1, $2, $3, $4, '[]'::jsonb)
-			`, snapshot, project.Key, fmt.Sprintf("%040x", snapshot), baseTime); err != nil {
+			`, snapshot, project.Key, seedCommit(snapshot), baseTime); err != nil {
 				return fmt.Errorf("architecture snapshot of %s: %w", project.Key, err)
 			}
 		}

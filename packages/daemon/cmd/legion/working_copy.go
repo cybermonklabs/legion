@@ -279,12 +279,12 @@ func writeCodexWorkingCopyGit(view, gitDir, git, legion, url string, origin work
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if inExtensions && ok && strings.EqualFold(strings.TrimSpace(key), "objectFormat") {
-			switch strings.ToLower(strings.Trim(strings.TrimSpace(value), `"`)) {
-			case "sha1":
-			case "sha256":
-				header = "[core]\n\trepositoryFormatVersion = 1\n\tbare = true\n[extensions]\n\tobjectFormat = sha256\n"
-			default:
+			format, known := commitid.FormatNamed(strings.ToLower(strings.Trim(strings.TrimSpace(value), `"`)))
+			if !known {
 				return fmt.Errorf("the shared clone has an unsupported object format")
+			}
+			if format != commitid.SHA1 {
+				header = "[core]\n\trepositoryFormatVersion = 1\n\tbare = true\n[extensions]\n\tobjectFormat = " + format.Name() + "\n"
 			}
 		}
 	}

@@ -38,6 +38,7 @@ Change the source and regenerate; never edit these by hand.
   and `StatedSender` use), `internal/contracts/generated.go` (the aliases and shared constants),
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
+  `commitid/commitid_generated.go` (the commit-id form, from `src/commit-id.ts`),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds), `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the

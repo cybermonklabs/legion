@@ -19,6 +19,7 @@ go_library(
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",
@@ -61,5 +62,6 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/testexec",
     ],
 )

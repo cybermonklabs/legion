@@ -107,7 +107,7 @@ A send that reached the daemon's wire between the last refusal and the turn's st
 
 ## Prerequisites
 
-It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `python3` and `node`.
+It runs on a Linux host with `go`, `git`, `jj` 0.44 or later, `awk`, `python3` and `node`.
 The rig makes its issue workspace with `jj`.
 A role's `PATH` is the one its pod is told, the launcher's directory and then the image's, so where `node` or `jj` is in none of the image's directories, `/opt/legion/bin`, `/opt/omp/bin`, `/opt/codegraph/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`, the driver links the run's own into the adapter's own directory, which leads that `PATH`.
 It needs no Oh My Pi and no bun.

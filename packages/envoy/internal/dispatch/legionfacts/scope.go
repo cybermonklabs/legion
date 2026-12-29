@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,7 +48,7 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 			whole:   lost || unrecorded || (recordedOther && before) || (ours && (emptied || (rolledOver && !roll))),
 			yielded: recordedOther && !before,
 		}
-		if standing.yielded && aged && releaseCommit.MatchString(recorded) && !serving[recorded] {
+		if standing.yielded && aged && releaseCommit(recorded) && !serving[recorded] {
 			standing = projectStanding{whole: true, taken: recorded}
 		}
 		read.projects[key] = standing
@@ -74,11 +74,11 @@ func (r projectsRead) roll() bool {
 
 func stampedBuilds(live []processes.Process, self process) []string {
 	stamped := map[string]bool{}
-	if releaseCommit.MatchString(self.build) {
+	if releaseCommit(self.build) {
 		stamped[self.build] = true
 	}
 	for _, one := range live {
-		if releaseCommit.MatchString(one.Commit) {
+		if releaseCommit(one.Commit) {
 			stamped[one.Commit] = true
 		}
 	}
@@ -103,7 +103,7 @@ cross join lateral (
   offset 0) held
 where held.daemon or held.observed or held.stored`
 
-var releaseCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+func releaseCommit(build string) bool { return commitid.Valid(build) }
 
 func registryLag() time.Duration {
 	return processes.LiveWindow + processes.HeartbeatInterval
