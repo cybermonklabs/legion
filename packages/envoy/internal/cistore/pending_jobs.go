@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,7 +58,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 			}
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		pending := pendingJobs{Kind: pendingJobsKind, Owner: job.Owner, Repo: job.Repo, SHA: job.SHA}
 		var rev uint64
 		switch {
@@ -141,7 +142,7 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 		}
 		kv := s.kv()
 		var entry nats.KeyValueEntry
-		entry, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		entry, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return pendingJobs{}, nil
 		}
@@ -184,6 +185,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 		}
 	}
 	var heads []contracts.CIHead
+	var unread error
 	for _, key := range keys {
 		tokens := strings.Split(key, ".")
 		if len(tokens) != 4 || !strings.HasPrefix(tokens[2], "pr") ||
@@ -193,6 +195,10 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 		kv := s.kv()
 		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			unread = cmp.Or(unread, err)
 			continue
 		}
 		if err != nil {
@@ -208,5 +214,5 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 		}
 		heads = append(heads, contracts.CIHead{Owner: st.Owner, Repo: st.Repo, Number: st.Number, SHA: st.SHA})
 	}
-	return heads, nil
+	return heads, unread
 }

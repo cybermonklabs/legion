@@ -515,6 +515,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
   A list that is refused, cut or late is an error and no empty list.
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`bus.KeyValue.GetListedFromLeader`) and no absent record.
+  A named-record write and a pending job entry check a first missing read against that leader listing before creating, since a server that cannot load its subject index can accept a create over unread data.
   A webhook for several pull requests at one commit continues past an unread record and writes the healthy records, then returns the unread error for retry rather than a size refusal.
   The scan of the webhook marks goes on past such a message and reports its revisions (`kvwatch.ScanWritesSince`).
   A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.
@@ -530,7 +531,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
-  Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
+  An unchanged stream may reuse the list for less than 3 seconds after its last full read; the next 2-second refresh reads every key again.
+  A shortcut does not renew the list's freshness, and a failed full read disables the shortcut until a full read succeeds.
+  Other failed reads keep the last list for 30 seconds from that full read, after which the listener refuses acts for projects the token does not name.
   A private-project listing that cannot read a listed project or completion marker is a failed read, never a complete list with that key omitted (`bus.KeyValue.HeldEntries`, `bus.UnreadKeysError`).
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
@@ -540,8 +543,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
 
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
-  A pass reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
-  An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops the pass before the database read, every project write and the completion marker.
+  A pass that needs a full comparison reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
+  An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops every project write, restoration and completion-marker write.
   The writer returns the error naming the unread keys and retries without inventing or replacing a privacy decision.
 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.

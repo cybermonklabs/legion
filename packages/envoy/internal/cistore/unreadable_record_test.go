@@ -56,7 +56,10 @@ var listedRecordReads = []listedRecordRead{
 	}},
 	{"Store.recordsOnLeader", "held", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
 		heads, err := writer.store.recordsOnLeader(ctx, h.owner, h.repo, h.sha)
-		return heldAs(len(heads) != 0), err
+		if err != nil {
+			return "", err
+		}
+		return heldAs(len(heads) != 0), nil
 	}},
 }
 
@@ -553,11 +556,17 @@ func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 				return err
 			}
 			before := leaderStoredRecord(t, kept, first.key())
+			store.casHook = func(key string) {
+				if key == first.key() {
+					t.Error("the unread record reached a create or update")
+				}
+			}
 			healthy := leaderStoredRecord(t, kept, second.key())
 			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, first.key()), -1)
 			if err := write(); !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrTooLarge) {
 				t.Fatalf("the webhook beside the unread first record = %v, want ErrUnreadableSubject for retry", err)
 			}
+			store.casHook = nil
 			if got := leaderStoredRecord(t, kept, first.key()); got.revision != before.revision {
 				t.Fatalf("the unread record changed from revision %d to %d", before.revision, got.revision)
 			}
@@ -602,6 +611,49 @@ func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 				t.Fatalf("the healthy record's repeated delivery changed revision %d to %d", got.revision, again.revision)
 			}
 		})
+	}
+}
+
+func TestANamedRecordNeverCreatesOverAnUnreadKey(t *testing.T) {
+	t.Parallel()
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	kept := openStore(t, direct)
+	h := head{"example-org", "example-repo", "107", heldCommit}
+	original := h.check("original", 920, "completed", "failure", "2026-12-17T02:00:00Z")
+	if _, err := kept.Record(testwait.Context(t), original); err != nil {
+		t.Fatal(err)
+	}
+	before := leaderStoredRecord(t, kept, h.key())
+	readOnlyThroughTheLeader(t, direct)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store := openStore(t, testnats.Connect(t, unread.URL()))
+	var mutations atomic.Int64
+	store.casHook = func(string) { mutations.Add(1) }
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+	update := h.check("lint", 921, "completed", "success", "2026-12-17T03:00:00Z")
+	if _, err := store.Record(testwait.Context(t), update); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("the unread named record = %v, want ErrUnreadableSubject", err)
+	}
+	if got := mutations.Load(); got != 0 {
+		t.Errorf("the unread named record attempted %d mutations", got)
+	}
+	if got := leaderStoredRecord(t, kept, h.key()); got.revision != before.revision {
+		t.Fatal("the unread named record changed")
+	}
+	unread.Heal()
+	if _, err := store.Record(testwait.Context(t), update); err != nil {
+		t.Fatal(err)
+	}
+	if got := leaderStoredRecord(t, kept, h.key()); got.state.Checks["lint"].CheckRunID != 921 || got.state.Checks["original"].Conclusion != "failure" {
+		t.Fatal("the healed named record lost the update or original check")
+	}
+	absent := head{h.owner, h.repo, "108", h.sha}
+	if _, err := store.Record(testwait.Context(t), absent.check("new", 922, "completed", "success", "2026-12-17T03:00:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	if got := leaderStoredRecord(t, kept, absent.key()); got.state.Checks["new"].CheckRunID != 922 {
+		t.Fatal("the truly absent named record was not created")
 	}
 }
 
@@ -710,6 +762,13 @@ func TestStoredAtDistinguishesAnUnreadableKeyFromAnOldRevision(t *testing.T) {
 	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
 	if _, err := store.storedAt(h.key(), first.revision); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("storedAt over an unreadable listed key = %v, want ErrUnreadableSubject", err)
+	}
+	unread.Heal()
+	unread.FailWhere(func(read bustest.StoredRead) bool {
+		return read.Kind == bustest.SequenceRead && read.Seq == first.revision
+	})
+	if got, err := store.storedAt(h.key(), first.revision); err != nil || got.Number != h.number {
+		t.Fatalf("storedAt when the newest read recovers the asked revision = %+v (%v)", got, err)
 	}
 	unread.Heal()
 	if got, err := store.storedAt(h.key(), first.revision); err != nil || got.Number != h.number {

@@ -1521,7 +1521,10 @@ func (s *Store) storedAt(key string, revision uint64) (State, error) {
 	kv := s.kv()
 	entry, err := kv.GetRevisionFromLeader(ctx, key, revision)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		if _, listed := kv.GetListedFromLeader(ctx, key); listed != nil && !errors.Is(listed, nats.ErrKeyNotFound) {
+		newest, listed := kv.GetListedFromLeader(ctx, key)
+		if listed == nil && newest.Revision() == revision {
+			entry, err = newest, nil
+		} else if listed != nil && !errors.Is(listed, nats.ErrKeyNotFound) {
 			err = listed
 		}
 	}

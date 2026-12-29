@@ -183,11 +183,31 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		notes, _ := ci.(ciSuiteNotes)
 		obs := contracts.GithubCIObservations(event, payload, verdictAppID)
 		recorded := 0
+		var unread, refused error
+		unreadAction, refusedAction := "", ""
+		deferred := func(action string, err error) bool {
+			switch {
+			case errors.Is(err, bus.ErrUnreadableSubject):
+				if unread == nil {
+					unread, unreadAction = err, action
+				}
+			case errors.Is(err, bus.ErrTooLarge):
+				if refused == nil {
+					refused, refusedAction = err, action
+				}
+			default:
+				return false
+			}
+			return true
+		}
 		if len(obs) > 0 {
 			for _, o := range obs {
 				if o.CheckName == "" {
 					decision, err := ci.RecordSuite(answer, o)
 					if err != nil {
+						if deferred("github ci suite record", err) {
+							continue
+						}
 						failures.deliveryFailed(w, "github ci suite record", err, failedOn{delivery: delivery, event: event})
 						return
 					}
@@ -201,6 +221,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 						decision, err := notes.NoteDroppedRun(answer, o)
 						line.recorded(decision, false)
 						if err != nil && !errors.Is(err, bus.ErrRefused) {
+							if deferred("github dropped CI run note", err) {
+								continue
+							}
 							failures.deliveryFailed(w, "github dropped CI run note", err, failedOn{delivery: delivery, event: event})
 							return
 						}
@@ -209,6 +232,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				}
 				decision, err := ci.Record(answer, o)
 				if err != nil {
+					if deferred("github ci record", err) {
+						continue
+					}
 					failures.deliveryFailed(w, "github ci record", err, failedOn{delivery: delivery, event: event})
 					return
 				}
@@ -250,12 +276,23 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
 				continue
 			} else if err != nil {
+				if deferred("github ci suite event record", err) {
+					continue
+				}
 				failures.deliveryFailed(w, "github ci suite event record", err, failedOn{delivery: delivery, event: event})
 				return
 			}
 			if o.Number != "" {
 				logSuiteEvent(o, o.Number, false)
 			}
+		}
+		if unread != nil {
+			failures.deliveryFailed(w, unreadAction, unread, failedOn{delivery: delivery, event: event})
+			return
+		}
+		if refused != nil {
+			failures.deliveryFailed(w, refusedAction, refused, failedOn{delivery: delivery, event: event})
+			return
 		}
 		heldFailed := func(action string, err error) bool {
 			on := failedOn{delivery: delivery, event: event}

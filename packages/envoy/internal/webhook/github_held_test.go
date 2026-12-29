@@ -7,11 +7,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const heldSHA = "abcdef1234567890abcdef1234567890abcdef12"
@@ -331,5 +337,203 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				t.Fatalf("outcomes = %q, want one ci-recorded outcome with one held record", outcomes)
 			}
 		})
+	}
+}
+
+func TestANamedCIWebhookWritesHealthyRecordsBeforeReturningAnUnreadError(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"check suite", "check run", "workflow run", "dropped run"} {
+		for _, unreadNumber := range []string{"7", "8"} {
+			t.Run(kind+"/unread "+unreadNumber, func(t *testing.T) {
+				ctx := testnats.Context(t)
+				url := testnats.URL(t)
+				conn := bustest.Connect(t, url)
+				open := func(conn *natsgo.Conn) *cistore.Store {
+					t.Helper()
+					store, err := cistore.Open(ctx, conn, logging.New("named-records"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(store.StopWatch)
+					if err := store.WaitForCacheReady(ctx); err != nil {
+						t.Fatal(err)
+					}
+					return store
+				}
+				seed := open(conn)
+				js, err := conn.JetStream(testnats.MaxWait(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, number := range []string{"7", "8"} {
+					if _, err := seed.Record(ctx, contracts.CIObservation{
+						Owner: "example-org", Repo: "example-repo", Number: number, SHA: heldSHA,
+						CheckName: "original", CheckRunID: 400, Status: "completed", Conclusion: "failure",
+						ObservedAt: "2026-12-17T02:00:00Z",
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				info.Config.AllowDirect = false
+				testnats.UpdateStream(t, js, info.Config)
+				unread := bustest.StartUnreadableKeys(t, url, bus.CIStateBucket)
+				store := open(testnats.Connect(t, unread.URL()))
+				read := func(number string) (cistore.State, uint64) {
+					t.Helper()
+					key := cistore.Key("example-org", "example-repo", number, heldSHA)
+					message, err := js.GetLastMsg("KV_"+bus.CIStateBucket, testnats.KVSubject(bus.CIStateBucket, key))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var state cistore.State
+					if err := json.Unmarshal(message.Data, &state); err != nil {
+						t.Fatal(err)
+					}
+					return state, message.Sequence
+				}
+				healthyNumber := "8"
+				if unreadNumber == "8" {
+					healthyNumber = "7"
+				}
+				_, unreadBefore := read(unreadNumber)
+				_, healthyBefore := read(healthyNumber)
+				pulls := []any{map[string]any{"number": 7}, map[string]any{"number": 8}}
+				event, body := "check_run", heldRunBody("lint", contracts.GithubActionsAppID, "feature/x", pulls)
+				switch kind {
+				case "check suite":
+					event, body = "check_suite", map[string]any{
+						"action": "completed", "repository": heldRepository(),
+						"check_suite": map[string]any{
+							"id": 900, "status": "completed", "conclusion": "success", "head_sha": heldSHA,
+							"app": map[string]any{"id": 15368}, "updated_at": "2026-12-17T03:01:00Z", "pull_requests": pulls,
+						},
+					}
+				case "workflow run":
+					event, body = "workflow_run", map[string]any{
+						"action": "completed", "repository": heldRepository(),
+						"workflow_run": map[string]any{
+							"id": 70, "check_suite_id": 900, "event": "pull_request", "path": ".github/workflows/ci.yaml",
+							"run_attempt": 2, "run_started_at": "2026-12-17T03:00:00Z", "head_sha": heldSHA,
+							"status": "completed", "conclusion": "success", "pull_requests": pulls,
+						},
+					}
+				case "dropped run":
+					body = heldRunBody("tester", contracts.GithubActionsAppID, "feature/x", pulls)
+				}
+				applied := func(state cistore.State) bool {
+					switch kind {
+					case "check suite":
+						return state.Suites["900"].Conclusion == "success"
+					case "workflow run":
+						facts := state.SuiteFacts["900"]
+						return facts.Event == "pull_request" && len(facts.Attempts) == 1 && facts.Attempts[0].Number == 2
+					case "dropped run":
+						return len(state.DroppedRuns["900"]) == 1 && state.DroppedRuns["900"][0] == 500
+					default:
+						return state.Checks["lint"].CheckRunID == 500
+					}
+				}
+				publisher := &mockPublisher{}
+				handler := GitHubHandler("s", "@legion", "77", publisher, store,
+					bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(false, nil, nil), WithCILane(nil, nil))
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				send := func() *httptest.ResponseRecorder {
+					t.Helper()
+					request := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(raw))).WithContext(ctx)
+					request.Header.Set("X-GitHub-Delivery", "named-unread")
+					request.Header.Set("X-GitHub-Event", event)
+					request.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					return response
+				}
+				unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, cistore.Key("example-org", "example-repo", unreadNumber, heldSHA)), -1)
+				if response := send(); response.Code != http.StatusServiceUnavailable {
+					t.Errorf("the unread delivery = %d %s, want 503", response.Code, response.Body.String())
+				}
+				healthy, healthyRevision := read(healthyNumber)
+				if !applied(healthy) || healthyRevision <= healthyBefore {
+					t.Errorf("the healthy head did not take the event: %+v", healthy)
+				}
+				if state, revision := read(unreadNumber); revision != unreadBefore || state.Checks["original"].Conclusion != "failure" {
+					t.Error("the unread record was replaced or changed")
+				}
+				if len(publisher.published) != 0 {
+					t.Errorf("the failed delivery published %d envelopes", len(publisher.published))
+				}
+				unread.Heal()
+				if response := send(); response.Code != http.StatusOK {
+					t.Fatalf("the healed delivery = %d %s, want 200", response.Code, response.Body.String())
+				}
+				for _, number := range []string{"7", "8"} {
+					state, revision := read(number)
+					if !applied(state) || state.Checks["original"].Conclusion != "failure" {
+						t.Errorf("the healed head %s lost its event or original check: %+v", number, state)
+					}
+					if number == healthyNumber && revision != healthyRevision {
+						t.Error("redelivery changed the healthy record again")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestANamedUnreadRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
+	logged := captureLog(t)
+	refused := fmt.Errorf("record 7 exceeds its bound: %w", bus.ErrTooLarge)
+	unread := &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}
+	for _, event := range []string{"check_run", "check_suite"} {
+		body := githubFixture(t, "recorded/"+event+"-completed")
+		object := body[event].(map[string]any)
+		object["pull_requests"] = []any{map[string]any{"number": 7}, map[string]any{"number": 8}, map[string]any{"number": 9}}
+		if event == "check_suite" {
+			object["app"].(map[string]any)["id"] = 15368
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []struct {
+			name   string
+			errs   map[string]error
+			status int
+		}{
+			{"unread then refusal", map[string]error{"7": unread, "8": refused}, http.StatusServiceUnavailable},
+			{"refusal then unread", map[string]error{"7": refused, "8": unread}, http.StatusServiceUnavailable},
+			{"refusal without unread", map[string]error{"7": refused}, http.StatusUnprocessableEntity},
+		} {
+			t.Run(event+"/"+row.name, func(t *testing.T) {
+				logged.Reset()
+				recorder := &perPRCIRecorder{errs: row.errs, decisions: map[string]cistore.Decision{"8": cistore.DecisionTransition, "9": cistore.DecisionTransition}}
+				publisher := &mockPublisher{}
+				handler := GitHubHandler("s", "@legion", "77", publisher, recorder,
+					bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(false, nil, nil), WithCILane(nil, nil))
+				response := serveSigned(handler, event, "named-errors", raw, "", "")
+				if response.Code != row.status {
+					t.Errorf("the delivery = %d %s, want %d", response.Code, response.Body.String(), row.status)
+				}
+				if len(recorder.calls) != 3 || recorder.calls[2].Number != "9" {
+					t.Errorf("the delivery stopped before its healthy third record: %+v", recorder.calls)
+				}
+				if len(publisher.published) != 0 {
+					t.Error("the failed delivery published an envelope")
+				}
+				if row.status == http.StatusServiceUnavailable {
+					if !strings.Contains(logged.String(), unread.Subject) {
+						t.Error("the failed delivery did not name the unread record")
+					}
+				} else if !strings.Contains(response.Body.String(), refused.Error()) {
+					t.Error("the refusal lost its existing answer")
+				}
+			})
+		}
 	}
 }

@@ -257,6 +257,10 @@ func (r *perPRCIRecorder) Record(_ context.Context, o contracts.CIObservation) (
 	return decision, nil
 }
 
+func (r *perPRCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObservation) (cistore.Decision, error) {
+	return r.Record(ctx, o)
+}
+
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestGitHubCheckRunLineUsesHighestRecordDecisionInEitherPullRequestOrder(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "record-decisions", time.Hour)

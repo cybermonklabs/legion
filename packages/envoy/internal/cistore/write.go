@@ -60,7 +60,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		switch {
 		case err == nil:
 			rev = entry.Revision()
-		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader && b.hasHeldOnlyMutation():
+		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader:
 			fromLeader = true
 			continue
 		case errors.Is(err, nats.ErrKeyNotFound):

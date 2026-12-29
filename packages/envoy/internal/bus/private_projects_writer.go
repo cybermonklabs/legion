@@ -21,10 +21,9 @@ import (
 
 const PrivateProjectsSyncedKey = "synced"
 
-// PrivateProjectsListedFor is how long a Sync trusts the list of an earlier one whose stream reads
-// as unmoved. Where NATS loses a message that the list read, the stream can read as it did before
-// the list, so only another list shows the loss. It has to stay below privateprojects.Interval, so
-// that each timed pass lists in full.
+// PrivateProjectsListedFor is how long a Sync or listener trusts a complete list while its stream
+// reads as unmoved. NATS can lose readable bytes without changing that state, so another full list
+// must renew freshness. It stays below privateprojects.Interval so each timed writer pass lists in full.
 const PrivateProjectsListedFor = 3 * time.Second
 
 const privateProjectsWriteWait = 2 * time.Second

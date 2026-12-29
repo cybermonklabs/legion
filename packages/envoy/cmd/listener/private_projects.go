@@ -294,11 +294,13 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	projects, err := p.read(ctx, conn)
+	projects, complete, err := p.read(ctx, conn)
 	switch {
 	case err == nil:
 		p.seenSynced = true
-		p.recordRead(projects, "")
+		if complete {
+			p.recordRead(projects, "")
+		}
 	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
@@ -388,31 +390,34 @@ func (p *privateProjects) recordRead(projects []string, none string) {
 	p.none = none
 }
 
-func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, error) {
+func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, bool, error) {
+	haveListed := p.haveListed && p.kvConn == conn
+	p.haveListed = false
 	if conn == nil {
-		return nil, errors.New("the listener has no NATS connection")
+		return nil, false, errors.New("the listener has no NATS connection")
 	}
 	if !p.kv.Opened() || p.kvConn != conn {
 		js, err := bus.JetStreamOn(conn, nats.MaxWait(bus.RequestTimeout))
 		if err != nil {
-			return nil, fmt.Errorf("open the private projects' JetStream: %w", err)
+			return nil, false, fmt.Errorf("open the private projects' JetStream: %w", err)
 		}
 		kv, err := bus.OpenKeyValue(ctx, conn, js, bus.PrivateProjectsBucket)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		p.kv, p.kvConn, p.haveListed = kv, conn, false
 	}
 	state, err := p.kv.ReadStreamState(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if view := p.view.Load(); p.haveListed && view != nil && state.Unchanged(p.listed) {
-		return view.projects, nil
+	if view := p.view.Load(); haveListed && view != nil && p.now().Sub(view.readAt) < bus.PrivateProjectsListedFor && state.Unchanged(p.listed) {
+		p.haveListed = true
+		return view.projects, false, nil
 	}
 	listed, entries, err := p.kv.HeldEntries(ctx, ">")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	projects := make([]string, 0, len(entries))
 	synced := false
@@ -424,12 +429,11 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		projects = append(projects, entry.Key())
 	}
 	if !synced {
-		p.haveListed = false
-		return nil, errPrivateProjectsUnsynced
+		return nil, false, errPrivateProjectsUnsynced
 	}
 	slices.Sort(projects)
 	p.listed, p.haveListed = listed, true
-	return slices.Compact(projects), nil
+	return slices.Compact(projects), true, nil
 }
 
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)

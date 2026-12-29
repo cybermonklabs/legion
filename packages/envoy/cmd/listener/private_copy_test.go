@@ -239,22 +239,44 @@ func TestAPrivateProjectTheLeaderDoesNotReadIsNoPublicOne(t *testing.T) {
 			}
 			listed := newCopy()
 			requireList("the complete list", listed, "OTHER", "PRIV")
+			fullAt := listed.view.Load().readAt
 			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, unreadKey), -1)
-			if _, err := bucket.Put("THIRD", []byte("private")); err != nil {
-				t.Fatal(err)
+			now = now.Add(privateProjectsRefresh)
+			listed.refresh(t.Context())
+			if got := listed.view.Load().readAt; !got.Equal(fullAt) {
+				t.Errorf("the unchanged-stream shortcut moved the full-list timestamp from %s to %s", fullAt, got)
 			}
-			if projects, err := listed.read(testwait.Context(t), conn); !errors.Is(err, bus.ErrUnreadableSubject) || projects != nil {
-				t.Fatalf("the partial list = %v (%v), want ErrUnreadableSubject and no usable list", projects, err)
+			now = now.Add(privateProjectsRefresh)
+			if projects, _, err := listed.read(testwait.Context(t), conn); !errors.Is(err, bus.ErrUnreadableSubject) || projects != nil {
+				t.Errorf("the unchanged stream's due full list = %v (%v), want ErrUnreadableSubject and no usable list", projects, err)
+			}
+			for now.Sub(fullAt) <= privateProjectsStale {
+				listed.refresh(t.Context())
+				requireList("the last complete list before its stale bound", listed, "OTHER", "PRIV")
+				if got := listed.view.Load().readAt; !got.Equal(fullAt) {
+					t.Errorf("a failed refresh moved the full-list timestamp to %s", got)
+				}
+				now = now.Add(privateProjectsRefresh)
 			}
 			listed.refresh(t.Context())
-			requireList("the last complete list before its stale bound", listed, "OTHER", "PRIV")
+			requireList("the unchanged stream past its last full list's stale bound", listed)
+			if listed.haveListed {
+				t.Error("a failed full listing still permits the shortcut")
+			}
+			hold := &privateHold{named: []string{"OWN"}, source: listed}
+			if _, err := hold.refuses("OTHER"); !errors.Is(err, errPrivateProjectsUnknown) {
+				t.Errorf("the stale list allowed another project: %v", err)
+			}
+			if hidden, err := hold.refuses("OWN"); err != nil || hidden {
+				t.Errorf("the named project lost its exemption: hidden=%t error=%v", hidden, err)
+			}
 			requireList("a copy that never completed a list", newCopy())
-			now = now.Add(privateProjectsStale + time.Second)
-			listed.refresh(t.Context())
-			requireList("a copy past its stale bound", listed)
 			unread.Heal()
 			listed.refresh(t.Context())
-			requireList("the repaired list", listed, "OTHER", "PRIV", "THIRD")
+			requireList("the healed unchanged stream", listed, "OTHER", "PRIV")
+			if got := listed.view.Load().readAt; !got.Equal(now) {
+				t.Errorf("the healed full list has timestamp %s, want %s", got, now)
+			}
 		})
 	}
 }

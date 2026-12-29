@@ -1,11 +1,14 @@
 kind: Fixed
 body: |-
   A private-project listing now reports keys the stream's leader cannot read instead of treating
-  those projects as public. Dispatch returns that error before reading the database or changing
-  project keys or the completion marker, preserving an unread private value or public deletion
-  marker until it can be read again. A webhook for several pull requests at one commit writes the
-  healthy records past an unread one and returns the read error for retry, even beside a size
-  refusal. Settlement CAS, verify-stop clearing and revision readback no longer take an unread
+  those projects as public. Dispatch returns that error without changing project keys, restoring
+  projects or writing the completion marker, preserving unread metadata until it can be read again.
+  Listeners fully read unchanged streams again after 3 seconds and measure their 30-second grace
+  from the last complete full read, never a cache-only refresh.
+  A webhook for several pull requests at one commit writes the healthy records past an unread one
+  and returns the read error for retry, even beside a size refusal. Named records and pending job
+  entries check a missing read against the leader's list before creating anything. Settlement CAS,
+  verify-stop clearing and revision readback no longer take an unread
   record for a missing one. A cached role-holder registration is judged for private-project access
   even while its cached revision is zero.
 time: 2026-12-29T10:45:00Z

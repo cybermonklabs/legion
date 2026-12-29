@@ -58,17 +58,19 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		return "", err
 	}
 	heads := s.heldHeads(job.Owner, job.Repo, job.SHA)
+	var unread error
 	if len(heads) == 0 {
 		if err := s.notePending(ctx, job); err != nil {
 			return "", err
 		}
 		listed, err := s.recordsOnLeader(ctx, job.Owner, job.Repo, job.SHA)
-		if err != nil {
+		if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 			return "", err
 		}
-		heads = listed
+		heads, unread = listed, err
 	}
-	return s.noteOnto(ctx, heads, note, contracts.RepositoryIDs{}, mutate)
+	decision, err := s.noteOnto(ctx, heads, note, contracts.RepositoryIDs{}, mutate)
+	return decision, cmp.Or(err, unread)
 }
 
 // NoteDroppedRun writes the id of a check run the webhook route did not record by the verdict rule

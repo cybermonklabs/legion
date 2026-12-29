@@ -2,17 +2,21 @@ package cistore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func pendingRun(h head, name string, id uint64) contracts.CIObservation {
@@ -191,6 +195,93 @@ func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
 	}
 	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6502]; got != 2 {
 		t.Fatalf("the record places job 6502 in attempt %d, want 2", got)
+	}
+}
+
+func TestAJobAttemptGoesPastAnUnreadRecordBeforeTheCopySeesItsRecords(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	writer := openStore(t, conn)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	lagging := openStore(t, testnats.Connect(t, unread.URL()))
+	lagging.StopWatch()
+	first := head{"example-org", "example-repo", "66", fmt.Sprintf("%040x", 0x66)}
+	second := head{first.owner, first.repo, "67", first.sha}
+	for _, h := range []head{first, second} {
+		if _, err := writer.Record(t.Context(), pendingRun(h, "b", 6602)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if heads := lagging.heldHeads(first.owner, first.repo, first.sha); len(heads) != 0 {
+		t.Fatalf("the stopped copy holds %v, want no record", heads)
+	}
+	beforeFirst := leaderStoredRecord(t, writer, first.key())
+	beforeSecond := leaderStoredRecord(t, writer, second.key())
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, first.key()), -1)
+	job := contracts.JobAttempt{Owner: first.owner, Repo: first.repo, SHA: first.sha, JobID: 6602, Attempt: 2}
+	decision, err := lagging.NoteJobAttempt(testwait.Context(t), job)
+	if !errors.Is(err, bus.ErrUnreadableSubject) || decision != DecisionTransition {
+		t.Errorf("the lagging note = %q (%v), want the healthy head's transition and the unread error", decision, err)
+	}
+	healthy := leaderStoredRecord(t, writer, second.key())
+	if healthy.state.JobAttempts[6602] != 2 || healthy.revision <= beforeSecond.revision {
+		t.Errorf("the healthy record has attempt %d at revision %d, want attempt 2 at a newer revision", healthy.state.JobAttempts[6602], healthy.revision)
+	}
+	if firstNow := leaderStoredRecord(t, writer, first.key()); firstNow.revision != beforeFirst.revision {
+		t.Fatal("the unread record changed")
+	}
+	unread.Heal()
+	if _, err := lagging.NoteJobAttempt(testwait.Context(t), job); err != nil {
+		t.Fatal(err)
+	}
+	if firstNow := leaderStoredRecord(t, writer, first.key()); firstNow.state.JobAttempts[6602] != 2 || firstNow.revision <= beforeFirst.revision {
+		t.Fatal("the healed first record did not take the note")
+	}
+	if secondNow := leaderStoredRecord(t, writer, second.key()); secondNow.revision != healthy.revision {
+		t.Fatal("redelivery wrote the healthy record again")
+	}
+}
+
+func TestUnreadPendingJobsAreNotMissingOrReplaced(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	writer := openStore(t, conn)
+	h := head{"example-org", "example-repo", "68", fmt.Sprintf("%040x", 0x68)}
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6802, Attempt: 2}
+	if err := writer.notePending(testwait.Context(t), job); err != nil {
+		t.Fatal(err)
+	}
+	key := pendingJobsKey(h.owner, h.repo, h.sha)
+	before, err := writer.kv().GetFromLeader(testwait.Context(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store, writes := wrapStore(t, testnats.Connect(t, unread.URL()), 0)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, key), -1)
+	if pending, err := store.readPending(testwait.Context(t), h.owner, h.repo, h.sha); !errors.Is(err, bus.ErrUnreadableSubject) || len(pending.Jobs) != 0 {
+		t.Errorf("the unread pending entry = %+v (%v), want no usable jobs and ErrUnreadableSubject", pending, err)
+	}
+	job.JobID++
+	if err := store.notePending(testwait.Context(t), job); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("the note onto the unread pending entry = %v, want ErrUnreadableSubject", err)
+	}
+	if got := writes.writeCalls(); got != 0 {
+		t.Errorf("the unread pending entry attempted %d mutations", got)
+	}
+	after, err := writer.kv().GetFromLeader(testwait.Context(t), key)
+	if err != nil || after.Revision() != before.Revision() {
+		t.Fatalf("the unread pending entry changed: %v", err)
+	}
+	unread.Heal()
+	if err := store.notePending(testwait.Context(t), job); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.readPending(testwait.Context(t), h.owner, h.repo, h.sha)
+	if err != nil || pending.Jobs[6802] != 2 || pending.Jobs[6803] != 2 {
+		t.Errorf("the healed pending entry = %+v (%v), want both attempts", pending, err)
 	}
 }
 
