@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   When a release of Dispatch changes the display parser, the display tree fill now stores the tree
   of a comment, message, broadcast, ask, review, check result, component or node text only where it
-  was written (a component: imported) in the 30 days before the fill began, and of no document
+  was created (a component: imported) in the 30 days before the fill began, and of no document
   version. A read of any other text that finds no stored tree parses the text and answers the same
   tree as before. It also stores that tree, as a read of a new document version already did, unless
   it is a read at a past time or it holds a database connection. The fill used to store a tree for

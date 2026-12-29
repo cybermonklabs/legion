@@ -13,7 +13,7 @@ import (
 // The display tree fill makes no tree of a document version, nor of another text past its 30 days, so
 // the database and a restore of it hold such texts without one, and the first read of each builds it.
 // The process keeps each tree it built, so a text shows this of the first database it is read from
-// alone: the database and its restore each read a version and a broadcast first.
+// alone: the database and its restore each read a version, a current text and a broadcast first.
 //
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
@@ -26,12 +26,17 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 	}
 	write := func(project string) []oldText {
 		t.Helper()
-		issue := createInteractionIssue(t, source, project, "An old version", unshownText("# Head\n\nIts *own* text, of long ago."))
-		var markdown string
-		if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = 1`,
-			issue.PrimaryArtifactID).Scan(&markdown); err != nil {
-			t.Fatalf("read the document version's text: %v", err)
+		document := func(title, text string) (artifact, markdown string) {
+			t.Helper()
+			artifact = createInteractionIssue(t, source, project, title, unshownText(text)).PrimaryArtifactID
+			if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = 1`,
+				artifact).Scan(&markdown); err != nil {
+				t.Fatalf("read the text of %s's version: %v", title, err)
+			}
+			return artifact, markdown
 		}
+		versioned, version := document("An old version", "# Head\n\nIts *own* text, of long ago.")
+		current, text := document("An old document", "# Plan\n\nThe *current* text, of long ago.")
 		body := unshownText("The **freeze** of last month is over.")
 		sent := postBroadcast(t, source, map[string]any{"body": body, "delivery": "steer", "session_ids": []string{"planner"}}, "alice")
 		if sent.Code != http.StatusCreated {
@@ -40,7 +45,8 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 		broadcast := decodeBody[broadcastResponse](t, sent).ID
 		awaitBroadcastDeliveries(t, source, broadcast)
 		return []oldText{
-			{"a document version", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1", "markdown_tree", markdown, pmdoc.DisplayVersion},
+			{"a document version", "/api/v1/artifacts/" + versioned + "/versions/1", "markdown_tree", version, pmdoc.DisplayVersion},
+			{"a document's current text", "/api/v1/artifacts/" + current + "/text", "markdown_tree", text, pmdoc.DisplayLatest},
 			{"a broadcast", "/api/v1/broadcasts/" + broadcast, "body_tree", body, pmdoc.DisplayBody},
 		}
 	}

@@ -1166,7 +1166,7 @@ A second server also costs connections: each server opens its own, under Postgre
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
-for the background fill of documents' display trees, for the health check, for publishing notifications,
+for the background fill of display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
