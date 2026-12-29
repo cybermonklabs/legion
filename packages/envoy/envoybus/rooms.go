@@ -24,8 +24,7 @@ type Rooms struct {
 }
 
 func ConnectRooms(name string, urls []string, environment func(string) (string, bool), keys [][]byte) (*Rooms, error) {
-	rooms, err := bus.ConnectRooms(urls, keys, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+	rooms, err := bus.ConnectRooms(urls, keys, connectOptions(name, environment)...)
 	if err != nil {
 		return nil, err
 	}
