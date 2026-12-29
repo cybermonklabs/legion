@@ -344,6 +344,7 @@ func TestDeliverySettingsProtectTheWriterAndTheErrorAloneWithoutMutatingSharedVa
 	want.UpdatedBy.Origin.SessionTitle = "work safely"
 	want.UpdatedBy.Act.Session = "delegated-"
 	want.UpdatedBy.Act.TokenName = "token name"
+	expectedHiddenOrigin := &model.ActorOrigin{}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
 			response := f.send(t, http.MethodGet, prefix+"/settings/delivery", nil, login)
@@ -355,10 +356,18 @@ func TestDeliverySettingsProtectTheWriterAndTheErrorAloneWithoutMutatingSharedVa
 			}
 			wantStatus(t, "settings with copied config and actor text", response, http.StatusOK)
 			expected := want
+			expected.UpdatedBy.Origin = expectedHiddenOrigin
 			if login == accessOwner {
 				expected = stored
 			}
-			assertDeliveryPrivacySettings(t, decodeBody[delivery.DeliverySettings](t, response), expected)
+			answered := decodeBody[delivery.DeliverySettings](t, response)
+			if login != accessOwner && (answered.UpdatedBy.ID != actor.ID ||
+				!reflect.DeepEqual(answered.UpdatedBy.Owner, actor.Owner) ||
+				!reflect.DeepEqual(answered.UpdatedBy.Origin, expectedHiddenOrigin)) {
+				t.Errorf("the outsider reads writer %+v, want id %q, owner %v and origin %+v",
+					answered.UpdatedBy, actor.ID, actor.Owner, expectedHiddenOrigin)
+			}
+			assertDeliveryPrivacySettings(t, answered, expected)
 		}
 	}
 	served := directServer(f.deps)
