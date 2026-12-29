@@ -74,6 +74,42 @@ func TestTheMaintenancePassFillsTheSearchVectorsInSteps(t *testing.T) {
 	}
 }
 
+func TestASearchRequestAtACutReadsTheSearchVectors(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "SVREQ", "Tide tables", "The harbour keeps a tide table.")
+	message := w.message(t, "The ferry leaves at noon.")
+	w.settle(t)
+	w.embedPost(t, "message", message, queryVector())
+	cut := w.cut(t)
+	w.fill(t, cut)
+	fillSearchVectors(t, w.database)
+	found := func() bool {
+		t.Helper()
+		answer := w.searchAt(t, meaning(searchAtCutQuery), cut)
+		if answer.Degraded != "" {
+			t.Fatalf("the search answers degraded %q, want a search by meaning", answer.Degraded)
+		}
+		return answer.hit("message", message) != nil
+	}
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := w.database.Pool.Exec(t.Context(), sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	if !found() {
+		t.Fatal("a search over the filled copy misses the message")
+	}
+	exec(`delete from search_vectors where kind = 'message_block'`)
+	if found() {
+		t.Error("a search still finds the message that only the copy misses, so the request compared embeddings")
+	}
+	exec(`update search_vectors_fill set ready = false`)
+	if !found() {
+		t.Error("a search with the copy not ready misses the message")
+	}
+}
+
 const searchVectorsTie = "past_it.distance = kept_last.distance"
 
 func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) {
