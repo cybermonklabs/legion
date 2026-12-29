@@ -43,6 +43,7 @@ const (
 	exitPending      = 75  // request still waiting for a person or for the model judge, or its status could not be read when --wait ran out
 	exitRenewRefused = 76  // renew reached a refusal in terminalRenewal; the worker shim must not restart it
 	exitDenied       = 77  // request denied
+	exitGrantMissing = 78  // explicit grant is no longer usable
 	exitCannotRun    = 126 // register --exec command exists but could not run
 	exitNotFound     = 127 // register --exec command was not found
 	exitHangup       = 129 // secret prompt received SIGHUP
@@ -91,8 +92,9 @@ var commands = []command{
 		"Print the release this binary was built as."},
 	{"renew", "agent-secrets renew [--pod-token-file FILE | --sign-in]",
 		"Keep an agent box's or pod's enrollment lease alive, renewing it until interrupted. A pod\nnames its projected service-account token's file, read again before each renewal, so each\nrenewal sends the token of that moment, which the broker checks names the pod the enrollment\nwas made for. POD_TOKEN_REQUIRED, ENROLLMENT_NOT_LIVE, or an older broker's PROOF_INVALID\nsaying \"not live\" exits 76, naming the enrollment, HTTP status and broker code; every other\nrefusal retries. With --sign-in, renew the enrollment of the person signed in on this machine\nwhile it is in use, and stop once nothing needs it, trading the person's identity again before\nthe sign-in's credential expires: the commands that sign as the sign-in start this renewer\nthemselves, one for each sign-in, writing to renewer.log in its renewal directory beside the\nsign-in's record. It exits 76 on a refusal for good as above, and 1 once for 30 minutes, or two\nleases where that is longer, no renewal got through or no answer of the broker said whether\nanything needs the enrollment."},
-	{"request", "agent-secrets request NAME... [--reason TEXT] [--ttl DURATION] [--json]",
-		"Request secrets and print the request's id, state and source, the broker's own detail when\nit denied them, and who approves it and where while it waits; exit 75 while it waits for\napproval and 77 when it is denied. A name a person must approve needs\n--reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours\notherwise (until this session ends when every secret is tagged\ndefault-grant=session)."},
+	{"request", "agent-secrets request NAME... [--reason TEXT] [--ttl DURATION] [--replaces GRANT_ID] [--json]",
+		"Use --replaces to request a successor to a live grant you hold, with the same names and lifetime.\n" +
+			"Request secrets and print the request's id, state and source, the broker's own detail when\nit denied them, and who approves it and where while it waits; exit 75 while it waits for\napproval and 77 when it is denied. A name a person must approve needs\n--reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours\notherwise (until this session ends when every secret is tagged\ndefault-grant=session)."},
 	{"status", "agent-secrets status <request_id> [--json]",
 		"Print a request's state, the broker and store it is at, who approves it and where while it\nwaits, the session that made it, its reason and names, its grant once granted, who decided it,\nand the broker's own detail when it was denied."},
 	{"cancel", "agent-secrets cancel <request_id>",
@@ -105,8 +107,9 @@ var commands = []command{
 		"Print this session's enrollment as the broker's JSON, as self --json does."},
 	{"sign", "agent-secrets sign --method M --url U [--enrollment E]",
 		"Print the proof this session would sign for one broker call, without making the call."},
-	{"", "agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]",
-		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\nA live grant of this session for the same names, --target and --ttl runs <command> before\nany pending request. The command waits up to --wait for an overlapping request of this\nsession. It joins the request if the names, target and lifetime match. Otherwise, the\ncommand asks for its own grant after the decision.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
+	{"", "agent-secrets NAME[=VARIABLE]... [--grant GRANT_ID] [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]",
+		"Use --grant to release a specific grant for exactly the named secrets. This form never asks for\nan approval or another grant, and takes neither --wait nor --ttl. It exits 78 if the grant or its\nvalues are missing, and 1 if the broker could not verify or release them.\n" +
+			"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\nA live grant of this session for the same names, --target and --ttl runs <command> before\nany pending request. The command waits up to --wait for an overlapping request of this\nsession. It joins the request if the names, target and lifetime match. Otherwise, the\ncommand asks for its own grant after the decision.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
 }
 
 const usageEnvironment = `
@@ -173,6 +176,7 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
 
 const usageExitCodes = `
 exit codes: 0 done, 1 failed, 2 usage error, 75 still waiting for approval (or its status unreadable when --wait ran out), 76 permanent renewal refusal, 77 denied;
+--grant exits 78 if the named grant or its values are missing;
 register --exec exits 127 when COMMAND is not found and 126 when it cannot run;
 secret create and set end by the signal on hang-up (SIGHUP), interrupt (Ctrl-C), quit (Ctrl-\)
 or termination (SIGTERM) at the value prompt: a shell reports 129, 130, 131 or 143
@@ -786,13 +790,18 @@ func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podT
 }
 
 func cmdRequest(args []string, stdout, stderr io.Writer) int {
-	flagArgs, names := splitArgs(args, map[string]bool{"reason": true, "ttl": true})
+	flagArgs, names := splitArgs(args, map[string]bool{"reason": true, "ttl": true, "replaces": true})
 	flags := newFlagSet("request", stderr)
 	reason := flags.String("reason", "", "why these secrets are needed; necessary where a person approves")
 	ttlFlagValue := flags.Duration("ttl", 0, ttlFlag)
+	replaces := flags.String("replaces", "", "request a successor to this live grant")
 	asJSON := flags.Bool("json", false, jsonFlag)
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
+	}
+	if flagGiven(flags, "replaces") && !brokerIDShape.MatchString(*replaces) {
+		fmt.Fprintln(stderr, "agent-secrets request: --replaces requires a grant UUID")
+		return exitUsageError
 	}
 	ttl, err := ttlSeconds(flags, *ttlFlagValue)
 	if err != nil {
@@ -809,7 +818,7 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx := context.Background()
 	c := newClient(base)
-	result, raw, err := c.CreateRequest(ctx, signer, names, *reason, ttl, requestSessionID(), nil)
+	result, raw, err := c.createRequest(ctx, signer, names, *reason, ttl, requestSessionID(), nil, *replaces)
 	if err != nil {
 		refuse(stderr, "agent-secrets request", c.source(ctx), err)
 		return 1
@@ -1040,11 +1049,12 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 
-	flagArgs, words := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true})
+	flagArgs, words := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true, "grant": true})
 	flags := newFlagSet("", stderr)
 	reason := flags.String("reason", "", "why these secrets are needed; necessary where a person approves")
 	wait := flags.Duration("wait", 30*time.Minute, "how long to wait for a pending request")
 	ttlFlagValue := flags.Duration("ttl", 0, ttlFlag)
+	grant := flags.String("grant", "", "release this existing grant without requesting another")
 	var targets []string
 	flags.Func("target", "narrow the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY (repeatable, all of one account)", func(target string) error {
 		targets = append(targets, target)
@@ -1052,6 +1062,15 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	})
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
+	}
+	explicitGrant := flagGiven(flags, "grant")
+	if explicitGrant && !brokerIDShape.MatchString(*grant) {
+		fmt.Fprintln(stderr, "agent-secrets: --grant requires a grant UUID")
+		return exitUsageError
+	}
+	if explicitGrant && (flagGiven(flags, "wait") || flagGiven(flags, "ttl")) {
+		fmt.Fprintln(stderr, "agent-secrets: --grant cannot be combined with --wait or --ttl")
+		return exitUsageError
 	}
 	ttl, err := ttlSeconds(flags, *ttlFlagValue)
 	if err != nil {
@@ -1102,61 +1121,71 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
 		return exitUsageError
 	}
-	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, src, stderr)
-	switch end {
-	case askRefused:
-		return 1
-	case askStillWaiting:
-		return exitPending
-	}
-	state, grantID, requestID, detail, shownID, pollErr := got.state, got.grantID, got.requestID, got.detail, got.shownID, got.pollErr
-	switch state {
-	case "granted":
-	case "pending":
-		if pollErr != nil {
-			fmt.Fprintf(stderr, "agent-secrets: the wait for request %s to %s ran out while its status could not be read: %v; nothing was run. %s\n", shownID, src(), pollErr, statusHint(c.baseURL, requestID))
-			return exitPending
+	grantID := *grant
+	if !explicitGrant {
+		var code int
+		grantID, code = grantForCommand(ctx, c, signer, names, locations, *reason, ttl, *wait, src, stderr)
+		if code != 0 {
+			return code
 		}
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s is still waiting for approval; nothing was run. %s\n", shownID, src(), statusHint(c.baseURL, requestID))
-		return exitPending
-	case "denied":
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was denied%s\n", shownID, src(), deniedBecause(c.baseURL, detail))
-		projectHint(stderr, detail)
-		return exitDenied
-	case "cancelled", "expired":
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was %s\n", shownID, src(), state)
-		return 1
-	default:
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s is in unexpected state %s\n", shownID, src(), c.baseURL.Words(strconv.Quote(state)))
-		return 1
 	}
-	if grantID == nil {
-		fmt.Fprintf(stderr, "agent-secrets: request %s was granted but its grant from %s is no longer live; request it again\n", shownID, src())
-		return 1
-	}
-
-	values, err := c.GrantValues(ctx, signer, *grantID, releaseCall{Command: record.ClipCommand(command), Reason: *reason})
+	values, err := c.GrantValues(ctx, signer, grantID, releaseCall{
+		Command: record.ClipCommand(command), Reason: *reason, auditRequired: explicitGrant,
+	})
 	if err != nil {
+		if explicitGrant {
+			return explicitGrantRefusal(stderr, base, grantID, names, err)
+		}
 		refuse(stderr, "agent-secrets", src(), err)
 		return 1
 	}
 	if len(locations) > 0 && !slices.Equal(values.Locations, locations) {
+		if explicitGrant {
+			fmt.Fprintf(stderr, "agent-secrets: grant %s for %s does not match --target; nothing was run\n", idWords(base, grantID), names[0])
+			return exitUsageError
+		}
 		fmt.Fprintf(stderr, "agent-secrets: %s released %s without its --target, as a broker from before --target does; nothing was run: the broker is too old for --target\n", src(), names[0])
 		return exitUsageError
 	}
+	if explicitGrant && values.Values == nil && values.Airlock == nil {
+		fmt.Fprintf(stderr, "agent-secrets: grant %s for %s had an unreadable release receipt; nothing was run\n", idWords(base, grantID), strings.Join(names, ", "))
+		return 1
+	}
+	if explicitGrant && values.ExpiresAt != nil && !time.Now().Before(*values.ExpiresAt) {
+		fmt.Fprintf(stderr, "agent-secrets: grant %s for %s expired before use; nothing was run\n", idWords(base, grantID), strings.Join(names, ", "))
+		return exitGrantMissing
+	}
 	var missing []string
 	for _, name := range names {
-		_, released := values.Values[name]
+		value, released := values.Values[name]
+		if explicitGrant {
+			released = strings.TrimSpace(value) != ""
+		}
 		if !released && values.Airlock != nil {
-			_, released = values.Airlock.Names[name]
+			held, present := values.Airlock.Names[name]
+			released = present && (!explicitGrant || strings.TrimSpace(held.Value) != "")
 		}
 		if !released {
 			missing = append(missing, name)
 		}
 	}
 	if len(missing) > 0 {
+		if explicitGrant {
+			fmt.Fprintf(stderr, "agent-secrets: grant %s released no usable value for %s; nothing was run\n", idWords(base, grantID), strings.Join(missing, ", "))
+			return exitGrantMissing
+		}
 		fmt.Fprintf(stderr, "agent-secrets: the grant from %s released no value for %s; nothing was run\n", src(), strings.Join(missing, ", "))
 		return 1
+	}
+	if explicitGrant {
+		releasedCount := len(values.Values)
+		if values.Airlock != nil {
+			releasedCount += len(values.Airlock.Names)
+		}
+		if releasedCount != len(names) {
+			fmt.Fprintf(stderr, "agent-secrets: grant %s released a different set of secrets than %s; nothing was run\n", idWords(base, grantID), strings.Join(names, ", "))
+			return exitGrantMissing
+		}
 	}
 	released, err := releasedVariables(environ, nameArgs, values.Values, values.Airlock)
 	if err != nil {
@@ -1195,7 +1224,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 
 	var files airlockFiles
 	if values.Airlock != nil {
-		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
+		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, grantID, values.ExpiresAt, stderr); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 			var refused *releaseRefusal
 			if errors.As(err, &refused) {
@@ -1216,6 +1245,57 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func grantForCommand(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, wait time.Duration, src func() source, stderr io.Writer) (string, int) {
+	got, end := askAndWait(ctx, c, signer, names, locations, reason, ttl, wait, src, stderr)
+	switch end {
+	case askRefused:
+		return "", 1
+	case askStillWaiting:
+		return "", exitPending
+	}
+	switch got.state {
+	case "granted":
+		if got.grantID != nil {
+			return *got.grantID, 0
+		}
+		fmt.Fprintf(stderr, "agent-secrets: request %s was granted but its grant from %s is no longer live; request it again\n", got.shownID, src())
+	case "pending":
+		if got.pollErr != nil {
+			fmt.Fprintf(stderr, "agent-secrets: the wait for request %s to %s ran out while its status could not be read: %v; nothing was run. %s\n", got.shownID, src(), got.pollErr, statusHint(c.baseURL, got.requestID))
+		} else {
+			fmt.Fprintf(stderr, "agent-secrets: request %s to %s is still waiting for approval; nothing was run. %s\n", got.shownID, src(), statusHint(c.baseURL, got.requestID))
+		}
+		return "", exitPending
+	case "denied":
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was denied%s\n", got.shownID, src(), deniedBecause(c.baseURL, got.detail))
+		projectHint(stderr, got.detail)
+		return "", exitDenied
+	case "cancelled", "expired":
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was %s\n", got.shownID, src(), got.state)
+	default:
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s is in unexpected state %s\n", got.shownID, src(), c.baseURL.Words(strconv.Quote(got.state)))
+	}
+	return "", 1
+}
+
+func explicitGrantRefusal(stderr io.Writer, base cipheraddr.Address, grantID string, names []string, err error) int {
+	reason, exit := "the broker could not release the grant", 1
+	var refusal *apiError
+	if errors.As(err, &refusal) {
+		reason = fmt.Sprintf("the broker refused the release (HTTP %d)", refusal.Status)
+		switch {
+		case refusal.Status == http.StatusForbidden && refusal.Code == "GRANT_NOT_LIVE":
+			reason, exit = "the grant is no longer live (GRANT_NOT_LIVE)", exitGrantMissing
+		case refusal.Status == http.StatusForbidden && refusal.Code == "NOT_YOURS":
+			reason, exit = "the grant belongs to a different enrollment (NOT_YOURS)", exitGrantMissing
+		case callRefused(err):
+			reason = "the broker refused the release audit"
+		}
+	}
+	fmt.Fprintf(stderr, "agent-secrets: grant %s for %s: %s; nothing was run\n", idWords(base, grantID), strings.Join(names, ", "), reason)
+	return exit
 }
 
 type waitClock struct {

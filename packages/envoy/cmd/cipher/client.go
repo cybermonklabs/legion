@@ -469,8 +469,9 @@ type AirlockName struct {
 // broker records, so no command takes the body past the broker's 1 MiB cap and fails a release
 // that would have succeeded without it.
 type releaseCall struct {
-	Command []string `json:"command,omitempty"`
-	Reason  string   `json:"reason,omitempty"`
+	Command       []string `json:"command,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	auditRequired bool
 }
 
 func (call releaseCall) says() bool { return len(call.Command) > 0 || call.Reason != "" }
@@ -490,7 +491,7 @@ func (c *client) GrantValues(ctx context.Context, signer Signer, grantID string,
 	path := "/v1/grants/" + grantID + "/values"
 	raw, err := cipherclient.RetryPolicyStale(ctx, nil, "release a grant", func(ctx context.Context) ([]byte, error) {
 		raw, err := c.doProof(ctx, signer, http.MethodPost, path, body)
-		if body != nil && callRefused(err) {
+		if body != nil && !call.auditRequired && callRefused(err) {
 			body = nil
 			return c.doProof(ctx, signer, http.MethodPost, path, nil)
 		}
