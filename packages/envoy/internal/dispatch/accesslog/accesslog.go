@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -125,6 +126,23 @@ const (
 	advancesFormSeveral = "several"
 )
 
+// The pages of a continued issue list that its line names as continuation (continuationPage), so
+// a reader of the log tells a continued list's first pages and later pages apart, which query_keys
+// cannot: it names continuation=false as it names continuation=true.
+const (
+	// ContinuationFirst is a request to one of the two issue lists of /api/v2 whose query holds no
+	// page_token and continuation=true: a first page that asks to keep its list.
+	ContinuationFirst = "first"
+	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds
+	// page_token: a later page of a kept list.
+	ContinuationLater = "later"
+)
+
+const (
+	issueListRoute        = "/api/v2/issues"
+	projectIssueListRoute = "/api/v2/projects/{key}/issues"
+)
+
 type callerKey struct{}
 
 type recorder struct {
@@ -232,6 +250,12 @@ func (rec *recorder) log() *slog.Logger {
 // pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
+// A query's time runs from its send until its rows are closed, so it includes reading and
+// scanning them, and a batch's until its results are closed. A transaction's begin and its
+// commit each count as a statement, as does each query of a batch and each copy. A statement
+// that pgx prepares first counts once, and the prepare's time is part of that statement's time.
+// A wait for a pooled connection includes the time to open a new connection, and a wait that
+// failed still counts.
 type Timing struct {
 	database    atomic.Int64
 	statements  atomic.Int64
@@ -638,15 +662,6 @@ func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesF
 	}
 }
 
-// Note records who the server took this request's sender for. The authentication layer calls it
-// wherever it resolves a caller, and the last resolution wins: a bearer is noted by what its
-// token proved and then by the session it named, which is the caller a reader wants. A session
-// named after a credential of its own keeps that credential as the line's `credential`:
-// `token:<owner>`, `service:<subject>` (`service:<issuer name>/<subject>` beside named issuers),
-// `broker-token:<writer>` or `shared-token`.
-// A broker writer is a person, `service:<service>`, or a results token's
-// `ci-results:<repository>/<workflow>` run session (api.brokerTokenActor).
-// For the first three the session is caller-written except when the broker token proves it.
 func Note(ctx context.Context, kind, id string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -801,12 +816,6 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
-// NoteFilePickerUpload records the ID and version Dispatch committed for a marked conversation
-// upload from POST /api/v1/agents/{session_id}/artifacts. Its multipart body must carry exactly
-// one upload_source equal to file-picker; no other upload route notes this source. The line
-// names upload_source, artifact_id and artifact_version only on a signed-in person's 201.
-// A keyed replay notes them only when its metadata was kept and the kept response writes without
-// error (api.replayStoredAnswer). It names the original version even if a newer one now exists.
 func NoteFilePickerUpload(ctx context.Context, artifactID string, version int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -829,11 +838,6 @@ func FilePickerUpload(ctx context.Context) (artifactID string, version int) {
 	return rec.uploadArtifactID, rec.uploadArtifactVersion
 }
 
-// NoteDirectMessage records the stored message ID a direct Send on v1 or v2 answers, as
-// dispatch_message_id; a keyed replay names that same message. liveView reports exactly one
-// Dispatch-Message-Source header equal to live-view, never raw header text. A replay notes
-// message_source only when both the original and the retry carried that marker
-// (api.replayAgentMessage). The fields appear only on a signed-in person's 201.
 func NoteDirectMessage(ctx context.Context, messageID string, liveView bool) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1090,12 +1094,6 @@ func (rec *recorder) timedOut() bool {
 	return !stream.cancelledAt.Before(stream.deadline)
 }
 
-// NoteInboxDismissed records how many Inbox threads its request dismissed, as inbox_dismissed; 0
-// is written, and a later call replaces the earlier. The line names it only on a signed-in
-// person's successful request.
-// Dismiss and restore requests note zero when they dismiss none. A marks request that only
-// moves read marks or snoozes notes no dismissal count (api.writeMarksIn). A keyed replay notes
-// none because it runs no handler.
 func NoteInboxDismissed(ctx context.Context, n int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1179,10 +1177,6 @@ func NoteInboxPage(ctx context.Context, page InboxPage) {
 	rec.mu.Unlock()
 }
 
-// NoteInboxGated records how many rows an Inbox read answered with an approval gate, as
-// inbox_gated; 0 is written, and a later call replaces the earlier. The line names it only on a
-// signed-in person's successful request.
-// GET /api/v1/inbox and GET /api/v1/me/replies note it; GET /api/v2/me/threads does not.
 func NoteInboxGated(ctx context.Context, n int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1498,6 +1492,8 @@ const (
 
 	fieldAborted = "aborted"
 
+	fieldContinuation = "continuation"
+
 	fieldRequestStartedAt = "request_started_at"
 
 	fieldMemberOf = "member_of"
@@ -1601,7 +1597,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, slog.String(fieldWebBuild, Clip(build)))
 	}
-	if keys := queryKeys(rec.route, r); keys != "" {
+	var query url.Values
+	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
+		query = r.URL.Query()
+	}
+	if keys := queryKeys(query); keys != "" {
 		attrs = append(attrs, slog.String(fieldQueryKeys, keys))
 	}
 	if advancesForm != "" {
@@ -1652,6 +1652,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if aborted && !rec.closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
+	if page := continuationPage(rec.route, query); page != "" {
+		attrs = append(attrs, slog.String(fieldContinuation, page))
+	}
 	kind, key := caller.chargeKey(address)
 	shares.charge(kind, key, database)
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
@@ -1688,20 +1691,19 @@ func (rec *recorder) streamAttrs(attrs []slog.Attr, end time.Time, aborted bool)
 	return attrs
 }
 
-var issueListRoutes = []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/{key}/issues"}
+var issueListRoutes = []string{"/api/v1/issues", issueListRoute, projectIssueListRoute}
 
 var issueListQueryKeys = []string{
 	"advances", "after", "ancestor", "as_of", "changed_after", "claim", "closed_before", "closed_from", "closed_since",
-	"closed_to", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order", "own", "parent",
-	"pinned", "priority", "project", "q", "ref", "roots", "route_status", "session", "sort", "status", "unread",
-	"updated_from", "updated_since", "updated_to",
+	"closed_to", "continuation", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order",
+	"own", "page_token", "parent", "pinned", "priority", "project", "q", "ref", "roots", "route_status", "session",
+	"sort", "status", "unread", "updated_from", "updated_since", "updated_to",
 }
 
-func queryKeys(route string, r *http.Request) string {
-	if r.URL.RawQuery == "" || r.Method != http.MethodGet || !slices.Contains(issueListRoutes, route) {
+func queryKeys(query url.Values) string {
+	if len(query) == 0 {
 		return ""
 	}
-	query := r.URL.Query()
 	var used []string
 	for _, key := range issueListQueryKeys {
 		if query.Has(key) {
@@ -1709,6 +1711,19 @@ func queryKeys(route string, r *http.Request) string {
 		}
 	}
 	return strings.Join(used, ",")
+}
+
+func continuationPage(route string, query url.Values) string {
+	if route != issueListRoute && route != projectIssueListRoute {
+		return ""
+	}
+	switch {
+	case query.Has("page_token"):
+		return ContinuationLater
+	case slices.Contains(query["continuation"], "true"):
+		return ContinuationFirst
+	}
+	return ""
 }
 
 func wantsBrowserTiming(r *http.Request, route string) bool {

@@ -355,6 +355,13 @@ func rolesOfTopics(topics []string) []string {
 	return slices.Compact(roles)
 }
 
+// TopicOfRole reports whether topic is one role's lane, whose removal hands back the session's claim
+// of that role (Remove).
+func TopicOfRole(topic string) bool {
+	_, ok := roleOfTopic(topic)
+	return ok
+}
+
 func roleOfTopic(topic string) (string, bool) {
 	if lane, found := strings.CutPrefix(topic, contracts.RoleTopicPrefix); found && !strings.ContainsAny(lane, "*>") {
 		if _, _, legacy := contracts.CanonicalRole(lane); !legacy {
@@ -595,8 +602,10 @@ func (failure registrationRenewalFailure) Unwrap() error { return failure.cause 
 // the session's later registrations do. A window of zero answers false, as ClaimRenewedWithin
 // keeps nothing at a zero window.
 func (r *Registry) RenewalFailedWithin(role, sessionID string, window time.Duration) (RenewalFailure, bool) {
+	now := r.now()
+	r.renewalFailures.prune(now, window)
 	failure, ok := r.renewalFailures.get(renewalFailureKey{role: role, sessionID: sessionID})
-	if !ok || r.now().Sub(failure.At) >= window {
+	if !ok || now.Sub(failure.At) >= window {
 		return RenewalFailure{}, false
 	}
 	return failure, true

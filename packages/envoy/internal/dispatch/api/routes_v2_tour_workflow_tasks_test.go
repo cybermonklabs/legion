@@ -5,6 +5,7 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -36,10 +37,11 @@ func taskWorkflowTourSteps() []tourStep {
 	for _, operation := range []struct{ method, path string }{
 		{http.MethodPost, task + "/take"}, {http.MethodPost, task + "/release/close"},
 		{http.MethodPost, task + "/release/open"}, {http.MethodGet, launch},
-		{http.MethodPut, launch + "/execution"},
+		{http.MethodPut, launch + "/execution"}, {http.MethodPost, launch + "/task-text"},
 	} {
 		missing := tourMissing{Param: "task", Value: "unwritten", Code: apicode.RunReportMissing}
-		if operation.path == launch || operation.path == launch+"/execution" {
+		onLaunch := strings.HasPrefix(operation.path, launch)
+		if onLaunch {
 			missing = tourMissing{Param: "run", Value: uuid.NewString(), Code: apicode.RunReportMissing}
 		}
 		steps = append(steps, tourStep{Method: operation.method, Pattern: operation.path, Status: http.StatusOK,
@@ -54,12 +56,17 @@ func taskWorkflowTourSteps() []tourStep {
 					return request
 				}
 				attempt := rig.take(t, "work", team)
-				if operation.path == launch || operation.path == launch+"/execution" {
+				if onLaunch {
 					worker := rig.worker(t, "session-"+uuid.NewString())
 					binding := rig.confirm(t, attempt, team, worker)
-					if operation.path == launch {
+					switch operation.path {
+					case launch:
 						request.As, request.Query = worker, url.Values{"task": {"work"}}
-					} else {
+					case launch + "/task-text":
+						request.As = worker
+						text := taskTextRig{taskWorkflowRig: rig, attempt: attempt, team: team, binding: binding, bound: worker}
+						text.saved(t, "save the toured task's text", worker.Token, map[string]any{"text": "Work.", "plan_id": text.planID(t)})
+					default:
 						request.Body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "anthropic/claude-opus-5-5"}
 					}
 					delete(request.Path, "task")
