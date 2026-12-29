@@ -287,11 +287,11 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 	return `
 		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
 		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + statusBody + `, ` + kind.postMarkColumns("post") + `
-		from ` + replies.items + ` r
-		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
-		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
-		where r.id = any($1::uuid[]) and r.replies_to_block is not null
-		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), nil
+		from unnest($1::uuid[]) named(id)
+		cross join lateral (select one.* from ` + replies.items + ` one where one.id = named.id and one.replies_to_block is not null offset 0) r
+		cross join lateral (select one.* from ` + tables.blocks + ` one where one.node_id = r.replies_to_block offset 0) b
+		cross join lateral (select one.* from ` + tables.items + ` one where one.id = b.` + tables.item + ` offset 0) post` + joins + `
+		where ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), nil
 }
 
 // ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
