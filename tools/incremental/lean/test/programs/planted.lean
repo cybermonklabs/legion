@@ -44,7 +44,7 @@ def main (args : List String) : IO UInt32 := do
   | "order" => blurred fun ms => ms.qsort (Name.quickLt ·.name ·.name)
   | "flags" => blurred fun ms => ms.map fun m =>
       {m with importAll := true, isExported := true, isMeta := true, irPhases := .all, hasData := true, hasIR := true}
-  | "empty" => blurred fun ms => ms.filter fun m => !m.loaded.contrib.consts.isEmpty
+  | "empty" => blurred fun ms => ms.filter fun m => m.loaded.head.declared.size != 0
   | "loaded" => serve backend fun s => standpoint {s with imports := #[]}
   | "code" =>
     let without (m : ClosureModule) : ClosureModule := if givesMore m then {m with hasData := true, hasIR := false} else m

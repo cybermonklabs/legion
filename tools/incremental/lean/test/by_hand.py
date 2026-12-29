@@ -412,18 +412,12 @@ def main():
     check("the plug-in ends at once when its input does", took < 4, f"{took:.1f} s")
     time.sleep(max(0, 12 - took))
     check("and puts nothing in place afterwards", not olean.exists())
-    # what another build of the plug-in left in the cache
-    index = pathlib.Path(options.cache) / "usage/v1/tci"
-    (index / "blobs").mkdir(parents=True, exist_ok=True)
-    (index / f"{'0' * 64}.json").write_text("{}")
-    (index / "blobs" / ("0" * 64)).write_text("")
+    # this Lake keeps no index of the toolchain
     lean = PlugIn(options, project)
     check("the next one removes what was left", not stages.exists())
     lean.answer({"units": None})
     lean.process.stdin.close()
     lean.process.wait()
-    left = [p.name for p in (*index.glob("*.json"), *(index / "blobs").iterdir())]
-    check("one index of the toolchain stays in the cache", len(left) == 2 and not any(name.startswith("0" * 64) for name in left), left)
 
     # Projects that this plug-in would not build as Lake does, and one beside them that it does
     needs = '[[input_file]]\nname = "paper"\npath = "{}"\n'.format

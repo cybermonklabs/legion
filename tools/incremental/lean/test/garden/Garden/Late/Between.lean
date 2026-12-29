@@ -4,7 +4,7 @@ public import Garden.Late.Boxed
 import Garden.Late.Open
 
 /-! Its importers do not load `Garden.Late.Open`. The compiler puts the code of that into `shown` only in its second phase, so
-nothing that Lean checks before names it (SIFT's case). -/
+nothing that Lean checks before names it. A record of what was checked misses that use. -/
 
 open Lean
 

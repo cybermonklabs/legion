@@ -32,10 +32,9 @@ def nanosOf (s : String) : Nat :=
 def main (args : List String) : IO UInt32 := do
   let [toolchain, cache, contribs, traces, manifest, units] := args
     | IO.eprintln "usage: captured TOOLCHAIN CACHE CONTRIBS TRACES MANIFEST UNITS"; return 2
-  let (tool, githash, finish) ← openTool toolchain cache
+  let (tool, githash) ← openTool toolchain cache
   let tree ← readManifest manifest
   let w ← World.load tool contribs tree
-  finish
   let named := (← IO.FS.readFile units).splitOn "\n" |>.filter (!·.isEmpty) |>.map (·.toName)
   let file (m : Name) : FilePath := FilePath.mk traces / s!"{(tree.getD m {}).trace}.qtrace"
   let units ← named.toArray.filterM fun m => do return w.headers.contains m && (← (file m).pathExists)
@@ -63,17 +62,16 @@ def main (args : List String) : IO UInt32 := do
     below := fun m => return .ok (← w.below m)
     sources := fun _ => return #[]
     sees := fun m => do let c ← closure m; return .ok {imports := w.imports m, closure := c, outside? := c.outside? tool.exact?}
-    answerer := fun m => return .ok (← answerer m, w.imports m)
+    answerer := fun m => return .ok (← answerer m)
     run := fun m => do
       if let some (wall, cpu) := times[m]? then compileFor wall cpu
       let t ← ofExcept s!"the trace of {m}" (Trace.decode? (← IO.FS.readBinFile (file m)))
       -- as `Project.compile` does, for a module that is not strict, which the capture does not say
-      let flags := (private% Lake.Build.Usage.Decide Lake.Usage.refusingFlags) false t
+      let flags := (private% Lake.Build.Usage.Decide Lake.Usage.refusingFlags) false t.flags t.sealedReaders
       let below ← w.below m
-      let a ← ownAnswerer (← answerer m)
-      let more ← beyond w.records {imports := w.imports m, closure := a.closure}
+      let more := beyond (← answerer m)
       return {
         identity := ← identity m
-        questions := ← t.questions.mapM fun (q, saw) => return (q, ← more.beside a q saw), texts := #[("olean", (tree.getD m {}).olean)]
+        questions := t.questions.map fun (q, saw) => (q, more.beside q saw), texts := #[("olean", (tree.getD m {}).olean)]
         below? := if flags.any (lostImports ·.1) then some below.deep else none
         missing := flags.filter (!lostImports ·.1) |>.map fun (f, why) => s!"{f.label}: {why}" } }

@@ -30,7 +30,7 @@ FAULTS = ["order", "flags", "empty", "loaded", "still", "blind", "stale"]
 # - `scope`: what an open namespace adds reaches a compile through the state of its extension, for which `inst` and `whole` ask;
 # - `inits`: a compile that runs what an import does at the start also asks for that function by its name (`const`);
 # - `extra`: a notation that is read in another way is another declaration (`const`).
-KINDS = ["const", "resolve", "ns", "entry", "modEntries", "inst", "spec", "whole", "tables", "closureLoads"]
+KINDS = ["const", "resolve", "ns", "entry", "modEntries", "inst", "spec", "whole", "tables", "importConflicts"]
 
 
 def one(options, nothing, fault):

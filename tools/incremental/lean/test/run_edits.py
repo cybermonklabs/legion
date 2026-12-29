@@ -50,6 +50,8 @@ class Builds:
             "PATH": f"{self.toolchain}/bin:/usr/local/bin:/usr/bin:/bin",
             "LEAN_SYSROOT": str(self.toolchain),
             "LAKE_ARTIFACT_CACHE": "false",
+            # else the first compile of a module records nothing to decide by
+            "LAKE_USAGE_FIRST_QUESTIONS": "1",
         }
 
     def run(self, command, cwd, env):

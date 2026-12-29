@@ -52,8 +52,6 @@ structure Project where
   /-- One digest of every file of the toolchain. -/
   toolchain : Digest
   env : Array (String × String)
-  /-- The toolchain's index as it was found. -/
-  index : ToolchainIndexState
   sources : IO.Ref (Std.HashMap Name Source)
   graph : Graph
   recent : Recent (Except Reason Seen)
@@ -81,7 +79,7 @@ def Source.removeStale (s : Source) : IO Unit := do
     for (_, file) in s.moduleParts do if ← file.pathExists then IO.FS.removeFile file
 
 /-- The files of a module that its importers load. -/
-def files (m : Lake.Module) (isModule : Bool) : UsagePlan.SlotFiles FilePath :=
+def files (m : Lake.Module) (isModule : Bool) : SlotFiles FilePath :=
   if isModule then .module m.oleanFile m.oleanServerFile m.oleanPrivateFile m.irSigFile m.irFile
   else .legacy m.oleanFile
 
@@ -116,18 +114,18 @@ def Project.missing? (p : Project) (s : Source) : IO (Option FilePath) := do
   return none
 
 /-- How far into its imports a module reads, and whether it compiles as in the language server. -/
-def level (s : Source) : UsagePlan.ImporterLevel × Bool :=
+def level (s : Source) : ImporterLevel × Bool :=
   let m := s.module
   let options := m.leanOptions
   let inServer := s.isModule && match options.values.find? `Elab.inServer with | some (.ofBool b) => b | _ => false
-  (UsagePlan.importerLevel s.isModule
-    (UsagePlan.importsAtServerLevel s.isModule options (m.weakLeanArgs ++ m.leanArgs)), inServer)
+  (importerLevel s.isModule
+    (importsAtServerLevel s.isModule options (m.weakLeanArgs ++ m.leanArgs)), inServer)
 
 /-- What `lake build` writes of the compile of `s` (`Lake.Module.compileSpec`), without the files of its imports. The
 compile identity reads none of what is left out. -/
 def Project.inputs (p : Project) (s : Source) : CompileSpec :=
   let m := s.module
-  let static : UsagePlan.StaticSetup := {name := m.name, level := (level s).1, package? := m.pkg.id?, options := m.leanOptions}
+  let static : StaticSetup := {name := m.name, level := (level s).1, package? := m.pkg.id?, options := m.leanOptions}
   let sourceName := (FilePath.join "." (relPathFrom m.pkg.dir m.leanFile)).toString
   let flags := m.weakLeanArgs ++ m.leanArgs ++ #["--reads=reads.json", "--qtrace=qtrace", "--qcontrib=qcontrib",
     "--qtimes=qtimes", sourceName, "-o", "olean", "-i", "ilean", "-c", "c", "--setup", "setup.json", "--json"]
@@ -187,14 +185,14 @@ def Project.checkToolchain (p : Project) (c : Closure) : IO (Option Reason) := d
 def Project.readRecord (p : Project) (m : Name) : IO Unit := do
   let some s := (← p.sources.get)[m]? | return
   let before := (← p.records.held.get)[m]?.map (·.hex)
-  match ← ((private% Lake.Build.Usage.Decide Lake.Usage.Memo.loadContrib) p.store.memo s.module.qcontribFile).run with
-  | .ok loaded => p.records.put m loaded
+  match ← (p.store.memo.held s.module.qcontribFile).toBaseIO with
+  | .ok held => p.records.put m held
   | .error _ => p.records.put m none
   unless (← p.records.held.get)[m]?.map (·.hex) == before do p.graph.changed m
 
 /-- Whether `m` opens (`import all`) a module of the toolchain that can read what others stored and write nothing down. Then no
-record of `m` says what it read, or what it hands on to who imports it. The Lake that this is built on keeps such a module;
-later ones do not (`seal-breach`). -/
+record of `m` says what it read, or what it hands on to who imports it. Lake refuses these too
+(`seal-breach`), where the importer loads `m`. -/
 def opens? (m : Name) (imports : Array Import) : Option Reason :=
   (imports.find? fun i => i.importAll && Lean.sealedDataModules.contains i.module).map fun i =>
     {rule := .sealedClosure, provider? := m, detail := s!"{m} opens {i.module}, which can read past the records"}
@@ -204,11 +202,11 @@ module in its place, with the bytes of its record, before it asks about a module
 def Project.node? (p : Project) (m : Name) : IO (Option Node) := do
   p.readRecord m
   let some held := (← p.records.held.get)[m]? | return none
-  let c := held.loaded.contrib
+  let c := held.contrib
   let cm : ClosureModule := {
     name := m, importAll := true, isExported := true, isMeta := false, irPhases := .all, hasData := true, hasIR := true
     arts := .ofArrays #[], origin := .workspace, loaded := held.loaded }
-  let one : Closure := {root := m, modules := #[cm], position := {}, inServer := false}
+  let one : Closure := {root := m, modules := #[cm], position := {}, inServer := false, imports := #[]}
   let spec := {p.anySpec with contribDigests := ({} : NameMap Lake.Sha256).insert m held.loaded.sha256}
   return some {
     isModule := c.isModule, imports := c.imports, content := held.hex
@@ -306,9 +304,6 @@ def Project.readSources (p : Project) : IO (Std.HashMap Name Source) := do
   if p.admission.isOk then p.tool.addTo p.records outside.toArray p.checkToolchain
   return out
 
-/-- Keeps the toolchain's index for the next run. -/
-def Project.save (p : Project) : IO Unit := saveIndex p.store.root p.index p.store.memo
-
 def Project.nodes (p : Project) : Nodes :=
   {inProject := fun m => return (← p.sources.get).contains m, node? := p.node?}
 
@@ -326,7 +321,7 @@ def Project.beneath (p : Project) (s : Source) : IO (Except Reason Below) := do
   let (_, inServer) := level s
   let m := s.module
   let own := ({} : Enc).str "leanplug" |>.str "graph" |>.digest p.toolchain |>.bool s.isModule |>.bool inServer
-    |>.bool (UsagePlan.importsAtServerLevel s.isModule m.leanOptions (m.weakLeanArgs ++ m.leanArgs))
+    |>.bool (importsAtServerLevel s.isModule m.leanOptions (m.weakLeanArgs ++ m.leanArgs))
   let below ← p.graph.imported p.nodes own s.imports
   if let some m := below.without? then return .error {rule := .binding, provider? := m, detail := s!"{m} has no record"}
   return .ok below
@@ -346,7 +341,7 @@ def Project.headers (p : Project) : IO (Name → Option Header) := do
   let held ← p.records.held.get
   return fun n => do
     let m := (← sources[n]?).module
-    let c := (← held[n]?).loaded.contrib
+    let c := (← held[n]?).contrib
     return {imports := c.imports, files := files m c.isModule, contrib := m.qcontribFile}
 
 /-- What `s` sees: its closure, by Lake's walk, with the setup that `lake build` gives its compile
@@ -414,7 +409,6 @@ def Project.load (cache : FilePath) : IO Project := do
   if let some why := admitted.other? then IO.eprintln s!"leanplug: {why}, so every module compiles and none is kept"
   let some compilerDigest := Sha256.ofHex? (← ofExcept "the compiler's digest" <| ← Toolchain.readCompilerDigest lean.sysroot)
     | throw <| IO.userError "the compiler's digest is no SHA-256"
-  let index ← ToolchainIndex.load store.root lean.sysroot admitted.manifest store.memo
   let tool ← Tool.new store.memo lean.sysroot man.exact?
   let toolchain := (({} : Enc).varray man.paths fun e file => e.str file |>.str ((man.exact? file).getD "")).finish
   let p : Project := {
@@ -423,7 +417,7 @@ def Project.load (cache : FilePath) : IO Project := do
     records := ← Records.new store.memo tool.records
     coreContribDigest := Lake.Usage.coreContribDigest man.paths man.exact?
     runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
-    toolchain, index, sources := ← IO.mkRef {}, graph := ← Graph.new, recent := ← IO.mkRef #[], answerers := ← IO.mkRef #[] }
+    toolchain, sources := ← IO.mkRef {}, graph := ← Graph.new, recent := ← IO.mkRef #[], answerers := ← IO.mkRef #[] }
   if ws.root.defaultTargets.isEmpty then IO.eprintln "leanplug: the project names no default target, so nothing is built"
   for t in ws.root.defaultTargets do
     if (ws.root.findTargetDecl? t).isNone && (ws.root.findTargetModule? t).isNone then

@@ -45,15 +45,14 @@ def World.load (tool : Tool) (contribs : FilePath) (tree : Std.HashMap Name Capt
   for (m, e) in tree do
     if e.contrib.isEmpty then continue
     let path := contribs / s!"{e.contrib}.qcontrib"
-    let c ← match ← ((private% Lake.Build.Usage.Decide Lake.Usage.Memo.loadContrib) tool.memo path).run with
-      | .ok c => pure c
-      | .error r => throw <| IO.userError r.render
-    unless c.contrib.module == m do throw <| IO.userError s!"{path} is the record of {c.contrib.module}, not of {m}"
+    let held ← tool.memo.held path
+    let c := held.contrib
+    unless c.module == m do throw <| IO.userError s!"{path} is the record of {c.module}, not of {m}"
     let f (part : String) : FilePath := s!"{m}.{part}"
-    let files := if c.contrib.isModule then .module (f "olean") (f "olean.server") (f "olean.private") (f "ir.sig") (f "ir")
+    let files := if c.isModule then .module (f "olean") (f "olean.server") (f "olean.private") (f "ir.sig") (f "ir")
       else .legacy (f "olean")
-    headers := headers.insert m {imports := c.contrib.imports, files, contrib := path}
-    loaded := loaded.push (m, c)
+    headers := headers.insert m {imports := c.imports, files, contrib := path}
+    loaded := loaded.push (m, held)
   -- a module that failed has no record, and what is above it was not built again
   repeat
     let lost ← headers.toArray.filterMapM fun (m, h) => do
@@ -75,15 +74,15 @@ def World.below (w : World) (m : Name) : IO Below := do
   let nodes : Nodes := {
     inProject := fun m => return w.headers.contains m
     node? := fun m => return (held[m]?).map fun h =>
-      {isModule := h.loaded.contrib.isModule, imports := h.loaded.contrib.imports, content := h.hex} }
+      {isModule := h.contrib.isModule, imports := h.contrib.imports, content := h.hex} }
   let some h := held[m]? | throw <| IO.userError s!"no record of {m}"
-  w.graph.imported nodes (({} : Enc).str "leanplug" |>.str "graph" |>.bool h.loaded.contrib.isModule) h.loaded.contrib.imports
+  w.graph.imported nodes (({} : Enc).str "leanplug" |>.str "graph" |>.bool h.contrib.isModule) h.contrib.imports
 
 def World.closure (w : World) (m : Name) : IO Closure := do
   let some h := w.headers[m]? | throw <| IO.userError s!"no module {m}"
   let some held := (← w.records.held.get)[m]? | throw <| IO.userError s!"no record of {m}"
-  let isModule := held.loaded.contrib.isModule
-  let arts ← w.tool.importArts m (UsagePlan.importerLevel isModule) h.imports (w.headers[·]?)
+  let isModule := held.contrib.isModule
+  let arts ← w.tool.importArts m (importerLevel isModule) h.imports (w.headers[·]?)
   let setup : ModuleSetup := {name := m, isModule, importArts := arts, importArtsComplete := true}
   let source : ContribSource := fun n => do
     match (← w.records.held.get)[n]? with
@@ -98,12 +97,11 @@ def World.answerer (w : World) (m : Name) (githash : String) : IO Answerer := do
   let c ← w.closure m
   w.records.answerer c githash (c.outside? w.tool.exact?)
 
-/-- The toolchain at `root` with its index from `cache`, its githash, and what keeps the index for the next run. -/
-def openTool (root cache : FilePath) : IO (Tool × String × IO Unit) := do
+/-- The toolchain at `root` with its githash. -/
+def openTool (root cache : FilePath) : IO (Tool × String) := do
   let man ← ofExcept "the toolchain's manifest" <| ← Toolchain.readManifest root
   let store ← Store.ofDir (cache / "usage" / "v1") "."
-  let index ← ToolchainIndex.load store.root root (.ok man) store.memo
   let tool ← Tool.new store.memo root man.exact?
-  return (tool, man.githash, saveIndex store.root index store.memo)
+  return (tool, man.githash)
 
 end LeanPlug

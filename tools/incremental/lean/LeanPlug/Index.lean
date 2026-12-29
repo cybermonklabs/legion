@@ -1,4 +1,4 @@
-import Lake.Build.Usage.Decide
+import Lake.Build.Usage.Delta
 import Lean.Elab.Term
 
 /-!
@@ -57,33 +57,37 @@ def eachPart [BEq α] [Hashable α] (little : Bool) (m : PersistentHashMap α β
 /-- What a run of records gives, by the part of the index in which it goes. -/
 structure Run where
   items : Array (Std.HashMap Question (Array Contributor)) := Array.replicate parts {}
-  names : Array (Std.HashMap Name Nat) := Array.replicate parts {}
+  names : Array Name := #[]
   slots : Array String := #[]
 
-/-- Puts each view of these records into the index, each under the name that `key` gives the view, with its names as
-declarers, as `Lake.Usage.Memo.indexItems` does for one view of one module. -/
-def _root_.Lake.Usage.Memo.addViews (memo : Memo) (records : Array (Name × LoadedContrib)) (key : View → String) : BaseIO Unit :=
+/-- A record as the index takes it: its module, the SHA-256 of its bytes as hex, what it says, and the views to put there. -/
+structure Whole where
+  module : Name
+  hex : String
+  contrib : Contrib
+  views : Array View
+
+/-- Puts these views of these records into the index, each under the name that `key` gives the view, as
+`Lake.Usage.Memo.indexItems` does for one view of one module. `isExported` is of the import. -/
+def _root_.Lake.Usage.Memo.addViews (memo : Memo) (records : Array Whole) (key : View → String) (isExported := false) : BaseIO Unit :=
   memo.indexLock.atomically (m := BaseIO) do
     let indexed ← memo.indexed.get
     let little := records.size ≤ few
     let runs ← mapSideBySide (runsOf records) fun records => do
       let mut run : Run := {}
-      for (m, loaded) in records do
-        let hex := loaded.sha256.hex
-        for (v, _) in loaded.contrib.moduleDigest do
+      for r in records do
+        for v in r.views do
           let key := key v
-          let slot := s!"{hex}:{key}"
+          let slot := s!"{r.hex}:{key}"
           if indexed.contains slot || run.slots.contains slot then continue
-          let kinds := loaded.contrib.consts.foldl (init := ({} : Std.HashMap Name UInt8)) fun s r =>
-            if r.view == v then s.insert r.name r.kinds else s
+          let kinds := r.contrib.consts.foldl (init := ({} : Std.HashMap Name UInt8)) fun s row =>
+            if row.view == v then s.insert row.name row.kinds else s
           let mut {items, names, slots} := run
-          for (q, d) in loaded.contrib.items v false do
+          for (q, d) in r.contrib.items v isExported do
             let kinds := if q.kind == .const || q.kind == .resolve then (q.names[0]? >>= kinds.get?).getD 0 else 0
-            let c : Contributor := {module := m, contrib := hex, view := key, digest := d, kinds}
+            let c : Contributor := {module := r.module, contrib := r.hex, view := key, digest := d, kinds}
             items := items.modify (partOf q) (·.alter q fun old => some ((old.getD #[]).push c))
-            if q.kind == .const && q.field == .exact then
-              if let some n := q.names[0]? then
-                names := names.modify (partOf n) (·.alter n fun old => some (old.getD 0 + 1))
+            if q.kind == .const && q.field == .exact && kinds &&& 1 != 0 then names := names ++ q.names
           run := {items, names, slots := slots.push slot}
       return run
     let index ← eachPart little (← memo.index.get) fun i m =>
@@ -91,15 +95,9 @@ def _root_.Lake.Usage.Memo.addViews (memo : Memo) (records : Array (Name × Load
         run.items[i]!.fold (init := new) fun new q cs => new.alter q fun old => some (old.getD #[] ++ cs)
       new.fold (init := m) fun m q cs => m.insert q ((m.find? q).getD #[] ++ cs)
     memo.index.set index
-    let count (i : Nat) : Std.HashMap Name Nat := runs.foldl (init := {}) fun new run =>
-      run.names[i]!.fold (init := new) fun new n k => new.alter n fun old => some (old.getD 0 + k)
-    let declarers ← eachPart little (← memo.declarers.get) fun i m =>
-      (count i).fold (init := m) fun m n k => m.insert n ((m.find? n).getD 0 + k)
-    memo.declarers.set declarers
-    let declaredTwice (i : Nat) : Array Name := (count i).fold (init := #[]) fun twice n _ =>
-      if (declarers.find? n).getD 0 ≥ 2 then twice.push n else twice
-    let twice ← if little then pure ((Array.range parts).map declaredTwice) else
-      mapSideBySide (Array.range parts) fun i => return declaredTwice i
+    let isTwice (n : Name) : Bool :=
+      declaredByTwoModules ((index.find? ({kind := .const, names := #[n], field := .exact} : Question).itemKey).getD #[])
+    let twice ← mapSideBySide runs fun run => pure (run.names.filter isTwice)
     memo.duplicated.modify fun s => twice.foldl (init := s) fun s names => names.foldl (·.insert ·) s
     memo.indexed.modify fun s => runs.foldl (init := s) fun s run => run.slots.foldl (·.insert ·) s
 

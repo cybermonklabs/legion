@@ -122,8 +122,8 @@ structure Backend where
   doubted : Name → Below → IO Bool := fun _ _ => pure false
   /-- What a module sees, or why it may not be kept. -/
   sees : Name → IO (Except String Sight)
-  /-- What answers for a module, with its imports, or why it may not be kept. -/
-  answerer : Name → IO (Except String (Answerer × Array Import))
+  /-- What answers for a module, or why it may not be kept. -/
+  answerer : Name → IO (Except String Answerer)
   run : Name → IO Compiled
   /-- Why what has compiled until now may be the work of another Lean than the one that the answers are for. -/
   otherLean? : IO (Option String) := pure none
@@ -257,9 +257,9 @@ def Server.lakeAnswers (s : Server) (asker? : Option Name) (asks : Array Questio
       sideBySide (parts.map (s.timed (fun n t => {n with answeringAll := n.answeringAll + t})))
   match ← s.seeing (s.backend.answerer asker) with
   | .error _ => return ",".intercalate (asks.toList.map fun _ => "null")
-  | .ok (a, imports) =>
+  | .ok a =>
     let rests := restsOn made
-    let more ← beyond s.backend.records {imports, closure := a.closure}
+    let more := beyond a
     let parts := inParts asks answersAtOnce (ownAnswerer a) fun a line q => do
       let (d?, text) ← answerFor a more q
       return line ++ "{\"answer\":" ++ (d?.elim Json.null digestJson).compress ++ ",\"text\":" ++
@@ -419,7 +419,7 @@ def Server.run (s : Server) (id : Nat) (units : Array Name) : IO Unit := do
   s.say <| Json.mkObj [("done", toJson id)]
 
 def Project.backend (p : Project) : Backend := {
-  records := p.records, githash := p.lean.githash, finish := p.save, run := p.compile, look := p.readRecord
+  records := p.records, githash := p.lean.githash, run := p.compile, look := p.readRecord
   otherLean? := return (← rewritten? p.stamps).map fun file =>
     s!"{file} of the toolchain was written since this build began, so another Lean may have compiled this"
   units := do
@@ -441,7 +441,7 @@ def Project.backend (p : Project) : Backend := {
   below := fun m => return (← p.beneath (← p.current m)).mapError (·.render)
   doubted := fun m below => return (← p.doubt? (← p.current m) below).isSome
   sees := fun m => return (← p.seen (← p.current m)).map (·.sight) |>.mapError (·.render)
-  answerer := fun m => return (← p.answerer (← p.current m)).map (fun (spec, a) => (a, spec.imports)) |>.mapError (·.render) }
+  answerer := fun m => return (← p.answerer (← p.current m)).map (·.2) |>.mapError (·.render) }
 
 /-- Answers requests until the input ends. -/
 def serve (backend : Backend) (view : Sight → Digest := standpoint)
@@ -453,7 +453,7 @@ def serve (backend : Backend) (view : Sight → Digest := standpoint)
     ended := ← Std.Mutex.new #[]
     decided := ← IO.mkRef (#[], #[]) }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"15, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
+    ("version", .str s!"16, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
     ("askers", .bool true), ("places", Json.mkObj (backend.places.toList.map fun (name, at_) => (name, .str at_)))])]
   -- the questions that the engine gave numbers. There can be millions, and they grow in place only while no other thread can
   -- reach them, so they are not in `s`

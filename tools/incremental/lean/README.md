@@ -34,10 +34,9 @@ Lake computes an answer from these two alone, so while both are the same, the en
 Lake's answers leave two things out that decide about a compile. The plug-in adds them to its answers and to `sees M` (`Beyond` in `LeanPlug/Sees.lean`):
 
 - **Names from code.** With `meta import`, Lean loads the compiled code of a module, and of all that this one imports for itself alone.
-  The code lists every name that was compiled. Lake answers that nobody has them, but `M` can find each by hand, and comes out in another way or fails if it declares one again.
-- **Whether Lean compares two declarations of one name.** Two modules may declare one name only if they state the same.
-  Lean does not check it if one import of `M` loaded every module that has that name or a name below it.
-  So `M` can fail to compile when an import drops one of its own, or when a module gets a name below, while Lake's answers stay the same.
+  The code lists every name that was compiled. `M` may declare none of them again, though Lake answers that nobody has them.
+- **What each import loaded itself.** Two modules may declare one name only if they state the same. Lean does not check two that one import of `M` loaded both.
+  So `M` can fail to compile when an import drops one of its own, while `M` still sees the same modules.
 
 To list what a module sees takes time for each module below it, and there are thousands.
 So `sees M` rests on a third question, `graph M`, which the plug-in finds from the direct imports of `M` and from what it found for each of them (`LeanPlug/Below.lean`).
@@ -57,8 +56,6 @@ Where they differ, the record is called incomplete and is never used.
 Where a command runs out of heartbeats, Lean no longer says what of the imports counted.
 Such a module itself asks `below M`: every byte of what is below it.
 It is then kept as long as nothing there changed, which is when `lake build` leaves it alone.
-The same goes for a module whose compile called a function of the Lean library that reads what the imports stored and writes nothing down, and for each module that imports such a one.
-Lake takes no answers for these either.
 
 ## Where a compile writes
 
@@ -85,11 +82,6 @@ Where a file can't be read, nobody knows which of the two it is, and each module
 After each compile, and before the line that the module ended, the plug-in looks at the stamps of all files again.
 If one was written since the build began, the module fails and nothing of it is kept, as with Lake: another Lean may have compiled it.
 Modules that end together share one look (`checking_ms` in the counts).
-
-`lean` also loads libraries of the system.
-The plug-in asks `lean --runtime-digest` once, when it starts, and each compile states in its trace which libraries it had.
-If they are others than at the start, nothing of that module is kept.
-Lake measures again instead, before it keeps a build's results.
 
 ## What makes it slow
 
@@ -128,6 +120,9 @@ It has no reuse of single commands in a module that has to compile.
 **What is never kept:** a module that asks for something that no question of the engine stands for.
 That is one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH`, a device, a file below `/proc`, `/sys` or `/dev`, a lock on a file, or a program that the compile starts.
 Only after the toolchain's own `cadical` can a module be kept: `bv_decide` gives it a file that the compile made.
+A module is not kept either if its compile called a function of the Lean library that reads what is stored of the imports past Lean's own records, for example one that is private there.
+The same goes for each module that imports it.
+`lake build` keeps such a module while nothing at all changed; this plug-in compiles it each time.
 A file or directory that a compile makes for itself under a random name is no input, unless it renames it: Lean does not write down where it went.
 
 **What a kept module can miss:**
@@ -151,15 +146,11 @@ A file or directory that a compile makes for itself under a random name is no in
 - `test/run_edits.py` builds the made-up project `test/garden` after each edit of `test/edits.py` in three ways: with the engine, with `lake build`, and from nothing.
   It compares every file, every message and how the build ended.
   It fails where the engine compiled a module that Lake kept, unless Lake kept it wrongly: those it lists apart.
-  Three edits may do so all the same (`NEEDLESS`): a module that prints the imports of another compiles for a new name there too, since Lean's question covers both.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
-  It also starts the plug-in with a wrong digest of the libraries, and then no compile may be complete.
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.
-  It also starts several plug-ins at once, and uses one toolchain by two links.
   With the fault `trusting` of `test/programs/planted.lean` its check of a file that changes during a build fails.
 - `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.
-  Without a fault, no edit may do so, since it would then seem to find every fault.
 - `programs/replay.lean` decides captured builds of another project from their records, and holds each answer against Lake's.
 - `programs/captured.lean` serves the same captured builds as a plug-in, so that the engine decides them itself.
 - `programs/viewcost.lean` measures what it takes to find what each module of a captured build sees.

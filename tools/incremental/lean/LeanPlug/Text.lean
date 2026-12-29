@@ -63,8 +63,8 @@ def kinds : Std.HashMap String QKind := QKind.all.foldl (init := {}) fun m k => 
 
 def selectors : List Selector := [.closure, .publicConst, .privateConst, .provider, .loaded, .ir]
 
-def fields : List Field :=
-  [.semantic, .exact, .value, .sig, .anyRuntimeIR, .list, .importAll, .decl, .providers, .isModule]
+/-- All that have a tag, so that a new one is read back too. -/
+def fields : List Field := (List.range 256).filterMap fun t => Field.ofTag? t.toUInt8
 
 /-- The question whose texts are `kind` and `key`, if there is one. -/
 def ofText? (kind key : String) : Option Question := do

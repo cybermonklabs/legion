@@ -146,7 +146,7 @@ def main (args : List String) : IO UInt32 := do
     let was ← old.answerer m t.githash
     let (sightNow, sightWas) : Sight × Sight :=
       ({imports := new.imports m, closure := now.closure, outside? := now.outside?}, {imports := old.imports m, closure := was.closure, outside? := was.outside?})
-    let (moreNow, moreWas) := (← beyond new.records sightNow, ← beyond old.records sightWas)
+    let (moreNow, moreWas) := (beyond sightNow, beyond sightWas)
     let now ← if own then ownAnswerer now else pure now
     let seen ← nanos
     let mut answers := Array.emptyWithCapacity t.questions.size
