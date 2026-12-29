@@ -364,6 +364,11 @@ A fact passes through one pipeline:
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
   A failed forward or receipt timeout queues the notice again at most three times.
+  `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
+  Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
+  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that it named, even where the daemon had already recorded them as told.
+  A decision stays away while the approval that replaced it stands in its gate.
+  The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
 
 - Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
   The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
@@ -444,6 +449,7 @@ A fact passes through one pipeline:
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
+The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
 An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start

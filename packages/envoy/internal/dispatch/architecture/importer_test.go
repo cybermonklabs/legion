@@ -1202,6 +1202,52 @@ func TestAProjectionFailureIsRecordedOnTheRow(t *testing.T) {
 	}
 }
 
+func TestAFailedCommitOfASyncIsReturnedAndNotRecorded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, wrote string }{
+		{"the installation it resolved again", `select installation_id = 99 from architecture_sources where project_key = 'CORE'`},
+		{"the import", `select exists (select from components where project_key = 'CORE')`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			fake.installationID = 99
+			errCommit := errors.New("the test fails this commit")
+			failing := store.WithBeforeRequestWriteCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				var wrote bool
+				if err := tx.QueryRow(ctx, row.wrote).Scan(&wrote); err != nil {
+					return err
+				}
+				if wrote {
+					return errCommit
+				}
+				return nil
+			})
+			source, err := importer.Sync(failing, "CORE", archRepo)
+			if !errors.Is(err, errCommit) || source.Project != "" {
+				t.Errorf("the sync whose commit failed answered %+v, %v; want the failure and no row", source, err)
+			}
+			var recorded bool
+			if err := database.Pool.QueryRow(ctx, `select last_sync_at is not null or last_error is not null
+				from architecture_sources where project_key = 'CORE'`).Scan(&recorded); err != nil {
+				t.Fatalf("read the source's row: %v", err)
+			}
+			if got := projectEvents(t, database); recorded || len(got) != 0 {
+				t.Errorf("the failed commit recorded a sync %t and the events %#v, want neither", recorded, got)
+			}
+			source, err = importer.Sync(ctx, "CORE", archRepo)
+			if err != nil || source.LastCommit == nil || *source.LastCommit != commitOne || source.LastError != nil {
+				t.Fatalf("the next sync answered %+v, %v; want the import of %s", source, err, commitOne)
+			}
+			if got, want := projectEvents(t, database), []string{"architecture.synced " + commitOne}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("events = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
 func TestRecordedFailureIsCapped(t *testing.T) {
 	t.Parallel()
 	files := map[string][]byte{}
