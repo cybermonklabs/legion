@@ -243,19 +243,19 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 }
 
-func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
-	return func(ctx context.Context, q string) ([]going.Hit, error) {
+func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
+	return func(ctx context.Context, q string) (going.Found, error) {
 		ctx = withRequestViewer(ctx, caller)
 		viewer, err := s.requestViewer(ctx)
 		if err != nil {
-			return nil, err
+			return going.Found{}, err
 		}
 		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, viewer: viewer, waitForMeaning: true}
 		found, err := s.runSearch(ctx, origin, parameters)
 		if err != nil {
-			return nil, err
+			return going.Found{}, err
 		}
-		return goingHits(found), nil
+		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != ""}, nil
 	}
 }
 

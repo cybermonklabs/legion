@@ -27,6 +27,10 @@ func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right strin
 	if err != nil {
 		return "", err
 	}
+	return store.selectReviewMergeBase(left, right, best)
+}
+
+func (store *reviewObjectStore) selectReviewMergeBase(left, right string, best []string) (string, error) {
 	switch len(best) {
 	case 0:
 		return "", fmt.Errorf("no verified common ancestor of %s and %s", left, right)
@@ -225,10 +229,7 @@ func (store *reviewObjectStore) reviewLiveDepth(tips [2]string, entries map[stri
 	return limit
 }
 
-func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right string) ([]string, error) {
-	if !store.format.valid(left) || !store.format.valid(right) {
-		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
-	}
+func (store *reviewObjectStore) readReviewTips(ctx context.Context, left, right string) error {
 	tips := [2]string{left, right}
 	unread := make([]string, 0, len(tips))
 	for _, id := range slices.Compact(tips[:]) {
@@ -236,7 +237,15 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			unread = append(unread, id)
 		}
 	}
-	if err := store.readReviewParents(ctx, unread); err != nil {
+	return store.readReviewParents(ctx, unread)
+}
+
+func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right string) ([]string, error) {
+	if !store.format.valid(left) || !store.format.valid(right) {
+		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
+	}
+	tips := [2]string{left, right}
+	if err := store.readReviewTips(ctx, left, right); err != nil {
 		return nil, err
 	}
 	l, r := store.commits[left], store.commits[right]
@@ -246,6 +255,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	case slices.Contains(l.parents, right):
 		return []string{right}, nil
 	}
+	unread := make([]string, 0, len(tips))
 
 	entries := make(map[string]*reviewPaintEntry)
 	var live, stale reviewPaintQueue
@@ -578,6 +588,10 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			}
 			commit := store.commits[entry.id]
 			for _, parent := range commit.parents {
+				if parent == left && entry.marks&reviewRight != 0 ||
+					parent == right && entry.marks&reviewLeft != 0 {
+					return []string{parent}, nil
+				}
 				mark(parent, entry.marks, commit.date, entry.depth+1)
 			}
 		}
