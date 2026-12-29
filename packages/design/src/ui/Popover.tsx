@@ -3,10 +3,11 @@ import { createContext, type FocusEvent, useContext, useRef, useState } from "re
 import { buttonLook } from "./Button";
 import { CONTROL_TARGET } from "./control-size";
 import {
-  focusPanelWithin,
+  isFocusGuard,
   isInputMethodKey,
   PANEL_MARKER,
   type PortalContainer,
+  panelWithin,
   type RestoreFocus,
   stopPopupKey,
   usePopupFinalFocus,
@@ -14,11 +15,14 @@ import {
 } from "./layers";
 import { POPUP_SURFACE } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
+import { useAnchorWatch, useFocusShown } from "./popup-rules";
 
-const PopoverFocus = createContext<{
+const PopoverState = createContext<{
+  close: () => void;
   finalFocus?: BasePopover.Popup.Props["finalFocus"];
-  leave?: (() => void) | undefined;
-}>({});
+  open: boolean;
+  tabLeavesTo: "next" | "trigger";
+}>({ close: () => {}, open: false, tabLeavesTo: "next" });
 
 export type PopoverChangeEventDetails = BasePopover.Root.ChangeEventDetails;
 export type PopoverProps<Payload = unknown> = BasePopover.Root.Props<Payload> & {
@@ -40,9 +44,9 @@ export function Popover<Payload = unknown>({
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
   const ownActions = useRef<BasePopover.Root.Actions | null>(null);
   const actions = actionsRef ?? ownActions;
-  const leave = tabLeavesTo === "trigger" ? () => actions.current?.close() : undefined;
+  const close = () => actions.current?.close();
   return (
-    <PopoverFocus.Provider value={{ finalFocus, leave }}>
+    <PopoverState.Provider value={{ close, finalFocus, open, tabLeavesTo }}>
       <BasePopover.Root
         {...props}
         actionsRef={actions}
@@ -57,7 +61,7 @@ export function Popover<Payload = unknown>({
           if (!details.isCanceled && controlledOpen === undefined) setOpen(next);
         }}
       />
-    </PopoverFocus.Provider>
+    </PopoverState.Provider>
   );
 }
 
@@ -93,12 +97,13 @@ export function PopoverTrigger<Payload = unknown>({
 export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "finalFocus"> &
   Pick<
     BasePopover.Positioner.Props,
-    "side" | "align" | "sideOffset" | "alignOffset" | "anchor" | "collisionAvoidance" | "sticky"
+    "side" | "align" | "sideOffset" | "alignOffset" | "anchor" | "collisionAvoidance"
   > & {
     className?: string;
     container?: PortalContainer | null;
     keepFocus?: boolean;
     keepMounted?: boolean;
+    staysInWindow?: boolean;
   };
 
 export function PopoverPopup({
@@ -113,19 +118,22 @@ export function PopoverPopup({
   alignOffset,
   anchor,
   collisionAvoidance,
-  sticky,
+  staysInWindow = false,
   onKeyDown,
   ...props
 }: PopoverPopupProps) {
   const placement = usePopupLayer(container);
-  const { finalFocus, leave } = useContext(PopoverFocus);
+  const { close, finalFocus, open, tabLeavesTo } = useContext(PopoverState);
+  const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
+  const anchorOut = useAnchorWatch(positioner, open, anchor, close);
+  useFocusShown(positioner);
   const leaveByTab = (event: FocusEvent<HTMLElement>) => {
     const { currentTarget, relatedTarget, target } = event;
-    if (!target.hasAttribute("data-base-ui-focus-guard")) return;
+    if (!isFocusGuard(target)) return;
     if (!(relatedTarget instanceof Node) || !currentTarget.contains(relatedTarget)) return;
     event.stopPropagation();
-    focusPanelWithin(currentTarget);
-    leave?.();
+    panelWithin(currentTarget)?.focus({ preventScroll: true });
+    close();
   };
   return (
     <BasePopover.Portal container={placement.container} keepMounted={keepMounted}>
@@ -137,9 +145,10 @@ export function PopoverPopup({
         anchor={anchor}
         collisionPadding={8}
         collisionAvoidance={collisionAvoidance}
-        sticky={sticky}
+        ref={setPositioner}
+        sticky={staysInWindow && anchorOut}
         className={placement.layer}
-        onFocusCapture={leave && leaveByTab}
+        onFocusCapture={tabLeavesTo === "trigger" ? leaveByTab : undefined}
       >
         <BasePopover.Popup
           {...props}

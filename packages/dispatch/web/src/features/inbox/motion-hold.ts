@@ -1,6 +1,6 @@
+import { hearPresses } from "@legion/design/ui";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { hearPresses } from "../issue-page/focus-keeper";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 
 export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, settleMs = 400): T {

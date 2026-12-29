@@ -30,8 +30,12 @@ function focused() {
   return active instanceof HTMLElement ? active : null;
 }
 
-export function focusPanelWithin(positioner: Element) {
-  positioner.querySelector<HTMLElement>(PANEL)?.focus({ preventScroll: true });
+export function panelWithin(positioner: Element) {
+  return positioner.querySelector<HTMLElement>(PANEL);
+}
+
+export function isFocusGuard(element: Element) {
+  return element.hasAttribute("data-base-ui-focus-guard");
 }
 
 function openPanels() {

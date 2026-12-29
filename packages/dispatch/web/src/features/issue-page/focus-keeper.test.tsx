@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { hearPresses } from "@legion/design/ui";
 // biome-ignore lint/style/noRestrictedImports: the press case needs a press, a blur and a removal inside one task, and user-event's press awaits between its events; the tap cases need a tap's order, its pointer up before the blur its mousedown makes, and user-event moves the focus as its pointer goes down; the cancelled, right-button, clickless and window-blur press cases need a pointercancel, a press of another button that moves no focus, a contextmenu with no pointerup, a pointerup with no click after it, and a blur of the window with a press under way; the press reader's own cases need each way a press ends, a dragend and the window's blur among them, alone after a bare pointerdown, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,7 +12,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { holdHandOff } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { type FocusFallback, hearPresses, useFocusKeeper } from "./focus-keeper";
+import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 type SaveControl = "drawn" | "disabled" | "removed" | "replaced";
