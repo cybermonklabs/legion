@@ -204,7 +204,10 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           plan=$PLAN
-          for family in legion legion_envoy pi_envoy pi_legion pi_dispatch claude_envoy envoy_infra; do
+          families=$(jq -er -f "$GITHUB_WORKSPACE/.github/scripts/changelog-families.jq" \
+            "$GITHUB_WORKSPACE/.github/release-version-args.json")
+          [ -n "$families" ]
+          while IFS=$'\t' read -r family _; do
             superseded=$(jq -er --arg family "$family" '.[$family].superseded' <<< "$plan")
             skip=$(jq -er --arg family "$family" '.[$family].skip' <<< "$plan")
             tag=$(jq -r --arg family "$family" '.[$family].tag' <<< "$plan")
@@ -227,7 +230,7 @@ jobs:
             if [ "$state" = deferred ]; then
               printf '### %s\n\n%s\n\n' "${tag%-v*}" 'Release deferred: workflow files on main changed before tag reservation. No package or version image was published for this family. Its changes remain unreleased for the next eligible main push.' >> "$GITHUB_STEP_SUMMARY"
             fi
-          done
+          done <<< "$families"$'\n'envoy_infra
           plan=$(jq -c '
             .legion_embed_ready = ([.pi_envoy, .pi_legion, .claude_envoy] |
               all((.state == "reserved" or .state == "skipped") and

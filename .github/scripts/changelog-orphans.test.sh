@@ -97,8 +97,14 @@ check 'a fragment under a .changes/ outside packages/ and plugins/ is refused by
 inventory=.github/release-version-args.json
 args_filter=.github/scripts/release-version-args.jq
 extra_config=packages/unlisted/.changie.yaml
-mkdir -p .github/scripts "${extra_config%/*}"
+mkdir -p .github/scripts .github/workflows "${extra_config%/*}"
 cp "${release_push%/*}/changelog-families.jq" "${release_push%/*}/release-version-args.jq" .github/scripts/
+registry=${release_push%/*}/../release-version-args.json
+package_file=${release_push%/*}/../changelog-packages
+workflow=.github/workflows/release-plan-reserve.yaml
+for file in release-plan-reserve.yaml worker-image.yaml release-envoy-listener.yaml release-envoy-infra.yaml; do
+  cp "${release_push%/*}/../workflows/$file" ".github/workflows/$file"
+done
 config_blob=$(git hash-object -w --stdin <<'EOF'
 changesDir: .changes
 unreleasedDir: unreleased
@@ -109,7 +115,8 @@ kinds:
     auto: minor
 EOF
 )
-printf '%s\n' "${listed[@]}" packages/unlisted > .github/changelog-packages
+cat "$package_file" > .github/changelog-packages
+printf '%s\n' packages/unlisted >> .github/changelog-packages
 at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml"
 fold_orphans
 check 'an unavailable inventory is refused by name' \
@@ -119,14 +126,7 @@ fold_orphans
 check 'an empty inventory is refused by name' \
   "$([ "$rc" = 1 ] && names "$inventory" && echo true)"
 
-cat > "$inventory" <<'EOF'
-{
-  "server": {"npm":[],"patch_paths":[],"paths":["packages/daemon/"],
-    "changelog":{"prefix":"server-v","package":"packages/daemon"}},
-  "plugin": {"npm":[],"patch_paths":[],"paths":["plugins/pi-dispatch/"],
-    "changelog":{"prefix":"plugin-v","package":"plugins/pi-dispatch"}}
-}
-EOF
+cp "$registry" "$inventory"
 fold_orphans
 check 'a listed package without a release is refused by package and inventory path' \
   "$([ "$rc" = 1 ] && names packages/unlisted "$inventory" && echo true)"
@@ -169,13 +169,22 @@ git show "$config_blob" > "$extra_config"
 fold_orphans
 check 'the same config present only on disk does not count' \
   "$([ "$rc" = 1 ] && names "$extra_config" "$unlisted" && echo true)"
-at_head "$daemon" "$plugin" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml"
+cp "$inventory" "$inventory.with-extra"
+jq 'del(.extra)' "$inventory.with-extra" > "$inventory"
+cp "$package_file" .github/changelog-packages
+at_head "$daemon" "${listed[0]}/.changie.yaml"
 fold_orphans
-check 'a listed package with no tracked fragments needs no tracked config' "$([ "$rc|$out" = '0|' ] && echo true)"
+check 'a published package with no tracked fragments needs no tracked config' "$([ "$rc|$out" = '0|' ] && echo true)"
+mv "$inventory.with-extra" "$inventory"
+printf '%s\n' packages/unlisted >> .github/changelog-packages
 at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml" "$extra_config"
+cp "$inventory" "$inventory.with-extra"
+jq '.review_extra = .extra | .review_extra.changelog.prefix = "field-ledger-v" | del(.extra)' \
+  "$inventory.with-extra" > "$inventory"
 fold_orphans
-check 'the same fragment passes once its package has a planned release and tracked config' \
-  "$([ "$rc|$out" = '0|' ] && echo true)"
+check 'a family that can plan a release without publication wiring is refused by the early guard' \
+  "$([ "$rc" = 1 ] && names review_extra packages/unlisted "$workflow" && echo true)"
+mv "$inventory.with-extra" "$inventory"
 set_extra '{"npm":[],"patch_paths":["--\u0000"],"paths":["packages/unlisted/","--\u0000"],"changelog":{"prefix":"extra-v","package":"packages/unlisted"}}'
 fold_orphans
 check 'an argument containing NUL is refused before Bash can turn it into the terminator' \
@@ -196,7 +205,7 @@ for key in envoy_infra legion_targets legion_embed_ready worker_any_reserved; do
     "$([ "$rc" = 1 ] && names "$key" .github/scripts/changelog-families.jq && echo true)"
 done
 
-for prefix in --print-paths server-v envoy-infra-v; do
+for prefix in --print-paths legion-v envoy-infra-v; do
   jq --arg prefix "$prefix" '.extra.changelog.prefix = $prefix' "$inventory.normal" > "$inventory"
   fold_orphans
   check "the guard refuses an unusable release tag prefix $prefix even when both packages render" \
@@ -204,9 +213,28 @@ for prefix in --print-paths server-v envoy-infra-v; do
 done
 mv "$inventory.normal" "$inventory"
 
-printf '%s\n' "${listed[@]}" > .github/changelog-packages
+cp "$package_file" .github/changelog-packages
 fold_orphans
 check 'a planned package omitted from the list is refused by package and list path' \
   "$([ "$rc" = 1 ] && names packages/unlisted "$inventory" .github/changelog-packages && echo true)"
+
+jq 'del(.extra)' "$inventory" > "$inventory.without-extra"
+mv "$inventory.without-extra" "$inventory"
+at_head "$daemon" "$plugin" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml"
+fold_orphans
+check 'the real release wiring accepts the tracked publishing packages' "$([ "$rc|$out" = '0|' ] && echo true)"
+cp "$workflow" "$workflow.original"
+for missing in plan reserve upload; do
+  case $missing in
+    plan) sed '/^      legion_notes:/d' "$workflow.original" > "$workflow" ;;
+    reserve) sed '/^      legion_state:.*steps.reserve.outputs/d' "$workflow.original" > "$workflow" ;;
+    upload) sed 's|release-notes/legion/release-notes.md|release-notes/pi_envoy/release-notes.md|' \
+      "$workflow.original" > "$workflow" ;;
+  esac
+  fold_orphans
+  check "a lost $missing connection for a known release fails the same early guard" \
+    "$([ "$rc" = 1 ] && names legion "$workflow" && echo true)"
+done
+mv "$workflow.original" "$workflow"
 
 exit "$failed"

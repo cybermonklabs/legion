@@ -688,7 +688,7 @@ unlisted_files() {
 }
 
 changelog_registration() {
-  printf '%s' 'Add a family with npm, patch_paths, paths and changelog (prefix and package) to .github/release-version-args.json, list its package in .github/changelog-packages, and track its .changie.yaml and CHANGELOG.md. In .github/workflows/release-plan-reserve.yaml, add the family to the reservation loop, connect its job and workflow outputs, and upload its notes.'
+  printf '%s' 'Add a family with npm, patch_paths, paths and changelog (prefix and package) to .github/release-version-args.json, list its package in .github/changelog-packages, and track its .changie.yaml and CHANGELOG.md. In .github/workflows/release-plan-reserve.yaml, connect its job and workflow outputs and connect its notes upload to the publishing workflow.'
 }
 
 # unlisted_message <package-dir>...: what fold-orphans' ::error:: says about the
@@ -1006,6 +1006,9 @@ case "$command" in
       echo "::error::release-push.sh $command: HEAD needs regular configuration files at $(quote_all "${missing_configs[@]}") to render $(quote_all "${unconfigured_fragments[@]}")" >&2
     fi
     [ ${#unlisted[@]} -eq 0 ] && [ ${#misplaced[@]} -eq 0 ] && [ ${#missing_configs[@]} -eq 0 ] || exit 1
+    if [ "$check_configs" = true ]; then
+      python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/changelog_publication.py" "$PWD"
+    fi
     ;;
   fold-check)
     shift

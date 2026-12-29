@@ -18,6 +18,8 @@ from unittest.mock import patch
 
 import yaml
 
+from changelog_publication import PUBLISHER_WORKFLOWS, changelog_inventory, publisher_artifacts
+
 
 SCRIPTS = Path(__file__).resolve().parent
 WORKFLOWS = SCRIPTS.parent / "workflows"
@@ -53,10 +55,6 @@ def load_workflow(name):
 @lru_cache(maxsize=None)
 def load_version_args():
     return json.loads((WORKFLOWS.parent / "release-version-args.json").read_text())
-
-
-def changelog_inventory(registry):
-    return {family: entry["changelog"] for family, entry in registry.items() if "changelog" in entry}
 
 
 def release_plan_step(document):
@@ -1639,46 +1637,10 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertEqual(calls[-1][:2], ["envoy-infra-v", "packages/envoy/infra"])
 
     def assert_publisher_wiring(self, workflow, inventory):
-        plan = workflow["jobs"]["plan_releases"]
-        reserve = workflow["jobs"]["reserve_releases"]
-        exported = {key: field["value"] for key, field in workflow_on(workflow)["workflow_call"]["outputs"].items()}
-        families = set(inventory) | {"envoy_infra"}
-        for stage, outputs, suffix in (
-            ("plan notes", plan["outputs"], "_notes"),
-            ("reserve state", reserve["outputs"], "_state"),
-            ("reusable workflow state", exported, "_state"),
-        ):
-            self.assertSetEqual({key.removesuffix(suffix) for key in outputs if key.endswith(suffix)},
-                                families, f"{stage} family coverage")
-        self.assertEqual(expression_text(plan["outputs"].get("plan")), "steps.plan.outputs.plan")
-        self.assertEqual(expression_text(reserve["outputs"].get("plan")), "steps.reserve.outputs.plan")
-        self.assertEqual(expression_text(exported.get("plan")), "jobs.reserve_releases.outputs.plan")
-
-        downloads = Counter(
-            step["with"]["name"]
-            for name in ("worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml")
-            for job in load_workflow(name)["jobs"].values()
-            for step in job.get("steps", [])
-            if step.get("uses", "").startswith("actions/download-artifact@") and "name" in step.get("with", {})
-        )
-        artifacts = {}
-        for family in sorted(families):
-            notes, state = f"{family}_notes", f"{family}_state"
-            self.assertEqual(expression_text(plan["outputs"][notes]), f"steps.plan.outputs.{notes}", family)
-            self.assertEqual(expression_text(reserve["outputs"][state]), f"steps.reserve.outputs.{state}", family)
-            self.assertEqual(expression_text(exported[state]), f"jobs.reserve_releases.outputs.{state}", family)
-            uploads = [step for step in plan["steps"]
-                       if expression_text(step.get("if")) == f"steps.plan.outputs.{notes} == 'true'"]
-            self.assertEqual(len(uploads), 1, f"{family} notes upload")
-            [upload] = uploads
-            self.assertTrue(upload.get("uses", "").startswith("actions/upload-artifact@"), family)
-            self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/release-notes/" + family + "/release-notes.md",
-                             f"{family} notes path")
-            artifact = upload["with"]["name"]
-            self.assertEqual(downloads[artifact], 1, f"{family} notes artifact {artifact}")
-            self.assertNotIn(artifact, artifacts.values(), f"{family} notes artifact {artifact}")
-            artifacts[family] = artifact
-        return artifacts
+        try:
+            return publisher_artifacts(workflow, inventory, map(load_workflow, PUBLISHER_WORKFLOWS))
+        except ValueError as error:
+            self.fail(str(error))
 
     def omit_release_family(self, document, family):
         step = release_plan_step(document)

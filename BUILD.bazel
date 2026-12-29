@@ -590,13 +590,22 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/changelog-orphans.test.sh",
     data = [
+        ".github/changelog-packages",
+        ".github/release-version-args.json",
         ".github/scripts/changelog-families.jq",
+        ".github/scripts/changelog_publication.py",
         ".github/scripts/release-push.sh",
         ".github/scripts/release-version-args.jq",
+        ".github/scripts/workflow_conditions.py",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-plan-reserve.yaml",
+        ".github/workflows/worker-image.yaml",
     ],
     tools = [
         "git",
         "jq",
+        "yq",
     ],
 )
 
@@ -725,6 +734,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/private-names.toml",
     ".github/release-version-args.json",
     ".github/scripts/changelog-families.jq",
+    ".github/scripts/changelog_publication.py",
     ".github/scripts/check-private-names.sh",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/release-admission.sh",
@@ -737,6 +747,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/release-push.sh",
     ".github/scripts/release-version-args.jq",
     ".github/scripts/release_workflows_test.py",
+    ".github/scripts/workflow_conditions.py",
     ".github/workflows/aws-provider.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/release-envoy-infra.yaml",
