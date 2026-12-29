@@ -16,6 +16,8 @@ A process that does one unit at a time says so by looking at a path that the eng
 is ever there, and the look is the message:
 
 - `$INCREMENTAL_MARK/begin/<name>` just before a unit's work, `$INCREMENTAL_MARK/end/<name>` just after it.
+- `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
+  start, and the client can ask which files these are (`Watched::at_start`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.
@@ -30,7 +32,8 @@ is guessed: it is shared for both.
 
 If the client accepts `plug-in`, what is shared counts only for the units of its own family: a program that was started, with
 the processes that it forked and all that these started. They share its memory or read from it. What one family hands to
-another as an argument, a variable or over a pipe is then the client's to answer for.
+another as an argument, a variable or over a pipe is then the client's to answer for. What was used while several units were
+open together then counts for these, and for no other.
 
 A process that did something for one unit and lives on, such as a helper that answers over a pipe, can hand that to a later
 unit. So all that the first unit used counts for the later ones as well.
