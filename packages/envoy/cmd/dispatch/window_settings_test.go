@@ -214,7 +214,11 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 
 // DISPATCH_VERIFICATION_REPOS is read into bootConfig.VerificationRepos by
 // verification.ParseRepoEntries against the window's repositories, and boot couples it to none of
-// the window's approval-check settings (spec R23): either is set without the other.
+// the window's approval-check settings (spec R23): either is set without the other. Where
+// DISPATCH_MERGE_WINDOW_REPOS is itself refused, each entry's form is still checked
+// (verification.CheckRepoEntries): startup stops at the first refusal, the window's, as it does for
+// every setting, and `config check` names both settings, the entry's refusal beside the window's.
+// Mutant: no entry check beside a refused window list (config check names the window alone).
 func TestVerificationRepositoriesSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -248,6 +252,25 @@ func TestVerificationRepositoriesSetting(t *testing.T) {
 				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": row.app,
 				"DISPATCH_VERIFICATION_REPOS":           row.repos,
 			}))
+			if row.window != "" {
+				if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_WINDOW_REPOS: ") {
+					t.Fatalf("resolveBootConfig with the window list %q = %v; want the window's refusal first", row.window, err)
+				}
+				_, _, problems := collectConfig(bootEnvironment(map[string]string{
+					"DISPATCH_MERGE_WINDOW_REPOS":      window,
+					"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+					"DISPATCH_VERIFICATION_REPOS":      row.repos,
+				}), nil)
+				var windowRefused, entryRefused bool
+				for _, problem := range problems {
+					windowRefused = windowRefused || problem.Name == "DISPATCH_MERGE_WINDOW_REPOS"
+					entryRefused = entryRefused || problem.Name == "DISPATCH_VERIFICATION_REPOS" && strings.Contains(problem.err.Error(), row.refusal)
+				}
+				if !windowRefused || !entryRefused {
+					t.Fatalf("config check of %q beside the window list %q = %+v; want DISPATCH_MERGE_WINDOW_REPOS and the refusal %q", row.repos, row.window, problems, row.refusal)
+				}
+				return
+			}
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) {
 					t.Fatalf("resolveBootConfig(%q) = %v; want the refusal %q", row.repos, err, row.refusal)
