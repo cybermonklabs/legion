@@ -11,9 +11,10 @@ import (
 )
 
 // The end of a request and the wake its session is owed are one write: after the expiry alone, with
-// nothing sent, each wake stands in session_wakes for the session it is for, the request's own
-// session_id before its enrollment's, on the path the broker's setting names, and a request that no
-// session made owes none. Where the wake cannot be recorded, the request stays pending.
+// nothing sent, each wake stands in session_wakes for the session of the enrollment that made the
+// request, never the session_id the request itself names, which is not signed, on the path the
+// broker's setting names, and a request that no session made owes none. Where the wake cannot be
+// recorded, the request stays pending.
 func TestAnExpiryRecordsTheWakeItsSessionIsOwed(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -37,7 +38,7 @@ func TestAnExpiryRecordsTheWakeItsSessionIsOwed(t *testing.T) {
 		}
 		return req.ID
 	}
-	first := pending(named, signRequest(t, m, namedKey, "names its own session", "DEEL_API_KEY"), "ses-of-the-request", "ses-of-the-request")
+	first := pending(named, signRequest(t, m, namedKey, "names its own session", "DEEL_API_KEY"), "ses-of-the-request", sessionOf(named))
 	pending(enrolled, signRequest(t, m, enrolledKey, "names none", "DEEL_API_KEY"), "", sessionOf(enrolled))
 	pending(nobody, signRequest(t, m, nobodyKey, "no session", "DEEL_API_KEY"), "", "")
 
