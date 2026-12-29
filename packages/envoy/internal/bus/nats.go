@@ -2156,7 +2156,7 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
-	ack, err := c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(privateKey, item.Topic))
+	ack, err := c.publishAckOnAs(ctx, item.Topic, item, true, header, ForwardMsgID(privateKey, item.Topic))
 	if err != nil {
 		return 0, err
 	}
@@ -2200,7 +2200,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 	return err
 }
 
-func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, subject string, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -2208,11 +2208,11 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if msgID == "" {
 		msgID = StoredMsgID(item)
 	}
-	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, msgID)}
-	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
+	if err := ownTopicTooLarge(int64(len(data)), msg.Header, subject, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
-	if err := checkSubject(item.Topic); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
