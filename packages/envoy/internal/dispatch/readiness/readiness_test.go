@@ -39,6 +39,10 @@ var readinessCases = []struct {
 	{name: "version counts receipt absent", change: noCounts, missing: "pass version-counts-fill"},
 	{name: "version counts receipt absent with no dashboard index", change: noCounts, missing: "pass version-counts-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
 	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},
+	{name: "workflow task attempt keys fill incomplete", change: `update workflow_task_attempt_keys_fill set done = false`, missing: attemptKeysPass},
+	{name: "workflow task attempt keys insert trigger disabled", change: `alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert`, missing: attemptKeysPass},
+	{name: "workflow task attempt keys update trigger origin only", change: `alter table workflow_task_attempts enable trigger workflow_task_attempt_keys_update`, missing: attemptKeysPass},
+	{name: "workflow task attempt keys delete trigger replica only", change: `alter table workflow_task_attempts enable replica trigger workflow_task_attempt_keys_delete`, missing: attemptKeysPass},
 	{name: "version counts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'version-counts-fill'`, missing: "pass version-counts-fill"},
 	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
@@ -159,6 +163,9 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		}
 	}
 	if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.FillWorkflowTaskAttemptKeys(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return database, build

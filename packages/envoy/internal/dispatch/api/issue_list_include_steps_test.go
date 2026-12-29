@@ -415,9 +415,13 @@ type returnedRows struct {
 }
 
 type returnedStatement struct {
-	sql  string
-	args []any
-	rows int64
+	sql     string
+	args    []any
+	rows    int64
+	backend uint32
+	before  byte
+	after   byte
+	err     error
 }
 
 type returnedRowsSQL struct{}
@@ -430,14 +434,16 @@ func (r *returnedRows) take() []returnedStatement {
 	return sent
 }
 
-func (r *returnedRows) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (r *returnedRows) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if ctx.Value(countedRead{}) == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, returnedRowsSQL{}, returnedStatement{sql: data.SQL, args: slices.Clone(data.Args)})
+	return context.WithValue(ctx, returnedRowsSQL{}, returnedStatement{
+		sql: data.SQL, args: slices.Clone(data.Args), backend: conn.PgConn().PID(), before: conn.PgConn().TxStatus(),
+	})
 }
 
-func (r *returnedRows) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (r *returnedRows) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	statement, counted := ctx.Value(returnedRowsSQL{}).(returnedStatement)
 	if !counted {
 		return
@@ -445,6 +451,7 @@ func (r *returnedRows) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	statement.rows = data.CommandTag.RowsAffected()
+	statement.after, statement.err = conn.PgConn().TxStatus(), data.Err
 	r.sent = append(r.sent, statement)
 }
 
