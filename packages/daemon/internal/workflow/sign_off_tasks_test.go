@@ -67,28 +67,27 @@ func TestASignOffNamesItsTask(t *testing.T) {
 			planTask{id: "b", steps: accepting, agents: []claim.Agent{"implementer-2", "", "test-c"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "d", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
-		judge := func(task string) (*intake.Refusal, bool) {
+		judge := func(task string) *intake.Refusal {
 			t.Helper()
 			fact := rootsSignOff(t, pool, engine, root.Key)
 			fact.Task = task
 			var refusal *intake.Refusal
-			var accepts bool
 			if err := pgx.BeginTxFunc(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 				var err error
-				refusal, accepts, err = engine.SignOffRefusal(context.Background(), tx, fact)
+				refusal, err = engine.SignOffRefusal(context.Background(), tx, fact)
 				return err
 			}); err != nil {
 				t.Fatalf("judge the sign-off of task %q read-only: %v", task, err)
 			}
-			return refusal, accepts
+			return refusal
 		}
 		for _, tc := range []struct{ task, code string }{{"", "TASK_REQUIRED"}, {"c", "TASK_NOT_AT_PHASE"}} {
-			if refusal, accepts := judge(tc.task); refusal == nil || refusal.Code != tc.code || accepts {
-				t.Fatalf("the judgement of a sign-off of task %q = %+v, accepts %v; want %s, accepts false", tc.task, refusal, accepts, tc.code)
+			if refusal := judge(tc.task); refusal == nil || refusal.Code != tc.code {
+				t.Fatalf("the judgement of a sign-off of task %q = %+v, want %s", tc.task, refusal, tc.code)
 			}
 		}
-		if refusal, accepts := judge("a"); refusal != nil || accepts {
-			t.Fatalf("the judgement of the sign-off of a = %+v, accepts %v; want none, accepts false: a's acceptance comes before its tester", refusal, accepts)
+		if refusal := judge("a"); refusal != nil {
+			t.Fatalf("the judgement of the sign-off of a = %+v, want none", refusal)
 		}
 	})
 

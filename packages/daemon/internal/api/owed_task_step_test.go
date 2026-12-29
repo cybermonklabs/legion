@@ -109,7 +109,7 @@ func TestTheOwedAnswerAtStepReadsEachClaimsOwnTask(t *testing.T) {
 		t.Fatalf("the checker's position reads task %q at %+v with pull request %+v, want a at step 2 with no pull request",
 			position.task, position.at, position.pullRequest)
 	}
-	if got := owedBy(checker, position, ""); got != stepOwed {
+	if got := withoutWorkID(t, owedBy(checker, position, "")); got != stepOwed {
 		t.Errorf("a's checker owes %+v, want %+v: its step is still open", got, stepOwed)
 	}
 }

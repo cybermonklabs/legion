@@ -1,3 +1,5 @@
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "../../../packages/contracts/src/dispatch-api-constants.ts";
+
 export interface ConversationRow {
   readonly at: string;
   readonly kind: string;
@@ -43,4 +45,19 @@ export function turnAfter(
     previous !== undefined &&
     Date.parse(openCallAt) >= Date.parse(previous.at);
   return { nextRowAt, laterAt, open: calling || !endsATurn(previous), sentInATurn };
+}
+
+export function notReadAfter(
+  turns: readonly TurnAfter[],
+  sentAt: readonly string[],
+  format: string
+): "no_send_time" | "no_later_row" | "in_claude_turn" | "expired" | undefined {
+  const last = turns.at(-1);
+  const lastSentAt = sentAt.at(-1);
+  if (last === undefined || lastSentAt === undefined) return "no_send_time";
+  if (last.nextRowAt === undefined) return "no_later_row";
+  if (format === "claude" && turns.some((turn) => turn.sentInATurn)) return "in_claude_turn";
+  return last.nextRowAt - Date.parse(lastSentAt) > DELIVERY_DUPLICATE_WINDOW_MS
+    ? "expired"
+    : undefined;
 }

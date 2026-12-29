@@ -65,7 +65,7 @@ The values of --namespace, --node-selector, --out and of the labels and annotati
 deployment's own; this public repository carries none of them.
 The harness commit does not classify a candidate. Name at least one clone-era fixed candidate
 with --fixed and one clone-era negative control. Shared-workspace binaries are not candidates
-for these legacy clone assertions. Use shared-review-kind.sh and review-head-relaunch.sh for them.
+for these legacy clone assertions. Use shared-review-kind.sh for them.
 
 
 exit statuses: 0 every check held; 1 the Job ran and a check did not hold; 2 the harness could not

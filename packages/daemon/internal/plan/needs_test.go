@@ -142,17 +142,13 @@ func TestATaskThatNeedsItselfIsRefused(t *testing.T) {
 	}
 }
 
-func TestTwoTasksThatNoTaskNeedsAreNotCarriedOutYet(t *testing.T) {
+func TestTwoTasksThatNoTaskNeedsAreTaken(t *testing.T) {
 	two := planOf(t, 1, taskNeeding("b"), taskNeeding("a"))
 	if got := Sinks(two.Tasks); !reflect.DeepEqual(got, []string{"a", "b"}) {
 		t.Fatalf("Sinks(b, a) = %q, want [a b], in id order", got)
 	}
-	want := []Refusal{
-		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
-		{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-	}
-	if got := Supported(two, builtin); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Supported(a, b) =\n%+v\nwant\n%+v", got, want)
+	if got := Supported(two, builtin); len(got) != 0 {
+		t.Fatalf("independent tasks were refused: %v", got)
 	}
 
 	aToE := planOfTasksAToE(t)
