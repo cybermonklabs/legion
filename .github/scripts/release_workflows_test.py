@@ -2397,51 +2397,43 @@ esac
         (pkg / "package.json").write_text(manifest)
         (pkg / "out.js").write_text("module.exports = 1;\n")
 
+        prev_pkg = workspace / "prev"
+        prev_pkg.mkdir()
+        (prev_pkg / "out.js").write_text("module.exports = 1;\n")
+        stamped = subprocess.run(
+            ["jq", "--arg", "v", "1.0.0", ".version = $v"],
+            input=manifest, capture_output=True, text=True, check=True)
+        (prev_pkg / "package.json").write_text(stamped.stdout)
+        pack_dest = workspace / "prev-pack"
+        pack_dest.mkdir()
+        pack_result = subprocess.run(
+            ["bun", "pm", "pack", "--destination", str(pack_dest)],
+            capture_output=True, text=True, cwd=str(prev_pkg))
+        self.assertEqual(pack_result.returncode, 0,
+                         f"bun pm pack for prev failed: {pack_result.stderr}")
+        packed = list(pack_dest.glob("*.tgz"))
+        self.assertTrue(packed, "bun pm pack produced no tarball")
+        prev_tarball = packed[0]
+
         for case in ("unchanged", "changed", "failed"):
             with self.subTest(case=case):
                 prebuild = workspace / f"prebuild-{case}.sh"
-                prev_pkg = workspace / f"prev-{case}"
-                prev_pkg.mkdir(exist_ok=True)
-                prev_tarball = workspace / f"prev-{case}.tgz"
 
                 if case == "unchanged":
                     prebuild.write_text(
                         '#!/usr/bin/env bash\n'
                         'set -euo pipefail\n'
                         '# no-op: content unchanged\n')
-                    (prev_pkg / "out.js").write_text("module.exports = 1;\n")
-                    stamped = subprocess.run(
-                        ["jq", "--arg", "v", "1.0.0", ".version = $v"],
-                        input=manifest, capture_output=True, text=True, check=True)
-                    (prev_pkg / "package.json").write_text(stamped.stdout)
-                    pack_dest = workspace / "prev-pack"
-                    pack_dest.mkdir(exist_ok=True)
-                    pack_result = subprocess.run(
-                        ["bun", "pm", "pack", "--destination", str(pack_dest)],
-                        capture_output=True, text=True, cwd=str(prev_pkg))
-                    self.assertEqual(pack_result.returncode, 0,
-                                     f"bun pm pack for prev failed: {pack_result.stderr}")
-                    packed = list(pack_dest.glob("*.tgz"))
-                    self.assertTrue(packed, "bun pm pack produced no tarball")
-                    packed[0].rename(prev_tarball)
                 elif case == "changed":
                     prebuild.write_text(
                         '#!/usr/bin/env bash\n'
                         'set -euo pipefail\n'
                         'echo "module.exports = 2;" > "$1/$2/out.js"\n')
-                    (prev_pkg / "package.json").write_text(manifest)
-                    (prev_pkg / "out.js").write_text("module.exports = 1;\n")
-                    subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
-                                    capture_output=True, check=True)
                 else:
                     prebuild.write_text(
                         '#!/usr/bin/env bash\n'
                         'printf "in-place\\n" > "$1/$2/out.js"\n'
                         'exit 1\n')
-                    (prev_pkg / "package.json").write_text(manifest)
-                    (prev_pkg / "out.js").write_text("module.exports = 1;\n")
-                    subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
-                                    capture_output=True, check=True)
 
                 prebuild.chmod(0o755)
                 result = subprocess.run(
