@@ -9,12 +9,12 @@
  *     e2e/textarea-list-newline-timing.e2e.ts
  */
 import { expect, type Locator, test } from "./textarea-list-test";
-import { boxes, caret, load, newlineKey, openBox } from "./textarea-lists";
+import { boxes, caret, expectCaret, load, newlineKey, openBox } from "./textarea-lists";
 import { seedWritingBoxes } from "./writing-boxes";
 
 declare global {
   interface Window {
-    __newlineAnswers?: { pressed: number[]; shown: number[] };
+    __newlineAnswers?: number[];
   }
 }
 
@@ -38,7 +38,6 @@ async function pressWithin(field: Locator, key: string, press: number): Promise<
 
 for (const box of boxes) {
   // SLOW(>=2s): Opens the real writing box, loads a text of the box's size and presses its newline key ten times at its end, undoing each press.
-  // If this test fails because it is brittle, delete it.
   test(`${box}: the newline key at the end of a long text's last list item answers within ${ANSWER_MS} ms at the ninth-fastest of ${PRESSES} presses`, async ({
     page,
   }, info) => {
@@ -47,22 +46,22 @@ for (const box of boxes) {
     const { field } = await openBox(page, world, box);
     const newline = newlineKey(box);
     await field.evaluate((textarea) => {
-      const record = { pressed: [] as number[], shown: [] as number[] };
-      window.__newlineAnswers = record;
-      let pressed = false;
+      const answers: number[] = [];
+      window.__newlineAnswers = answers;
+      let pressedAt: number | undefined;
       window.addEventListener(
         "keydown",
         (event) => {
           if (event.key !== "Enter" || event.target !== textarea) return;
-          record.pressed.push(event.timeStamp);
-          pressed = true;
+          pressedAt = event.timeStamp;
         },
         { capture: true }
       );
       textarea.addEventListener("input", () => {
-        if (!pressed) return;
-        pressed = false;
-        requestAnimationFrame(() => setTimeout(() => record.shown.push(performance.now()), 0));
+        const sentAt = pressedAt;
+        if (sentAt === undefined) return;
+        pressedAt = undefined;
+        requestAnimationFrame(() => setTimeout(() => answers.push(performance.now() - sentAt), 0));
       });
     });
     const ended = `${LONG_TEXT.slice(0, LONG_TEXT.lastIndexOf("\n") + 1)}\n`;
@@ -70,19 +69,26 @@ for (const box of boxes) {
     const results: boolean[] = [];
     for (let press = 1; press <= PRESSES; press += 1) {
       await caret(field, LONG_TEXT.length);
+      await page.evaluate(() => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        return promise;
+      });
       await pressWithin(field, newline, press);
       await expect
-        .poll(() => page.evaluate(() => window.__newlineAnswers?.shown.length ?? 0), {
+        .poll(() => page.evaluate(() => window.__newlineAnswers?.length ?? 0), {
           message: `the newline key's press ${press} landed in the box`,
           timeout: 15_000,
         })
         .toBe(press);
       results.push((await field.inputValue()) === ended);
+      await expectCaret(field, ended.length);
       await field.press("ControlOrMeta+z");
       await expect(field, `one undo takes back press ${press}`).toHaveValue(LONG_TEXT);
+      await expectCaret(field, LONG_TEXT.length);
     }
-    const record = await page.evaluate(() => window.__newlineAnswers);
-    const answers = (record?.shown ?? []).map((at, index) => at - (record?.pressed[index] ?? at));
+    const answers = await page.evaluate(() => window.__newlineAnswers ?? []);
+    expect(answers, "one timing sample per measured press").toHaveLength(PRESSES);
     await info.attach("newline key answers in ms", {
       body: JSON.stringify(answers),
       contentType: "application/json",

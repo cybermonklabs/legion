@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -18,10 +19,24 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
+}
+
+// readWindowCIRecord reads a head's CI record while tx, which holds the head's facts, waits. Without the record the journal
+// keeps the head's runs for good without GitHub's times, so the read has no limit but the one that ctx, the intake's
+// message, already has.
+// readErr is the read's failure, and err the transaction's.
+func readWindowCIRecord(ctx context.Context, tx pgx.Tx, log *slog.Logger, reader CIRecords, owner, repo, number, sha string) (state cistore.State, readErr, err error) {
+	err = store.AllowIdleDuring(ctx, tx, intakeMessageTimeout, func() {
+		if state, _, readErr = reader.Head(ctx, owner, repo, number, sha); readErr != nil {
+			store.ReportDeadline(ctx, log, intakeMessageTimeout, "the CI record of a head")
+		}
+	})
+	return state, readErr, err
 }
 
 type windowRunClass int
@@ -345,7 +360,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
-	tx, err := db.Begin(ctx)
+	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return false, err
 	}

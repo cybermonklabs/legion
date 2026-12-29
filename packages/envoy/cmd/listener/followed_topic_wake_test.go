@@ -241,6 +241,9 @@ func assertOnlyPublicTopicWakesFollowers(t *testing.T, private []string) {
 	for _, subject := range append(slices.Clone(private), followedTeamTopic) {
 		item := listenerTestEnvelope(subject, subject)
 		item.Payload = `{}`
+		if !bus.StreamCaptures(subject) {
+			addStreamSubject(t, harness.client.JS(), subject)
+		}
 		ack, err := harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
 		if err != nil {
 			t.Fatalf("store a message on %s: %v", subject, err)

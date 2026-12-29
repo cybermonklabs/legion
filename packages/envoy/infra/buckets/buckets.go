@@ -44,10 +44,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return command(ctx, clock.Real(), os.LookupEnv, args, stdout, stderr, execRunner, http.DefaultClient)
 }
 
-func remoteAllowed(env func(string) (string, bool)) func(string) (string, bool) {
+func operatorEnvironment(env func(string) (string, bool)) func(string) (string, bool) {
 	return func(name string) (string, bool) {
-		if name == bus.AllowRemoteEnvVar {
+		switch name {
+		case bus.AllowRemoteEnvVar:
 			return "1", true
+		case bus.StreamsOperatorMadeEnvVar:
+			return "", false
 		}
 		return env(name)
 	}
@@ -230,7 +233,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		stderrf(stderr, "envoy-infra buckets: --inbox-prefix is no inbox prefix: want one or more subject tokens joined by dots, such as %s or %s, with no wildcard and no white space\n%s", InboxPrefix, nats.InboxPrefix, usage)
 		return 2
 	}
-	options = slices.Concat(options, []bus.ConnectOption{bus.WithEnvironment(remoteAllowed(env))}, inbox)
+	options = slices.Concat(options, []bus.ConnectOption{bus.WithEnvironment(operatorEnvironment(env))}, inbox)
 	if len(buckets) == 0 {
 		buckets = bus.CopiedBuckets()
 	}
@@ -807,9 +810,8 @@ func (f fence) call(ctx context.Context, name string, args ...string) ([]byte, e
 }
 
 func (f fence) kubectl(ctx context.Context, kube string, args ...string) ([]byte, error) {
-	args = append([]string{"--request-timeout=" + kubectlRequestTimeout}, args...)
 	if kube != "" {
-		args = append([]string{"--context", kube}, args...)
+		args = append([]string{"--context", kube, "--request-timeout=" + kubectlRequestTimeout}, args...)
 	}
 	return f.call(ctx, "kubectl", args...)
 }
@@ -907,7 +909,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 const hostQueryDone = "envoy-buckets-host-query-done"
 
 func hostQuery(names []string) string {
-	return `n=0; for d in /proc/[0-9]*; do read -r c < "$d/comm" 2>/dev/null || continue; n=$((n+1)); case "$c" in ` +
+	return `n=0; l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; read -r c < "$d/comm" 2>/dev/null || continue; n=$((n+1)); case "$c" in ` +
 		strings.Join(names, "|") + `) echo "${d#/proc/} $c";; esac; done; echo "processes=$n"; echo ` + hostQueryDone
 }
 

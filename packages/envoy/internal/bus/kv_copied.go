@@ -53,7 +53,7 @@ func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamCon
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
 	owner := clientOwning(conn)
-	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), conn, js, &config, mode)
+	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, mode)
 }
 
 func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {

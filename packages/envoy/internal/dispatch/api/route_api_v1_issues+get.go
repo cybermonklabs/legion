@@ -3,9 +3,11 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -23,12 +25,10 @@ var _ = declareRoute(routeDecl{
 		"board order across every project: rank in byte order, then creation time, then key in byte order; any "+
 		"other order returns 400 INVALID_QUERY. If a match or its order changes between offset pages, a reader can "+
 		"see a row twice or miss it. Read the unpaged array to get every match in one response. The unpaged "+
-		"array of the present, with no route_status or with route_status=unknown, streams from one repeatable "+
-		"read, read only snapshot, %d rows in its first fetch and twice as many in each next one up to %d, "+
-		"with the bytes the whole read writes, within the server's DISPATCH_ISSUE_STREAM_BOUND (%d seconds "+
-		"unless set), except the listing of one priority's "+
-		"issues (advances=<one priority id>, open beside it alone), "+
-		"which answers whole, as a page of it does. A failure before its first write "+
+		"array of the present streams from one repeatable read, read only snapshot. An array of fewer than "+
+		"%d rows is one write. A longer one has %d rows in its first write and up to %d in each next one. "+
+		"It holds the bytes the whole read writes, within the server's "+
+		"DISPATCH_ISSUE_STREAM_BOUND (%d seconds unless set). A failure before its first write "+
 		"answers as the whole read does. A failure after it, the bound, or a client close ends the body "+
 		"early and drops the connection, so the client reads an array cut before its end. All filters "+
 		"are optional. updated_since is an inclusive RFC3339 time. It matches changes to the issue and later "+
@@ -69,7 +69,7 @@ var _ = declareRoute(routeDecl{
 		"resolved_priority to show, filter, sort, and count by priority. These include issue filtering, Inbox "+
 		"rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery "+
 		"views.",
-		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit, defaultIssueStreamBlockSize, defaultIssueStreamBlockCap,
+		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit, defaultIssueStreamBlockCap, defaultIssueStreamBlockSize, defaultIssueStreamBlockCap,
 		wholeDurationUnits(DefaultIssueStreamBound, time.Second),
 		wholeDurationUnits(routeRosterTTL, time.Second), wholeDurationUnits(routeRosterTimeout, time.Second),
 		wholeDurationUnits(routeRosterSilenceTTL, time.Second), refs.IssueDepthCap,
@@ -81,4 +81,5 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: []displaymodel.IssueSummary{}, Params: issueListQuery{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.IssueSummaryPage{}}},
 	},
+	AbsentFields: slices.Concat(asof.IssueListingFields("/*"), asof.IssueListingFields("/issues/*")),
 })
