@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The operator token minter tests collect each case's child exit directly instead of starting another shell and writing a status file.
-  The fake Kubernetes client returns an empty list without starting jq when the fixture file is absent.
-  The audit, refusal cases, and 60-second Bazel shard limit stay unchanged.
-time: 2026-12-27T06:45:11Z
-custom:
-  Issue: INFRA-6469

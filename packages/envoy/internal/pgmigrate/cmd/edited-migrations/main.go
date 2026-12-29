@@ -24,6 +24,7 @@ var stores = []struct {
 	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false},
 	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false},
 	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", pgmigrate.ReplacesRule, true},
+	{"login", "packages/envoy/internal/cipher/logindb/migrations", "", pgmigrate.ReplacesRule, true},
 }
 
 const forwardNames = "*.up.sql"

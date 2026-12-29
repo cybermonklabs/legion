@@ -23,7 +23,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -51,6 +50,8 @@ const runtimeOwner = "cybermonklabs"
 const runtimeName = "legion"
 const runtimeRepo = runtimeOwner + "/" + runtimeName
 const runtimeRepoPath = "/repos/" + runtimeRepo
+
+const runtimeRepoID = 1
 const runtimeInputKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const runtimeResultSession = "merge-bot-runtime"
 
@@ -367,6 +368,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, runtimeRepo); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into project_repository_ids(project,repo,repository_id) values('ACME',lower($1),$2)`, runtimeRepo, runtimeRepoID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank,assignee) values
 		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A','alice'),
 		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B','alice'),
@@ -605,7 +609,7 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 }
 
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
-	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
+	repo := map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
 	base := h.base
 	for _, lower := range h.pulls {
 		if p.BaseRef == h.headRef(lower.Number) {
@@ -613,7 +617,7 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 			break
 		}
 	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
 }
 
 func (h *mergeBotRuntime) headRef(number int) string {
@@ -779,21 +783,7 @@ func (h *mergeBotRuntime) command(name string, command *exec.Cmd) (int, string) 
 func (h *mergeBotRuntime) cli(args ...string) string {
 	h.t.Helper()
 	home := h.t.TempDir()
-	bun, err := hosttool.Path("bun")
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	entry := os.Getenv("DISPATCH_MERGE_BOT_RUNTIME_CLI")
-	if entry != "" {
-		if !filepath.IsLocal(filepath.FromSlash(entry)) || os.Getenv("TEST_SRCDIR") == "" {
-			h.t.Fatal("DISPATCH_MERGE_BOT_RUNTIME_CLI must name a declared runfile")
-		}
-		entry = filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(entry), "dispatch.js")
-	} else if os.Getenv("TEST_SRCDIR") != "" {
-		h.t.Fatal("missing declared Dispatch command bundle")
-	} else {
-		entry = runtimeFixture(h.t, "packages/envoy-client/bin/dispatch.ts")
-	}
+	bun, entry := e2eDispatchCLI(h.t)
 	command := exec.CommandContext(testwait.Context(h.t), bun, append([]string{entry}, args...)...)
 	command.Dir = home
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DISPATCH_STATE_DIR=" + home, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + runtimeResultSession, "DISPATCH_URL=" + h.process.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken}

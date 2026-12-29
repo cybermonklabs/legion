@@ -17,6 +17,10 @@ SPEC = importlib.util.spec_from_file_location("credential_live", DIRECTORY / "di
 LIVE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(LIVE)
 REAL_RUN = subprocess.run
+RECORDED_EXEC_ERROR = (
+    "OCI runtime exec failed: exec failed: unable to start container process: "
+    "error executing setns process: exit status 1: unknown\n"
+)
 
 
 class DockerTransport:
@@ -32,6 +36,7 @@ class DockerTransport:
         self.fail_start = set()
         self.fail_copy = False
         self.fail_children = False
+        self.exec_error = None
         self.uncertain_stage = False
         self.fail_inspect = False
         self.fail_compose = False
@@ -169,6 +174,8 @@ class DockerTransport:
                 return self.result(arguments, 1, stderr="No such container\n")
             if not container["State"]["Running"]:
                 return self.result(arguments, 1, stderr="container is not running\n")
+            if self.exec_error is not None:
+                return self.result(arguments, 128, stdout=self.exec_error)
             command = arguments[2:]
             if command[:2] == ["/bin/sh", "-c"]:
                 shell = command[2]
@@ -631,6 +638,28 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.assertEqual(
             self.proof.dispatch_dsn,
             self.server_url.replace("/postgres?", "/" + dispatch + "?") + "&application_name=credential-proof$DCC_LITERAL",
+        )
+
+    def test_recorded_runtime_error_is_kept_when_docker_cannot_run_a_command_in_dispatch(self):
+        name = self.proof.project + "-dispatch-1"
+        container = self.backend.container(name)
+        container["State"]["Running"] = True
+        container["Config"].update(User="envoy", Entrypoint=["/entrypoint"])
+        container["HostConfig"].update(Memory=2_147_483_648, NetworkMode="host")
+        container["Mounts"] = [
+            {"Type": "bind", "Source": source, "Destination": destination, "RW": False}
+            for source, destination in (
+                (self.proof.token_directory, "/run/dispatch-nats"),
+                (self.proof.listener_token_file, "/run/envoy-listener/token"),
+            )
+        ]
+        self.backend.exec_error = RECORDED_EXEC_ERROR
+        with self.refused("running a command in Dispatch's container exited with status 128"):
+            self.proof.check_runtime(name, {"entrypoint": ["/entrypoint"]}, "admitted", True)
+        self.assertEqual((self.proof.evidence / "command-failure.log").read_text(encoding="utf-8"), RECORDED_EXEC_ERROR)
+        self.assertEqual(
+            [command for command in self.backend.commands if command[0] == "exec"],
+            [["exec", name, "/bin/true"]],
         )
 
     def test_remote_database_host_is_refused_before_any_database_is_created(self):

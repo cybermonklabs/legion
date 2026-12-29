@@ -292,9 +292,10 @@ func TestTheWordCountTriggersLeaveAListedProjectsRowsPastItsCursor(t *testing.T)
 // counted. A second walk runs batch by batch, and between its batches rows of the listed projects
 // and of one off the list are inserted, updated and deleted on both sides of the cursor; after
 // every batch and every write the counts are those of the rows they hold, and after the last batch
-// those of every row.
+// those of every row. The comments' ids sort before the last ask's.
 //
-// Negative controls: a walk that counts a row at or before its project's cursor counts the rows
+// Negative controls: a walk that starts a kind after the last id of the kind before finds no comment
+// to end a batch at and fails; one that counts a row at or before its project's cursor counts the rows
 // the triggers counted again and fails the first check after a batch; a walk that leaves the
 // cursors where they were counts each batch's rows again in the next; a walk that leaves the
 // projects listed at the end of the table fails the list's check.
@@ -312,9 +313,9 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		wordCountRow{"ask", "a10", "WORDA", "alpha early"},
 		wordCountRow{"ask", "a20", "WORDB", "beta early"},
 		wordCountRow{"ask", "a30", "WORDC", "gamma early"},
-		wordCountRow{"comment", "c10", "WORDA", "alpha"},
-		wordCountRow{"comment", "c20", "WORDA", ""},
-		wordCountRow{"comment", "c30", "", "alpha"},
+		wordCountRow{"comment", "010", "WORDA", "alpha"},
+		wordCountRow{"comment", "020", "WORDA", ""},
+		wordCountRow{"comment", "030", "", "alpha"},
 		wordCountRow{"document", "d10", "WORDB", "beta delta"},
 		wordCountRow{"document", "d20", "WORDA", "alpha delta"},
 		wordCountRow{"issue", "i10", "WORDA", "alpha late"},
@@ -444,35 +445,23 @@ func TestARecountTakesTheCountsOfTheWriterItWaitedFor(t *testing.T) {
 	requireWordCountsHoldTheirRows(t, store, "the walk after the writer and the recount", "WORDX")
 }
 
-// The counts equal their rows after every batch of the search items fill, of the worker as it takes
+// The counts equal their rows after every batch of the worker as it writes the first rows and takes
 // edits and deletes, and of the walk with an edit between its batches.
-func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
+func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
-	fixture := seedSearchItemsToWalk(t, database)
+	fixture := seedSearchItems(t, database)
+	seedSearchItemsIssue(t, database, 2, "The second issue")
+	seedSearchItemsIssue(t, database, 3, "The third issue")
 	check := func(step string) {
 		t.Helper()
 		requireWordCountsHoldTheirRows(t, database, step, "SRCH")
 	}
-	for batch := 0; ; batch++ {
-		if batch == 50 {
-			t.Fatal("50 source fill batches did not finish")
-		}
-		result, err := database.fillSearchItemsBatch(ctx, 2)
-		if err != nil {
-			t.Fatalf("source fill batch %d: %v", batch, err)
-		}
-		check(fmt.Sprintf("source fill batch %d", batch))
-		if result.finished {
-			break
-		}
-	}
-	requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
 	drain := func(step string) {
 		t.Helper()
 		for batch := range 100 {
-			taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			taken, _, _, err := database.drainSearchItemsQueueBatch(ctx, versions.HeadForm, 3, false)
 			if err != nil {
 				t.Fatalf("%s, worker batch %d: %v", step, batch, err)
 			}
@@ -484,6 +473,7 @@ func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
 		}
 		t.Fatalf("%s: 100 worker batches did not finish", step)
 	}
+	drain("the first rows of all five source kinds")
 
 	seedSearchItemsExec(t, database, "an issue title edit",
 		`update issues set title = 'quokka' where key = 'SRCH-2'`)

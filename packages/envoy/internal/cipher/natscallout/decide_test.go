@@ -37,12 +37,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
-func encodeAnswer(issuer nkeys.KeyPair, req Request, anchor time.Time, decision Decision, refusal error) (string, error) {
-	user, refused := admit(config.GlobalNATSAccount, req, anchor, decision, asRefusal(refusal))
+func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Decision, refusal error) (string, error) {
+	inventory, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "EXAMPLE", "PRIV"}, []string{"example-hub", "example-webhook", "example-dispatch", "edge-a"})
+	if err != nil {
+		return "", err
+	}
+	user, refused := admit(config.GlobalNATSAccount, inventory, req, now, decision, asRefusal(refusal))
 	return sign(issuer, req, user, refused)
 }
 
@@ -59,7 +65,7 @@ func newSession(t testing.TB, id string, life time.Duration) *session {
 	require.NoError(t, err)
 	sum, err := (&jose.JSONWebKey{Key: key.Public()}).Thumbprint(crypto.SHA256)
 	require.NoError(t, err)
-	return &session{
+	s := &session{
 		id: id, key: key, token: "access-token-of-" + id,
 		answer: oauthwire.Introspection{
 			Active: true, Session: id, Person: "person@example.com",
@@ -69,6 +75,15 @@ func newSession(t testing.TB, id string, life time.Duration) *session {
 			ValidFor:   new(int64(8)),
 		},
 	}
+	s.authorize(t, native.TokenAnswer{Scope: ciphertoken.ProjectScopePerson, OnBehalfOf: "person:person@example.com"})
+	return s
+}
+
+func (s *session) authorize(t testing.TB, authority native.TokenAnswer) {
+	t.Helper()
+	var err error
+	s.answer.Authority, err = native.EncodeTokenAnswer(authority)
+	require.NoError(t, err)
 }
 
 const jobService = "system:serviceaccount:example-ns:example-job"
@@ -78,6 +93,7 @@ func newJobSession(t testing.TB, id string, life time.Duration, scope string, pr
 	s := newSession(t, id, life)
 	s.answer.Person, s.answer.Service = "", jobService
 	s.answer.ProjectScope, s.answer.Projects = scope, projects
+	s.authorize(t, native.TokenAnswer{Scope: scope, Projects: projects, OnBehalfOf: "service:" + jobService})
 	return s
 }
 
@@ -189,9 +205,7 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 				deps := Deps{Introspect: introspector(a), Now: func() time.Time { return now }}
 				decision, err := Decide(t.Context(), deps, nil, a.request(t, "nonce-of-this-connection"))
 				require.NoError(t, err)
-				want, err := natsgrant.Session("ses_a")
-				require.NoError(t, err)
-				require.Equal(t, want, decision.Grant)
+				require.Equal(t, sessionAnswer(t, a), decision.Grant)
 				require.Equal(t, "session/ses_a", decision.Name)
 				require.Equal(t, lived.want(now, a), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
 				require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.ses_a")
@@ -218,9 +232,7 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 				deps := Deps{Introspect: introspector(job), Now: func() time.Time { return now }}
 				decision, err := Decide(t.Context(), deps, nil, job.request(t, "nonce-of-this-connection"))
 				require.NoError(t, err)
-				want, err := natsgrant.Session("ses_job")
-				require.NoError(t, err)
-				require.Equal(t, want, decision.Grant)
+				require.Equal(t, sessionAnswer(t, job), decision.Grant)
 				require.Equal(t, "session/ses_job", decision.Name)
 				require.Equal(t, lived.want(now, job), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
 			})
@@ -240,16 +252,77 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens)}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: dispatchAnswer("example-dispatch"), Expires: now.Add(time.Hour)},
-		"listener-token":         {Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Expires: now.Add(time.Hour)},
-		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: webhookListenerAnswer("example-webhook"), Expires: now.Add(time.Hour)},
-		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.Daemon(), Expires: now.Add(30 * time.Minute)},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: dispatchAnswer("example-dispatch"), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)},
+		"listener-token":         {Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)},
+		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: webhookListenerAnswer("example-webhook"), Owner: natsgrant.WebhookListenerOwner("example-webhook"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)},
+		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.Daemon(), Owner: natsgrant.DaemonOwner(), Expires: now.Add(30 * time.Minute)},
 		"measure-token":          {Name: "measure/" + measureAccount, Grant: natsgrant.Measure(), Expires: now.Add(time.Hour)},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
 			require.NoError(t, err)
 			require.Equal(t, want, decision)
+		})
+	}
+}
+
+func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{
+		ServiceToken: serviceTokens(map[string]platformToken{
+			"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+		}),
+		DaemonProjects: func(account, _ string) ([]string, bool) {
+			require.Equal(t, daemonAccount, account)
+			return []string{"ACME"}, true
+		},
+	}
+	for _, marker := range []string{"-", "*"} {
+		services, err := config.ParseNATSServices("daemon/-/"+marker+"="+daemonAccount, boot.Settings{})
+		require.NoError(t, err)
+		got, err := Decide(t.Context(), deps, services, serviceRequest("daemon-token"))
+		require.NoError(t, err)
+		require.Equal(t, natsgrant.DaemonOwner(), got.Owner)
+		if marker == "*" {
+			require.Equal(t, natsgrant.Daemon(), got.Grant)
+		} else {
+			require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project.private.ACME.notifications.legion.acme.wake")
+			require.NotContains(t, got.Grant.Publish, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
+			require.Contains(t, got.Grant.Subscribe, natsgrant.InboxPrefix(daemonAccount)+".>")
+		}
+	}
+	services, err := config.ParseNATSServices("daemon/-/-="+daemonAccount, boot.Settings{})
+	require.NoError(t, err)
+	request := serviceRequest("daemon-token")
+	const generation = "0123456789abcdefghijkl"
+	request.ClientName = "legion-go-ACME-github/" + generation
+	got, err := Decide(t.Context(), deps, services, request)
+	require.NoError(t, err)
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github~"+generation+".notifications.github.>")
+	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github")
+	request.ClientName = "legion-go-PEER-github/" + generation
+	_, err = Decide(t.Context(), deps, services, request)
+	require.Error(t, err)
+	request.ClientName = "legion-go-ACME-github/*"
+	_, err = Decide(t.Context(), deps, services, request)
+	require.Error(t, err)
+	request.ClientName = ""
+	for _, test := range []struct {
+		name    string
+		resolve func(account, issuer string) ([]string, bool)
+		want    string
+	}{
+		{"empty exchange list", func(string, string) ([]string, bool) { return nil, true }, "daemon account has no exchange projects"},
+		{"no resolver", nil, "held to exchange projects"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			against := deps
+			against.DaemonProjects = test.resolve
+			denied, err := Decide(t.Context(), against, services, request)
+			require.ErrorContains(t, err, test.want)
+			require.Empty(t, denied.Grant.Publish)
+			require.Empty(t, denied.Grant.Subscribe)
 		})
 	}
 }
@@ -275,7 +348,7 @@ func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
 	require.NoError(t, err)
 	require.Equal(t, Decision{
-		Name: "proof-frontier/" + proofFrontierAccount, Grant: grant, Expires: expiry,
+		Name: "proof-frontier/" + proofFrontierAccount, Grant: grant, Owner: natsgrant.ProofFrontierOwner([]string{"EXAMPLE"}), Expires: expiry,
 	}, decision)
 
 	googleEntry := services[0]
@@ -398,8 +471,8 @@ func TestAnOSSVFindTokenGetsItsKindsGrant(t *testing.T) {
 		"ossv-find-consumers-token": {account: ossvFindConsumersAccount, issued: now, expiry: now.Add(30 * time.Minute)},
 	})}
 	for raw, want := range map[string]Decision{
-		"ossv-find-token":           {Name: "ossv-find/" + ossvFindAccount, Grant: natsgrant.OSSVFind(), Expires: now.Add(time.Hour)},
-		"ossv-find-consumers-token": {Name: "ossv-find-consumers/" + ossvFindConsumersAccount, Grant: natsgrant.OSSVFindConsumers(), Expires: now.Add(30 * time.Minute)},
+		"ossv-find-token":           {Name: "ossv-find/" + ossvFindAccount, Grant: natsgrant.OSSVFind(), Owner: natsgrant.OSSVFindOwner(), Expires: now.Add(time.Hour)},
+		"ossv-find-consumers-token": {Name: "ossv-find-consumers/" + ossvFindConsumersAccount, Grant: natsgrant.OSSVFindConsumers(), Owner: natsgrant.OSSVFindConsumersOwner(), Expires: now.Add(30 * time.Minute)},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
@@ -421,7 +494,7 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	})}
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
+	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Owner: natsgrant.TopologyOwner(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
 func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
@@ -437,6 +510,28 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("drill-token"))
 	require.NoError(t, err)
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires}, decision)
+}
+
+func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-ns:example-roles"
+	services, err := config.ParseNATSServices("jsread/-/*="+account+" role-storage/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(natsgrant.MailLoginLife)
+	deps := Deps{Now: func() time.Time { return now }, ServiceToken: serviceTokens(map[string]platformToken{
+		"roles-token": {account: account, issued: now, expiry: now.Add(time.Hour)},
+	})}
+	storage := serviceRequest("roles-token")
+	storage.User = natscred.RoleStorageUser
+	for step, tag := range stepTags {
+		storage.ServerTags = []string{tag}
+		decision, err := Decide(t.Context(), deps, services, storage)
+		require.NoError(t, err)
+		require.Equal(t, Decision{Name: "role-storage/" + account, Grant: natsgrant.RoleStorage(), Expires: expires, Account: natslayout.RoleAccount}, decision, step)
+	}
+	_, err = Decide(t.Context(), deps, services[:1], storage)
+	requireNotListed(t, err, "service not listed: "+account+" as user role-storage")
 }
 
 func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testing.T) {
@@ -491,7 +586,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for raw, deny := range map[string][]string{
 		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"},
 		"webhook-listener-token": {"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"},
-		"dispatch-token":         {"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"},
+		"dispatch-token":         {"notifications.envoy.resume.>"},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
@@ -544,7 +639,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			require.NoError(t, err)
 			want, err := natsgrant.Edge("edge-a", test.projects)
 			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
+			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour)}, decision)
 			for _, project := range test.projects {
 				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
 				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
@@ -631,6 +726,8 @@ func TestRefusals(t *testing.T) {
 	}}
 	publicForPerson := newJobSession(t, "ses_public_person", 15*time.Minute, ciphertoken.ProjectScopePublic, "PRIVA")
 	publicForPerson.answer.Person = "person@example.com"
+	approveOnly := newSession(t, "ses_approver", 15*time.Minute)
+	approveOnly.answer.Scope = ciphertoken.ScopeApprove
 	kinds := slices.Sorted(maps.Keys(ciphertokentest.NarrowedAnswers(t, "", "", 0)))
 	narrowed := make([]*session, 0, len(kinds))
 	for _, kind := range kinds {
@@ -643,7 +740,7 @@ func TestRefusals(t *testing.T) {
 		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
 		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
 	}
-	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, publicForPerson, held, lapsed,
+	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, approveOnly, publicForPerson, held, lapsed,
 		noValidity, negative, excessive, expiring, unboundedZero, heldNoValidity}, narrowed...)
 	deps := Deps{Introspect: introspector(introspected...), ServiceToken: serviceTokens(tokens)}
 	unreachable := Deps{Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
@@ -682,6 +779,7 @@ func TestRefusals(t *testing.T) {
 		{"a proof of another key", deps, nil, otherKey.request(t, "nonce"), labelKeyMismatch, "key mismatch"},
 		{"a live token that is no session's credential", deps, nil, foreign.request(t, "nonce"), labelNotASession, "token is no session's credential"},
 		{"a read-only token", deps, nil, readOnly.request(t, "nonce"), labelNotASession, "token is no session's credential"},
+		{"an approve-only token, whose context id is its person's", deps, nil, approveOnly.request(t, "nonce"), labelNotASession, "token is no session's credential"},
 		{"a public token beside a person", deps, nil, publicForPerson.request(t, "nonce"), labelNotASession, "token is no session's credential"},
 		{"a proof that is no base64url", deps, nil, badSig, labelProofInvalid, "proof invalid: jws"},
 		{"a token that names no expiry", deps, nil, unbounded.request(t, "nonce"), labelNoExpiry, "token names no expiry"},
@@ -865,7 +963,7 @@ func TestTheUserExpiresWithItsCredential(t *testing.T) {
 		"service": {serviceRequest("daemon-token"), now.Add(12 * time.Minute).Unix()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			row.req.UserNkey, row.req.ServerID = userKey, serverID
+			row.req.UserNkey, row.req.ServerID, row.req.IssuedAt = userKey, serverID, now
 			decision, err := Decide(t.Context(), deps, exampleServices, row.req)
 			require.NoError(t, err)
 			encoded, err := encodeAnswer(issuer, row.req, now, decision, nil)
@@ -927,7 +1025,7 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
 			require.Equal(t, row.refusal, response.Error)
-			_, refused := admit(config.GlobalNATSAccount, Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
+			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
 			if row.refusal != "" {
 				require.Empty(t, response.Jwt, "a user was encoded for a grant naming a system subject")
 				require.NotNil(t, refused)
@@ -999,8 +1097,8 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				req  Request
 				want Decision
 			}{
-				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
-				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Expires: now.Add(time.Hour)}},
+				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: sessionAnswer(t, a), Expires: now.Add(10 * time.Minute)}},
+				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}
 			for _, other := range others {
@@ -1030,11 +1128,4 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 			require.Equal(t, labelServiceNotListed, refused.Label)
 		})
 	}
-}
-
-func must[T any](value T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return value
 }

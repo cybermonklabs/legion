@@ -135,6 +135,11 @@ const KeptToldSource = "kept-told"
 
 const KeptApprovalWithheldSource = "kept-approval-withheld"
 
+// KeptUnreadSource marks a catch-up that nobody read, by the answer to its send or by a stored
+// notice, whichever comes first. What it named is owed again once, and only where its publish had
+// told it: the told mark of its publish forgets none of it, and the later end gives none of it back.
+const KeptUnreadSource = "kept-unread"
+
 type Withholding struct {
 	Key      string
 	Withheld bool

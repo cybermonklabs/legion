@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
+        "//packages/envoy/infra/census",
         "//packages/envoy/infra/fanoutcmd",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/roles",
@@ -34,6 +35,7 @@ go_test(
     name = "envoy-infra_test",
     size = "small",  # keep
     srcs = [
+        "census_test.go",
         "generation_test.go",
         "main_test.go",
         "reads_test.go",
@@ -73,6 +75,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
@@ -80,5 +83,6 @@ go_test(
         "//packages/envoy/natslayout",
         "//packages/envoy/rolegeneration",
         "//packages/envoy/rolegeneration/rolegenerationtest",
+        "@com_github_stretchr_testify//require",
     ],
 )

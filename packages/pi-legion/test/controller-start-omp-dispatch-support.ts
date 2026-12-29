@@ -21,7 +21,8 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, headers as natsHeaders, StringCodec } from "nats";
+import { headers as natsHeaders } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   type ControllerFixture,
   type DaemonController,
@@ -120,7 +121,7 @@ async function dispatchListener(
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const registrations = new Map<string, Record<string, unknown>>();
   const sends: { readonly target: string; readonly envelope: Record<string, unknown> }[] = [];
   const holding = new Set<string>();
@@ -146,7 +147,7 @@ async function dispatchListener(
           newHeaders: natsHeaders,
           sessionID: sid,
           subject: `notifications.agent.${sid}`,
-          payload: codec.encode(JSON.stringify(envelope)),
+          payload: encoder.encode(JSON.stringify(envelope)),
           seq,
           storedAt,
           delivered: 1,
@@ -188,7 +189,7 @@ async function dispatchListener(
             last.reject(error);
             return;
           }
-          const word = codec.decode(message.data);
+          const word = message.string();
           if (word === "done" || word === "nak") last.resolve(word);
         },
       });
@@ -199,7 +200,7 @@ async function dispatchListener(
         headers.set(RelayHeader.streamID, STANDIN_STREAM_ID);
         headers.set(RelayHeader.delivered, String(delivered));
         headers.set(RelayHeader.storedAt, frame.storedAt);
-        connection.publish(deliverSubject(sid), codec.encode(JSON.stringify(frame.envelope)), {
+        connection.publish(deliverSubject(sid), JSON.stringify(frame.envelope), {
           reply: inbox,
           headers,
         });

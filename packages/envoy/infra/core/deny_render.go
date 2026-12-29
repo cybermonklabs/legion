@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats-server/v2/conf"
+
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // The pod-template annotations a component that reloads its servers takes from a render
@@ -59,7 +61,6 @@ func ConfUsers(authConf []byte) ([]ConfUser, error) {
 	return confUsers(parsed, strings.Split(string(authConf), "\n"))
 }
 
-// confUsers is ConfUsers over the parsed text and its lines.
 func confUsers(parsed map[string]any, lines []string) ([]ConfUser, error) {
 	users, err := confUserList(confValue(parsed, "authorization"), "", "authorization", lines)
 	if err != nil {
@@ -79,8 +80,6 @@ func confUsers(parsed map[string]any, lines []string) ([]ConfUser, error) {
 	return users, nil
 }
 
-// confUserList is the users of block's users list, block being the authorization block or an
-// account, each of account.
 func confUserList(block any, account, path string, lines []string) ([]ConfUser, error) {
 	if block == nil {
 		return nil, nil
@@ -122,9 +121,6 @@ func confUserList(block any, account, path string, lines []string) ([]ConfUser, 
 	return users, nil
 }
 
-// confUserName is the name of user: the one word of the comment line that comes before its first
-// value, over blank lines and a lone opening brace, as Render writes `# <name>` before each user;
-// else its user field; else its nkey.
 func confUserName(user map[string]any, lines []string) string {
 	first := 0
 	for _, value := range user {
@@ -150,8 +146,6 @@ func confUserName(user map[string]any, lines []string) string {
 	return ""
 }
 
-// confRules normalizes one permission, at path, from the forms nats-server reads: a subject, a list
-// of subjects, or a map of allow and deny, each a subject or a list. An absent permission is nil.
 func confRules(value any, path string) (*Rules, error) {
 	if value == nil {
 		return nil, nil
@@ -174,7 +168,6 @@ func confRules(value any, path string) (*Rules, error) {
 	return &Rules{Allow: allow}, nil
 }
 
-// confSubjects is a subject or a list of subjects as a list, nil when absent.
 func confSubjects(value any, path string) ([]string, error) {
 	switch value := plain(value).(type) {
 	case nil:
@@ -195,8 +188,6 @@ func confSubjects(value any, path string) ([]string, error) {
 	return nil, fmt.Errorf("auth.conf: %s is neither a subject nor a list of subjects", path)
 }
 
-// confValue is the value of key in fields, its case aside, as nats-server reads its keys; nil when
-// fields holds none.
 func confValue(fields map[string]any, key string) any {
 	for name, value := range fields {
 		if strings.EqualFold(name, key) {
@@ -206,7 +197,6 @@ func confValue(fields map[string]any, key string) any {
 	return nil
 }
 
-// plain is value without the parser's position, which ParseWithChecks wraps each value in.
 func plain(value any) any {
 	if token, ok := value.(interface{ Value() any }); ok {
 		return token.Value()
@@ -254,7 +244,8 @@ func DenyRenderDigestOf(authConf []byte) (string, error) {
 
 // PodTemplateAnnotations are the pod-template annotations a's render calls for: the fallback
 // user's key (NoAuthUserAnnotation) with a noAuthUser, the callout lines' digest
-// (AuthCalloutAnnotation) with a callout, HeldRenderAnnotation with Held, whose render alone writes
+// (AuthCalloutAnnotation) with a callout, the layout step's name (natslayout.StepAnnotation) with a
+// Layout other than none, HeldRenderAnnotation with Held, whose render alone writes
 // HeldRenderMarker, and always the deny digest of its text (DenyRenderAnnotation). It refuses an
 // authorization Validate refuses. A component adds the annotations of its own values beside them.
 func PodTemplateAnnotations(a Authorization) (map[string]string, error) {
@@ -268,12 +259,15 @@ func PodTemplateAnnotations(a Authorization) (map[string]string, error) {
 	}
 	annotations := map[string]string{DenyRenderAnnotation: digest}
 	if a.NoAuthUser != "" {
-		fallback, _ := a.user(a.NoAuthUser) // Render has validated that it names a keyed user
+		fallback, _ := a.user(a.NoAuthUser)
 		annotations[NoAuthUserAnnotation] = fallback.NKey
 	}
 	if lines := a.CalloutLines(); lines != "" {
 		sum := sha256.Sum256([]byte(lines))
 		annotations[AuthCalloutAnnotation] = hex.EncodeToString(sum[:])
+	}
+	if a.Layout != natslayout.StepNone {
+		annotations[natslayout.StepAnnotation] = string(a.Layout)
 	}
 	if a.Held {
 		annotations[HeldRenderAnnotation] = "true"

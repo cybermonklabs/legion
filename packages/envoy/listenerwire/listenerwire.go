@@ -15,7 +15,7 @@
 // and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
 // the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
 //
-// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
+// It imports the standard library, httpoutage and native, which import nothing else, so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
 // clients to these types: one that encodes or decodes a body of its own, even one field of one,
 // fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
@@ -310,14 +310,23 @@ type SubscribeRequest struct {
 }
 
 type SubscribeDelivery struct {
-	Consumer bool             `json:"consumer,omitempty"`
-	Epoch    string           `json:"epoch,omitempty"`
-	Resume   *SubscribeResume `json:"resume,omitempty"`
+	Consumer     bool             `json:"consumer,omitempty"`
+	Epoch        string           `json:"epoch,omitempty"`
+	Resume       *SubscribeResume `json:"resume,omitempty"`
+	ConfirmsGap  bool             `json:"confirms_gap,omitempty"`
+	ConfirmedGap *GapKey          `json:"confirmed_gap,omitempty"`
 }
 
 type SubscribeResume struct {
 	StreamID string  `json:"stream_id,omitempty"`
 	Seq      *uint64 `json:"seq,omitempty"`
+}
+
+// GapKey names one gap notice, the same in each repeat of it and in no other notice of the session.
+// Compare keys for equality only: neither field names a stream or a message.
+type GapKey struct {
+	StreamID string `json:"stream_id"`
+	Sequence uint64 `json:"sequence"`
 }
 
 type SubscribeResponse struct {
@@ -339,11 +348,12 @@ type RoleEffectRefusal struct {
 const RoleEffectSuperseded = "superseded"
 
 type DeliveryAnswer struct {
-	Mode          string `json:"mode"`
-	Subject       string `json:"subject,omitempty"`
-	StreamID      string `json:"stream_id,omitempty"`
-	Gap           *bool  `json:"gap,omitempty"`
-	ConsumerStart uint64 `json:"consumer_start,omitempty"`
+	Mode          string  `json:"mode"`
+	Subject       string  `json:"subject,omitempty"`
+	StreamID      string  `json:"stream_id,omitempty"`
+	Gap           *bool   `json:"gap,omitempty"`
+	ConsumerStart uint64  `json:"consumer_start,omitempty"`
+	GapKey        *GapKey `json:"gap_key,omitempty"`
 }
 
 type DeliveryRefusal struct {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -143,14 +144,7 @@ func postSignedDelivery(t *testing.T, route http.Handler, secret, event, id stri
 
 func (r *ciLaneFedRig) settle(what string) {
 	r.t.Helper()
-	testwait.Until(r.t, "the CI intake to apply "+what, func() (string, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("%d copies not delivered, %d not acknowledged", info.NumPending, info.NumAckPending),
-			info.NumPending == 0 && info.NumAckPending == 0
-	})
+	testnats.AwaitConsumed(r.t, r.publisher.JS(), cievidence.CopiesStream, bus.DispatchCIDurable, "the CI intake to apply "+what)
 	var parked int
 	var kinds string
 	if err := r.pool.QueryRow(r.t.Context(),
@@ -173,26 +167,28 @@ func (r *ciLaneFedRig) read() cievents.Head {
 
 type ciLaneFedNoListenerRecord struct{}
 
-func (ciLaneFedNoListenerRecord) Record(context.Context, contracts.CIObservation) error { return nil }
-
-func (ciLaneFedNoListenerRecord) RecordSuite(context.Context, contracts.CIObservation) error {
-	return nil
+func (ciLaneFedNoListenerRecord) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return "", nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
-	return nil
+func (ciLaneFedNoListenerRecord) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return "", nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (ciLaneFedNoListenerRecord) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
+	return "", nil
+}
+
+func (ciLaneFedNoListenerRecord) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (ciLaneFedNoListenerRecord) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (ciLaneFedNoListenerRecord) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
-	return 0, nil
+func (ciLaneFedNoListenerRecord) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	return nil, nil
 }
 
 func ciLaneFedRepository() map[string]any {

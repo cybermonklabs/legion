@@ -440,8 +440,9 @@ func (p *tlsAirlockStandIn) tunnel(conn net.Conn) {
 	}
 }
 
-func (p *tlsAirlockStandIn) take() tlsAirlockSeen {
-	p.tunnels.settle()
+func (p *tlsAirlockStandIn) take(t *testing.T) tlsAirlockSeen {
+	t.Helper()
+	p.tunnels.settle(t)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	seen := p.seen
@@ -505,7 +506,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 	}
 	requireDropped := func(t *testing.T, p *tlsAirlockStandIn, stdout, stderr string, exit int) {
 		t.Helper()
-		if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
+		if seen := p.take(t); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
 			t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want the client to drop the TLS port before any CONNECT", exit, stdout, stderr, seen)
 		}
 	}
@@ -513,7 +514,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 	// its exit code or error.
 	requireReached := func(t *testing.T, p *tlsAirlockStandIn, what, stdout, stderr string, status any) tlsAirlockSeen {
 		t.Helper()
-		seen := p.take()
+		seen := p.take(t)
 		if !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || len(seen.calls) == 0 {
 			t.Errorf("%s: TLS port %+v (client status %v, stdout %q, stderr %q); want one CONNECT %s:443 and a call at the origin", what, seen, status, stdout, stderr, origin)
 		}
@@ -564,7 +565,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			t.Run("reaches the origin through the TLS port", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
 				stdout, stderr, exit := run(t, direct(p), "", c.words, keptCurlrc)
-				seen := p.take()
+				seen := p.take(t)
 				if !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || !slices.Equal(seen.auths, []string{wantAuth}) {
 					t.Errorf("the TLS port was asked for %q with %d credentials (exit %d, stderr %q), want one CONNECT %s:443 with the release's proxy password", seen.connects, len(seen.auths), exit, stderr, origin)
 				}
@@ -606,7 +607,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			t.Run("the control: without "+tlsURLVar+" the release's URL is used", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
 				stdout, stderr, exit := run(t, nil, "", c.words, keptCurlrc)
-				if seen := p.take(); seen.dropped != 0 || len(seen.connects) != 0 || exit == 0 || strings.Contains(stdout, "reached-origin") {
+				if seen := p.take(t); seen.dropped != 0 || len(seen.connects) != 0 || exit == 0 || strings.Contains(stdout, "reached-origin") {
 					t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want nothing at the TLS port", exit, stdout, stderr, seen)
 				}
 			})

@@ -218,6 +218,7 @@ for pair in "${annotations[@]}"; do
 done
 
 command -v kubectl > /dev/null 2>&1 || refuse "no kubectl on PATH"
+export KUBECONFIG=/dev/null
 command -v jq > /dev/null 2>&1 || refuse "no jq on PATH: the cache container's admitted CPU request is read back with it"
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

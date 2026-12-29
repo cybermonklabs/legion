@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Reads of `events.issue_intervals` and `events.stage_visits` give ClickHouse less text to plan.
-  Migration `20261227012600_timeline_views_layered` makes both views again, with the same columns,
-  types and rows.
-time: 2026-12-27T01:26:00Z
-custom:
-  Issue: INFRA-9932
