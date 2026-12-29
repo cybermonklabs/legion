@@ -159,7 +159,7 @@ ours() {
 # scan cost one process start for every process in the pod. find only reads each link, as
 # readlink did, and never enters the directory it names, so a process whose cwd is on a stalled
 # mount cannot hang the scan. The target's glob characters are escaped, so -lname matches it whole.
-# A scan that did not run names an unknown holder, so it never reads as no holder.
+# A scan that did not read every link names an unknown holder, so it never reads as no holder.
 holders() {
 	# Each substitution ends in a sentinel, so a final newline of the physical path survives it.
 	target=$(cd "$1" 2> /dev/null && pwd -P && echo .) || return 1
@@ -170,31 +170,34 @@ holders() {
 	# and listed after they started they could read as holders of it. xargs hands them to as few
 	# finds as the limit on a command's arguments allows, however many processes there are.
 	set -- /proc/[0-9]*/cwd
+	# Each find that ran says how many links it was given. find exits 1 when a process ended
+	# before it read the link, which is a link read; over 1 it did not run. The scan counts only
+	# when those counts add up to every link listed, so a find, a shell or a writer that failed or
+	# died, whatever status reaches this shell, leaves the count short.
 	# shellcheck disable=SC2016 # the inner shell expands its own arguments
-	listed=$(printf '%s\n' "$@" | xargs sh -c 'find "$@" -maxdepth 0 -lname "$0" 2> /dev/null; s=$?; [ "$s" -le 1 ] || exit 255; exit "$s"' "$pattern"; echo "status $?")
-	status=${listed##*status }
-	listed=${listed%status *}
-	# A find exits 1 when a process ended before it read the link, and xargs then exits 123. A find
-	# that did not run exits over 1, which the inner shell turns into 255 and xargs into 124; any
-	# status but 0 and 123 means the scan did not run.
-	case $status in
-	0 | 123) ;;
-	*)
-		holder="unknown (the scan of /proc did not run: xargs exited $status)"
-		return 0
-		;;
-	esac
+	listed=$(printf '%s\n' "$@" | xargs sh -c 'find "$@" -maxdepth 0 -lname "$0" 2> /dev/null; [ $? -le 1 ] || exit 255; echo "scanned $#"' "$pattern" || :)
+	scanned=0
+	found=
 	while IFS= read -r entry; do
-		[ -n "$entry" ] || continue
-		entry=${entry%/cwd}
-		[ "${entry#/proc/}" != "$$" ] || continue
-		ours "${entry#/proc/}" || continue
-		holder=${entry#/proc/}
-		return 0
+		case $entry in
+		"scanned "*) scanned=$((scanned + ${entry#scanned })) ;;
+		/proc/*/cwd)
+			[ -z "$found" ] || continue
+			entry=${entry%/cwd}
+			[ "${entry#/proc/}" != "$$" ] || continue
+			ours "${entry#/proc/}" || continue
+			found=${entry#/proc/}
+			;;
+		esac
 	done <<-EOF
 		$listed
 	EOF
-	return 1
+	if [ "$scanned" -ne $# ]; then
+		holder="unknown (the scan of /proc read $scanned of $# links)"
+		return 0
+	fi
+	[ -n "$found" ] || return 1
+	holder=$found
 }
 
 super() {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -661,10 +662,13 @@ type raceOutcome struct {
 }
 
 // swapGate ends the swaps at a moment the case chooses: once shut returns, no swap is under way
-// and none starts, since a swap holds the gate from its decision to its last step.
+// and none starts, since a swap holds the gate from its decision to its last step. It also names
+// the entry whose removal the sweep's deleter has under way, so a swap can tell whether its link
+// stood inside its victim's removal.
 type swapGate struct {
-	mu   sync.Mutex
-	shut bool
+	mu       sync.Mutex
+	shut     bool
+	removing atomic.Pointer[string]
 }
 
 func (g *swapGate) close() {
@@ -690,12 +694,50 @@ func (g *swapGate) swap(fn func()) bool {
 	return true
 }
 
+// inRemovalOf says whether the deleter is removing the entry named name at this moment.
+func (g *swapGate) inRemovalOf(name string) bool {
+	removing := g.removing.Load()
+	return removing != nil && *removing == name
+}
+
+// gatedRemover is the sweep's deleter as the race sees it: it names each entry on the gate while
+// that entry's removal is under way, and as it closes, after the sweep's last removal and before
+// the sweep returns, it ends the swaps.
+type gatedRemover struct {
+	entryRemover
+	gate *swapGate
+	end  func()
+}
+
+func (r gatedRemover) removeAll(dir *sweepDir, name string) error {
+	r.gate.removing.Store(&name)
+	defer r.gate.removing.Store(nil)
+	return r.entryRemover.removeAll(dir, name)
+}
+
+func (r gatedRemover) close() {
+	r.end()
+	r.entryRemover.close()
+}
+
+// gatedRemovals starts the sweep's deleter by removals, as a gatedRemover.
+func gatedRemovals(removals func(RoleCover, []*sweepDir) (entryRemover, error), gate *swapGate, end func()) func(RoleCover, []*sweepDir) (entryRemover, error) {
+	return func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
+		remover, err := removals(cover, dirs)
+		if err != nil {
+			return nil, err
+		}
+		return gatedRemover{entryRemover: remover, gate: gate, end: end}, nil
+	}
+}
+
 // raceTheSwaps swaps each subdirectory for a link to its target as soon as a removal has taken a
 // child out of it, the moment raceTheSwap waits for. It sleeps until the watch reports that
 // removal rather than polling: a poller that spins is what a loaded machine takes the processor
 // from, and on GitHub's runners its gaps between looks were most of the swap's step, up to 17 ms
-// of a 45 ms window. It swaps nothing once gate is shut, which the case does when the sweep
-// returns. It closes the watch's descriptor.
+// of a 45 ms window. A swap counts only if its link stood while the deleter was still removing
+// the subdirectory's victim. It swaps nothing once gate is shut, which the sweep's deleter does
+// as it closes. It closes the watch's descriptor.
 func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, gate *swapGate, done chan<- raceOutcome) {
 	out := raceOutcome{swapped: map[string]bool{}}
 	defer func() { done <- out }()
@@ -734,7 +776,8 @@ func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, gate *
 			delete(watched, wd)
 			if !gate.swap(func() {
 				if os.Rename(sub.path, sub.path+".real") == nil {
-					out.swapped[sub.path] = os.Symlink(sub.target, sub.path) == nil
+					linked := os.Symlink(sub.target, sub.path) == nil
+					out.swapped[sub.path] = linked && gate.inRemovalOf(filepath.Base(filepath.Dir(sub.path)))
 				}
 			}) {
 				return
@@ -747,7 +790,7 @@ func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, gate *
 // one deleter for all of them, where raceSwaps starts one for each trial of each target. A target
 // whose swap did not land inside its victim's removal is raced again in the next sweep, until it
 // has had tries trials.
-func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at time.Time, sweep func(targets []string, swept func())) {
+func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at time.Time, sweep func(targets []string, gate *swapGate, swept func())) {
 	t.Helper()
 	landed, trials := make([]int, len(targets)), make([]int, len(targets))
 	began := time.Now()
@@ -774,14 +817,15 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 		fd, watched := watchRacedSubs(t, subs)
 		gate, done := &swapGate{}, make(chan raceOutcome, 1)
 		go raceTheSwaps(fd, watched, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), gate, done)
-		// The swaps end when the sweep returns, before the case reads its bait back: a swap after
-		// that would land after every removal of the sweep.
+		// The swaps end as the sweep's deleter closes, after its last removal, and before the case
+		// reads its bait back: a swap after that would land after every removal of the sweep. A
+		// sweep that starts no deleter ends them when it returns.
 		var got raceOutcome
 		endSwaps := sync.OnceFunc(func() {
 			gate.close()
 			got = <-done
 		})
-		sweep(raced, endSwaps)
+		sweep(raced, gate, endSwaps)
 		endSwaps()
 		if got.err != nil {
 			t.Fatalf("the race's watch failed at sweep %d, which raced the swaps to %s; this says nothing of the window: %v", sweeps+1, strings.Join(raced, ", "), got.err)
@@ -818,13 +862,13 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 }
 
 // sweepsRacing returns the sweep raceSwapsInOneSweep runs: one deleter, started by launch, for every
-// victim of the sweep, and the bait read back after it, once the swaps have ended.
-func sweepsRacing(t *testing.T, f *trimFixture, launch trimDeleteLauncher, planted map[string][]baitFile, deletions *int, microVM bool) func([]string, func()) {
+// victim of the sweep, which ends the swaps as it closes, and the bait read back after the sweep.
+func sweepsRacing(t *testing.T, f *trimFixture, launch trimDeleteLauncher, planted map[string][]baitFile, deletions *int, microVM bool) func([]string, *swapGate, func()) {
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
-	return func(targets []string, swept func()) {
+	return func(targets []string, gate *swapGate, swept func()) {
 		tr := f.trimmer()
-		tr.removals = startRemover(&pidGuard{}, microVM, launch)
+		tr.removals = gatedRemovals(startRemover(&pidGuard{}, microVM, launch), gate, swept)
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 		swept()
 		*deletions += out.deletions
