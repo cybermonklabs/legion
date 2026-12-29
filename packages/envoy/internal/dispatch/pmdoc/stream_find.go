@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -310,6 +311,14 @@ func scanQuotes(walk *blockWalk, stream quoteStream, target quoteTarget) error {
 		stream.take(r, pos, width, unit, held)
 		unit += width
 	}
+	var runes quoteRunes
+	emit := func(r rune) {
+		if r == 0 {
+			r = '\uFFFD'
+		}
+		take(r, at, markup, false)
+		at += text.RuneUnits16(r)
+	}
 	walk.enterElement = func(e elementView, pos int) error { target.enterElement(e, pos); return nil }
 	walk.leaveElement = func(e elementView, pos, end int) error {
 		if isTextblock(e.name()) { hold.textblockEnd(end-1) }
@@ -322,17 +331,58 @@ func scanQuotes(walk *blockWalk, stream quoteStream, target quoteTarget) error {
 		return nil
 	}
 	walk.textChunk = func(chunk string) error {
-		for _, r := range chunk {
-			if r == 0 { r = '\uFFFD' }
-			take(r, at, markup, false)
-			at += text.RuneUnits16(r)
-		}
+		runes.write(chunk, emit)
 		return nil
 	}
-	walk.closeTextNode = func(pos, end int) error { lastEnd = end; target.closeTextNode(pos, end); return nil }
+	walk.closeTextNode = func(pos, end int) error {
+		runes.finish(emit)
+		lastEnd = end
+		target.closeTextNode(pos, end)
+		return nil
+	}
 	if err := walk.run(); err != nil { return err }
 	hold.release()
 	return nil
+}
+
+type quoteRunes struct {
+	pending [utf8.UTFMax]byte
+	count   int
+}
+
+func (r *quoteRunes) write(chunk string, emit func(rune)) {
+	for r.count > 0 {
+		for len(chunk) > 0 && !utf8.FullRune(r.pending[:r.count]) {
+			r.pending[r.count] = chunk[0]
+			r.count++
+			chunk = chunk[1:]
+		}
+		if !utf8.FullRune(r.pending[:r.count]) {
+			return
+		}
+		char, size := utf8.DecodeRune(r.pending[:r.count])
+		emit(char)
+		copy(r.pending[:], r.pending[size:r.count])
+		r.count -= size
+	}
+	for len(chunk) > 0 {
+		if !utf8.FullRuneInString(chunk) {
+			r.count = copy(r.pending[:], chunk)
+			return
+		}
+		char, size := utf8.DecodeRuneInString(chunk)
+		emit(char)
+		chunk = chunk[size:]
+	}
+}
+
+func (r *quoteRunes) finish(emit func(rune)) {
+	for r.count > 0 {
+		char, size := utf8.DecodeRune(r.pending[:r.count])
+		emit(char)
+		copy(r.pending[:], r.pending[size:r.count])
+		r.count -= size
+	}
 }
 
 type endSpaceHold struct {
@@ -356,7 +406,9 @@ func (h *endSpaceHold) unit(r rune, pos, width, unit int, gap bool) {
 }
 
 func (h *endSpaceHold) textblockEnd(contentEnd int) {
-	if h.holding && h.to == contentEnd { h.held.To, h.held.textTo = h.to, h.textTo }
+	if h.holding && h.to == contentEnd {
+		h.held.To, h.held.textTo = h.to, h.textTo
+	}
 	h.release()
 }
 

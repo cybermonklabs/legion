@@ -211,6 +211,89 @@ func TestStreamedFinderExtendsNormalizedMatchThroughTrailingWhitespace(t *testin
 	}); err != nil { t.Fatal(err) }
 }
 
+func TestStreamedFinderJoinsSplitUTF8OnlyWithinOneTextRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		items func() []*crdt.Item
+		quote string
+		want  Range
+	}{
+		{
+			name: "two byte rune",
+			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xc3"), stringItem("\xa9!")} },
+			quote: "é!",
+			want: Range{From: 1, To: 3},
+		},
+		{
+			name: "three byte runes",
+			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xe5"), stringItem("\x8e"), stringItem("\xbb\xe5\x90"), stringItem("\xa7!")} },
+			quote: "去吧!",
+			want: Range{From: 1, To: 4},
+		},
+		{
+			name: "four byte rune before later text",
+			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xf0"), stringItem("\x9f"), stringItem("\x98"), stringItem("\x80 "), formatItem("strong", map[string]any{}), stringItem("去吧")} },
+			quote: "去吧",
+			want: Range{From: 4, To: 6},
+		},
+		{
+			name: "invalid continuation after prefix",
+			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xe2"), stringItem("\x82"), stringItem("X!")} },
+			quote: "\uFFFD\uFFFDX!",
+			want: Range{From: 1, To: 5},
+		},
+		{
+			name: "incomplete final rune",
+			items: func() []*crdt.Item { return []*crdt.Item{stringItem("A\xe2"), stringItem("\x82")} },
+			quote: "A\uFFFD\uFFFD",
+			want: Range{From: 1, To: 4},
+		},
+		{
+			name: "format boundary ends incomplete rune",
+			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xe5"), formatItem("strong", map[string]any{}), stringItem("\x8e\xbb!")} },
+			quote: "\uFFFD\uFFFD\uFFFD!",
+			want: Range{From: 1, To: 5},
+		},
+		{
+			name: "embed boundary ends incomplete rune",
+			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xc3"), embedItem("\xa9"), stringItem("!")} },
+			quote: "\uFFFD\uFFFD!",
+			want: Range{From: 1, To: 4},
+		},
+		{
+			name: "normalized trailing space after split rune",
+			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xf0\x9f"), stringItem("\x98\x80 去"), stringItem("吧 \t")} },
+			quote: "去吧 \n",
+			want: Range{From: 4, To: 8},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			doc := itemsDoc(row.items()...)
+			fragment := doc.GetXmlFragment("prosemirror")
+			whole, err := ReadUnshared(fragment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := whole.EditQuoteFinder().FindWritten(row.quote, nil)
+			if err != nil || want != row.want {
+				t.Fatalf("whole range %+v, %v; want %+v", want, err, row.want)
+			}
+			if err := doc.TransactE(func(txn *crdt.Transaction) error {
+				finder := NewLiveFinder(txn, fragment)
+				got, err := finder.FindWritten(row.quote, nil)
+				if err != nil || got != row.want || finder.WholeReads() != 0 {
+					t.Fatalf("streamed range %+v, %v, whole reads %d; want %+v without a whole read", got, err, finder.WholeReads(), row.want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestStreamedTokenRefusesMissingTransaction(t *testing.T) {
 	t.Parallel()
 	_, fragment := writeTree(t, &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}}})
