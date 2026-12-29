@@ -730,7 +730,7 @@ func (s *mixSetup) gap(e *mixEntry) string {
 			why = append(why, fmt.Sprintf("its {id} names a row of %s, each part of one issue, and the copy holds none", table.pool()))
 		case correlation == correlateTarget && s.pools.targets[mount] == nil:
 			why = append(why, fmt.Sprintf("it writes to %s, and the copy holds none", mixTargetSpecs[mount].what))
-		case mixUploads[mount] && len(s.pools.uploadSizes) == 0:
+		case mixUploads[mount] && len(s.pools.uploadSizes) == 0 && len(s.pools.content.issuesOf(mount)) == 0:
 			of, from, to := s.uploadWindow()
 			why = append(why, fmt.Sprintf("its file takes the size of an upload of %s, and the copy holds no file version made from %s to %s",
 				mixUploadsWords[of], from.Format(time.RFC3339), to.Format(time.RFC3339)))

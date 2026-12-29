@@ -103,6 +103,7 @@ type mixTargetPool struct {
 	uses         map[mixTargetIdentity]int
 	read         func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)
 	exhausted    bool
+	inWindow     bool
 }
 
 func newMixTargetPool(perReplica bool, read func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)) *mixTargetPool {
@@ -398,14 +399,32 @@ func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, s *mixSetup, e *mixE
 	spread := holeSpread(e.source.Keys, spec.hole)
 	form := mixReplicaFormOf(s, e, spec)
 	top := mixTargetTop(s, spread, spec.hole)
-	read := func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error) {
-		return readMixTargets(ctx, conn, spec.held, spec.needsProof, spec.decode, top, sources, form)
+	reads := []string{spec.held}
+	if spec.heldWithin != nil {
+		_, from, to := s.uploadWindow()
+		reads = []string{spec.heldWithin(from, to), spec.held}
 	}
-	rows, err := read(ctx, conn)
-	if err != nil || len(rows) == 0 {
+	var read func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)
+	var rows []mixTarget
+	var err error
+	inWindow := false
+	for i, held := range reads {
+		read = func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error) {
+			return readMixTargets(ctx, conn, held, spec.needsProof, spec.decode, top, sources, form)
+		}
+		if rows, err = read(ctx, conn); err != nil {
+			return nil, err
+		}
+		if len(rows) > 0 {
+			inWindow = i < len(reads)-1
+			break
+		}
+	}
+	if len(rows) == 0 {
 		return nil, err
 	}
 	pool := newMixTargetPool(form.key || form.replicated, read)
+	pool.inWindow = inWindow
 	for _, t := range rows {
 		pool.hold(t)
 	}

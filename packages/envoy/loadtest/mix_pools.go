@@ -49,6 +49,7 @@ type mixPools struct {
 	openIssues    map[string]bool
 	visibleIssues map[string]bool
 	openSources   map[string][]string
+	content       mixWriteContents
 	dry           bool
 	read          bool
 }
@@ -259,6 +260,9 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	}
 	if err := loadMixTargets(ctx, conn, &p, s); err != nil {
 		return p, fmt.Errorf("mix pools: the writes' targets: %w", err)
+	}
+	if p.content, err = loadMixWriteContents(ctx, conn, s); err != nil {
+		return p, fmt.Errorf("mix pools: the writes' content: %w", err)
 	}
 	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == mixSpecRoute }) {
 		if err := loadMixSpecs(ctx, conn, &p, s); err != nil {
