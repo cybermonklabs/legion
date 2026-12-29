@@ -64,11 +64,13 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
+	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		Metrics:     startup.met,
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
@@ -249,9 +251,12 @@ type bootClock interface {
 }
 
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
-	fillGoingDepsInput(boot, &built.GoingDepsInput)
+	built.Decider = newDecider(boot.Decision)
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
+	built.Admins = boot.Admins
+	built.AccessAccounts = boot.AccessAccounts
+	built.PrivacyStores = boot.PrivacyStores
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
@@ -272,13 +277,18 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	if built.GitHubLink.ClientID == "" && built.App != nil {
 		built.GitHubLink.ClientID = built.App.ClientID
 	}
-	fillIdentityDepsInput(boot, &built.IdentityDepsInput)
+	built.AgentSecretsURL = boot.AgentSecretsURL
+	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.OutageIssueProjects = boot.OutageIssueProjects
+	built.DeployRecorderRows = boot.DeployRecorderRows
+	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
+	built.SessionMoveConsumers = boot.SessionMoveConsumers
+	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
+	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.IssueStreamBound = boot.IssueStreamBound
-	fillDeploysDepsInput(boot, &built.DeploysDepsInput)
-	fillProjectsDepsInput(boot, &built.ProjectsDepsInput)
-	fillSearchDepsInput(boot, &built.SearchDepsInput)
+	built.SearchAddedIssues = boot.SearchAddedIssues
+	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
@@ -286,6 +296,8 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
+	built.GoingFrozenSearch = boot.GoingFrozenSearch
+	built.GoingRunEvents = api.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached

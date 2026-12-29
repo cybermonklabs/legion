@@ -128,6 +128,8 @@ var (
 //carry:part identity_conditions.go
 //carry:part posts_conditions.go
 //carry:part legion_conditions.go
+//carry:part posts_conditions.go
+//carry:part legion_conditions.go
 //carry:part issues_conditions.go
 //carry:part agents_conditions.go
 //carry:part issues_conditions.go
@@ -317,6 +319,7 @@ var (
 var (
 //carry:part documents_conditions.go
 //carry:part search_conditions.go
+//carry:part posts_conditions.go
 )
 
 // The conditions of who may see a project and who changes that: a project's access record, the

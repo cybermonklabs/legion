@@ -58,6 +58,16 @@ func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 		len(p.ReferencesChanged) != 1 || p.ReferencesChanged[0].ID != visible {
 		t.Errorf("the event's own fields or public relationships changed: %s", envelope.Payload)
 	}
+	shown := original
+	payload := original.Payload.(model.IssueEventPayload)
+	payload.Parent, payload.PriorityFrom, payload.Cause = nil, nil, nil
+	payload.BlockedBy, payload.Needs, payload.Ancestors = []string{visible}, []string{visible}, []string{visible}
+	payload.ReferencesChanged = payload.ReferencesChanged[1:]
+	payload.Forced = &model.ForcedCreate{Past: []string{visible}}
+	shown.Payload = payload
+	if untouched := routed(t, shown, subject, ""); !bytes.Equal(withoutAccess.data(data), untouched) {
+		t.Errorf("the redacted frame differs from the frame of an event with nothing hidden:\n%s\n%s", withoutAccess.data(data), untouched)
+	}
 }
 
 func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {

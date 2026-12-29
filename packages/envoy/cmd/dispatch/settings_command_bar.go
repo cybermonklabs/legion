@@ -1,7 +1,7 @@
 package main
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 1100,
+	Order: 110,
 	Settings: []setting{
 		{Name: "DISPATCH_COMMAND_BAR_MODEL_KIND", Required: "when another `DISPATCH_COMMAND_BAR_MODEL_*` setting is set; with none of them set no model is configured",
 			Description: "The kind of the command bar's model group, which the card's short answers call: `anthropic`, an Anthropic Messages service such as the operator's model gateway, reached with the key `DISPATCH_COMMAND_BAR_MODEL_KEY_FILE` names. Any other value refuses startup: the card's calls carry cache marks only on the Anthropic protocol. The card asks the model for no reasoning. With none of the group's settings set, no model is configured: the server starts and says so, the capability route answers that no model is configured, and each question's stream carries `NO_MODEL_CONFIGURED`."},

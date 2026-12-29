@@ -7,11 +7,6 @@ import (
 )
 
 type searchDeps struct {
-	// Embedder embeds a search request's query for meaning search, and its Identity
-	// is the only one search compares queries with; nil means Dispatch has no
-	// embedder, and search answers keyword-only on every request, always setting
-	// SearchResponse.Degraded.
-	Embedder embed.Embedder
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -27,6 +22,14 @@ type searchDeps struct {
 	// search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every write
 	// committed before it.
 	SearchItemsWorkerRuns bool
+}
+
+func newSearchDeps(input SearchDepsInput) searchDeps {
+	return searchDeps{
+		SearchHedgeAfter:      input.SearchHedgeAfter,
+		SearchAddedIssues:     input.SearchAddedIssues,
+		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
+	}
 }
 
 type SearchDepsInput struct {

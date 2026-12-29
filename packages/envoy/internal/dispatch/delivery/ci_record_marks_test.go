@@ -362,7 +362,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		clearMarks(t, r.ctx, r.pool)
 		logs := captureIntakeLogs(t)
 		client := r.startKeyedIntake()
-		awaitOpenHeadsMarked(t, logs, 1)
+		awaitOpenHeadsMarked(t, logs, deliveryLines, 1)
 		if marks := marksByIssue(t, r.ctx, r.pool); len(marks) != 3 || marks[marksIssue] != 1 || marks[marksLinked] != 1 || marks[watchSentinel] != 1 {
 			t.Fatalf("the take-over with no watch attached left the marks %v, want one of each issue holding an open head: ACME-1, ACME-2 and %s", marks, watchSentinel)
 		}

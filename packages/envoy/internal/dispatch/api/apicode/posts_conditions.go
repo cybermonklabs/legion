@@ -31,6 +31,8 @@ var (
 var (
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
+	NoticeRefusalMalformed = Condition{"notice artifact refusal metadata is malformed"}
+	NoticeRenderingFailed  = Condition{"notice rendered source still holds a delivering party or decision block"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
 	// that carries an anchor or a suggestion, a reply_to or an ask_id naming nothing of the owner,
 	// a turn that is neither human nor agent, a quote or an occurrence of its reply_to_block's words
@@ -69,6 +71,10 @@ var (
 	// AcceptNotTheRecipient is a delivery accept from a cookie caller or from a session the attempt
 	// is not for.
 	AcceptNotTheRecipient = Condition{"accept from a caller that may not take the attempt"}
+)
+
+var (
+	NoticeCallerNotDaemon = Condition{"notice caller is not the proven project daemon"}
 )
 
 var (
@@ -129,4 +135,10 @@ var (
 	// AcceptRefused is an accept of a suggestion whose replacement the document cannot hold where
 	// the suggestion stands.
 	AcceptRefused = Condition{"accept refused"}
+)
+
+var (
+	// RecoveryOfALaterBuild is a repeat of a keyed message write or broadcast whose recovery point
+	// names a post a later build wrote with no message side.
+	RecoveryOfALaterBuild = Condition{"recovery point of a later build"}
 )

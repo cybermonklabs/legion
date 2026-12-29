@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -135,6 +136,11 @@ type Deps struct {
 	// BoundHandlers is the handler of each v1legacy declaration whose handler a module serves, by
 	// the key the declaration names it by (routeDecl.HandlerKey), which the composition binds.
 	BoundHandlers map[HandlerKey]http.HandlerFunc
+	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
+	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
+	// embedder, and search answers keyword-only on every request, always setting
+	// SearchResponse.Degraded.
+	Embedder embed.Embedder
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -207,6 +213,7 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	HorizonClock      clock.Clock
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -605,7 +612,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		pushCanonicalOrigin:      pushCanonicalOrigin,
 		pushFormerOrigins:        input.FormerOrigins,
 		Docs:                     input.Docs,
-		searchDeps:               searchDeps(input.SearchDepsInput),
+		Embedder:                 input.Embedder,
+		searchDeps:               newSearchDeps(input.SearchDepsInput),
 		goingDeps:                goingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
@@ -613,7 +621,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		githubDeps:               gitHub,
-		architectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events),
+		architectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
 		deliveryDeps:             newDeliveryDeps(input.DeliveryDepsInput),
 		identityDeps:             identityPart,
 		agentsDeps:               agentsDeps(input.AgentsDepsInput),
@@ -685,6 +693,7 @@ type server struct {
 	serverLiveState
 	serverWriteState
 	serverPrioritiesState
+	serverNoticeState
 	serverResultsState
 	serverQuestionsState
 	serverAuthState
@@ -767,9 +776,9 @@ type RouteMux interface {
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
 // request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
-// settled, and until the hub, every live socket (and every subscription it ran), the relay and the
-// test hooks' listener have ended. Call it only after lifetime has been cancelled and before the
-// database pool closes.
+// settled, and until the hub, every live socket (and every subscription it ran), the relay, the
+// horizon's observer (StartHorizonObserver) and the test hooks' listener have ended. Call it only
+// after lifetime has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -793,6 +802,7 @@ func (s *server) background() Background {
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
+		QueueSystemComment:        s.queueSystemComment,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -800,6 +810,7 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
+		StartHorizonObserver: s.startHorizonObserver,
 	}
 }
 
@@ -836,15 +847,23 @@ type Background struct {
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
 	// check.state_changed event for each change of the state of a `before_merge` check at an open
-	// head, or at a head an open pull request has left.
+	// head, or at a head an open pull request has left, and of the results or the failed CI runs
+	// that the state names.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
-	// again under the same id writes no second message. Dispatch's outbox posts the message that
-	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
-	// postUndeliveredNotes).
+	// again under the same id writes no second message. Dispatch's outbox posts the message about
+	// the events that an older build noted as undelivered to a role with it
+	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// QueueSystemComment locks the issue or the document of comment and queues comment there,
+	// written by actor, a system actor of Dispatch's own, in tx, a transaction that the caller
+	// opened (queueSystemComment). The caller commits tx through the model.CommitComment it
+	// answers. It takes a closed issue, and answers model.ErrCommentDocumentDeleted for a deleted
+	// document. Dispatch's outbox says with it that no session took an event's copy for a role
+	// (outbox.Deps.QueueSystemComment).
+	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before
@@ -868,16 +887,13 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
+	// observes the horizon for it, which ends with the server's lifetime (startHorizonObserver).
+	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
+	// with a Store and a metrics registry.
+	StartHorizonObserver func()
 }
 
-// waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, and for the comment lists' warm-up, then for every live socket and the
-// subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
-// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
-// IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
-// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
-// wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()
@@ -886,6 +902,7 @@ func (s *server) waitBackground() {
 	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
+	s.horizonObserver.Wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
@@ -1085,6 +1102,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		liveAgentView:  {start: s.startAgentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
+	s.escapeNoticeParties = text.EscapeNoticeParties
 	if set.Has(roles.API) {
 		s.takeBootMark()
 	}
@@ -1118,6 +1136,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
 	registerAgentsState(s, deps)
+	s.registerInstruments(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
@@ -1290,7 +1309,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
+	handler := s.answerMessageIDAsMissing(route, s.withinSeenDocument(route, s.routeOwnHandler(route)))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -1315,6 +1334,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
 	handler = s.gateCallerRuleLate(route, handler)
+	if decoder == nil {
+		handler = s.checkOwnerlessCommentAtBodyRead(route, handler)
+	}
 	if decoder != nil {
 		// After the decoder has read the body and outside the keyed layer, so a value the
 		// credential lacks the scope for is refused before the handler runs and claims no
@@ -1325,6 +1347,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (approve_policy.go).
 		handler = s.gateApproveOnlyStates(route, handler)
 		handler = s.gateCredentialCreationStates(route, handler)
+		handler = s.refuseOwnerlessCommentAfterDecoder(route, handler)
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
@@ -3070,6 +3093,9 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 			return nil, tooLarge
 		}
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+	}
+	if err := checkCommentAfterBody(r); err != nil {
+		return nil, err
 	}
 	return read.Bytes(), nil
 }

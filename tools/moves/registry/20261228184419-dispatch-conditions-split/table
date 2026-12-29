@@ -99,6 +99,8 @@ agents_conditions.go UnsubscribeOfAnotherSession
 - SettingValueInvalid
 issues_conditions.go DeliveryRankBodyInvalid
 posts_conditions.go BodyHoldsDecisionBlock
+posts_conditions.go NoticeRefusalMalformed
+posts_conditions.go NoticeRenderingFailed
 posts_conditions.go CommentInvalid
 posts_conditions.go MentionInvalid
 posts_conditions.go AskIDShort
@@ -136,6 +138,7 @@ posts_conditions.go ReplyNotTheRecipient
 posts_conditions.go AcceptNotTheRecipient
 legion_conditions.go HandoffFromCookie
 legion_conditions.go RoleHolderNotTheDaemon
+posts_conditions.go NoticeCallerNotDaemon
 legion_conditions.go ParentApprovalNotOwningArchitect
 legion_conditions.go ParentApprovalExceedsAuthority
 legion_conditions.go OutageNotYet
@@ -421,6 +424,7 @@ documents_conditions.go DefinedAskMissing
 documents_conditions.go DefinedDocumentMissing
 search_conditions.go ReaderUnnamed
 search_conditions.go ReaderWordsOfAnotherPerson
+posts_conditions.go RecoveryOfALaterBuild
 projects_conditions.go AccessInputInvalid
 projects_conditions.go AccessNotOwned
 projects_conditions.go AccessOwnerNotAllowed
