@@ -1194,10 +1194,13 @@ def check(graph, base_graph, head=None, base=None):
 
     def higher(label, same):
         """How the budget of label is above that of same, the change base's test at its report path, or ''.
-        A deadline: tag counts here: the test keeps the limit a runner enforces on it, not only Bazel's."""
+        Its timeout counts as well as the highest limit of its timeout: a profile may give the two timeouts
+        different limits. A deadline: tag counts here too: the test keeps the limit a runner enforces on it."""
         mine, theirs = deadlines.get(label, now[label][2]), old_deadlines.get(same, before[same][2])
         if SIZES.index(now[label][0]) > SIZES.index(before[same][0]) or now[label][2] > before[same][2]:
             return f"{label} ({now[label][0]}, {now[label][2]} s) is above {same} ({before[same][0]}, {before[same][2]} s)"
+        if TIMEOUTS.index(now[label][1]) > TIMEOUTS.index(before[same][1]):  # a profile may cap it lower
+            return f"{label} (timeout {now[label][1]}) is above {same} (timeout {before[same][1]})"
         return f"{label} (deadline: {mine} s) is above {same} (deadline: {theirs} s)" if mine > theirs else ""
 
     covered = covered_shards()

@@ -1504,6 +1504,34 @@ class Limits(unittest.TestCase):
                 if expected:
                     self.assertIn(expected, problems[0])
 
+    def test_a_test_moved_at_one_report_path_keeps_its_timeout_where_a_profile_hides_a_rise(self):
+        # INFRA-9347: under one profile moderate and long share a limit, under ci's they do not, so a timeout
+        # raised in a move to another package at one report path is refused as it is in place.
+        rc = "test:ci --test_timeout=60,300,900,3600\ntest:extended --test_timeout=60,900,900,3600\n"
+        keep, cut = rule("//control:kept_test", "small", "short"), "//pkg/sub:kept\t-\t-\tmoved from //pkg:previous_cut\n"
+        for name, head_rules, base_rules, head_rows, base_rows, expected in (
+                ("a part of a moved target", [keep, rule("//pkg/sub:source", "small", "long"),
+                                              rule("//pkg/sub:source_shard_2", "small", "long")],
+                 [keep, rule("//pkg:sub/source", "small", "long"), rule("//pkg:sub/source_shard_2", "small", "moderate")],
+                 "//pkg/sub:source\t-\t-\tmoved from //pkg:sub/source\n", "",
+                 "//pkg/sub:source_shard_2: a new test above 60 s"),
+                ("a part of a moved target, its timeout kept", [keep, rule("//pkg/sub:source", "small", "long"),
+                                                                rule("//pkg/sub:source_shard_2", "small", "moderate")],
+                 [keep, rule("//pkg:sub/source", "small", "long"), rule("//pkg:sub/source_shard_2", "small", "moderate")],
+                 "//pkg/sub:source\t-\t-\tmoved from //pkg:sub/source\n", "", None),
+                ("a test that keeps its row", [keep, rule("//pkg/sub:kept", "small", "long")],
+                 [keep, rule("//pkg:sub/kept", "small", "moderate")], cut, cut.replace("//pkg/sub:kept", "//pkg:sub/kept"),
+                 "//pkg/sub:kept (timeout long) is above //pkg:sub/kept (timeout moderate)"),
+                ("a test that keeps its row, its timeout kept", [keep, rule("//pkg/sub:kept", "small", "moderate")],
+                 [keep, rule("//pkg:sub/kept", "small", "moderate")], cut, cut.replace("//pkg/sub:kept", "//pkg:sub/kept"),
+                 None)):
+            with self.subTest(name):
+                problems = self.check(head_rules, base_rules, {ROWS_FILE: LISTED + head_rows, ".bazelrc": rc},
+                                      {ROWS_FILE: LISTED + base_rows, ".bazelrc": rc})
+                self.assertEqual(problems, [] if expected is None else [problems[0]] if problems else [None])
+                if expected:
+                    self.assertIn(expected, problems[0])
+
     def test_a_test_timeout_raise_under_bazels_own_value_is_refused(self):
         problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
                               {".bazelrc": "test:ci --test_timeout=45,310,910,4300\n"},
