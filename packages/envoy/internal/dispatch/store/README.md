@@ -427,7 +427,7 @@ A decorator that wraps a transaction must implement `WrappedTx`, or the store ca
 
 Set `security_invoker` on each view, also on one that a later migration replaces, because a view otherwise reads its tables as its owner, past every policy.
 In a migration that makes a `security definer` function, revoke `EXECUTE` from `PUBLIC`, which PostgreSQL grants on each new function, and pin `search_path` to `pg_catalog, public, pg_temp`.
-`create or replace function` takes both settings away again, so a migration that replaces such a function states them again.
+`create or replace function` drops `security definer` and the fixed `search_path` and keeps the revoked `EXECUTE`, so a migration that replaces such a function states those two again.
 Make a trigger function `security definer` where it works something out for every project, as `delivery_rank_queue_inputs` does: with the writer's rights it passes over the projects that the writer does not see, and no error says so.
 
 Read a delivery-rank revision with `IssueRankRevisionOf` or `ProjectRankRevisionOf` (`rank_revisions.go`): the two tables hold no project, so no policy can judge their rows, and these answer a request only for what its viewer sees, and null otherwise.

@@ -4,14 +4,19 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -36,32 +41,32 @@ func newRankRig(t *testing.T) *privateProjectRig {
 	return rig
 }
 
-func rankReadsOnRequests(t *testing.T, rig *privateProjectRig, patterns ...string) http.Handler {
+func routesOnRequests(t *testing.T, database *store.Store, served *server, names ...string) http.Handler {
 	t.Helper()
-	deps := rig.deps
-	deps.Store = storetest.Request(t, rig.database)
-	reads := map[string]http.HandlerFunc{}
+	deps := served.deps
+	deps.Store = storetest.Request(t, database)
+	onRequests := map[string]http.HandlerFunc{}
 	for _, route := range directServer(deps).routes() {
-		reads[route.Method+" "+route.Pattern] = route.Handler
+		onRequests[route.Method+" "+route.Pattern] = route.Handler
 	}
 	mux := http.NewServeMux()
-	for _, route := range rig.served.routes() {
+	for _, route := range served.routes() {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet || !slices.Contains(patterns, route.Pattern) {
+		if !slices.Contains(names, name) {
 			continue
 		}
-		read := reads[name]
+		answer := onRequests[name]
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
-			viewer, err := rig.served.callerViewer(r)
+			viewer, err := served.callerViewer(r)
 			if err != nil {
 				t.Errorf("read what the caller of %s sees: %v", name, err)
 				return
 			}
-			read(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{
+			answer(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{
 				Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
 			})))
 		}
-		mux.HandleFunc(name, rig.served.routeHandler(route))
+		mux.HandleFunc(name, served.routeHandler(route))
 	}
 	return mux
 }
@@ -94,7 +99,7 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	}
 
 	seedExec(t, rig.database, "close the stored revisions to requests", `alter table delivery_rank_project_revisions enable row level security`)
-	handler := rankReadsOnRequests(t, rig, "/api/v2/projects/{key}/rank-order")
+	handler := routesOnRequests(t, rig.database, rig.served, "GET /api/v2/projects/{key}/rank-order")
 	for _, reader := range rankReaders {
 		answer := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+brokerTestProject+"/rank-order", nil, reader.login)
 		requireTaken(t, "read the order as "+reader.login, answer, http.StatusOK)
@@ -126,6 +131,114 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatalf("read the order with the reader's own rights: %v", err)
+	}
+}
+
+func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/projects/" + privateTestProject + "/rank-order"
+	for _, login := range []string{"the server's login", "a request"} {
+		t.Run(login, func(t *testing.T) {
+			t.Parallel()
+			hook := &afterTheViewerRead{}
+			rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+			seedSnapshotReader(t, rig.database)
+			key := rig.issue(t, privateTestProject, "In the order that the reader loses", nil)
+			seedExec(t, rig.database, "an issue to do", `update issues set status = 'todo' where key = $1`, key)
+			handler := rig.handler
+			if login == "a request" {
+				handler = routesOnRequests(t, rig.database, rig.served, "GET /api/v2/projects/{key}/rank-order")
+			}
+			read := func(reader string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodGet, path, nil, reader)
+			}
+			requireOrder := func(reader string) {
+				t.Helper()
+				answer := read(reader)
+				requireTaken(t, "read the order as "+reader, answer, http.StatusOK)
+				if order := decodeBody[projectRankOrderAnswer](t, answer); !slices.Equal(order.Keys, []string{key}) {
+					t.Fatalf("%s reads the order %v, want %v", reader, order.Keys, []string{key})
+				}
+			}
+			requireOrder(snapshotReader)
+
+			hook.act = func() { takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject) }
+			hook.armed.Store(true)
+			lost := read(snapshotReader)
+			if !hook.ran.Load() {
+				t.Fatalf("the read asked nothing of what its caller sees, so nothing was taken from it: %d %s", lost.Code, lost.Body)
+			}
+			if lost.Code != http.StatusNotFound || !strings.Contains(lost.Body.String(), "PROJECT_NOT_FOUND") || strings.Contains(lost.Body.String(), key) {
+				t.Errorf("%s, who lost %s after the gate, reads %d %s, want 404 PROJECT_NOT_FOUND", snapshotReader, privateTestProject, lost.Code, lost.Body)
+			}
+			requireOrder(brokerTestPerson)
+		})
+	}
+}
+
+func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			enablePlannedBlockerDelivery(t, rig.database)
+			rig.serveRepositoryRead(protectedDeliveryRepo)
+			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), protectedDeliveryRepo)
+			joined := newRule7Issue(t, rig, "Merged into the bound pull request")
+			seedExec(t, rig.database, "a private project", `
+				insert into projects (key, name, default_assignee, visibility) values ('HID', 'Hidden', 'alice', 'private')`)
+			seedExec(t, rig.database, "its issue to do", `
+				insert into issues (key, project_key, number, title, status, created_by, rank)
+				values ('HID-1', 'HID', 1, 'Hidden', 'todo', '{"kind":"user","id":"alice"}', 'a')`)
+			seedExec(t, rig.database, "its blocker", `insert into issue_links (issue_key, kind, target_key) values ('HID-1', 'blocked_by', $1)`, joined)
+			now := time.Now().UTC()
+			bound := delivery.PullRequestHead{
+				Repo: protectedDeliveryRepo, Number: 73, HeadSHA: deliveryHeadSHA(73), HeadRef: "legion/work-73", BaseRef: "main",
+				State: "merged", MergeCommitSHA: strings.Repeat("9b", 20), MergedAt: &now, AttributionSource: "none",
+				VerifiedHeadRepository: protectedDeliveryRepo, EventAt: &now, CheckedAt: &now,
+			}
+			source := bound
+			source.Number, source.HeadSHA, source.HeadRef, source.MergeCommitSHA = 74, deliveryHeadSHA(74), "legion/work-74", bound.HeadSHA
+			source.IssueKey, source.AttributionSource, source.AttributionComplete = &joined, "title", true
+			for _, head := range []delivery.PullRequestHead{bound, source} {
+				if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, withTestPullIDs(head)); err != nil {
+					t.Fatalf("store %s#%d: %v", head.Repo, head.Number, err)
+				}
+			}
+			rig.setPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
+			wantStatus(t, "read the hidden issue as the plan's writer", rig.serve(rig.request(t, apiRoute{routeRow: routeRow{
+				Method: http.MethodGet, Pattern: "/api/v2/issues/HID-1",
+			}}, tourRequest{As: rig.daemon}, "")), http.StatusNotFound)
+			type hidden struct{ Revision, Notices int64 }
+			readHidden := func() (read hidden) {
+				t.Helper()
+				if err := rig.database.Pool.QueryRow(t.Context(), `select `+store.StoredProjectRankRevision("'HID'")+`,
+					(select count(*) from events where issue_key = 'HID-1' and type = $1)`, model.IssueEligibilityChangedEventType).
+					Scan(&read.Revision, &read.Notices); err != nil {
+					t.Fatal(err)
+				}
+				return read
+			}
+			before := readHidden()
+
+			answer := httptest.NewRecorder()
+			routesOnRequests(t, rig.database, rig.served, "PUT /api/"+version+"/issues/{key}/plans/{id}").ServeHTTP(answer,
+				rig.request(t, apiRoute{routeRow: routeRow{
+					Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.issue.Key + "/plans/" + uuid.NewString(),
+				}}, tourRequest{As: rig.daemon, Body: map[string]any{
+					"source": "default", "generation": 2,
+					"tasks": []map[string]any{{"id": "verify", "role": "reviewer", "repository": protectedDeliveryRepo, "pull_request": bound.Number}},
+				}}, ""))
+			wantStatus(t, "select a plan that binds the merge", answer, http.StatusOK)
+			if strings.Contains(answer.Body.String(), "HID") {
+				t.Errorf("the plan's answer names the hidden project: %s", answer.Body)
+			}
+			if after := readHidden(); after.Notices != before.Notices+1 || after.Revision <= before.Revision {
+				t.Errorf("the hidden issue has %d notices and its project's order revision %d, want one more than %d and a later one than %d",
+					after.Notices, after.Revision, before.Notices, before.Revision)
+			}
+		})
 	}
 }
 
@@ -164,9 +277,12 @@ func TestARequestsMergePublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 				protectedDeliveryRepo, deliveryHeadSHA(7), strings.Repeat("9b", 20), blocker); err != nil {
 				t.Fatalf("store the merge as a request: %v", err)
 			}
+			deps := rig.served.deps
+			deps.Store = storetest.Request(t, rig.database)
+			publisher := directServer(deps)
 			for more := true; more; {
 				var err error
-				if more, err = rig.served.publishPendingRankOrder(t.Context()); err != nil {
+				if more, err = publisher.publishPendingRankOrder(t.Context()); err != nil {
 					t.Fatalf("publish the staged orders: %v", err)
 				}
 			}
@@ -240,7 +356,7 @@ func TestIssueReadsAnswerTheRankRevisionsThatTheirReaderSees(t *testing.T) {
 	seen := map[string]int64{revised: 4100041, unrevised: 0}
 	every := maps.Clone(seen)
 	every[hidden] = 9700097
-	handler := rankReadsOnRequests(t, rig, "/api/v2/issues", "/api/v1/issues/{key}", "/api/v2/issues/{key}")
+	handler := routesOnRequests(t, rig.database, rig.served, "GET /api/v2/issues", "GET /api/v1/issues/{key}", "GET /api/v2/issues/{key}")
 	for _, reader := range rankReaders {
 		want := seen
 		if reader.insider {

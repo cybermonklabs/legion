@@ -24,3 +24,4 @@ alter function public.delivery_rank_advance_project(text) reset search_path;
 grant execute on function public.delivery_rank_advance_project(text) to public;
 alter function public.delivery_rank_order_projects(text[]) reset search_path;
 grant execute on function public.delivery_rank_order_projects(text[]) to public;
+delete from schema_migrations where version = 20261229063508;

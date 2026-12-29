@@ -58,6 +58,16 @@ func (s *server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	// The policy on issues does not hold the keys that the owner reads, so the project is held to the grants of the
+	// snapshot that they are read in: the gate read an earlier one.
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err == nil && !viewerReads(viewer, key) {
+		err = errProjectNotFound()
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if _, err := s.loadProject(ctx, tx, key); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

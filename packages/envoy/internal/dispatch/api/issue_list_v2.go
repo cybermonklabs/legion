@@ -917,6 +917,7 @@ var listingValuesSeenV2 = listingValues{
 	parent:          `parent_seen.parent_key`,
 	priorityColumns: refs.IssuePriorityResolved + `, case when ` + issueKeySeenV2(refs.IssuePrioritySource, "$19") + ` then ` + refs.IssuePrioritySource + ` end`,
 	repoColumns:     refs.IssueRepoColumns,
+	rankRevision:    store.IssueRankRevisionColumn("i.key"),
 }
 
 var issueKeyedSummaryJoins = `left join lateral (

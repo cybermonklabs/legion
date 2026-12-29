@@ -7,8 +7,8 @@
 -- changes. Each has a fixed search_path and is closed to PUBLIC, so only its trigger calls it, and the tables that they
 -- write can be closed to requests.
 --
--- `create or replace function` takes both settings away again, so a later migration that replaces one of these
--- functions says them again.
+-- `create or replace function` drops `security definer` and the search_path and keeps the revoked right, so a later
+-- migration that replaces one of these functions states those two again.
 --
 -- The file changes functions alone and locks no table. A server of the release before writes as the owner, so its
 -- writes store the same rows as before.
