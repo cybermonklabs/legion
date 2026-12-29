@@ -56,16 +56,21 @@ ready() { local mt mb was ph; git fetch -q --no-tags $URL refs/heads/main && mt=
 tally() { local name=$1; serve rank rank 18203 Z_REPLAY=$2 || return 1; python3 $L/replay.py count $2 $O/$name.jsonl rank=18203 > $O/$name.txt 2>&1; local c=$?; down; grep -av '^COUNT' $O/$name.txt | say "$name"; [ $c = 0 ] || [ $c = 3 ] || return 1; return $c; }
 queries() { local name=$1; shift; run $name base TestTesterReplayBuild Z_DB=z_kept_$N Z_MIX=$MIX Z_PRODUCTION_SPAN_DAYS=74 Z_POSTINGS=/work/tmp/postings-$N Z_RAISE=$Z_RAISE "$@" > /dev/null; local c=$?
   grep -a '^ZZROW\|^ZZREPLAY\|_test.go:[0-9]*:\|^panic' $O/$name.log | grep -av 'cloned from' | say "$name"; return $c; }
+REACH=1; SHORT=; [ $N != Rs ] || { REACH=0.02; SHORT=1; }
+counted() { local d=$O/count-$N-f$F c; mkdir -p $d; ln -sf $RP $d/r.json; ln -sf $O/planted-$N-f$F.json $d/s.json; ln -sf $O/planted-$N-f$F.json.owed $d/s.json.owed; DSN="$(dsn)" REACH_SCALE=$REACH python3 $L/countback4.py $d $1 2>&1 | tr ';' '\n' | say $T-counted; c=${PIPESTATUS[0]}; [ $c = 0 ] || { [ $c = 3 ] && [ $N = Rs ]; }; }  # the small database may be short of texts, the measured one may not
+exactly() { serve exact exact 18204 $R || return 1; rm -f $O/$T-exact-$1.jsonl; TOGETHER=4 TURNS=1 python3 $L/replay.py time $RP $O/$T-exact-$1.jsonl exact=18204 > $O/$T-exact-$1.txt 2>&1; local c=$?; down; [ $c = 0 ] || tail -3 $O/$T-exact-$1.txt | say $T-exact-$1; return $c; }
 do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ] || { echo "PROVES NOTHING: this kit measures a numbered fixture alone"; return 1; }
   if [ "$(cat $S/fixture 2>/dev/null)" != "$F" ]; then echo "NAMED FIXTURE $F of $N begins $(date -u +%T): what was measured before it is of another epoch"
     serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18203 $SCALE 2>&1 | say $T-fixture; c=${PIPESTATUS[0]}; down; [ $c = 0 ] || return 1
     [ -s $O/replay-$N.json ] || { Z_RAISE=/none queries $T-first Z_REPLAY=$O/replay-$N.json || return 1; }
     tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
+    REACH_SCALE=$REACH ALLOW_SHORT=$SHORT python3 $L/plant4.py plant "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-plant; [ ${PIPESTATUS[0]} = 0 ] || return 1; counted planted || return 1
     for try in $(seq ${TRIES:-6}); do
-      REACH_SCALE=$([ $N = Rs ] && echo 0.02 || echo 1) python3 $L/plant3.py "$(dsn)" $RP $O/planted-$N-f$F.json $F $L/postings.tsv $L/deep.tsv 2>&1 | say $T-plant$try; c=${PIPESTATUS[0]}; [ $c = 0 ] || [ $c = 3 ] || return 1
       queries $T-queries$try Z_REPLAY=$RP Z_PLANTED=$O/planted-$N-f$F.json || return 1
       tally $T-tally$try $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/$T-tally$try.jsonl $O/$T-tally.jsonl; cp $O/$T-tally$try.txt $O/$T-tally.txt; [ $c = 0 ] && break
       [ $try -ge 3 ] && cmp -s $O/$T-tally$try.txt $O/$T-tally$((try - 1)).txt && { echo "NAMED LOAD $T: try $try found what try $((try - 1)) did, so no further try"; break; }; done
+    exactly before || return 1; REACH_SCALE=$REACH python3 $L/plant4.py pad "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-pad; [ ${PIPESTATUS[0]} = 0 ] || return 1; counted padded || return 1; exactly after || return 1
+    python3 $L/replay.py oracle $O/$T-exact-before.jsonl $O/$T-exact-after.jsonl 2>&1 | sed 's/as main made exact/after the padding as before it/' | say $T-padding; [ ${PIPESTATUS[0]} = 0 ] || return 1; emit $O/$T-exact-before.jsonl $O/$T-exact-after.jsonl
     q z_kept_$N -c 'vacuum analyze public.events' -c 'vacuum analyze public.comments' -c 'vacuum analyze public.messages' -c 'vacuum analyze public.asks' > /dev/null; echo $F > $S/fixture
     grep -a '^COUNT\|^MISS' $O/$T-tally.txt | say "$T load"; emit $O/planted-$N-f$F.json; fi
   tally $T-count $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; grep -a '^MISS' $O/$T-count.txt | say "$T last"; [ $c = 0 ] && echo "NAMED LOAD $T: every row holds its load" || echo "NAMED LOAD $T: rows miss their load"
