@@ -306,6 +306,17 @@ def test_an_open_that_failed_to_make_a_file_is_no_write(
     (tmp_path / "file.txt").write_text("there")
     assert stage.run(programs["calls"], "open-new", "file.txt", cwd=tmp_path).stdout == "-1 17\n"
     assert stage.kinds("w") == []
+    assert stage.kinds("l") == [str(tmp_path / "file.txt")]
+
+
+@uses("rename")
+def test_a_rename_that_failed_for_the_new_name_finds_the_old_one(
+    stage: Stage, programs, tmp_path: pathlib.Path
+):
+    (tmp_path / "there").write_text("")
+    assert stage.run(programs["calls"], "rename", "there", "no-folder/x", cwd=tmp_path).stdout == "-1 2\n"
+    assert stage.kinds("s") == [str(tmp_path / "no-folder/x")]
+    assert stage.kinds("l") == [str(tmp_path / "there")]
 
 
 @uses("open")
@@ -318,7 +329,8 @@ def test_an_open_that_asks_for_a_directory_reads_no_file(
     for name, answer in (("file.txt", "-1 20\n"), ("absent", "-1 2\n"), ("folder", "0 0\n")):
         found = stage.run(programs["calls"], "open-directory", name, cwd=tmp_path)
         assert found.stdout == answer
-    assert stage.kinds("s") == [str(tmp_path / "file.txt"), str(tmp_path / "absent")]
+    assert stage.kinds("s") == [str(tmp_path / "absent")]
+    assert stage.kinds("l") == [str(tmp_path / "file.txt")]
     assert str(tmp_path / "folder") in stage.kinds("r")
     assert str(tmp_path / "file.txt") not in stage.kinds("r")
 
@@ -1714,7 +1726,6 @@ SOL11 = "sol 11: a search along PATH notes no place where the program was not"
 SOL12 = "sol 12: a program that is not there notes nothing where it is started"
 SOL13 = "sol 13: the library does not stand in for this function"
 FINDING2 = "finding 2: syscall() with this number notes nothing"
-FINDING3 = "finding 3: a call that failed to make, change or take away a name notes nothing"
 WALK = "a walk from a path that is not there notes nothing"
 CHDIR = "chdir notes nothing"
 DLOPEN = "a dlopen that failed notes nothing"
@@ -1780,11 +1791,11 @@ cell(READS, "yes", Note("rb", "file"))
 cell(READS, "no", asks("absent"))
 cell(READS, "error", RIGHTS)
 cell("open-write creat creat64 syscall-creat fopen-w", "yes", Note("w", "file"))
-cell("open-write creat creat64 syscall-creat fopen-w", "no", asks("absent/new"), to_come=FINDING3)
-cell("open-write creat creat64 syscall-creat fopen-w", "error", asks("dir"), to_come=FINDING3)
+cell("open-write creat creat64 syscall-creat fopen-w", "no", asks("absent/new"))
+cell("open-write creat creat64 syscall-creat fopen-w", "error", asks("dir"))
 cell("open-new fopen-x", "yes", Note("w", "new"))
-cell("open-new fopen-x", "no", asks("absent/new"), to_come=FINDING3)
-cell("open-new fopen-x", "error", asks("file"), to_come=FINDING3)
+cell("open-new fopen-x", "no", asks("absent/new"))
+cell("open-new fopen-x", "error", asks("file"))
 cell("open-both open-append fopen-a open-change fopen-r+", "yes", Note("b", "file"))
 cell("open-both open-append fopen-a", "no", asks("absent/new"))
 cell("open-change fopen-r+", "no", asks("absent"))
@@ -1793,8 +1804,8 @@ cell("open-directory", "yes", Note("rd", "dir"))
 cell("open-directory", "no", asks("absent"))
 cell("open-directory", "error", asks("file"))
 cell("open-tmpfile", "yes", asks("dir"))
-cell("open-tmpfile", "no", asks("absent"), to_come=FINDING3)
-cell("open-tmpfile", "error", asks("file"), to_come=FINDING3)
+cell("open-tmpfile", "no", asks("absent"))
+cell("open-tmpfile", "error", asks("file"))
 MKSTEMPS = "mkstemp mkstemp64 mkostemp mkostemp64 mkstemps mkstemps64 mkostemps mkostemps64"
 cell(MKSTEMPS, "yes", Note("w", "dir/t*"), to_come=SOL13)
 cell("mkstemp mkdtemp", "no", asks("absent*"), to_come=SOL13)
@@ -1815,26 +1826,26 @@ cell("syscall-getdents", "yes", Note("d", "dir"), to_come=FINDING2)
 cell("getdirentries getdirentries64", "yes", Note("d", "dir"), to_come=SOL13)
 
 cell("mkdir mkdirat syscall-mkdir syscall-mkdirat", "yes", Note("m", "new"))
-cell("mkdir mkdirat syscall-mkdir", "no", asks("absent/new"), to_come=FINDING3)
-cell("mkdir mkdirat syscall-mkdir", "error", asks("file"), to_come=FINDING3)
+cell("mkdir mkdirat syscall-mkdir", "no", asks("absent/new"))
+cell("mkdir mkdirat syscall-mkdir", "error", asks("file"))
 cell("mkfifo mkfifoat mknod mknodat", "yes", Note("w", "new"), to_come=SOL13)
 cell("syscall-mknod syscall-mknodat", "yes", Note("w", "new"), to_come=FINDING2)
 cell("mkfifo mknod", "no", asks("absent/new"), to_come=SOL13)
 cell("mkfifo mknod", "error", asks("file"), to_come=SOL13)
 cell("rename renameat renameat2 syscall-rename", "yes", Note("w", "new"), Note("g", "file"))
-cell("rename renameat renameat2 syscall-rename", "no", asks("absent"), to_come=FINDING3)
-cell("rename renameat syscall-rename", "error", asks("dir"), to_come=FINDING3)
-cell("renameat2", "error", asks("link"), to_come=FINDING3)
+cell("rename renameat renameat2 syscall-rename", "no", asks("absent"))
+cell("rename renameat syscall-rename", "error", asks("dir"))
+cell("renameat2", "error", asks("link"))
 LINKS = "link linkat syscall-link syscall-linkat symlink symlinkat syscall-symlink syscall-symlinkat"
 cell(LINKS, "yes", Note("w", "new"))
-cell("link linkat syscall-link", "no", asks("absent"), to_come=FINDING3)
-cell("symlink symlinkat syscall-symlink", "no", asks("absent/new"), to_come=FINDING3)
-cell("link linkat syscall-link symlink symlinkat", "error", asks("dir"), to_come=FINDING3)
+cell("link linkat syscall-link", "no", asks("absent"))
+cell("symlink symlinkat syscall-symlink", "no", asks("absent/new"))
+cell("link linkat syscall-link symlink symlinkat", "error", asks("dir"))
 cell("unlink unlinkat remove syscall-unlink syscall-unlinkat", "yes", Note("g", "file"))
 cell("rmdir syscall-rmdir", "yes", Note("g", "empty"))
-cell("unlink unlinkat remove syscall-unlink rmdir syscall-rmdir", "no", asks("absent"), to_come=FINDING3)
-cell("unlink syscall-unlink", "error", asks("dir"), to_come=FINDING3)
-cell("unlinkat remove rmdir syscall-rmdir", "error", Note("d", "dir"), to_come=FINDING3)
+cell("unlink unlinkat remove syscall-unlink rmdir syscall-rmdir", "no", asks("absent"))
+cell("unlink syscall-unlink", "error", asks("dir"))
+cell("unlinkat remove rmdir syscall-rmdir", "error", Note("d", "dir"))
 cell("truncate truncate64", "yes", Note("w", "file"), to_come=SOL13)
 cell("truncate-keep", "yes", Note("b", "file"), to_come=SOL13)
 cell("truncate", "no", asks("absent"), to_come=SOL13)

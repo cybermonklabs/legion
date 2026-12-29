@@ -215,14 +215,44 @@ FAULTS = {
         "says_how",
     ),
     "an open that failed to make a file is a write": (
-        "(answer < 0 && KIND(flags) == 'w')) left_out",
-        "0) left_out",
+        "(unnamed || looks || KIND(flags) == 'w')) failed_at",
+        "(unnamed || looks)) failed_at",
         "failed_to_make",
     ),
     "an open that asks for a directory reads the file that is there": (
-        "else if (answer < 0 && (flags & O_DIRECTORY) && ",
-        "else if (0 && ",
+        "int looks = (flags & O_DIRECTORY) && ",
+        "int looks = 0 && (flags & O_DIRECTORY) && ",
         "asks_for_a_directory",
+    ),
+    "a failed call notes s without a look": (
+        "kind = there == -ENOENT || there == -ENOTDIR ? 's' : 'l';",
+        "kind = ((void)there, 's');",
+        "failed_for_the_new_name or asks_for_a_directory",
+    ),
+    "a failed call notes nothing": (
+        "else failed_at(errno, kind == 'g', what, dir, path, from);",
+        "else left_out(what, dir, from);",
+        "cell_of_the_table and mkdir and no",
+    ),
+    "a failed rename notes only its new name": (
+        "} else failed_at(error, 0, 0, od, old, from), failed_at(error, 1, 0, nd, new, from);",
+        "} else failed_at(error, 1, 0, nd, new, from);",
+        "cell_of_the_table and rename and no",
+    ),
+    "a failed link notes only its new name": (
+        "failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);",
+        "(void)old, failed_at(error, 0, 0, nd, new, from);",
+        "cell_of_the_table and link and no",
+    ),
+    "a directory that was not empty is no listing": (
+        "else if (error == ENOTEMPTY) kind = 'd';",
+        "else if (error == ENOTEMPTY) kind = 'l';",
+        "cell_of_the_table and rmdir and error",
+    ),
+    "a name that was there notes nothing": (
+        "} else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 'l';",
+        "} else if (error == ENOTEMPTY && !lists) kind = 'l';",
+        "failed_to_make",
     ),
     "the names from after a change are those from before": (
         "s.st_size >= LARGE || nanoseconds(s.st_mtim) >= old",
@@ -306,8 +336,8 @@ FAULTS = {
         "cell_of_the_table and readlink and error",
     ),
     "an unnamed file notes nothing of its directory": (
-        "if ((flags & O_TMPFILE) == O_TMPFILE && answer >= 0) note_at",
-        "if ((flags & O_TMPFILE) == O_TMPFILE && answer >= 0 && 0) note_at",
+        "if (unnamed && answer >= 0) note_at",
+        "if (unnamed && answer >= 0 && 0) note_at",
         "cell_of_the_table and tmpfile and yes",
     ),
 }
