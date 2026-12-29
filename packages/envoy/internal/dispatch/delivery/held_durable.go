@@ -351,9 +351,6 @@ func (d *heldDurable) check(ctx context.Context) {
 		return
 	}
 	info, err := d.lookupDurable(ctx)
-	if err != nil {
-		d.tuning.metrics.noFloorAge(d.name)
-	}
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):
 		d.recordLoss(ctx)

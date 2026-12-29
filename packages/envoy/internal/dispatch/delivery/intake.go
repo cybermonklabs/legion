@@ -753,7 +753,7 @@ func knownTime(at time.Time) bool {
 // IssuedAt.
 func (in *Intake) pastParkAge(ctx context.Context, envelope *contracts.Envelope) (age time.Duration, past bool, err error) {
 	since, _ := ctx.Value(storedAtKey{}).(time.Time)
-	if !knownTime(since) && envelope != nil {
+	if !knownTime(since) && envelope != nil && false {
 		since = envelopeReceivedAt(envelope)
 	}
 	if !knownTime(since) {
