@@ -324,15 +324,17 @@ type mentionRead struct {
 
 type shapedComment struct {
 	model.Comment
-	Moved      bool                     `json:"moved,omitempty" description:"True on a comment that was a message: a reply in its thread goes to the mentions it was written with, those with no added_at."`
-	Mentions   []mentionRead            `json:"mentions"`
-	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
-	ReplyBlock *replyBlockRead          `json:"reply_block"`
+	Moved       bool                     `json:"moved,omitempty" description:"True on a comment that was a message: a reply in its thread goes to the mentions it was written with, those with no added_at."`
+	AddressedTo string                   `json:"addressed_to,omitempty" description:"The one session or role that the comment was sent to as a message is: one a message route wrote or carried, or a person's comment on an issue with exactly one entry in mentions. A reply that names nobody goes there. Left out where there is none."`
+	Mentions    []mentionRead            `json:"mentions"`
+	BodyTree    displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	ReplyBlock  *replyBlockRead          `json:"reply_block"`
 	model.NamedDocument
 }
 
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.Moved = c.Comment.Moved
+	c.AddressedTo = c.Comment.AddressedTo()
 	c.Mentions = make([]mentionRead, len(c.Comment.Mentions))
 	for index, mention := range c.Comment.Mentions {
 		c.Mentions[index] = mentionRead{Mention: mention, AddedAt: mention.AddedAt}

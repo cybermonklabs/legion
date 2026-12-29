@@ -2227,7 +2227,7 @@ test.each([
   const stub = stubLists({
     comments: [
       comment("comment-a", {
-        body: "Run the checks.",
+        body: `${sessions.map((id) => `[@${id}](dispatch://agent/${id})`).join(" ")} Run the checks.`,
         created_at: "2026-09-20T00:00:00Z",
         mentions: sessions.map((id) => ({
           ...(id === "later" ? { added_at: "2026-10-12T00:30:00Z" } : {}),
@@ -2238,9 +2238,10 @@ test.each([
       }),
     ],
   });
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
-    await screen.findByText("Run the checks.");
+    await screen.findByText(/Run the checks\./);
     const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
     if (turn === null) throw new Error("expected comment-a's turn");
     await user.click(within(turn).getByRole("button", { name: "Reply" }));
@@ -2251,6 +2252,69 @@ test.each([
     );
   } finally {
     view.unmount();
+    known.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a Reply to one reply in an agent's thread names that reply and goes to the thread's agent in the newest mode", async () => {
+  const user = userEvent.setup();
+  const target = "session:planner-session";
+  const delivered = (delivery: string, created_at: string) => [
+    {
+      attempt: 1,
+      created_at,
+      delivery,
+      session_id: "planner-session",
+      state: "sent",
+      target,
+    } as never,
+  ];
+  const stub = stubLists({
+    comments: [
+      comment("comment-a", {
+        body: "Run the checks.",
+        created_at: "2026-09-20T00:00:00Z",
+        deliveries: delivered("steer", "2026-09-20T00:00:00Z"),
+        addressed_to: target,
+        mentions: [{ delivery: "steer", session_id: "planner-session", target }],
+      }),
+      comment("comment-b", {
+        body: "The slow ones too.",
+        created_at: "2026-09-20T01:00:00Z",
+        deliveries: delivered("btw", "2026-09-20T01:00:00Z"),
+        reply_to: "comment-a",
+      }),
+      comment("comment-c", {
+        author: { id: "planner-session", kind: "session" },
+        body: "All of them?",
+        created_at: "2026-09-20T02:00:00Z",
+        reply_to: "comment-a",
+      }),
+    ],
+  });
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    await screen.findByText("Run the checks.");
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    const reply = (await screen.findByText("All of them?")).closest<HTMLElement>("[data-reply]");
+    if (reply === null) throw new Error("expected the agent's reply in the card");
+    await user.click(within(reply).getByRole("button", { name: "Reply" }));
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    await user.click(within(composer).getByRole("textbox", { name: "Comment" }));
+    await user.paste("Yes.");
+    await user.click(within(composer).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Yes.",
+      delivery: "btw",
+      mentions: [{ target }],
+      reply_to: "comment-c",
+    });
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
     stub.restore();
   }
 });
@@ -2305,6 +2369,7 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
       comment("comment-a", {
         body: "Run the checks.",
         created_at: "2026-09-20T00:00:00Z",
+        addressed_to: target,
         moved: true,
         mentions: [
           { delivery: "steer", session_id: "planner-session", target },
@@ -2363,8 +2428,8 @@ test("a plain reply into an agent thread goes in the mode of the newest delivery
         body: "Run the checks.",
         created_at: "2026-09-20T00:00:00Z",
         deliveries: delivered("steer", "2026-09-20T00:00:00Z"),
+        addressed_to: target,
         mentions: [{ delivery: "steer", session_id: "planner-session", target }],
-        moved: true,
       }),
       comment("comment-b", {
         body: "The slow ones too.",
@@ -4335,7 +4400,7 @@ test("the composer's quote of a message deleted while the draft is open reads as
   }
 });
 
-test("the Conversation offers no Reply on a deleted message or comment, and open threads preserve their standing and deleted replies", async () => {
+test("the Conversation offers no Reply on a deleted message, reply or comment, and a standing one keeps it", async () => {
   const user = userEvent.setup();
   const deleted = { deleted_at: "2026-09-21T00:00:00Z", deleted_by: alice };
   const stub = stubLists({
@@ -4370,16 +4435,22 @@ test("the Conversation offers no Reply on a deleted message or comment, and open
     expect(standingReply).toHaveTextContent("Body of message-2");
     expect(deletedReply).toHaveTextContent("Deleted by alice");
     expect(deletedReply).not.toHaveTextContent("Body of message-4");
+    const rowReplies = (row: Element | null | undefined) =>
+      within(row as HTMLElement).queryAllByRole("button", { name: "Reply" }).length;
     expect({
       deletedComment: ownReplies(turn("comment-1")),
-      deletedMessage: ownReplies(turn("message-1")),
+      deletedMessage: (ownReplies(turn("message-1")) ?? 0) - rowReplies(standingReply),
+      deletedReply: rowReplies(deletedReply),
       standingComment: ownReplies(turn("comment-2")),
       standingMessage: ownReplies(turn("message-3")),
+      standingReply: rowReplies(standingReply),
     }).toEqual({
       deletedComment: 0,
       deletedMessage: 0,
+      deletedReply: 0,
       standingComment: 1,
       standingMessage: 1,
+      standingReply: 1,
     });
     expect(within(turn("message-1") as HTMLElement).queryByRole("form")).toBeNull();
     expect(within(turn("message-3") as HTMLElement).getByRole("form")).toBeTruthy();

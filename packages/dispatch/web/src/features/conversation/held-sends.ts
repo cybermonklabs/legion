@@ -299,6 +299,7 @@ export const keptReplyTo = shape.record({
   ),
   parentKind: shape.oneOf("ask", "comment", "message"),
   questionDocument: shape.optional(shape.nullable(shape.string)),
+  root: shape.optional(shape.string),
   thread: shape.optional(shape.record({ delivery: keptDelivery, target: shape.string })),
   to: shape.optional(shape.string),
 });

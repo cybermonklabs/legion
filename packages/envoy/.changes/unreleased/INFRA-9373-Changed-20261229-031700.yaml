@@ -21,7 +21,8 @@ body: |-
 
   While the release before runs, beside release 1 or after a rollback:
   - It shows each old message of an issue twice, as the message with its old text and as the comment.
-    A page of the older web app that is still open does so until it is loaded again.
+    A page of the older web app that is still open does so until it is loaded again, also for a
+    post that a person sends to one agent.
   - It can show a question as open that release 1 saw answered. Release 1 keeps the first answer and
     shows a second one as a reply.
   - A direct post, a Retry of an old message and a mention that an edit added to one wait while an

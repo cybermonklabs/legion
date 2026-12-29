@@ -13,9 +13,11 @@
 --   withdrawn_at               when a stop withdrew the attempt (20261203072649).
 --   command_outcome,           the terminal outcome a reply reported for a command, and when; only
 --   command_outcome_at         an accepted attempt holds one (20261203222217).
---   queues_unknown_session     true on an attempt of a post that was or is written as a message:
+--   queues_unknown_session     true on an attempt of a post that was or is sent as a message is:
 --                              one a message route wrote, one carried from message_deliveries,
---                              and each later attempt of the same mention. Dispatch queues such an
+--                              one to the recipient of a person's comment on an issue whose
+--                              request gives that recipient alone in mentions, and each later
+--                              attempt of the same mention. Dispatch queues such an
 --                              attempt for a session the listener holds no record of, and its
 --                              relay pins the session the attempt's session:<id> target names, as
 --                              it did for every message; any other mention of an issue's or a

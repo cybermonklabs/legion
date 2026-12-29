@@ -4,10 +4,16 @@ body: |-
   message route that names no target, the `target` a message read gives, a Retry through a message
   route and the `person` filter of the message threads go by the one mention the post was written
   with, and by none where it was written with several or with none. A Retry through a message route of
-  a post with no target answers 404. The web app's replies follow the same rule in a thread whose
-  first post was a message, and still name every mention of any other comment. A comment read gives
-  `added_at` on each mention that an edit, or a Retry of an agent's answer, added, and `moved` on a
-  comment that was a message; no event and no delivery frame gives either.
+  a post with no target answers 404. A comment read gives `added_at` on each mention that an edit, or
+  a Retry of an agent's answer, added, `moved` on a comment that was a message, and `addressed_to`,
+  the one session or role that a post was sent to as a message is; no event and no delivery frame
+  gives any of them.
+
+  A person's comment on an issue whose request gives one recipient in `mentions`, as "New thread"
+  and a reply in an agent's thread do, goes to that recipient as a message did: it waits for a
+  session that the listener does not know yet. In the web app a reply that names nobody goes to the
+  `addressed_to` of its thread's first post, in the mode of the newest delivery between the two, and
+  to nobody where there is none.
 
   A post or an edit through a message route mentions the message's `target` alone, not the sessions
   and roles its text names.

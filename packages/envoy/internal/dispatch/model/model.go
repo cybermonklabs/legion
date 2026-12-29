@@ -1372,6 +1372,23 @@ type Mention struct {
 	AddedAt *time.Time `json:"-"`
 }
 
+// AddressedTo is the one session or role the comment was sent to as a message is, "" where it was
+// sent so to none or to several.
+func (c Comment) AddressedTo() string {
+	target := ""
+	for index := range c.Deliveries {
+		attempt := &c.Deliveries[index]
+		if !attempt.QueuesUnknownSession || attempt.Target == target {
+			continue
+		}
+		if target != "" {
+			return ""
+		}
+		target = attempt.Target
+	}
+	return target
+}
+
 // WrittenTo is the party the comment was written to: the one mention it was written with, nil where
 // it was written with none or with several. A thread's recipient is its first post's, whichever
 // mentions an edit adds, as an edit never gave a message a target.
@@ -1470,7 +1487,8 @@ type CommentDelivery struct {
 	ConnectedOnly bool    `json:"connected_only,omitempty"`
 	// CommandOutcome is what the attempt's session reported of the command line the post held:
 	// ran, refused or not_sent (SessionAnswerCommandOutcome).
-	CommandOutcome *SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
+	CommandOutcome       *SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
+	QueuesUnknownSession bool                         `json:"-"`
 
 	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
 	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`

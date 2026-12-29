@@ -191,7 +191,18 @@ test("an expanded comment thread renders flat replies and posts an inline reply 
 });
 
 // If this test fails because it is brittle, delete it.
-test("a margin reply that names nobody mentions nobody, also under a comment that mentions one agent", async () => {
+test.each([
+  [
+    "a comment that mentions one agent mentions nobody",
+    {},
+    {},
+  ],
+  [
+    "a post sent to one agent goes to that agent",
+    { addressed_to: "session:planner" },
+    { delivery: "btw", mentions: [{ target: "session:planner" }] },
+  ],
+])("a card's reply that names nobody under %s", async (_name, written, sent) => {
   const user = userEvent.setup();
   const target = "session:planner";
   const delivered = (delivery: string, created_at: string) => [
@@ -199,6 +210,7 @@ test("a margin reply that names nobody mentions nobody, also under a comment tha
   ];
   const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
   const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
   const view = renderCard(
     thread({
       replies: [{ ...reply, deliveries: delivered("btw", reply.created_at) }],
@@ -207,6 +219,7 @@ test("a margin reply that names nobody mentions nobody, also under a comment tha
           ...root,
           deliveries: delivered("steer", root.created_at),
           mentions: [{ delivery: "steer", session_id: "planner", target }],
+          ...written,
         },
         kind: "comment",
       },
@@ -217,10 +230,15 @@ test("a margin reply that names nobody mentions nobody, also under a comment tha
     await user.paste("Ship it.");
     await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    expect(createComment.mock.calls[0]?.[1]).toEqual({ body: "Ship it.", reply_to: root.id });
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      reply_to: root.id,
+      ...sent,
+    });
   } finally {
     view.unmount();
     states.mockRestore();
+    known.mockRestore();
     createComment.mockRestore();
   }
 });

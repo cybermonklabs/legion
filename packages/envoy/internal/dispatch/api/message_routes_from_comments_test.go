@@ -1010,30 +1010,36 @@ func postEventCount(t *testing.T, database *store.Store, eventType, post string)
 	return count
 }
 
-// TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment: an issue message,
-// through its message route, and an issue comment, through the comment route, each mention
-// session s1, whose record the listener's send then finds gone. The message's attempt is queued
-// by Dispatch, as every message's was before release 1 and as a direct post's is: one envelope on
-// s1's own subject under the mention's key, carrying the post's comment.created frame, and the
-// attempt queued naming that envelope with one receipt; its Retry in another mode is queued too.
-// The comment's mention keeps its failure, as every issue comment's always has, and nothing is
-// published for it. Each queue is decided on the attempt's stored mark
-// (comment_deliveries.queues_unknown_session), since the relay settles the attempt beside no
-// request (TestACarriedBaseMessageToAnUnknownSessionIsQueued holds the carried attempts).
-// Production change that fails it: the relay ignoring the mark (the message row), the Retry not
-// copying it (the Retry), or the queue opened to every comment kind (the comment row).
-func TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment(t *testing.T) {
+func sendAs(t *testing.T, handler http.Handler, path string, input map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	if input["actor"] != nil {
+		return sessionRequest(t, handler, http.MethodPost, path, input)
+	}
+	return dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
+}
+
+func TestAnUnknownSessionIsQueuedForAPostSentToItAloneAndNotForAMention(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, route string
-		queued      bool
-		input       map[string]any
+		name, route   string
+		reply, queued bool
+		input         map[string]any
 	}{
-		{"an issue message", "messages", true, map[string]any{
+		{name: "an issue message", route: "messages", queued: true, input: map[string]any{
 			"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 		}},
-		{"an issue comment", "comments", false, map[string]any{
-			"body": "@s1 can this ship?", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
+		{name: "a person's comment to one agent", route: "comments", queued: true, input: map[string]any{
+			"body": "Can this ship?", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
+		}},
+		{name: "a person's reply to one agent", route: "comments", reply: true, queued: true, input: map[string]any{
+			"body": "Can this ship?", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
+		}},
+		{name: "a comment whose text mentions it", route: "comments", input: map[string]any{
+			"body": "[@s1](dispatch://agent/s1) can this ship?", "delivery": "steer",
+		}},
+		{name: "an agent's comment that mentions it", route: "comments", input: map[string]any{
+			"body": "Can this ship?", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
+			"actor": sessionActor(),
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1041,13 +1047,15 @@ func TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment(t *
 			listener, _ := sendFindsNoSessionListener(t)
 			handler, database, deps := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL, clock: clock.Real(), relay: true})
 			issue := createInteractionIssue(t, handler, "TEST", "A mention whose send finds no session", "before")
-			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/"+row.route, row.input, "alice")
+			path := "/api/v1/issues/" + issue.Key + "/" + row.route
+			if row.reply {
+				row.input["reply_to"] = postID(t, dispatchRequest(t, handler, http.MethodPost, path, map[string]any{"body": "The checks pass."}, "alice"))
+			}
+			created := sendAs(t, handler, path, row.input)
 			if created.Code != http.StatusCreated {
 				t.Fatalf("%s: status=%d body=%s", row.name, created.Code, created.Body.String())
 			}
-			id := decodeBody[struct {
-				ID string `json:"id"`
-			}](t, created).ID
+			id := postID(t, created)
 			attempt := queuedAttempt(t, database, id)
 			published := publishedBy(t, deps)
 			receipts := messageDeliveryReceiptRows(t, database, id)
@@ -1093,6 +1101,57 @@ func TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment(t *
 				assertQueuedEnvelope(t, published[1], "s1", model.Message{ID: id}, "steer", 2, "btw")
 			}
 		})
+	}
+}
+
+func TestACommentsReadNamesTheOneAgentItWasSentToAsAMessageIs(t *testing.T) {
+	t.Parallel()
+	listener, _ := sendFindsNoSessionListener(t)
+	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	issue := createInteractionIssue(t, handler, "TEST", "Posts sent to one agent", "before").Key
+	document := createProjectDocument(t, handler, "TEST", "Notes", "# Notes\n").ID
+	question := postID(t, sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
+		"question": "Which approach?", "actor": sessionActor(),
+	}))
+	on, one := "/api/v1/issues/"+issue, []map[string]string{{"target": "session:s1"}}
+	for _, row := range []struct {
+		name, path string
+		input      map[string]any
+		want       string
+	}{
+		{"a message", on + "/messages", map[string]any{"target": "session:s1"}, "session:s1"},
+		{"a person's comment to one agent, whose text names another", on + "/comments", map[string]any{
+			"body": "Can [@s2](dispatch://agent/s2)'s work ship?", "mentions": one,
+		}, "session:s1"},
+		{"a person's comment to one agent, whose text names it", on + "/comments", map[string]any{
+			"body": "[@s1](dispatch://agent/s1) can this ship?", "mentions": one,
+		}, "session:s1"},
+		{"a person's comment to two agents", on + "/comments", map[string]any{
+			"mentions": append([]map[string]string{{"target": "role:planner"}}, one...),
+		}, ""},
+		{"a comment whose text mentions one agent", on + "/comments", map[string]any{
+			"body": "[@s1](dispatch://agent/s1) can this ship?",
+		}, ""},
+		{"an agent's comment that mentions one agent", on + "/comments", map[string]any{"mentions": one, "actor": sessionActor()}, ""},
+		{"a person's reply on a question", on + "/comments", map[string]any{"mentions": one, "ask_id": question}, ""},
+		{"a person's comment on a document", "/api/v1/artifacts/" + document + "/comments", map[string]any{"mentions": one}, ""},
+	} {
+		if row.input["body"] == nil {
+			row.input["body"] = "Can this ship?"
+		}
+		created := sendAs(t, handler, row.path, row.input)
+		if created.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s", row.name, created.Code, created.Body.String())
+		}
+		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+postID(t, created), nil, "alice")
+		got := decodeBody[struct {
+			Comment struct {
+				AddressedTo string `json:"addressed_to"`
+			} `json:"comment"`
+		}](t, read).Comment.AddressedTo
+		if got != row.want {
+			t.Errorf("%s reads addressed_to %q, want %q: %s", row.name, got, row.want, read.Body.String())
+		}
 	}
 }
 

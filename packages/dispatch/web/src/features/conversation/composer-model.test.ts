@@ -17,9 +17,7 @@ test.each([
 ])(
   "a reply in the thread of a post that was a message and mentions %s",
   (_name, mentions, targets) => {
-    const root = { mentions, moved: true };
-    expect(replyTargets(root)).toEqual(targets);
-    expect(agentThreadOf(root, [])?.target).toBe(targets.length === 1 ? targets[0] : undefined);
+    expect(replyTargets({ mentions, moved: true })).toEqual(targets);
   }
 );
 
@@ -30,13 +28,19 @@ test("a reply to a post in an old message's thread goes by the mentions that pos
   expect(replyTargets(post, {})).toEqual(["role:b", "session:a"]);
 });
 
-test("a reply under a comment that was no message has every mention it has now, and no party but in a direct conversation", () => {
+test("a reply under a comment that was no message has every mention it has now", () => {
   const both = { mentions: [added("role:b"), written("session:a")] };
   expect(replyTargets(both)).toEqual(["role:b", "session:a"]);
-  const one = { mentions: [written("session:a")] };
-  expect(agentThreadOf(one, [])).toBeUndefined();
-  expect(agentThreadOf({ ...one, direct_session_id: null, moved: false }, [])).toBeUndefined();
-  expect(agentThreadOf({ ...one, direct_session_id: "a" }, [])?.target).toBe("session:a");
+});
+
+test.each([
+  ["sent to a session", { addressed_to: "session:a" }, "session:a"],
+  ["sent to a role", { addressed_to: "role:b" }, "role:b"],
+  ["of a direct conversation", { direct_session_id: "a" }, "session:a"],
+  ["that only mentions an agent", { mentions: [written("session:a")] }, undefined],
+  ["that was a message to nobody", { mentions: [added("session:a")], moved: true }, undefined],
+])("the thread of a post %s has that party or none", (_name, root, party) => {
+  expect(agentThreadOf(root, [])?.target).toBe(party);
 });
 
 function attempt(
@@ -59,8 +63,7 @@ test.each([
       attempt("steer", "2026-10-12T00:00:00Z", "session:a", "a"),
       attempt("aside", "2026-10-12T00:00:01Z", "role:b", "holder"),
     ],
-    mentions: [written(target)],
-    moved: true,
+    addressed_to: target,
   };
   const replies = [
     { deliveries: [attempt("btw", "2026-10-12T00:02:00Z", "session:a", "a")] },
@@ -75,8 +78,7 @@ test.each([
 test("a role's attempt that reached the session is one between the two", () => {
   const root = {
     deliveries: [attempt("aside", "2026-10-12T00:00:00Z", "role:b", "a")],
-    mentions: [written("session:a")],
-    moved: true,
+    addressed_to: "session:a",
   };
   expect(agentThreadOf(root, [root])?.delivery).toBe("aside");
 });

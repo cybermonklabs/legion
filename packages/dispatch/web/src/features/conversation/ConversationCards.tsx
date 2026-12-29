@@ -24,7 +24,7 @@ import {
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
-import type { Thread as CommentThread } from "../margin/useMarginItems";
+import type { Thread as CommentThread, ThreadComment } from "../margin/useMarginItems";
 import { type AgentPart, AgentParts, type AgentText, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import {
@@ -129,6 +129,25 @@ export function AvatarTurn({
       {under}
     </li>
   );
+}
+
+function replyToReplyTarget(
+  reply: ThreadComment,
+  root: string,
+  thread: ReplyTarget["thread"],
+  issueKey: string
+): ReplyTarget {
+  return {
+    actor: reply.author,
+    excerpt: reply.body,
+    excerptTree: reply.body_tree,
+    id: reply.id,
+    parentKind: "comment",
+    questionDocument: reply.question_document,
+    root,
+    ...(thread === undefined ? {} : { thread }),
+    to: buildIssuePath({ id: reply.id, key: issueKey, kind: "comment" }),
+  };
 }
 
 function commentReplyTarget(
@@ -398,6 +417,10 @@ export function CommentTurn({
     resolved: item.closed,
     root: { comment: item.root, kind: "comment" },
   };
+  const party = useMemo(
+    () => agentThreadOf(item.root, [item.root, ...item.replies]),
+    [item.replies, item.root]
+  );
   const deliveriesFor = (commentId: string): readonly CommentDeliveryAttempt[] =>
     commentDeliveries(
       (commentId === item.root.id
@@ -455,6 +478,14 @@ export function CommentTurn({
         onEditingChange={onEditingChange}
         onRetryAction={onRetryAction}
         onQuoteReply={replyDisabled ? null : quoteReply}
+        replyToReply={
+          item.root.moved === true || party !== undefined
+            ? {
+                disabled: replyDisabled,
+                press: (reply) => onReply(replyToReplyTarget(reply, item.root.id, party, issueKey)),
+              }
+            : undefined
+        }
         onToggle={toggleThread}
         owner={{ key: issueKey, kind: "issue" }}
         pendingAction={pendingAction}

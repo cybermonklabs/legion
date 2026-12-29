@@ -1157,6 +1157,7 @@ test("a reply in an Inbox agent thread that begins with /btw goes as BTW to the 
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
     comment("comment-1", "The retry budget is too small.", {
+      addressed_to: "session:planner",
       moved: true,
       mentions: [
         { delivery: "steer", session_id: "planner", target: "session:planner" },
@@ -1231,8 +1232,8 @@ test.each(REPLY_MODES)(
     serveCommentThread([
       comment("comment-1", "The retry budget is too small.", {
         deliveries: [deliveredTo("aside", "2026-10-12T00:00:00Z")],
+        addressed_to: "session:planner",
         mentions: [{ delivery: "aside", session_id: "planner", target: "session:planner" }],
-        moved: true,
       }),
       comment("comment-2", "And the timeout.", {
         created_at: "2026-10-12T01:00:00Z",

@@ -83,6 +83,7 @@ export function movedMessage(
     author: message.author,
     body: message.body,
     ...(message.body_tree === undefined ? {} : { body_tree: message.body_tree }),
+    ...(isRoot && target !== null ? { addressed_to: target } : {}),
     broadcast_id: message.broadcast_id,
     created_at: message.created_at,
     deleted_at: message.deleted_at,

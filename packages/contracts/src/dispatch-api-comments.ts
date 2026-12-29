@@ -114,6 +114,7 @@ export const CommentSchema = /* @__PURE__ */ lazySchema("CommentSchema", () =>
   z
     .strictObject({
       ...commentFields,
+      addressed_to: z.string().optional(),
       moved: z.boolean().optional(),
       mentions: z.array(
         z.strictObject({ ...commentMentionFields, added_at: z.string().optional() }).readonly()

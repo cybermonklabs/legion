@@ -47,6 +47,7 @@ export interface ReplyTarget {
   readonly parentKind: "ask" | "comment" | "message";
   readonly questionDocument?: string | null;
   readonly mentions?: readonly { readonly target: string; readonly title: string }[];
+  readonly root?: string;
   readonly thread?: {
     readonly delivery: DeliveryCapability;
     readonly target: string;
@@ -66,8 +67,11 @@ export function replyParentOf(
   return posts.find((post) => post.id === target.id);
 }
 
+export function repliedThread(target: ReplyTarget): string {
+  return target.root ?? target.id;
+}
+
 interface Mentioning {
-  readonly direct_session_id?: string | null;
   readonly mentions?: readonly { readonly added_at?: string; readonly target: string }[] | null;
   readonly moved?: boolean;
 }
@@ -91,17 +95,14 @@ export function threadWith(
   return { delivery: newestDelivery(posts, target) ?? "steer", target };
 }
 
-/**
- * Whom a reply in the thread of `root`, which holds `posts`, goes to when it names nobody: the one
- * party of a post that was a message, or of a direct post. Under any other comment it mentions nobody.
- */
 export function agentThreadOf(
-  root: Mentioning,
+  root: { readonly addressed_to?: string; readonly direct_session_id?: string | null },
   posts: readonly DeliveredPost[]
 ): ReplyTarget["thread"] {
-  if (root.moved !== true && typeof root.direct_session_id !== "string") return undefined;
-  const [target, ...others] = replyTargets(root);
-  return target === undefined || others.length > 0 ? undefined : threadWith(target, posts);
+  const party =
+    root.addressed_to ??
+    (typeof root.direct_session_id === "string" ? `session:${root.direct_session_id}` : undefined);
+  return party === undefined ? undefined : threadWith(party, posts);
 }
 
 export type ListedReplies = ReadonlyMap<string, ListedReply>;

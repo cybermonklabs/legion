@@ -36,12 +36,14 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { agentThreadOf } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { ReplyButton } from "../conversation/ReplyButton";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
@@ -138,6 +140,7 @@ export interface ThreadCardProps {
   onSelect?(): void;
   onToggle(): void;
   onQuoteReply?: ((blocks: readonly string[]) => void) | null;
+  replyToReply?: { readonly disabled: boolean; readonly press: (reply: ThreadComment) => void };
   owner: MarginOwner;
   pendingAction: boolean;
   renderDeliveries?(comment: ThreadComment): ReactNode;
@@ -399,6 +402,7 @@ export function ThreadCard({
   onSelect,
   onToggle,
   onQuoteReply,
+  replyToReply,
   owner,
   selected = false,
   showReference = true,
@@ -547,6 +551,7 @@ export function ThreadCard({
             excerpt: "",
             id: root.id,
             parentKind: "comment",
+            thread: agentThreadOf(root, [root, ...thread.replies]),
             questionDocument: root.question_document,
           }}
         />
@@ -791,6 +796,13 @@ export function ThreadCard({
                       {editing(reply) ? null : (
                         <div className="mt-2 flex gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
                           {editButton(reply)}
+                          {replyToReply === undefined || postDeletion(reply) !== null ? null : (
+                            <ReplyButton
+                              comment={reply.id}
+                              disabled={replyToReply.disabled}
+                              onClick={() => replyToReply.press(reply)}
+                            />
+                          )}
                         </div>
                       )}
                     </li>

@@ -1,5 +1,9 @@
 {
   "properties": {
+    "addressed_to": {
+      "description": "The one session or role that the comment was sent to as a message is: one a message route wrote or carried, or a person's comment on an issue with exactly one entry in mentions. A reply that names nobody goes there. Left out where there is none.",
+      "type": "string"
+    },
     "anchor": {
       "anyOf": [
         {

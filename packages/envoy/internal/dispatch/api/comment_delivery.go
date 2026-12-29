@@ -707,6 +707,7 @@ func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 		&attempt.EnvelopeID, &attempt.Duplicate, &attempt.State, &attempt.Error, &attempt.ResolveError,
 		&attempt.ReplyID, &attempt.CreatedAt, &attempt.RequestedBy, &attempt.AcceptedAt, &attempt.AcceptedAs,
 		&attempt.WithdrawnAt, &attempt.Urgency, &attempt.ConnectedOnly, &attempt.CommandOutcome,
+		&attempt.QueuesUnknownSession,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.CommentDelivery{}, err

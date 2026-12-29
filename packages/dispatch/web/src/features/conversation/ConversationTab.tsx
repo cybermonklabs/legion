@@ -60,7 +60,7 @@ import {
   DrawnTurns,
   type TurnShared,
 } from "./ConversationTurns";
-import { type ReplyTarget, replyParentOf } from "./composer-model";
+import { type ReplyTarget, repliedThread, replyParentOf } from "./composer-model";
 import {
   activityFrontier,
   conversationCommentsQuery,
@@ -285,7 +285,8 @@ export const ConversationTab = memo(function ConversationTab({
   };
   const phoneReplyTargetsThread =
     phoneThread !== undefined &&
-    phone.replyTo?.id === phoneThread.root.id &&
+    phone.replyTo !== null &&
+    repliedThread(phone.replyTo) === phoneThread.root.id &&
     phone.parked === undefined;
   let parkedNotice: ReactNode;
   if (phone.parked !== undefined && phone.replyTo !== null) {
@@ -483,7 +484,7 @@ export const ConversationTab = memo(function ConversationTab({
       hideReplyComposer:
         comment !== undefined &&
         replyTo?.parentKind === "comment" &&
-        replyTo.id === comment.root.id,
+        repliedThread(replyTo) === comment.root.id,
       isPhoneViewport,
       issueKey,
       item,

@@ -7,6 +7,7 @@ import {
   type DraftIntake,
   hasUnsavedInput,
   type ReplyTarget,
+  repliedThread,
 } from "./composer-model";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "./held-sends";
 import type { CarriedAddress, SentDraft } from "./send-request";
@@ -74,14 +75,15 @@ export function usePhoneThread({
       return;
     }
     if (replySending && replyTo !== null) {
-      setOpenId(replyTo.id);
+      setOpenId(repliedThread(replyTo));
       setOutlived(true);
       return;
     }
     if (openId !== undefined) setOpenId(undefined);
   }, [cardReplySending, isPhoneViewport, openId, outlived, replySending, replyTo]);
   const holds = useCallback(
-    (commentId: string) => commentId === openId || commentId === replyTo?.id,
+    (commentId: string) =>
+      commentId === openId || (replyTo !== null && commentId === repliedThread(replyTo)),
     [openId, replyTo]
   );
   const endReply = () => {
@@ -112,7 +114,7 @@ export function usePhoneThread({
       const reply = redirectedReplyTarget(store, composerKey, target);
       setReplyTo(reply);
       setParked(undefined);
-      setOpenId(reply.id);
+      setOpenId(repliedThread(reply));
       return reply.id === target.id;
     },
     cancelReply,

@@ -889,10 +889,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if direct == nil {
 		attemptOf.urgency = input.urgency
 	}
-	_, attemptOf.queuesUnknownSession = messageRouteOf(r)
-	if attemptOf.queuesUnknownSession {
-		attemptOf.requestedBy = &actor
-		attemptOf.createdAt = &comment.CreatedAt
+	asMessage := attemptOf
+	asMessage.queuesUnknownSession, asMessage.requestedBy, asMessage.createdAt = true, &actor, &comment.CreatedAt
+	sentTo := ""
+	if direct == nil && actor.Kind == "user" && comment.IssueKey != nil && comment.AskID == nil && comment.Anchor == nil && len(input.Mentions) == 1 {
+		sentTo = input.Mentions[0].Target
 	}
 	for index, mention := range resolvedMentions {
 		if err := queueExec(ledger, `
@@ -902,7 +903,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := queueMentionAttempt(ledger, comment.ID, mention, attemptOf, &attempts[index]); err != nil {
+		attempt := attemptOf
+		if onMessageRoute || mention.Target == sentTo {
+			attempt = asMessage
+		}
+		if err := queueMentionAttempt(ledger, comment.ID, mention, attempt, &attempts[index]); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -722,6 +722,7 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
   );
   reads.comments.push(
     commentRecord("comment-3", ALICE, "Run the relay checks", {
+      addressed_to: target,
       moved: true,
       mentions: [
         { delivery: "steer", session_id: PLANNER.id, target },

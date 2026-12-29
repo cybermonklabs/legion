@@ -196,6 +196,7 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
   const read: CommentRead = {
     comment: {
       ...comment("c-agent", "Run the checks.", BEFORE, { id: READER, kind: "user" }),
+      addressed_to: target,
       moved: true,
       mentions: [
         { delivery: "steer", session_id: PLANNER.id, target },
@@ -242,8 +243,8 @@ test("a plain reply into an agent thread goes in the mode of the newest delivery
     comment: {
       ...comment("c-agent", "Run the checks.", BEFORE, reader),
       deliveries: delivered("steer", BEFORE),
+      addressed_to: target,
       mentions: [{ delivery: "steer", session_id: PLANNER.id, target }],
-      moved: true,
     },
     replies: [
       {
