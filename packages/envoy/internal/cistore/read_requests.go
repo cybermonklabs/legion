@@ -625,6 +625,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64
 		} else {
 			read.why, read.owed = ask.owedAt(now)
 			ask.asked(now)
+			ask.served(now)
 			asIfServed := ask
 			asIfServed.served(now)
 			ask.nextAt = asIfServed.next()
