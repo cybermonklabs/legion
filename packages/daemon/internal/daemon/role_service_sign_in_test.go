@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -34,9 +37,11 @@ const (
 	signInWideAccount = "system:serviceaccount:legion-example:legion-daemon-of-every-project"
 	signInRoleService = "system:serviceaccount:legion-example:envoy-role-service"
 	signInListener    = "system:serviceaccount:legion-example:envoy-listener"
+	signInShared      = "the-token-that-every-caller-shares"
 )
 
 type signInRig struct {
+	project  string
 	hub      *testnatscallout.Hub
 	admin    *nats.Conn
 	stream   jetstream.JetStream
@@ -46,11 +51,18 @@ type signInRig struct {
 
 func newSignInRig(t *testing.T) *signInRig {
 	t.Helper()
+	return newSignInRigFor(t, signInProject, nil)
+}
+
+// newSignInRigFor is the rig of a daemon of project. With a broker, the listener takes the broker's tokens beside the
+// shared one.
+func newSignInRigFor(t *testing.T, project string, broker *ciphertest.Rig) *signInRig {
+	t.Helper()
 	hub := testnatscallout.Start(t, strings.Join([]string{
 		"daemon/-/-=" + tokenAccount, "daemon/-/*=" + signInWideAccount,
 		"role-service/-/*=" + signInRoleService, "listener/" + signInMachine + "/*=" + signInListener,
-	}, " "), readServiceToken, testnatscallout.DaemonProjects(tokenAccount, signInProject))
-	r := &signInRig{hub: hub, admin: hub.Admin(t)}
+	}, " "), readServiceToken, testnatscallout.DaemonProjects(tokenAccount, project))
+	r := &signInRig{project: project, hub: hub, admin: hub.Admin(t)}
 	err := envoybustest.Provision(r.admin, 1)
 	if err != nil {
 		t.Fatalf("give the hub the buckets that a listener copies: %v", err)
@@ -62,6 +74,7 @@ func newSignInRig(t *testing.T) *signInRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	row = []byte(strings.NewReplacer(signInProject, project, signInToken, strings.ToLower(project)).Replace(string(row)))
 	socket, port := heldSocket(t)
 	service := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/role-service"))
 	logs := &syncBuffer{}
@@ -83,8 +96,15 @@ func newSignInRig(t *testing.T) *signInRig {
 		}
 	})
 	listenerSocket, listenerPort := heldSocket(t)
-	r.listener = startProvisionedListener(t, hub.URL(), signInMachine, listenerSocket, listenerPort,
-		natscred.ServiceTokenFileEnvVar+"="+r.token(t, signInListener), "ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1")
+	env := []string{natscred.ServiceTokenFileEnvVar + "=" + r.token(t, signInListener), "ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1"}
+	if broker != nil {
+		env = append(env, "ENVOY_API_TOKEN="+signInShared, "ENVOY_AGENT_SECRETS_URL="+broker.URL,
+			"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+tokenFile(t, broker.ListenerToken), "ENVOY_PUBLIC_URL=http://127.0.0.1:"+strconv.Itoa(listenerPort))
+	}
+	r.listener = startProvisionedListener(t, hub.URL(), signInMachine, listenerSocket, listenerPort, env...)
+	if broker != nil {
+		r.listener.bearer = signInShared
+	}
 	testwait.Eventually(t, "the role service to be ready", func() bool {
 		response, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/readyz")
 		if err != nil {
@@ -103,7 +123,7 @@ func (r *signInRig) token(t *testing.T, account string) string {
 
 func (r *signInRig) daemon(t *testing.T, account string, scoped bool) *nats.Conn {
 	t.Helper()
-	cfg := config.Config{Project: signInProject, NatsURLs: []string{r.hub.URL()}, ScopedNATSIntake: scoped}
+	cfg := config.Config{Project: r.project, NatsURLs: []string{r.hub.URL()}, ScopedNATSIntake: scoped}
 	credential, err := natsauth.DaemonCredential("", r.token(t, account), cfg.NatsURLs, "", lookup(nil))
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +132,7 @@ func (r *signInRig) daemon(t *testing.T, account string, scoped bool) *nats.Conn
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := (&workflowRuntime{log: quietLogger()}).dial(cfg, nc, natsauth.ConnectionName("legion-daemon "+signInProject, "test"))
+	conn, err := (&workflowRuntime{log: quietLogger()}).dial(cfg, nc, natsauth.ConnectionName("legion-daemon "+r.project, "test"))
 	if err != nil {
 		t.Fatalf("sign the daemon in: %v\n%s", err, r.hub.ServiceLog())
 	}
@@ -217,6 +237,50 @@ func (r *signInRig) answersQuestions(t *testing.T) {
 	}
 	if err := r.admin.Flush(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
+	t.Parallel()
+	broker := newBrokerRig(t)
+	r := newSignInRigFor(t, ciphertest.ExchangeProject, broker)
+	conn := r.daemon(t, tokenAccount, true)
+	service, err := notify.NewRoleService(r.project, func() *nats.Conn { return conn })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Project: r.project, EnvoyURL: r.listener.url, Runtime: config.Runtime{Name: "kubernetes",
+		Kubernetes: &config.KubernetesConfig{AgentSecrets: &config.AgentSecretsConfig{ExchangeAudience: "https://broker.example"}}}}
+	getenv := getenvOf(map[string]string{cipherclient.BrokerURLVar: broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: tokenFile(t, broker.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "the-daemons-pod"))})
+	settled, err := settleCredentials(t.Context(), cfg, "", "", contractDeclarationEvery, getenv, quietLogger())
+	if err != nil {
+		t.Fatalf("settle the credentials of a daemon with a broker token: %v", err)
+	}
+	pool := isolatedOutboxPool(t)
+	issue := 0
+	for token, credential := range map[string]listenerCredential{"the shared token": {bearer: signInShared}, "the daemon's broker token": settled.listener} {
+		for _, serviceFirst := range []bool{true, false} {
+			issue++
+			role := fmt.Sprintf("legion-%s-%s-%d-implementer", strings.ToLower(r.project), strings.ToLower(r.project), issue)
+			key := fmt.Sprintf("legion-outbox:%d:1", issue)
+			t.Run(fmt.Sprintf("%s at the listener, first to the role service: %t", token, serviceFirst), func(t *testing.T) {
+				session, text := r.holds(t, role), "words for "+role
+				ways := []plan{{listener: credential, roleService: service}, {listener: credential}}
+				if !serviceFirst {
+					slices.Reverse(ways)
+				}
+				for attempt, way := range ways {
+					taken, err := way.roles(r.listener.url, pool, quietLogger()).Publish(t.Context(), notify.RoleTopicPrefix+role, text, map[string]string{"kind": "example"}, key)
+					if err != nil || taken.Kept || taken.Holder != session {
+						t.Fatalf("attempt %d = %+v, %v; want the message with %s", attempt+1, taken, err, session)
+					}
+				}
+				if n := r.stored(t, text); n != 1 {
+					t.Fatalf("the stream holds the message %d times, want one copy for its holder", n)
+				}
+			})
+		}
 	}
 }
 

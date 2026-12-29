@@ -28,6 +28,7 @@ type idleRigListener struct {
 	logs   string
 	cmd    *exec.Cmd
 	port   int
+	bearer string
 	stop   func()
 }
 
@@ -219,6 +220,9 @@ func (l *idleRigListener) call(path string, body map[string]any) (int, string) {
 
 func (l *idleRigListener) answer(request *http.Request) (int, string) {
 	l.t.Helper()
+	if l.bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+l.bearer)
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		l.t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
