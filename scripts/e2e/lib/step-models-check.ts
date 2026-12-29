@@ -410,6 +410,20 @@ function receiptsOf(path: string): Receipt[] {
     ) {
       throw new Unknown([`the receipts file ${path} holds a receipt without a claim, a model, an id and its two times`]);
     }
+    if (startedAt > at) {
+      throw new Unknown([`the receipts file ${path} holds the receipt ${held.id} of ${held.claim}, which ends before it starts`], {
+        code: "receipt-order",
+        claim: held.claim,
+        file: path,
+      });
+    }
+    if (receipts.some((receipt) => receipt.claim === held.claim && receipt.id === held.id)) {
+      throw new Unknown([`the receipts file ${path} holds the receipt ${held.id} of ${held.claim} twice`], {
+        code: "receipt-duplicate",
+        claim: held.claim,
+        file: path,
+      });
+    }
     receipts.push({ claim: held.claim, model: held.model, id: held.id, at, startedAt });
   }
   if (receipts.length === 0) throw new Unknown([`the receipts file ${path} holds no conversation receipt`]);
@@ -440,6 +454,12 @@ function observationsOf(path: string): Observation[] {
       throw new Unknown([
         `the observations file ${path} holds an observation without a kind, a claim and its two times`,
       ]);
+    }
+    if (asked > at) {
+      throw new Unknown(
+        [`the observations file ${path} holds an observation of ${held.claim} asked at ${String(held.askedAt)}, after its answer at ${String(held.answeredAt)}`],
+        { code: "observation-order", claim: held.claim, file: path }
+      );
     }
     if (
       held.kind === "launch" &&
@@ -543,17 +563,73 @@ function recordedAttempts(issue: string, path: string): Map<string, RecordedAtte
         key
       );
     }
-    if (typeof held.session !== "string" || held.session === "") {
-      return refuse(`gives the record ${key} no session`, key);
+    const launches: Json[] = [];
+    for (const launch of Array.isArray(attempt.launches) ? attempt.launches : []) {
+      const one = object(launch);
+      if (one === null || typeof one.number !== "number" || !Number.isInteger(one.number) || one.number < 1) {
+        return refuse(`gives the record ${key} a launch with no number`, key);
+      }
+      launches.push(one);
     }
-    const launches = Array.isArray(attempt.launches) ? attempt.launches : [];
-    const last = object(launches[launches.length - 1]);
-    if (last === null || typeof last.number !== "number" || !Number.isInteger(last.number) || last.number < 1) {
-      return refuse(`gives the record ${key} no launch with a number`, key);
+    if (launches.length === 0) return refuse(`gives the record ${key} no launch`, key);
+    const report = object(attempt.report);
+    let launch = launches[launches.length - 1];
+    if (report !== null) {
+      if (report.run !== attempt.id || report.issue !== issue) {
+        return refuse(
+          `gives the record ${key} a report of the run ${String(report.run)} of ${String(report.issue)}, not of ${String(attempt.id)} of ${issue}`,
+          key
+        );
+      }
+      const of = launches.filter((one) => one.number === report.launch && one.session === report.session);
+      if (of.length !== 1) {
+        return refuse(
+          `gives the record ${key} a report of launch ${String(report.launch)} in session ${String(report.session)}, and the attempt holds ${of.length} such launches`,
+          key
+        );
+      }
+      launch = of[0];
     }
-    if (last.session !== held.session) {
+    if (typeof launch.session !== "string" || launch.session === "") {
+      return refuse(`gives the record ${key} a launch with no session`, key);
+    }
+    if (held.session !== launch.session) {
       return refuse(
-        `gives the record ${key} the session ${held.session}, and its launch ${last.number} the session ${String(last.session)}`,
+        `gives the record ${key} the session ${String(held.session)}, and its launch ${launch.number} the session ${launch.session}`,
+        key
+      );
+    }
+    if (held.agent !== launch.agent_key) {
+      return refuse(
+        `gives the record ${key} the agent ${held.agent}, and its launch ${launch.number} the agent ${String(launch.agent_key)}`,
+        key
+      );
+    }
+    if (nullable(held.model) !== nullable(launch.execution_model)) {
+      return refuse(
+        `gives the record ${key} the model ${String(held.model)}, and its launch ${launch.number} the model ${String(launch.execution_model)}`,
+        key
+      );
+    }
+    const definition = object(attempt.definition);
+    if (definition !== null && nullable(held.set_model) !== nullable(definition.model)) {
+      return refuse(
+        `gives the record ${key} the set model ${String(held.set_model)}, and its task the model ${String(definition.model)}`,
+        key
+      );
+    }
+    const retired = launch.retired === true;
+    const ended = instant(launch.ended_at);
+    let result = "-";
+    if (report !== null) {
+      if (attempt.decision === "pass") result = "passed";
+      if (attempt.decision === "fail") result = "failed";
+    } else if (retired) {
+      result = "stopped";
+    }
+    if ((nullable(held.result) ?? "-") !== result) {
+      return refuse(
+        `gives the record ${key} the result ${String(held.result)}, and its report and launch give it ${result}`,
         key
       );
     }
@@ -562,16 +638,26 @@ function recordedAttempts(issue: string, path: string): Map<string, RecordedAtte
     if ((held.started_at !== null && startedAt === null) || (held.ended_at !== null && endedAt === null)) {
       return refuse(`gives the record ${key} a start or an end that is no time`, key);
     }
+    if (report === null || report.status !== "accepted") {
+      if (endedAt !== ended || (result === "stopped" && ended === null)) {
+        return refuse(
+          `gives the record ${key} the end ${String(held.ended_at)}, and its launch ${launch.number} the end ${String(launch.ended_at ?? null)}`,
+          key
+        );
+      }
+    } else if (endedAt === null) {
+      return refuse(`gives the record ${key} an accepted report and no end`, key);
+    }
     recorded.set(key, {
       id: held.id,
-      session: held.session,
-      launch: last.number,
+      session: launch.session,
+      launch: Number(launch.number),
       agent: held.agent,
       model: nullable(held.model),
       setModel: nullable(held.set_model),
       startedAt,
       endedAt,
-      result: nullable(held.result) ?? "-",
+      result,
     });
   }
   return recorded;
@@ -1262,8 +1348,15 @@ function judgeNativeStop(
   if (stop === undefined) {
     fault("no-stop", "no stop of its task was answered after its second live observation");
   } else {
-    const retired = observations.find((seen) => ofOrdinal(seen) && seen.retired && seen.at > stop.at);
-    if (retired === undefined) fault("not-retired", "its launch was not observed retired after the stop");
+    const retired = observations.filter((seen) => ofOrdinal(seen) && seen.retired);
+    if (retired.length === 0) {
+      fault("not-retired", "its launch was not observed retired after the stop");
+    } else if (!retired.some((seen) => seen.asked > stop.at)) {
+      fault(
+        "retired-read-before-stop",
+        `its launch was observed retired only by a read asked at ${retired[0].asked}, before the stop was answered at ${stop.at}`
+      );
+    }
     if (step.endedAt < stop.asked) {
       fault("ended-before-stop", `its record ends at ${step.endedAt}, before the stop was asked`);
     }

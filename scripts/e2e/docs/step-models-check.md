@@ -45,20 +45,25 @@ Each item below names an input, then what it means.
 
 - `--observations` names a JSON array of the observations the run took while it ran.
   An observation of the kind `launch` names the issue, the task, the claim, the attempt and its ordinal, the launch's number and session, whether Dispatch holds it ended and whether it holds it retired, and the times the reader asked and was answered.
+  No observation may be asked after it was answered.
   An observation of the kind `stop` names the issue, the task, the claim, the HTTP status of the architect's `stop_task`, and those two times.
   Each is taken from Dispatch while the run ran, so each is evidence of what stood at its own time, not of what stands at the end.
 
 - `--workflow` names an issue and a file of the workflow Dispatch gave for it, and is given once for each issue of a run of the task engine.
-  The check reads the attempt of each task record from it: its id, its session, the session and number of its last launch, its models, its times and its result.
+  The check reads the attempt of each task record from it: its id, its session, its models, its times and its result, and the launch that produced the record.
+  It takes the launch the attempt's report names, by that report's launch number and session, and the attempt's last launch where it has no report, as Dispatch's own projection of a task record does.
+  The record's session, agent and model must be that launch's, its set model its task's, and its result must follow its report's decision, or its launch's retirement where it has no report: a stopped record needs a retired launch, and its end must be that launch's end.
+  A report must name its own attempt and issue, and a launch the attempt holds.
   It refuses a second workflow of one issue, a workflow of an issue it does not judge, an issue with no workflow, an attempt whose outer id or task differs from its record's, a record whose session differs from its last launch's, and a workflow and a steps answer that hold different records or disagree on one.
   Every observation of a stopped record's ordinal must name that attempt, that session and that launch, so the reads of one attempt cannot stand for another.
 
 - `--verdicts` names a file this check writes: the refusal, if it refused; the two verdicts; one entry for each record it judged, with the comparison, the claim, the issue, the task, the attempt's ordinal and id, the verdict and the reasons as codes; and one entry for each harness whose records it did not find.
-  The codes are `set-model-mismatch`, `count-mismatch`, `model-not-counted`, `model-unheld`, `no-window`, `zero-responses`, `no-repeat-model`, `attempt-mismatch`, `session-mismatch`, `launch-mismatch`, `too-few-live-reads`, `out-of-window`, `no-stop`, `not-retired`, `ended-before-stop`, and for a harness `no-ended-record` or `no-stopped-record`.
-  A negative control reads this file to require its own failure, with its own reason, on its own record, and the run's own verdict on every other record.
+  The codes are `set-model-mismatch`, `count-mismatch`, `model-not-counted`, `model-unheld`, `no-window`, `zero-responses`, `no-repeat-model`, `attempt-mismatch`, `session-mismatch`, `launch-mismatch`, `too-few-live-reads`, `out-of-window`, `no-stop`, `not-retired`, `retired-read-before-stop`, `ended-before-stop`, and for a harness `no-ended-record` or `no-stopped-record`.
+  A negative control reads this file to require its own failure, with its own reason, on its own record, the run's own verdict on every other record, and PASS on each record it changes before it changes it.
 
 - `--receipts` names a JSON array of the conversation receipts of the run, collected independently of this check and of Dispatch.
   Each receipt names the claim it answered for, the model it served, the response's id and the times it started and ended.
+  No receipt may end before it started, and no claim may hold one response id twice.
   A receipt whose `subagent` or `side` is true is no part of the agent's own conversation, and the check drops it.
   The receipts are the independent observation that the records' models are compared with: they are written where the models were served, not where the records were written.
   A model is compared by its identifier, the part after the last `/`, since a transcript names a model `<provider>/<model>` and a plan names the model alone.
@@ -143,7 +148,7 @@ Each item below names a comparison of a run of the task engine, then what it tak
   Every launch observation of its ordinal must name the attempt, the session and the launch number that the workflow gives its record, or the record fails.
   It needs two of them live, neither ended nor retired, inside the run its record gives.
   Between them the transcript of that session must hold a counted response and the receipts an answer of their own.
-  After the second, the architect's `stop_task` must have been answered 200, and a later observation must hold the launch retired.
+  After the second, the architect's `stop_task` must have been answered 200, and an observation asked after that answer must hold the launch retired.
   The record must end at or after the stop was asked, and its set model must be the agent's `setModel`.
   A response before a stop alone establishes nothing: the two observations of one session, with a counted response between them, are what show the launch was live at both.
 

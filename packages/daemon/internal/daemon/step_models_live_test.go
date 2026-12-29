@@ -729,6 +729,9 @@ func TestStepModelsLive(t *testing.T) {
 	r.run("control-no-session-label", r.controlNoSessionLabel)
 	r.run("control-workflow-disagrees", r.controlWorkflowDisagrees)
 	r.run("control-workflow-twice", r.controlWorkflowTwice)
+	r.run("control-read-order", r.controlReadOrder)
+	r.run("control-duplicate-receipt", r.controlDuplicateReceipt)
+	r.run("control-early-retirement", r.controlEarlyRetirement)
 	r.run("claude-capture", r.claudeCapture)
 	r.run("set-model-held", r.setModelHeld)
 	if !t.Failed() {
@@ -2190,6 +2193,10 @@ func (r *stepModelsLive) requireVerdicts(control string, compared stepModelsComp
 				continue
 			}
 			found = true
+			if record.Verdict != "PASS" || len(record.Codes) != 0 {
+				r.fails(control, "the comparator judged %s %s on the run's own evidence, want PASS before the control changes it:\n%s",
+					record.key(), record.judged(), r.comparison().out)
+			}
 			changed[record.key()] = true
 			want[record.key()] = "FAIL [" + strings.Join(slices.Sorted(slices.Values(w.codes)), " ") + "]"
 		}
@@ -2380,9 +2387,9 @@ func (r *stepModelsLive) controlWrongSettings() {
 	}
 	implementer := string(r.issueNamed("A").implementer)
 	settings := agents[implementer]
-	recorded, wrong := settings.SetModel, "another-provider/another-model"
-	if strings.Contains(recorded, wrong) || strings.Contains(wrong, recorded) {
-		r.fails("the other model", "the recorded model %s and the other model %s share their text", recorded, wrong)
+	wrong := "another-provider/another-model"
+	if settings.SetModel == wrong {
+		r.fails("the other model", "the settings already give %s the model %s", implementer, wrong)
 	}
 	settings.SetModel = wrong
 	agents[implementer] = settings
@@ -2747,72 +2754,187 @@ func (r *stepModelsLive) controlWorkflowDisagrees() {
 	if err != nil {
 		r.fails("the workflow", "read the workflow of %s: %v", issue.key, err)
 	}
-	var snapshot map[string]any
-	if err := json.Unmarshal(body, &snapshot); err != nil {
-		r.fails("the workflow", "decode the workflow of %s: %v", issue.key, err)
-	}
-	attempts, _ := snapshot["attempts"].([]any)
-	var stopped map[string]any
-	for _, value := range attempts {
-		attempt, _ := value.(map[string]any)
-		if attempt != nil && attempt["id"] == stop.attempt {
-			stopped = attempt
+	keyOf := func(ordinal int) string {
+		line, found := stepModelsLineOf(issue.lines, claim.RoleTester, ordinal)
+		if !found {
+			r.fails("the tester's step", "`dispatch steps --issue %s` holds no record of the tester's attempt %d", issue.key, ordinal)
 		}
+		return fmt.Sprintf("%s %s %d %s attempt %d", issue.key, line.task, line.step, line.kind, line.attempt)
 	}
-	if stopped == nil {
-		r.fails("the workflow", "the workflow of %s holds no attempt %s", issue.key, stop.attempt)
-	}
-	record, _ := stopped["step"].(map[string]any)
-	launches, _ := stopped["launches"].([]any)
-	if record == nil || len(launches) == 0 {
-		r.fails("the workflow", "the attempt %s of %s holds no record and launch", stop.attempt, issue.key)
-	}
-	last, _ := launches[len(launches)-1].(map[string]any)
+	stoppedKey, reportedKey := keyOf(2), keyOf(1)
 	other := r.agentsCopy()[string(issue.tester)].Sessions[0]
-	line, found := stepModelsLineOf(issue.lines, claim.RoleTester, 2)
-	if !found {
-		r.fails("the stopped step", "`dispatch steps --issue %s` holds no record of the tester's attempt 2", issue.key)
-	}
-	key := fmt.Sprintf("%s %s %d %s attempt %d", issue.key, line.task, line.step, line.kind, line.attempt)
-	extra, err := json.Marshal(stopped)
-	if err != nil {
-		r.fails("the workflow", "encode the attempt %s: %v", stop.attempt, err)
-	}
+	type attempt = map[string]any
 	for _, change := range []struct {
 		name, code, record string
-		make               func()
+		make               func(snapshot map[string]any, stopped, reported attempt)
 	}{
-		{"outer-id", "workflow-inconsistent", key, func() { stopped["id"] = "00000000-0000-4000-8000-000000000000" }},
-		{"launch-session", "workflow-inconsistent", key, func() { last["session"] = other }},
-		{"record-result", "workflow-records", key, func() { record["result"] = "passed" }},
-		{"no-record", "workflow-records", key, func() { delete(stopped, "step") }},
-		{"extra-record", "workflow-records", fmt.Sprintf("%s %s %d %s attempt %d", issue.key, line.task, line.step, line.kind, line.attempt+1), func() {
+		{"outer-id", "workflow-inconsistent", stoppedKey, func(_ map[string]any, stopped, _ attempt) {
+			stopped["id"] = "00000000-0000-4000-8000-000000000000"
+		}},
+		{"launch-session", "workflow-inconsistent", stoppedKey, func(_ map[string]any, stopped, _ attempt) {
+			stepModelsLastLaunch(stopped)["session"] = other
+		}},
+		{"launch-retired", "workflow-inconsistent", stoppedKey, func(_ map[string]any, stopped, _ attempt) {
+			last := stepModelsLastLaunch(stopped)
+			last["retired"] = last["retired"] != true
+		}},
+		{"launch-ended", "workflow-inconsistent", stoppedKey, func(_ map[string]any, stopped, _ attempt) {
+			stepModelsLastLaunch(stopped)["ended_at"] = "2000-01-01T00:00:00Z"
+		}},
+		{"report-session", "workflow-inconsistent", reportedKey, func(_ map[string]any, _, reported attempt) {
+			if report, ok := reported["report"].(map[string]any); ok {
+				report["session"] = "00000000-0000-4000-8000-000000000002"
+			}
+		}},
+		{"report-run", "workflow-inconsistent", reportedKey, func(_ map[string]any, _, reported attempt) {
+			if report, ok := reported["report"].(map[string]any); ok {
+				report["run"] = stop.attempt
+			}
+		}},
+		{"record-result", "workflow-inconsistent", stoppedKey, func(_ map[string]any, stopped, _ attempt) {
+			if record, ok := stopped["step"].(map[string]any); ok {
+				record["result"] = "passed"
+			}
+		}},
+		{"record-start", "workflow-records", stoppedKey, func(_ map[string]any, stopped, _ attempt) {
+			if record, ok := stopped["step"].(map[string]any); ok {
+				record["started_at"] = "2000-01-01T00:00:00Z"
+			}
+		}},
+		{"no-record", "workflow-records", stoppedKey, func(_ map[string]any, stopped, _ attempt) {
+			delete(stopped, "step")
+		}},
+		{"extra-record", "workflow-records", strings.TrimSuffix(stoppedKey, " attempt 2") + " attempt 3", func(snapshot map[string]any, stopped, _ attempt) {
+			encoded, err := json.Marshal(stopped)
 			var copied map[string]any
-			if json.Unmarshal(extra, &copied) != nil {
+			if err != nil || json.Unmarshal(encoded, &copied) != nil {
 				return
 			}
 			copied["id"] = "00000000-0000-4000-8000-000000000001"
-			if held, ok := copied["step"].(map[string]any); ok {
-				held["id"], held["attempt"] = copied["id"], line.attempt+1
+			if record, ok := copied["step"].(map[string]any); ok {
+				record["id"], record["attempt"] = copied["id"], 3
 			}
-			snapshot["attempts"] = append(slices.Clone(attempts), copied)
+			attempts, _ := snapshot["attempts"].([]any)
+			snapshot["attempts"] = append(attempts, copied)
 		}},
 	} {
-		held := map[string]any{"id": stopped["id"], "session": last["session"], "result": record["result"]}
-		change.make()
+		var snapshot map[string]any
+		if err := json.Unmarshal(body, &snapshot); err != nil {
+			r.fails("the workflow", "decode the workflow of %s: %v", issue.key, err)
+		}
+		var stopped, reported attempt
+		attempts, _ := snapshot["attempts"].([]any)
+		for _, value := range attempts {
+			held, _ := value.(map[string]any)
+			if held == nil || held["task"] != stop.task {
+				continue
+			}
+			if held["id"] == stop.attempt {
+				stopped = held
+			} else if _, ok := held["report"].(map[string]any); ok && reported == nil {
+				reported = held
+			}
+		}
+		if stopped == nil || reported == nil || stepModelsLastLaunch(stopped) == nil {
+			r.fails("the workflow", "the workflow of %s holds no stopped attempt %s with a launch and no reported attempt of task %s", issue.key, stop.attempt, stop.task)
+		}
+		change.make(snapshot, stopped, reported)
 		changed, err := json.Marshal(snapshot)
 		if err != nil {
 			r.fails("the workflow", "encode the workflow of %s: %v", issue.key, err)
 		}
 		name := "workflow-" + change.name + ".json"
 		r.writeEvidence(name, changed)
-		files[at][1] = r.evidenceFileAt(name)
-		compared := r.compareWith("workflow-"+change.name, files, r.evidenceFileAt("agents.json"))
-		r.note("with the %s of %s's stopped attempt changed in the workflow the comparator exited %d, printing %q",
+		given := slices.Clone(files)
+		given[at][1] = r.evidenceFileAt(name)
+		compared := r.compareWith("workflow-"+change.name, given, r.evidenceFileAt("agents.json"))
+		r.note("with the %s of %s's workflow changed the comparator exited %d, printing %q",
 			change.name, issue.key, compared.code, stepModelsLineWith(stepModelsOutputLines(compared.out), "UNKNOWN: "))
-		r.requireRefused("the workflow control", compared, stepModelsRefusal{Code: change.code, Issue: issue.key, File: files[at][1], Record: change.record})
-		stopped["id"], last["session"], record["result"], stopped["step"], snapshot["attempts"] = held["id"], held["session"], held["result"], record, attempts
+		r.requireRefused("the workflow control", compared, stepModelsRefusal{Code: change.code, Issue: issue.key, File: given[at][1], Record: change.record})
 	}
+}
+
+func stepModelsLastLaunch(held map[string]any) map[string]any {
+	launches, _ := held["launches"].([]any)
+	if len(launches) == 0 {
+		return nil
+	}
+	last, _ := launches[len(launches)-1].(map[string]any)
+	return last
+}
+
+func (r *stepModelsLive) controlReadOrder() {
+	issue := r.issueNamed("B")
+	token := string(issue.tester)
+	stop, found := r.stopOf(issue, issue.tester)
+	if !found {
+		r.fails("the stop", "the chain stopped no task of %s, so the control has no read to reorder", token)
+	}
+	reordered := append([]stepModelsObservation(nil), r.observations...)
+	at := slices.IndexFunc(reordered, func(seen stepModelsObservation) bool {
+		return seen.Kind == "launch" && seen.Claim == token && seen.Attempt == stop.attempt && !seen.Ended && !seen.Retired
+	})
+	if at == -1 {
+		r.fails("the live read", "%s holds no live read of its stopped attempt", token)
+	}
+	reordered[at].AskedAt = reordered[at].AnsweredAt.Add(time.Second)
+	r.writeEvidenceJSON("observations-read-order.json", reordered)
+	compared := r.compare("read-order", r.evidenceFileAt("agents.json"), "--observations", r.evidenceFileAt("observations-read-order.json"))
+	r.note("with one live read of %s asked a second after its answer the comparator exited %d, printing %q", token, compared.code,
+		stepModelsLineWith(stepModelsOutputLines(compared.out), "UNKNOWN: "))
+	r.requireRefused("the order control", compared, stepModelsRefusal{Code: "observation-order", Claim: token, File: "observations-read-order.json"})
+}
+
+func (r *stepModelsLive) controlDuplicateReceipt() {
+	token := string(r.issueNamed("B").tester)
+	body, err := os.ReadFile(r.evidenceFileAt("standin-served.json"))
+	if err != nil {
+		r.fails("the receipts", "read the run's receipts: %v", err)
+	}
+	var receipts []map[string]any
+	if err := json.Unmarshal(body, &receipts); err != nil {
+		r.fails("the receipts", "decode the run's receipts: %v", err)
+	}
+	var own []int
+	for i, receipt := range receipts {
+		if receipt["claim"] == token && receipt["subagent"] != true && receipt["side"] != true {
+			own = append(own, i)
+		}
+	}
+	if len(own) < 2 {
+		r.fails("the receipts", "%s holds %d conversation receipts, want two to make one a copy of the other", token, len(own))
+	}
+	receipts[own[1]]["id"] = receipts[own[0]]["id"]
+	r.writeEvidenceJSON("receipts-duplicate.json", receipts)
+	compared := r.compare("duplicate-receipt", r.evidenceFileAt("agents.json"), "--receipts", r.evidenceFileAt("receipts-duplicate.json"))
+	r.note("with %s's second receipt given the id of its first the comparator exited %d, printing %q", token, compared.code,
+		stepModelsLineWith(stepModelsOutputLines(compared.out), "UNKNOWN: "))
+	r.requireRefused("the receipt control", compared, stepModelsRefusal{Code: "receipt-duplicate", Claim: token, File: "receipts-duplicate.json"})
+}
+
+func (r *stepModelsLive) controlEarlyRetirement() {
+	issue := r.issueNamed("B")
+	token := string(issue.tester)
+	stop, found := r.stopOf(issue, issue.tester)
+	if !found {
+		r.fails("the stop", "the chain stopped no task of %s, so the control has no retirement read to move", token)
+	}
+	moved := append([]stepModelsObservation(nil), r.observations...)
+	asked := slices.IndexFunc(moved, func(seen stepModelsObservation) bool { return seen.Kind == "stop" && seen.Claim == token })
+	after := slices.IndexFunc(moved, func(seen stepModelsObservation) bool {
+		return seen.Kind == "launch" && seen.Claim == token && seen.Attempt == stop.attempt && (seen.Ended || seen.Retired)
+	})
+	if asked == -1 || after == -1 {
+		r.fails("the reads", "%s holds no stop read or no read of its stopped attempt after the stop", token)
+	}
+	moved[after].AskedAt = moved[asked].AskedAt
+	r.writeEvidenceJSON("observations-early-retirement.json", moved)
+	compared := r.compare("early-retirement", r.evidenceFileAt("agents.json"), "--observations", r.evidenceFileAt("observations-early-retirement.json"))
+	r.note("with the read after %s's stop asked when the stop was asked the comparator exited %d, printing %q", token, compared.code,
+		stepModelsLineWith(stepModelsOutputLines(compared.out), "live-at-both-reads: "))
+	r.requireVerdicts("the retirement control", compared, []stepModelsWant{
+		{comparison: "live-at-both-reads", issue: issue.key, task: stop.task, attempt: stop.attempt, codes: []string{"retired-read-before-stop"}},
+	})
 }
 
 func (r *stepModelsLive) controlWorkflowTwice() {
