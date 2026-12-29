@@ -228,18 +228,22 @@ func loadTourContract() (*tourContract, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the committed /api/v2 document: %w", err)
 	}
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(documents[apiV2]))
+	return tourContractOf(location, documents[apiV2])
+}
+
+func tourContractOf(location string, encoded []byte) (*tourContract, error) {
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(encoded))
 	if err != nil {
-		return nil, fmt.Errorf("read the committed /api/v2 document: %w", err)
+		return nil, fmt.Errorf("read the /api/v2 document: %w", err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		return nil, errors.New("the committed /api/v2 document is no JSON object")
+		return nil, errors.New("the /api/v2 document is no JSON object")
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		return nil, fmt.Errorf("load the committed /api/v2 document: %w", err)
+		return nil, fmt.Errorf("load the /api/v2 document: %w", err)
 	}
 	return &tourContract{location: location, document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}, nil
 }
