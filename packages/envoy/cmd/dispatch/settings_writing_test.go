@@ -87,7 +87,7 @@ func modelGroupCases(prefix string, groupOf func(writingSettings) modelGroup) ma
 			refusedWith(t, azureGroup(prefix, map[string]string{prefix + "KIND": "openai"}), prefix+`KIND="openai" (expected azure or anthropic)`)
 			refusedWith(t, anthropicGroup(prefix, azureFederated), "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure")
 			refusedWith(t, azureGroup(prefix, map[string]string{"DISPATCH_AZURE_CLIENT_ID": ""}), "DISPATCH_AZURE_CLIENT_ID missing")
-			refusedWith(t, azureGroup(prefix, noAzureSignIn), prefix+"KIND=azure needs the keyless Azure sign-in")
+			refusedWith(t, withoutAzureSignIn(azureGroup(prefix, nil)), prefix+"KIND=azure needs the keyless Azure sign-in")
 		},
 		prefix + "ENDPOINT": func(t *testing.T) {
 			if got := group(t, azureGroup(prefix, map[string]string{prefix + "ENDPOINT": " https://other.example/openai/v1 "})).Endpoint; got != "https://other.example/openai/v1" {
