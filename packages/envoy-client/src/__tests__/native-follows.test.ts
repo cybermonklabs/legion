@@ -156,6 +156,21 @@ describe("sign-in and recovery", () => {
     expect(state.news).toEqual([]);
     expect(nextList(state, 0)).toMatchObject({ whole: true, add: ["x"] });
   });
+  test("one at a time: nothing goes before a repeat has ended, and its no_list begins no second recovery", () => {
+    const first = send(newFollows({ changes: [follow("a")], isNew: false }));
+    const again = send(retryList(first.state));
+    let state = takeAnswer(again.state, first.call, { status: "no_list" }, 0, () => 0);
+    state = wholeList(state, [follow("x")]);
+    expect(nextList(state, 0)).toBeUndefined();
+    expect(nextList(retryList(state), 0)?.whole).toBe(true);
+    state = takeAnswer(state, again.call, { status: "no_list" }, 0, () => 0);
+    expect(state.whole).toBe("ready-list");
+    const whole = send(state);
+    expect(whole.call).toMatchObject({ whole: true, add: ["x", "a"] });
+    expect(takeAnswer(whole.state, again.call, { status: "no_list" }, 0, () => 0)).toBe(
+      whole.state
+    );
+  });
   test("FO6: a competing whole list becomes ordinary local additions on the new base", () => {
     let state = wholeList(
       answer(newFollows({ changes: [], isNew: false }), { status: "no_list" }),

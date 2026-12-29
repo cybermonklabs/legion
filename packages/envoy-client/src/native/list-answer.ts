@@ -28,7 +28,8 @@ export function takeAnswer(
   const { otherList, ...rest } = counted(state, call);
   const next =
     otherList !== undefined && call.call <= otherList.after ? { ...rest, otherList } : rest;
-  if (answer.status === "no_list") return askWhole(next, call);
+  const isKnown = next.due === "whole" && !call.whole;
+  if (answer.status === "no_list") return isKnown ? next : askWhole(next, call);
   if (answer.status === "stored") return takeStored(state, next, call, answer, now, random);
   return takeChanged(state, next, call, answer);
 }

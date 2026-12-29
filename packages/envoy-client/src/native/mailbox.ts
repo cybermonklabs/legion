@@ -215,7 +215,7 @@ export function takePage(
     after.version !== state.version ||
     (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id)
   ) {
-    return { kind: "stale", state, gaps: [], copies: [] };
+    return { kind: "stale", state: heldBack(state, page, now, random), gaps: [], copies: [] };
   }
   const through = page.through.get(state.session);
   const from = after.after.get(state.session);
@@ -293,6 +293,19 @@ export function takePage(
         !current.confirmedInRead.some((saved) => sameGap(saved, gap))
     ),
   };
+}
+
+function heldBack(
+  state: Mailbox,
+  { mailbox_id, retry_after_ms }: SessionMailPage,
+  now: number,
+  random: () => number
+): Mailbox {
+  if (retry_after_ms === undefined || mailbox_id !== state.store) return state;
+  const { until } = pause(retry_after_ms, now, random);
+  return typeof state.rest === "object" && state.rest.until >= until
+    ? state
+    : { ...state, rest: { until } };
 }
 
 export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {

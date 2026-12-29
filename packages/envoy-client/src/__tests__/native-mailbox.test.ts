@@ -17,6 +17,7 @@ import {
   newMailbox,
   otherMailbox,
   place,
+  type ReadCall,
   readWanted,
   reread,
   type Spot,
@@ -637,6 +638,22 @@ test("section 5: a first page that ends below the answered place shows that the 
   state = page(cut(state), [], 1).state;
   expect(standingPlace(state)).toEqual(spot(1));
   expect(isSafe(state, [], new Map(), standingPlace(state))).toBe(true);
+});
+
+test("rule 11: a page that no longer counts still names the wait of the mailbox that stands", () => {
+  const wait = { mailbox_id: "m2", retry_after_ms: 2000 };
+  const asked = readWanted(newMailbox("s"), { now: 0, isFree: true }) as ReadCall;
+  const moved = otherMailbox(otherMailbox(newMailbox("s"), "m1"), "m2");
+  const answered = (state: Mailbox, change: Partial<SessionMailPage>) =>
+    takePage(state, asked, { ...mailPage([copy(1)], spot(1)), ...change }, new Set(), 0, () => 0);
+  const late = answered(moved, wait);
+  expect(late).toMatchObject({ kind: "stale", copies: [], gaps: [] });
+  expect(late.state.reading).toBe("none");
+  expect(readWanted(late.state, { now: 1999, isFree: true })).toBeUndefined();
+  expect(readWanted(late.state, { now: 2000, isFree: true })).toBeDefined();
+  expect(answered(moved, { ...wait, mailbox_id: "m1" }).state).toBe(moved);
+  expect(answered(moved, { mailbox_id: "m2" }).state).toBe(moved);
+  expect(answered(late.state, { ...wait, retry_after_ms: 1000 }).state).toBe(late.state);
 });
 
 test("LO1: live copies from a store left in this run cannot switch the mailbox back", () => {
