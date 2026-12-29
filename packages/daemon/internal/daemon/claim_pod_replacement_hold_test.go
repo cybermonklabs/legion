@@ -45,7 +45,7 @@ type preparationAckStore struct {
 	prepare, release, committed bool
 }
 
-func (s *preparationAckStore) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+func (s *preparationAckStore) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold, activity ...supervise.PodReplacementActivity) (bool, error) {
 	s.mu.Lock()
 	fail := s.prepare && strings.HasSuffix(string(token), "-tester")
 	if fail {
@@ -55,7 +55,7 @@ func (s *preparationAckStore) HoldPodReplacement(ctx context.Context, token clai
 	if fail && !s.committed {
 		return false, errPreparationAck
 	}
-	held, err := s.Store.HoldPodReplacement(ctx, token, round, opened, hold)
+	held, err := s.Store.HoldPodReplacement(ctx, token, round, opened, hold, activity...)
 	if err == nil && fail {
 		return false, errPreparationAck
 	}

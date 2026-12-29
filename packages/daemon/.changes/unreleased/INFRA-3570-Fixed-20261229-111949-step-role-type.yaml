@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch records show the canonical type of a built-in worker role when the task has no explicit type.
+time: 2026-12-29T11:19:49Z
+custom:
+    Issue: INFRA-3570

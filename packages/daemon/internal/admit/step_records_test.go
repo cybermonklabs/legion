@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -106,13 +108,13 @@ func closeFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, 
 func reopenFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
 	confirmNeverMerged(t, pool, finishedRoot)
-	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: finishedRoot, Rank: "A", HandedOver: true, PersonActor: "smoke", StatusChanged: true}, engine)
 }
 
 func handOverAtTheLingersEnd(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
 	t.Helper()
 	expireLinger(t, pool, admission, engine)
-	apply(t, pool, admission, key+"-handed-over", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: key, Parent: finishedRoot, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+	apply(t, pool, admission, key+"-handed-over", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: key, Parent: finishedRoot, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, engine)
 	if got := issue(t, pool, key); got.Tree != key || got.Generation != 2 {
 		t.Fatalf("the handed-over %s = %#v, want a root of its own at generation 2", key, got)
 	}
@@ -165,6 +167,16 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 			t.Fatalf("the reopened root was promoted with every slot taken")
 		}
 		recordMerged(t, pool, 5, "merge-5")
+		merged := issue(t, pool, awaiting)
+		if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "merge before promotion",
+			treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := engine.TakeMerge(ctx, tx, merged, "default", "acme/widgets", 5, true); err != nil {
+					return err
+				}
+				return engine.SettleFact(ctx, tx)
+			}); err != nil {
+			t.Fatalf("take the merge of #5 for %s: %v", awaiting, err)
+		}
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
 		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "backlog", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
 		if architectStarts(t, pool, finishedRoot) != 1 {

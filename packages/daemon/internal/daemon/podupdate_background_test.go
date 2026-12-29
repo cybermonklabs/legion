@@ -207,7 +207,31 @@ func TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound(t *testing.T) {
 	}
 }
 
-func TestPodUpdateBackgroundThatOutlivesTheBoundEndsAtTheBound(t *testing.T) {
+func TestAutomaticPodUpdateKeepsBackgroundWorkPastTheRoundBound(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
+	rig.reportsNothingRunning(claim.RoleTester)
+
+	rig.clockAt(podUpdateBound.Add(time.Minute))
+	rig.sweepSettled()
+	if got := len(rig.replacements()); got != 0 {
+		t.Fatalf("automatic update replaced the pod %d times while the implementer's subagent still runs", got)
+	}
+	if got := rig.claimOf(claim.RoleImplementer).UpdateRound; got != podUpdateRound {
+		t.Fatalf("automatic update ended the held round: got %q, want %q", got, podUpdateRound)
+	}
+
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.awaitReplacement(1, "after the implementer's subagent ended")
+	rig.sweepSettled()
+	if got := len(rig.replacements()); got != 1 {
+		t.Fatalf("settling the same update again recorded %d replacements, want one", got)
+	}
+}
+
+func TestPodUpdateBackgroundKeepsThePodUntilTheWriterStops(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	clocks := rig.replacementClocks()
@@ -215,37 +239,31 @@ func TestPodUpdateBackgroundThatOutlivesTheBoundEndsAtTheBound(t *testing.T) {
 	rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 	rig.reportsNothingRunning(claim.RoleTester)
 
-	for _, at := range []time.Duration{0, podUpdateGrace - time.Minute} {
-		rig.clockAt(podUpdateStart.Add(at))
+	for _, at := range []time.Time{podUpdateStart, podUpdateBound.Add(-time.Minute), podUpdateBound, podUpdateBound.Add(time.Minute)} {
+		rig.clockAt(at)
 		rig.sweepSettled()
 		if calls := rig.replacements(); len(calls) != 0 {
-			t.Fatalf("at %s, before the bound %s, the pod was replaced %d times while the implementer's report named a subagent that runs",
-				rig.clock.Now(), podUpdateBound, len(calls))
+			t.Fatalf("at %s the pod was replaced %d times while the implementer reported a running subagent", at, len(calls))
 		}
+	}
+	lines := heldLines(t, rig)
+	if len(lines) != 4 {
+		t.Fatalf("the hold was logged %d times, want once per sweep", len(lines))
+	}
+	for _, line := range lines {
+		wantHold(t, line, map[claim.Role][]string{claim.RoleImplementer: {"subagent"}})
 	}
 
-	rig.clockAt(podUpdateBound)
-	rig.awaitReplacement(1, "at the bound, with the implementer's subagent still running")
-	for _, at := range clocks() {
-		if at.Before(podUpdateBound) {
-			t.Fatalf("a replacement was made at %s, before the bound %s", at, podUpdateBound)
-		}
+	rig.endSession(claim.RoleImplementer)
+	stopped := rig.clock.Now()
+	rig.awaitReplacement(1, "after the implementer's process was stopped")
+	if at := clocks(); len(at) != 1 || !at[0].Equal(stopped) {
+		t.Fatalf("replacement times = %v, want one at the stop at %s", at, stopped)
 	}
-	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 1 || replaced[0]["atTheBound"] != true {
-		t.Fatalf("the replacement was logged %+v, want one line that says the bound made it", replaced)
+	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 1 || replaced[0]["issue"] != podUpdateIssue ||
+		replaced[0]["round"] != podUpdateRound || replaced[0]["pod"] != podUpdatePod || replaced[0]["atTheBound"] != false {
+		t.Fatalf("replacement logged %+v, want the stopped writer's round and pod once", replaced)
 	}
-	bounded := loggedLines(t, rig.logs.String(), podUpdateBoundLine)
-	if len(bounded) != 1 {
-		t.Fatalf("the bounded end was logged %d times, want once: %+v", len(bounded), bounded)
-	}
-	line := bounded[0]
-	if line["round"] != podUpdateRound || line["pod"] != podUpdatePod || line["issue"] != podUpdateIssue {
-		t.Errorf("the bounded end's line is %+v, want it of round %s, pod %s and issue %s", line, podUpdateRound, podUpdatePod, podUpdateIssue)
-	}
-	wantHold(t, line, map[claim.Role][]string{claim.RoleImplementer: {"subagent"}})
-	wantField(t, line, "unanswered")
-	wantField(t, line, "working")
-	wantField(t, line, "answered", claim.RoleImplementer, claim.RoleTester)
 }
 
 func TestPodUpdateBackgroundReportOlderThanTheLastTurnHoldsTheRound(t *testing.T) {

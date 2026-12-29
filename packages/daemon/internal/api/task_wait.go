@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held supervise.Claim, reason string, wakeAt time.Time) bool {
+func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held supervise.Claim, reason string, wakeAt time.Time, wakeOn *report.TaskWaitSignal) bool {
 	ctx := r.Context()
 	launches, err := store.TaskWaitLaunches(ctx, s.pool, held.Token, held.Generation, held.Session)
 	if err != nil {
@@ -27,6 +27,10 @@ func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held su
 	}
 	if reason == "" {
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for; nothing was recorded")
+		return true
+	}
+	if wakeOn != nil && !wakeOn.Valid() {
+		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_SIGNAL_INVALID", "wakeOn must name an exact Envoy topic and the expected workflow attempt or check head")
 		return true
 	}
 	if wakeAt.Sub(s.now()) > wait.MaxWaitAhead {
@@ -63,7 +67,7 @@ func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held su
 		return true
 	}
 	wait, err := client.DeclareTaskWait(ctx, held.Issue, uuid.NewString(), report.TaskWaitDeclaration{
-		TaskWaitProof: current.TaskWaitProof(), WaitingOn: reason, WakeAt: wakeAt.UTC().Truncate(time.Microsecond),
+		TaskWaitProof: current.TaskWaitProof(), WaitingOn: reason, WakeAt: wakeAt.UTC().Truncate(time.Microsecond), WakeOn: wakeOn,
 	})
 	if err != nil {
 		s.taskWaitWriteFailed(w, r, held, err)
@@ -72,7 +76,7 @@ func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held su
 	s.writeAnswer(w, r, AnswerWait, http.StatusOK, WaitResponse{Wait: &WaitView{
 		ID: wait.ID, Issue: held.Issue, Generation: held.ServingRun(), Claim: held.Token, Kind: "task",
 		Task: wait.Task, TaskAttempt: wait.Attempt, TaskLaunch: wait.Launch, WaitingOn: wait.WaitingOn,
-		WakeAt: wait.WakeAt, DeclaredAt: wait.DeclaredAt,
+		WakeAt: wait.WakeAt, DeclaredAt: wait.DeclaredAt, WakeOn: wait.WakeOn,
 	}})
 	return true
 }
@@ -89,7 +93,7 @@ func taskWaitLaunchCurrent(snapshot dispatch.WorkflowSnapshot, launch store.Save
 	return false
 }
 
-func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held supervise.Claim, id string) bool {
+func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held supervise.Claim, news WaitNewsRequest) bool {
 	ctx := r.Context()
 	launches, err := store.TaskWaitLaunches(ctx, s.pool, held.Token, held.Generation, held.Session)
 	if err != nil {
@@ -100,6 +104,7 @@ func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held superv
 		return false
 	}
 	client, snapshot, err := s.taskWaitSnapshot(ctx, held)
+	id := news.WaitID
 	if err != nil {
 		s.taskWaitWriteFailed(w, r, held, err)
 		return true
@@ -107,6 +112,11 @@ func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held superv
 	for _, wait := range snapshot.TaskWaits() {
 		if wait.ID != id {
 			continue
+		}
+		if wait.WakeOn == nil || news.Signal == nil || news.DeliveryKey == "" ||
+			news.Signal.IssuedAt < wait.DeclaredAt.UnixMilli() || !wait.WakeOn.Matches(news.Signal.TaskWaitSignal) {
+			s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{})
+			return true
 		}
 		for _, launch := range launches {
 			if wait.Attempt == launch.Attempt && wait.Task == launch.Task && wait.Launch == launch.Launch && wait.Session == held.Session && wait.Current {

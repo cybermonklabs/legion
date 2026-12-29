@@ -321,6 +321,8 @@ type ClaimView struct {
 	Claim
 	Stopping    bool
 	WakeWaiting *WakeWaiting
+
+	sessionActivity *sessionActivityRevision
 }
 
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
@@ -336,7 +338,7 @@ type Store interface {
 	RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error)
 	MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error
 	PutClaimStep(ctx context.Context, token claim.Token, step StepRecord) (bool, error)
-	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error)
+	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold, activity ...PodReplacementActivity) (bool, error)
 	ReleasePodReplacement(ctx context.Context, token claim.Token, hold PodReplacementHold) error
 	HoldSessions(ctx context.Context, project string, token claim.Token, holds []Hold) ([]claim.Token, error)
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]Hold, error)
@@ -552,6 +554,11 @@ type Machine struct {
 	evicted         atomic.Bool
 	evictionWaiting atomic.Bool
 	onQuiescent     func(*Machine)
+
+	releaseAdmission   *projectReleaseAdmission
+	releaseEndActivity chan struct{}
+	sessionActivityMu  sync.Mutex
+	sessionActivity    atomic.Pointer[sessionActivityRevision]
 
 	keptPlace wakepace.KeptPlace
 	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
@@ -922,7 +929,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.mu.Unlock()
 		return ErrEvicted
 	}
-	defer m.unlock()
+	endActivity, err := m.waitForReleaseAdmission(ctx, ev)
+	defer m.unlockAfterReleaseEnd(endActivity)
+	if err != nil {
+		return err
+	}
 	if read != nil {
 		defer read()
 	}
@@ -1278,6 +1289,31 @@ func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) erro
 	return m.stopTaskProcess(ctx, expected.Generation)
 }
 
+// ObserveStoppedTaskProcess records the exact process end supplied by the task's scope proof.
+func (m *Machine) ObserveStoppedTaskProcess(ctx context.Context, generation uint64, session string, observed runtime.Observation) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != generation || c.Session != session || c.Locator == nil ||
+		observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() || !confirmsTaskProcessEnd(*c.Locator, observed) {
+		return errors.New("the stopped task scope does not name this claim's recorded process")
+	}
+	if !c.ProcessEndedAt().IsZero() && RunsNothingState(c.State) {
+		if m.owedWrite != nil {
+			return m.persist(ctx)
+		}
+		return nil
+	}
+	m.markObservedProcessEnd(observed)
+	return m.finishStoppedTaskProcess(ctx)
+}
+
 func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
@@ -1299,6 +1335,10 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 		}
 		m.markObservedProcessEnd(observed)
 	}
+	return m.finishStoppedTaskProcess(ctx)
+}
+
+func (m *Machine) finishStoppedTaskProcess(ctx context.Context) error {
 	m.finishTaskProcessEnd()
 	if m.claim.State == StateFailed {
 		return m.persist(ctx)
@@ -1726,8 +1766,8 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
-// SendReportReturn tells only the session still working under the report's process launch.
-func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
+// SendToHeldSession tells only the live session holding the named claim generation.
+func (m *Machine) SendToHeldSession(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
 	if !m.mu.TryLock() {
 		return ErrMachineBusy
 	}
@@ -1738,7 +1778,7 @@ func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation
 		return nil
 	}
 	if m.rereadOwed != "" {
-		return wait.Errorf("the report return waits for the record of claim %s to be read again", c.Token)
+		return wait.Errorf("the session send waits for the record of claim %s to be read again", c.Token)
 	}
 	if err := m.HoldsItsSession(ctx); err != nil {
 		var refusal claim.Refusal
@@ -1754,6 +1794,7 @@ func (m *Machine) View() ClaimView {
 	p := m.view.Load()
 	v := p.ClaimView
 	v.Claim = copyClaim(v.Claim)
+	v.sessionActivity = m.sessionActivity.Load()
 	if p.WakeWaiting != nil {
 		v.WakeWaiting = &WakeWaiting{Kind: p.WakeWaiting.Kind, At: p.due()}
 	}
@@ -1884,7 +1925,12 @@ func (m *Machine) stoppingProcess() func() {
 }
 
 func (m *Machine) unlock() {
+	m.unlockAfterReleaseEnd(nil)
+}
+
+func (m *Machine) unlockAfterReleaseEnd(endActivity chan struct{}) {
 	if m.evicted.Load() {
+		m.finishReleaseEndActivity(endActivity)
 		m.section = ""
 		m.mu.Unlock()
 		return
@@ -1901,6 +1947,7 @@ func (m *Machine) unlock() {
 	if m.rereadOwed == "" {
 		m.publish()
 	}
+	m.finishReleaseEndActivity(endActivity)
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()

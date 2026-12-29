@@ -9,8 +9,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -19,29 +21,33 @@ import (
 )
 
 type WaitRequest struct {
-	ClaimToken claim.Token `json:"claimToken"`
-	SessionID  string      `json:"sessionId"`
-	Secret     string      `json:"secret"`
-	WaitingOn  string      `json:"waitingOn"`
-	WakeAt     string      `json:"wakeAt"`
+	ClaimToken claim.Token            `json:"claimToken"`
+	SessionID  string                 `json:"sessionId"`
+	Secret     string                 `json:"secret"`
+	WaitingOn  string                 `json:"waitingOn"`
+	WakeAt     string                 `json:"wakeAt"`
+	WakeOn     *report.TaskWaitSignal `json:"wakeOn,omitempty"`
+	Check      string                 `json:"check,omitempty"`
+	Head       string                 `json:"head,omitempty"`
 }
 
 type WaitView struct {
-	ID            string      `json:"id"`
-	Issue         string      `json:"issue"`
-	Generation    uint64      `json:"generation"`
-	Task          string      `json:"task"`
-	Kind          string      `json:"kind"`
-	Position      int         `json:"position"`
-	Attempt       int64       `json:"attempt"`
-	Claim         claim.Token `json:"claim"`
-	WaitingOn     string      `json:"waitingOn"`
-	WakeAt        time.Time   `json:"wakeAt"`
-	DeclaredAt    time.Time   `json:"declaredAt"`
-	TakenEntry    int64       `json:"takenEntry"`
-	TakenDelivery string      `json:"takenDelivery,omitempty"`
-	TaskAttempt   string      `json:"taskAttempt,omitempty"`
-	TaskLaunch    uint64      `json:"taskLaunch,omitempty"`
+	ID            string                 `json:"id"`
+	Issue         string                 `json:"issue"`
+	Generation    uint64                 `json:"generation"`
+	Task          string                 `json:"task,omitempty"`
+	Kind          string                 `json:"kind"`
+	Position      int                    `json:"position"`
+	Attempt       int64                  `json:"attempt"`
+	Claim         claim.Token            `json:"claim"`
+	WaitingOn     string                 `json:"waitingOn"`
+	WakeAt        time.Time              `json:"wakeAt"`
+	DeclaredAt    time.Time              `json:"declaredAt"`
+	WakeOn        *report.TaskWaitSignal `json:"wakeOn,omitempty"`
+	TakenEntry    int64                  `json:"takenEntry"`
+	TakenDelivery string                 `json:"takenDelivery,omitempty"`
+	TaskAttempt   string                 `json:"taskAttempt,omitempty"`
+	TaskLaunch    uint64                 `json:"taskLaunch,omitempty"`
 }
 
 func WaitViewOf(run record.Run) *WaitView {
@@ -74,7 +80,15 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.declareTaskWait(w, r, held, strings.TrimSpace(req.WaitingOn), wakeAt) {
+	if req.Check != "" || req.Head != "" {
+		s.declareIssueCheckWait(w, r, held, req, wakeAt, true)
+		return
+	}
+	if s.declareTaskWait(w, r, held, strings.TrimSpace(req.WaitingOn), wakeAt, req.WakeOn) {
+		return
+	}
+	if req.WakeOn != nil {
+		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_SIGNAL_NOT_SUPPORTED", "an Envoy wake signal requires a native task wait")
 		return
 	}
 	var run record.Run
@@ -90,6 +104,12 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found {
+		if held.Role == claim.RoleArchitect {
+			if _, canDeclare := s.dispatch.(dispatch.IssueCheckWaitClient); canDeclare {
+				s.declareIssueCheckWait(w, r, held, req, wakeAt, false)
+				return
+			}
+		}
 		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "this claim works no stored phase run; nothing was recorded")
 		return
 	}
@@ -117,16 +137,23 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 }
 
 type WaitNewsRequest struct {
-	ClaimToken  claim.Token `json:"claimToken"`
-	SessionID   string      `json:"sessionId"`
-	Secret      string      `json:"secret"`
-	WaitID      string      `json:"waitId"`
-	DeliveryKey string      `json:"deliveryKey,omitempty"`
+	ClaimToken  claim.Token     `json:"claimToken"`
+	SessionID   string          `json:"sessionId"`
+	Secret      string          `json:"secret"`
+	WaitID      string          `json:"waitId"`
+	DeliveryKey string          `json:"deliveryKey,omitempty"`
+	Signal      *WaitNewsSignal `json:"signal,omitempty"`
+}
+
+type WaitNewsSignal struct {
+	report.TaskWaitSignal
+	IssuedAt int64 `json:"issuedAt"`
 }
 
 type WaitNewsResponse struct {
 	Ended     bool `json:"ended"`
 	UpdateAsk bool `json:"updateAsk,omitempty"`
+	Pending   bool `json:"pending,omitempty"`
 }
 
 func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +181,7 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.endTaskWait(w, r, held, req.WaitID) {
+	if s.endTaskWait(w, r, held, req) || s.readIssueCheckWaitNews(w, r, held, req.WaitID) {
 		return
 	}
 	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, held.Generation, req.WaitID), intake.WaitNews{

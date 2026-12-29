@@ -237,6 +237,12 @@ func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) 
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
 }
 
+func (w *TaskWorkflow) pullHoldsCheck(pull *TaskPull, attempt *TaskAttempt) bool {
+	head := w.mergeReportHead(attempt)
+	return head != "" && (slices.Contains(w.pullFacts(pull).carriedReceipts, attempt.Report.ID) ||
+		pull.Head == head && w.reportChecksPull(attempt, pull.Repository, pull.Number))
+}
+
 func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool) {
 	task, source := w.generatedSource(duty)
 	if source == nil || !source.PassStands && !source.Delivered {
@@ -271,7 +277,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		if a == nil || !a.PassStands || !w.reviewReadyForSuccessor(a) {
 			return nil, false
 		}
-		if pull != nil && !w.pullHoldsReport(pull, a.Report) {
+		if pull != nil && !w.pullHoldsCheck(pull, a) {
 			return nil, false
 		}
 		inputs = append(inputs, AttemptInput{Attempt: a.ID})
@@ -351,7 +357,7 @@ func (w *TaskWorkflow) forwardMergeKeepsChecks(source *TaskAttempt, pull *TaskPu
 }
 
 func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
-	if attempt.Report.Commit != "" || !PlanTask(attempt.Definition).Checking() {
+	if w.mergeReportHead(attempt) != "" || !PlanTask(attempt.Definition).Checking() {
 		return false
 	}
 	for _, source := range w.Plan.Tasks {

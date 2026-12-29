@@ -24,10 +24,6 @@ import (
 
 const legacyWaitConversionStamp = 20261218200127
 
-const attestationBlockIdentityStamp = 20261222161400
-
-var seedReadColumns = map[int]bool{20261224115612: true, 20261224115613: true, 20261224115614: true, 20261228153509: true, 20261228153523: true}
-
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {
 	t.Helper()
 	var missing []string
@@ -79,13 +75,14 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	conversion := slices.IndexFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version == legacyWaitConversionStamp
+	})
+	if conversion < 0 {
+		t.Fatalf("the embedded migrations hold no %d", legacyWaitConversionStamp)
+	}
 	widened := false
-	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
-			!seedReadColumns[migration.Version] &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
-			continue
-		}
+	for _, migration := range all[:conversion] {
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 				return err
@@ -119,6 +116,22 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 		t.Fatalf("start the runs in legacy mode: %v", err)
 	}
 	return pool, st
+}
+
+func legacyWaitRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
+	t.Helper()
+	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Generation: 1,
+		Phase: phase.Implementing, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
+	legacyRoot(t, pool, root.Key, root.Phase, nil, "in_progress")
+	return root
+}
+
+func legacyWaitChild(t *testing.T, pool *pgxpool.Pool, child record.Issue) {
+	t.Helper()
+	execSQL(t, pool, `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, last_dispatch_seq,
+		repo, default_branch, github_repo) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		child.Key, child.Tree, child.Project, child.Title, child.Parent, string(child.Phase), int64(child.Generation), child.Status,
+		child.Rank, child.LastDispatchSeq, child.Repo, child.DefaultBranch, child.GitHubRepo)
 }
 
 func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
@@ -176,7 +189,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		t.Parallel()
 		pool, st := poolBeforeTheLegacyWaitConversion(t)
 		engine, _ := waitEngine()
-		root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
+		root := legacyWaitRoot(t, pool)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			ctx, gen := t.Context(), int64(root.Generation)
 			if err := seedLegacyAgentWaitPlan(ctx, tx, root, treeRoleToken(t, root.Key, claim.RoleArchitect), 1); err != nil {
@@ -216,14 +229,14 @@ func TestADeployConvertsANonRootAgentWaitToAHeldStart(t *testing.T) {
 	ctx := t.Context()
 	pool, st := poolBeforeTheLegacyWaitConversion(t)
 	engine, _ := waitEngine()
-	root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
+	root := legacyWaitRoot(t, pool)
 	owner := stepChildRecord("LEGION-209", phase.Implementing, nil)
-	seedIssue(t, pool, owner)
+	legacyWaitChild(t, pool, owner)
 	seedWakeClaimOf(t, pool, owner.Key, claim.RoleArchitect, "session-owner", 0)
 	architectLive(t, pool, owner.Key)
 	child := stepChildRecord("LEGION-210", phase.Testing, nil)
 	child.Parent = &owner.Key
-	seedIssue(t, pool, child)
+	legacyWaitChild(t, pool, child)
 	// This database predates the columns that the current plan writer requires.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := seedLegacyAgentWaitPlan(ctx, tx, child, treeRoleToken(t, owner.Key, claim.RoleArchitect), 2); err != nil {

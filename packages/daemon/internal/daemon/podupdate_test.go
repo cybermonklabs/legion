@@ -646,6 +646,16 @@ func TestPodUpdateReplacesThePodOnlyOnceEveryBlockingClaimHasAnswered(t *testing
 		t.Errorf("the implementer's reported head = %q, want a1b2c3d", c.UpdateHead)
 	}
 
+
+	rig.clockAt(podUpdateBound.Add(time.Minute))
+	rig.sweepSettled()
+	if calls := rig.replacements(); len(calls) != 0 {
+		t.Fatalf("ReplacePod called %d times while the worker still held it after the former bound", len(calls))
+	}
+	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound {
+		t.Fatalf("the worker's round = %q after the former bound, want %q", c.UpdateRound, podUpdateRound)
+	}
+
 	rig.signal(claim.RoleTester, "")
 	rig.tick()
 
@@ -758,6 +768,16 @@ func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 		t.Fatalf("the implementer's round = %q, want it still open while it works", c.UpdateRound)
+	}
+
+
+	rig.clockAt(podUpdateBound.Add(time.Minute))
+	rig.sweepSettled()
+	if calls := rig.replacements(); len(calls) != 0 {
+		t.Fatalf("ReplacePod called %d times while the worker still held it after the former bound", len(calls))
+	}
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
+		t.Fatalf("the worker's round = %q after the former bound, want %q", c.UpdateRound, podUpdateRound)
 	}
 
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: rig.tokens[claim.RoleImplementer]})

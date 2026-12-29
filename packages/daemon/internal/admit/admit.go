@@ -2477,9 +2477,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						waits.stop(line[at : at+1])
 						continue
 					}
-					if kind != signals.PassTick {
-						pg.OnCommit(ctx, func() { a.taskAdmissionOwed(issue.Key) })
-					}
+					pg.OnCommit(ctx, func() { a.taskAdmissionOwed(issue.Key) })
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
 					stopped = true
@@ -3098,6 +3096,13 @@ func (a *Admission) Holds() uint64 {
 	return a.holds
 }
 
+// HoldTarget snapshots the hold version and its required stream position.
+func (a *Admission) HoldTarget() (uint64, int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.holds, a.target
+}
+
 type heldSummary struct {
 	summary intake.DispatchIssue
 	stamp   uint64
@@ -3188,7 +3193,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[string]heldSummary {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.pending) == 0 || !position.Reached(a.target) {
+	if len(a.pending) == 0 || (position.HoldVersion != 0 && position.HoldVersion != a.holds) || !position.Reached(a.target) {
 		return nil
 	}
 	return maps.Clone(a.pending)
@@ -3457,7 +3462,10 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 			continue
 		}
 		run := read.runs[held.token]
-		if !agentMissing(run.Claim) {
+		failedAdmission := held.issue.Phase == phase.Admitted && record.InWorkflow(held.issue) &&
+			!held.issue.AwaitingPerson() && run.Claim != nil && run.Claim.State == supervise.StateFailed &&
+			!run.Claim.StopHolds() && workflow.ActingStop(run, held.root) == 0
+		if !agentMissing(run.Claim) && !failedAdmission {
 			continue
 		}
 		entry := read.architects[held.issue.Key]

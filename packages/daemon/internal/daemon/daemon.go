@@ -438,6 +438,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if plan.launchRounds != nil {
 		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
+		plan.launchRounds.check = s.workerEvictionDue
 	}
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)

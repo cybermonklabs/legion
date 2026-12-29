@@ -25,7 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"%d bytes (413 REQUEST_TOO_LARGE), stored as sent with each CR LF and lone CR of its whitespace written as "+
 			"a line feed; a phase string that is not such a slug, a body "+
 			"string that is not one JSON object, or no body, is 400 HANDOFF_INPUT, and a phase or a body that is "+
-			"neither a JSON string nor null 400 INVALID_JSON. The record is the phase's next version, from 1; a "+
+			"neither a JSON string nor null 400 INVALID_JSON. An ask block in a field rendered as Markdown "+
+			"is refused with 400 DECISION_BLOCK_IN_BODY. Put examples in a fenced code block. "+
+			"The record is the phase's next version, from 1; a "+
 			"closed issue is 409 ISSUE_CLOSED. No phase waits for the check states its issue's results changed, as "+
 			"POST /api/v1/issues/{key}/handoffs/{phase} does not, and this build never answers 503 "+
 			"CHECK_STATES_UNSETTLED, the refusal of a release whose test handoff waits for them. No handoff stores "+
@@ -40,9 +42,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		BodyLimit: handoffBodyLimit,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
+			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal, bodyDecisionBlockRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
 		},
-		DecisionBlockExempt: handoffExemption,
 	}
 })

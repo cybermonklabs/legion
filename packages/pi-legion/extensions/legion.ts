@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { daemonContract } from "@legion/contracts/daemon-contract";
+import { LegionWaitSignalDelivery } from "@legion/contracts/legion-api";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -833,7 +834,16 @@ export default function legionExtension(pi: PiApi): void {
         typeof details.dedupe_key === "string"
           ? details.dedupe_key
           : undefined;
-      await phaseReminder.news(key);
+      const signal = LegionWaitSignalDelivery.safeParse(
+        typeof details === "object" && details !== null && "waitEvent" in details
+          ? details.waitEvent
+          : undefined
+      );
+      await phaseReminder.news(
+        key,
+        undefined,
+        signal.success ? { signal: signal.data } : undefined
+      );
     } else if (isInbound(message)) phaseReminder.apply({ kind: "inbound" });
     else {
       const own = reminderCardText(message);
@@ -978,7 +988,7 @@ export default function legionExtension(pi: PiApi): void {
         },
         controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
         onUpdateAnswered,
-        onWaitDeclared: (_context, id) => phaseReminder.waitDeclared(id),
+        onWaitDeclared: (_context, id, view) => phaseReminder.waitDeclared(id, { view }),
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),

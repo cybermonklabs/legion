@@ -88,6 +88,17 @@ func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 }
 
 func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, a claim.SessionActivity) (bool, error) {
+	return s.putClaimActivity(ctx, token, generation, "", nil, a)
+}
+
+func (s *Store) PutRegisteredClaimActivity(ctx context.Context, token claim.Token, generation uint64, session string, capability []byte, a claim.SessionActivity) (bool, error) {
+	if session == "" || len(capability) == 0 {
+		return false, nil
+	}
+	return s.putClaimActivity(ctx, token, generation, session, capability, a)
+}
+
+func (s *Store) putClaimActivity(ctx context.Context, token claim.Token, generation uint64, session string, capability []byte, a claim.SessionActivity) (bool, error) {
 	if generation > math.MaxInt64 {
 		return false, nil
 	}
@@ -102,6 +113,18 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 	}
 	var known bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if capability != nil {
+			var live bool
+			err := tx.QueryRow(ctx, `select true from claims where token = $1 and generation = $2
+				and session = $3 and capability_hash = $4 and locator is not null and not over for no key update`,
+				token, int64(generation), session, capability).Scan(&live)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
 		return tx.QueryRow(ctx, `with reported as (
 			update claims set activity_at = $2, activity_background = $3,
 				activity_background_since = case when not $3 then null

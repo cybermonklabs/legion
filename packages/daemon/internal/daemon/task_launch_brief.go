@@ -40,6 +40,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	definition := taskLaunchDefinition(snapshot, attempt)
 	var text strings.Builder
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
+	for _, link := range attempt.PriorMergeURLs {
+		fmt.Fprintf(&text, "\n\n[Earlier protected merge](%s)", link)
+	}
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
 	}
@@ -76,6 +79,22 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 				fmt.Fprintf(&text, "Input report %s (attempt %s, launch %d).\n", r.ID, r.Run, r.Launch)
 			}
 			text.WriteString(r.Body)
+		}
+	}
+	for _, input := range attempt.Definition.DependencyInputs {
+		fmt.Fprintf(&text, "\n\nDependency %s", input.Issue)
+		if input.TaskKey != "" {
+			fmt.Fprintf(&text, " task %s", input.TaskKey)
+		}
+		if input.Repository != "" {
+			fmt.Fprintf(&text, " in %s", input.Repository)
+		}
+		if input.Revision != "" {
+			fmt.Fprintf(&text, " at revision %s", input.Revision)
+		}
+		text.WriteByte('.')
+		if input.TaskKey == "" && input.Evidence != "" {
+			fmt.Fprintf(&text, "\n[Dispatch evidence](/api/v1/issues/%s/events?ids=%s)", url.PathEscape(input.Issue), url.QueryEscape(input.Evidence))
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)
@@ -149,6 +168,9 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 			fmt.Fprintf(text, " at revision %s", r.Commit)
 		}
 		fmt.Fprintf(text, ".\n[Report receipt](%s)\n\n%s", taskBriefReportPath(snapshot.Issue, source.ID, id), r.Summary)
+		if len(source.FailedChecks) != 0 {
+			fmt.Fprintf(text, "\n\nApplicable checks that failed: %s.", strings.Join(source.FailedChecks, ", "))
+		}
 		if r.Body != "" {
 			fmt.Fprintf(text, "\n\n%s", r.Body)
 		}

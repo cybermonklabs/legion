@@ -2861,8 +2861,8 @@ const WAITING_TESTER = {
   claimToken: roleToken("legion", "LEGION-208", "tester"),
 };
 
-function waitGolden() {
-  return daemonFixture("wait.json") as {
+function waitGolden(file = "wait.json") {
+  return daemonFixture(file) as {
     readonly wait: {
       readonly id: string;
       readonly issue: string;
@@ -2874,7 +2874,11 @@ function waitGolden() {
   };
 }
 
-function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): RegisteredTool {
+function waitingTool(
+  daemon: () => LegionDaemonClient,
+  declared: string[],
+  session: LegionToolSession = WAITING_TESTER,
+): RegisteredTool {
   return createLegionTool({
     pi,
     daemon,
@@ -2886,7 +2890,7 @@ function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): Regi
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
     dispatch: noDispatch,
-    session: () => WAITING_TESTER,
+    session: () => session,
   });
 }
 
@@ -2980,6 +2984,44 @@ test("declare_wait that the daemon refuses tells the host of no wait, and the ag
       },
     ],
   ]);
+});
+
+test("the architect's issue check wait reaches the daemon and retains its returned id", async () => {
+  const architect = {
+    ...claimSession("architect"),
+    claimToken: roleToken("legion", "LEGION-208", "architect"),
+  };
+  const golden = waitGolden("issue-check-wait.json");
+  const head = "b".repeat(40);
+  const input = {
+    op: "declare_wait" as const,
+    waiting_on: golden.wait.waitingOn,
+    wake_at: golden.wait.wakeAt,
+    check: "integration",
+    head,
+  };
+  for (const bad of [true, false]) {
+    const body = bad ? { wait: { ...golden.wait, task: "" } } : golden;
+    const { posted, daemon } = goldenDaemon({ "/legion/v1/claims/wait": { status: 200, body } });
+    const declared: string[] = [];
+    const result = await waitingTool(daemon, declared, architect).execute("", input, undefined, undefined, context());
+    expect(posted).toEqual([["/legion/v1/claims/wait", {
+      claimToken: architect.claimToken,
+      sessionId: architect.sessionID,
+      secret: CLAIM_SECRET,
+      waitingOn: golden.wait.waitingOn,
+      wakeAt: golden.wait.wakeAt,
+      check: "integration",
+      head,
+    }]]);
+    if (bad) {
+      expect(result).toMatchObject({ isError: true });
+      expect(declared).toEqual([]);
+    } else {
+      expect(result.details).toEqual(golden);
+      expect(declared).toEqual([golden.wait.id]);
+    }
+  }
 });
 
 function legionState(overrides: Record<string, unknown> = {}): LegionState {

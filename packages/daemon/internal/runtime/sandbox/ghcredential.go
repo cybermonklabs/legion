@@ -173,7 +173,7 @@ type cacheCredentials struct {
 }
 
 func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCache func(boot *corev1.Secret) cacheCredentials) {
-	name := secretName(pod.Name)
+	name := secretName(podSecretBase(pod.Name, pod.Spec))
 	failed := func(err error) {
 		r.log.Warn("sandbox runtime: provisioning token refresh failed", "sandbox", pod.Name, "repo", repo.String(), "err", err)
 	}
@@ -437,7 +437,7 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, repo ghrepo.Repository, bundles *appauth.Bundles, write slotWrite) (slotCredential, claim.Role, error) {
 	var role claim.Role
 	launcher := launcherOf(slot)
-	name := roleSecretName(pod.Name, launcher)
+	name := roleSecretName(podSecretBase(pod.Name, pod.Spec), launcher)
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	for retried := false; ; retried = true {
 		secret, err := secrets.Get(ctx, name, metav1.GetOptions{})

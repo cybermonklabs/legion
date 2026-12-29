@@ -1,16 +1,21 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCustomTesterWaitsForTheCheckAtItsBoundRevisionNotCI(t *testing.T) {
@@ -19,6 +24,7 @@ func TestCustomTesterWaitsForTheCheckAtItsBoundRevisionNotCI(t *testing.T) {
 	attempt := f.take(t, "test", f.team)
 	worker := f.worker(t, "session-probe")
 	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 	proof := checkStateAt{check: "proof", state: "no", reason: "no_result", version: 1}
 	ci := checkStateAt{check: "build", state: "no", reason: "no_result", ciCase: "not_completed", version: 1}
 	f.publishAt(t, taskWorkflowHead, nil, proof, ci)
@@ -52,6 +58,7 @@ func TestTaskTesterReportRequiresAnApplicableCheckSet(t *testing.T) {
 	attempt := f.take(t, "test", f.team)
 	worker := f.worker(t, "session-tester")
 	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 	pass := checkStateAt{check: "proof", state: "yes", version: 1}
 	const otherPull = 71
 	writeHead(t, f.database, settlementRepo, otherPull, taskWorkflowHead, "open", f.issue.Key)
@@ -60,6 +67,456 @@ func TestTaskTesterReportRequiresAnApplicableCheckSet(t *testing.T) {
 	f.requireStoredDecision(t, receipt.ID, "waiting")
 	publishTesterHeads(t, f, taskTesterHead(taskWorkflowHead, settlementPull, pass))
 	f.requireStoredDecision(t, receipt.ID, "pass")
+}
+
+func TestNativeTesterIgnoresSubmittedFailureWhenChecksPass(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		check []checkStateAt
+	}{
+		{name: "empty_scope"},
+		{name: "passing_check", check: []checkStateAt{{check: "proof", version: 1, state: "yes"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTaskSettlementFixture(t,
+				map[string]any{"id": "test", "role": "tester"},
+				map[string]any{"id": "review", "role": "reviewer", "needs": []string{"test"}})
+			attempt := f.take(t, "test", f.team)
+			worker := f.worker(t, "session-tester")
+			binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+			f.publishAt(t, taskWorkflowHead, nil, tc.check...)
+
+			facts := report.Facts{Summary: "Completed the test", Commit: taskWorkflowHead, Verdict: "fail", Body: "{}"}
+			receipt := f.reportFor(t, attempt, binding, worker, facts)
+			f.requireStoredDecision(t, receipt.ID, "pass")
+			view := f.workflow(t)
+			if !taskSlotIn(t, view, "review").Ready || len(view.FailureRounds) != 0 {
+				t.Fatalf("the submitted verdict changed the successor or opened a failure round: %+v", view)
+			}
+			if replay := f.reportFor(t, attempt, binding, worker, facts); replay.ID != receipt.ID {
+				t.Fatalf("replay returned receipt %s, want %s", replay.ID, receipt.ID)
+			}
+			notices := taskNoticeDeliveries(t, f)
+			if len(notices) != 1 || notices[0].Target != "session:"+worker.Token || !strings.Contains(notices[0].Body, "VERDICT_NOT_TAKEN") {
+				t.Fatalf("tester notices = %+v, want one unused-verdict notice to %s", notices, worker.Token)
+			}
+		})
+	}
+}
+
+func TestNativeTesterWithoutReportedCommitUsesItsPullHeadAtCompletion(t *testing.T) {
+	nativeTesterUsesCompletionHead(t, "")
+}
+
+func TestNativeTesterUsesItsReportedCommitAtCompletion(t *testing.T) {
+	nativeTesterUsesCompletionHead(t, lifecycleNextHead)
+}
+
+func nativeTesterUsesCompletionHead(t *testing.T, commit string) {
+	t.Helper()
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	attempt := f.take(t, "test", f.team)
+	worker := f.worker(t, "session-tester")
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	if commit != "" {
+		const other = "different/widgets"
+		writeHead(t, f.database, other, settlementPull, commit, "open", f.issue.Key)
+		verifyFixturePullRepository(t, f.database, other, settlementPull)
+		unrelated := taskTesterHead(commit, settlementPull, checkStateAt{check: "proof", version: 1, state: "yes"})
+		unrelated.repo = other
+		publishTesterHeads(t, f, unrelated)
+		wantStatus(t, "refuse the same number and reported revision from another repository",
+			f.submit(t, attempt, binding, worker, report.Facts{Summary: "Tested a different pull", Commit: commit, Body: "{}"}), http.StatusConflict)
+	}
+	writeHead(t, f.database, settlementRepo, settlementPull, lifecycleNextHead, "open", f.issue.Key)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	failed := checkStateAt{check: "proof", version: 1, state: "no", reason: "fail"}
+	passed := checkStateAt{check: "proof", version: 1, state: "yes"}
+	publishTesterHeads(t, f, taskTesterHead(taskWorkflowHead, settlementPull, failed),
+		taskTesterHead(lifecycleNextHead, settlementPull, passed))
+
+	facts := report.Facts{Summary: "Completed after the pull advanced", Commit: commit, Body: "{}"}
+	receipt := f.reportFor(t, attempt, binding, worker, facts)
+	f.requireStoredDecision(t, receipt.ID, "pass")
+	if !receipt.Facts.SameAs(facts) {
+		t.Fatalf("the receipt changed the submitted facts: got %+v, want %+v", receipt.Facts, facts)
+	}
+	movedAgain := strings.Repeat("b", 40)
+	writeHead(t, f.database, settlementRepo, settlementPull, movedAgain, "open", f.issue.Key)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	publishTesterHeads(t, f, taskTesterHead(lifecycleNextHead, settlementPull, passed),
+		taskTesterHead(movedAgain, settlementPull, failed))
+	if replay := f.reportFor(t, attempt, binding, worker, facts); replay.ID != receipt.ID || !replay.Facts.SameAs(facts) {
+		t.Fatalf("replay selected a different subject: first %+v, replay %+v", receipt, replay)
+	}
+	if tested := taskAttemptIn(t, f.workflow(t), attempt); !tested.PassStands {
+		t.Fatalf("the later pull head invalidated the test of its completion head: %+v", tested)
+	}
+}
+
+func TestBoundNativeTesterRefusesTheSiblingPullAtTheSameHead(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	attempt := f.take(t, "test", f.team)
+	worker := f.worker(t, "session-tester")
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	const sibling = settlementPull + 1
+	f.serveTaskPullIdentity(settlementRepo, sibling)
+	writeHead(t, f.database, settlementRepo, sibling, taskWorkflowHead, "open", f.issue.Key)
+	verifyFixturePullRepository(t, f.database, settlementRepo, sibling)
+	seedExec(t, f.database, "attribute the sibling pull independently",
+		`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`,
+		settlementRepo, sibling)
+
+	wantStatus(t, "refuse a sibling pull named by a tester bound to a different pull",
+		f.submit(t, attempt, binding, worker, report.Facts{Summary: "Tested the sibling pull", Commit: taskWorkflowHead, Body: "{}",
+			PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: sibling}}), http.StatusConflict)
+	got := taskAttemptIn(t, f.workflow(t), attempt)
+	if got.LatestLaunch() == nil || got.LatestLaunch().Placement == nil ||
+		got.LatestLaunch().Placement.PullRequest != settlementPull || got.Report != nil {
+		t.Fatalf("expected a live launch still bound to pull %d with no report: %+v", settlementPull, got)
+	}
+}
+
+func TestNativeTesterWithoutReportedCommitSatisfiesTheMergeGateAtItsTestedHead(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	seedExec(t, f.database, "attribute the exact pull to the issue", `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key)
+	author := f.worker(t, "session-author")
+	work := f.take(t, "work", f.team)
+	f.reportFor(t, work, f.confirmAt(t, work, author, taskWorkflowHead), author, report.Facts{
+		Summary: "Completed the work", Commit: taskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+	})
+	gate := NewGateReader(f.served.deps, nil)
+	verdict := func() []string {
+		t.Helper()
+		result, err := gate.ResultsAt(t.Context(), f.issue.Key, taskWorkflowHead, settlementRepo, "", settlementPull)
+		if err != nil || !result.Read {
+			t.Fatalf("read the managed merge gate for the exact pull: %+v, %v", result, err)
+		}
+		return result.Failing
+	}
+	if before := verdict(); !slices.Contains(before, "independent_pass:work") {
+		t.Fatalf("the gate had no independent pass before the tester reported, got %v", before)
+	}
+	tester := f.worker(t, "session-tester")
+	test := f.take(t, "test", f.team)
+	binding := f.confirmAt(t, test, tester, taskWorkflowHead)
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "proof", version: 1, state: "yes"})
+	receipt := f.reportFor(t, test, binding, tester, report.Facts{Summary: "Checked the pull", Body: "{}"})
+	f.requireStoredDecision(t, receipt.ID, "pass")
+	if receipt.Commit != "" {
+		t.Fatalf("the receipt acquired a commit the tester did not submit: %+v", receipt)
+	}
+	if after := verdict(); len(after) != 0 {
+		t.Fatalf("the standing tester at %s should satisfy the managed gate, which still reports %v", taskWorkflowHead, after)
+	}
+}
+
+func TestNativeTesterWithoutATestedHeadNotifiesTheArchitectOnce(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester", "workspace": "issue"})
+	owner := f.worker(t, "session-architect")
+	wantStatus(t, "register the issue architect", f.call(t, http.MethodPut, "/role-holder-session-set", f.daemon,
+		map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+	attempt := f.take(t, "test", f.team)
+	worker := f.worker(t, "session-headless-tester")
+	binding := f.confirmRevision(t, attempt, worker, "")
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "unrelated-proof", version: 1, state: "yes"})
+
+	facts := report.Facts{Summary: "The report has no tested commit", Body: "{}"}
+	first := f.reportFor(t, attempt, binding, worker, facts)
+	if replay := f.reportFor(t, attempt, binding, worker, facts); replay.ID != first.ID {
+		t.Fatalf("replay returned receipt %s, want %s", replay.ID, first.ID)
+	}
+	if got := taskAttemptIn(t, f.workflow(t), attempt); got.Decision != report.TaskWaiting || got.CheckSerial != 0 {
+		t.Fatalf("the headless report has decision %s and serial %d, want waiting and no serial", got.Decision, got.CheckSerial)
+	}
+	notices := taskNoticeDeliveries(t, f)
+	if len(notices) != 1 || notices[0].Target != "session:"+owner.Token || !strings.Contains(notices[0].Body, first.ID) {
+		t.Fatalf("headless report notices = %+v, want one notice of %s to %s", notices, first.ID, owner.Token)
+	}
+}
+
+func TestNativeTesterHeadlessNoticeReachesTheArchitectWhoseWriteWasWaiting(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester", "workspace": "issue"})
+	owner := f.worker(t, "session-arriving-architect")
+	worker := f.worker(t, "session-headless-tester")
+	attempt := f.take(t, "test", f.team)
+	binding := f.confirmRevision(t, attempt, worker, "")
+	reportRequest := f.reportRequest(t, attempt, worker, report.Submission{Launch: 1, BindingID: binding,
+		Facts: report.Facts{Summary: "No checkout was available", Body: "{}"}}, uuid.NewString())
+	roleRequest := f.requestFor(t, http.MethodPut, "/role-holder-session-set", f.daemon,
+		map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: owner.Token}}})
+
+	ctx := t.Context()
+	held, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(ctx)
+	if _, err := held.Exec(ctx, `lock table workflow_run_reports in share mode`); err != nil {
+		t.Fatal(err)
+	}
+	waiter := func(blocker int, locktype string) (int, bool) {
+		var pid int
+		if err := f.database.Pool.QueryRow(ctx, `select coalesce(min(l.pid), 0)
+			from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where not l.granted and a.datname = current_database()
+				and l.locktype = $2 and $1 = any(pg_blocking_pids(l.pid))`, blocker, locktype).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid, pid != 0
+	}
+	reports := make(chan *httptest.ResponseRecorder, 1)
+	go func() { reports <- f.serve(reportRequest) }()
+	reportPID := testwait.UntilBeforeAnswer(t, "the tester to hold the issue lock and wait for the receipt table",
+		"the tester report", reports, func() (int, bool) { return waiter(int(held.Conn().PgConn().PID()), "relation") })
+	roles := make(chan *httptest.ResponseRecorder, 1)
+	go func() { roles <- f.serve(roleRequest) }()
+	testwait.UntilBeforeAnswer(t, "the role publication transaction to wait on the tester's owner lock",
+		"the architect publication", roles, func() (int, bool) { return waiter(reportPID, "advisory") })
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "the tester commits while the architect is vacant",
+		testwait.Receive(t, "the tester report", reports), http.StatusOK))
+	wantStatus(t, "the architect claims the role after the tester commits",
+		testwait.Receive(t, "the architect publication", roles), http.StatusOK)
+	if notices := taskNoticeDeliveries(t, f); len(notices) != 1 || notices[0].Target != "session:"+owner.Token ||
+		!strings.Contains(notices[0].Body, receipt.ID) {
+		t.Fatalf("the queued architect's publication left notices %+v, want one to %s identifying %s", notices, owner.Token, receipt.ID)
+	}
+}
+
+func TestNativeTesterWaitsForTheMissingCheckAndNamesEveryFailure(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	worker := f.worker(t, "session-tester")
+	test := f.take(t, "test", f.team)
+	binding := f.confirmAt(t, test, worker, taskWorkflowHead)
+	failed := checkStateAt{check: "second-proof", state: "no", reason: "fail", version: 1}
+	missing := checkStateAt{check: "first-proof", state: "no", reason: "no_result", version: 1}
+	ci := checkStateAt{check: "declared-build", state: "no", reason: "fail", ciCase: "failure", version: 1}
+	f.publishAt(t, taskWorkflowHead, nil, failed, missing, ci)
+	receipt := f.reportFor(t, test, binding, worker,
+		report.Facts{Summary: "Testing is complete", Commit: taskWorkflowHead, Body: "{}"})
+	f.requireStoredDecision(t, receipt.ID, "waiting")
+	if before := f.workflow(t); taskSlotIn(t, before, "test").Attempt != test || len(before.FailureRounds) != 0 {
+		t.Fatalf("the missing result started a failure round: %+v", before)
+	}
+
+	missing.reason = "fail"
+	f.publishAt(t, taskWorkflowHead, nil, failed, missing, ci)
+	f.requireStoredDecision(t, receipt.ID, "fail")
+	after := f.workflow(t)
+	if got := taskAttemptIn(t, after, test).FailedChecks; !slices.Equal(got, []string{"first-proof", "second-proof"}) {
+		t.Fatalf("failed testing checks = %v, want both manual failures and no CI check", got)
+	}
+}
+
+func TestNativeTesterSettlesAnAlreadyFailedCheckOnSubmission(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	attempt := f.take(t, "test", f.team)
+	worker := f.worker(t, "session-tester")
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "failed-proof", state: "no", reason: "fail", version: 1})
+
+	receipt := f.reportFor(t, attempt, binding, worker,
+		report.Facts{Summary: "Checked the exact pull head", Commit: taskWorkflowHead, Body: "{}"})
+	f.requireStoredDecision(t, receipt.ID, "fail")
+	if got := taskAttemptIn(t, f.workflow(t), attempt).FailedChecks; !slices.Equal(got, []string{"failed-proof"}) {
+		t.Fatalf("the immediate verdict named failed checks %v, want failed-proof", got)
+	}
+}
+
+func TestLegacyWaitingTesterStillSettlesOnAKnownFailure(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	attempt := f.take(t, "test", f.team)
+	worker := f.worker(t, "session-legacy-tester")
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	pending := checkStateAt{check: "pending-proof", state: "no", reason: "no_result", version: 1}
+	failure := checkStateAt{check: "other-proof", state: "no", reason: "no_result", version: 1}
+	f.publishAt(t, taskWorkflowHead, nil, pending, failure)
+	receipt := f.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Recorded by the earlier release",
+		Commit: taskWorkflowHead, Body: "{}"})
+	f.requireStoredDecision(t, receipt.ID, "waiting")
+	seedExec(t, f.database, "retain the pre-native receipt shape",
+		`update workflow_run_reports set tested_head = null, testing_notice_due_at = null where issue_key = $1 and id = $2`,
+		f.issue.Key, receipt.ID)
+	failure.reason = "fail"
+	f.publishAt(t, taskWorkflowHead, nil, pending, failure)
+	f.requireStoredDecision(t, receipt.ID, "fail")
+}
+
+func TestNativeTesterUsesAReportedFormerHeadOfItsBoundPull(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	attempt := f.take(t, "test", f.team)
+	worker := f.worker(t, "session-tester")
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	writeHead(t, f.database, settlementRepo, settlementPull, lifecycleNextHead, "open", f.issue.Key)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	next := strings.Repeat("b", 40)
+	pushed := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
+		Repo: settlementRepo, Number: settlementPull, State: "open", HeadSHA: next, HeadRef: "legion/work", BaseRef: "main",
+		VerifiedHeadRepository: settlementRepo, IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true,
+		EventAt: &pushed, FromEvent: true, Before: lifecycleNextHead,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	current, err := workflowstore.ReadTaskPullHead(t.Context(), f.database.Pool, settlementRepo, settlementPull)
+	repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
+	if err != nil || current.Head != next || current.InRepository == nil || !*current.InRepository ||
+		current.RepositoryID != repositoryID || current.PullRequestID != pullID {
+		t.Fatalf("the synchronize event did not retain verified pull identity at %s: %+v, %v", next, current, err)
+	}
+	var former bool
+	if err := f.database.Pool.QueryRow(t.Context(), `select exists(select from pull_request_former_heads
+		where repo = $1 and number = $2 and head_sha = $3)`, settlementRepo, settlementPull, lifecycleNextHead).Scan(&former); err != nil || !former {
+		t.Fatalf("the synchronize event did not retain %s as a former head of the bound pull: %t, %v", lifecycleNextHead, former, err)
+	}
+	publishTesterHeads(t, f,
+		taskTesterHead(lifecycleNextHead, settlementPull, checkStateAt{check: "proof", state: "yes", version: 1}),
+		taskTesterHead(next, settlementPull, checkStateAt{check: "proof", state: "no", reason: "fail", version: 1}))
+	result := f.reportFor(t, attempt, binding, worker, report.Facts{
+		Summary: "The test ran at the former head before the pull moved", Commit: lifecycleNextHead, Body: "{}"})
+	f.requireStoredDecision(t, result.ID, "pass")
+}
+
+func TestNativeTesterLeavesTestDeclaredChecksToCI(t *testing.T) {
+	for _, declared := range []checkStateAt{
+		{check: "tagged-target", state: "no", reason: "no_result", ciCase: "test_not_run", version: 1},
+		{check: "tagged-target", state: "no", reason: "fail", ciCase: "test_fail", version: 1},
+		{check: "tagged-target", state: "unknown", reason: "pass_and_fail", ciCase: "test_unknown", version: 1},
+	} {
+		t.Run(declared.ciCase, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+			worker := f.worker(t, "session-tester")
+			attempt := f.take(t, "test", f.team)
+			binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+			manual := checkStateAt{check: "manual-proof", state: "yes", version: 1}
+			f.publishAt(t, taskWorkflowHead, nil, declared, manual)
+			first := f.reportFor(t, attempt, binding, worker,
+				report.Facts{Summary: "Completed the manual check", Commit: taskWorkflowHead, Body: "{}"})
+			f.requireStoredDecision(t, first.ID, "pass")
+			view := f.workflow(t)
+			if len(view.Checks) != 1 || view.Checks[0].Head != taskWorkflowHead ||
+				!slices.ContainsFunc(view.Checks[0].Checks, func(check workflowstore.TaskCheck) bool {
+					return check.ID == declared.check && check.CI == declared.ciCase
+				}) {
+				t.Fatalf("published checks do not include the declared target's %s result: %+v", declared.ciCase, view.Checks)
+			}
+			if got := taskAttemptIn(t, view, attempt).CheckSerial; got != view.Checks[0].Serial {
+				t.Fatalf("the report stores serial %d, want the published serial %d", got, view.Checks[0].Serial)
+			}
+			manual.state, manual.reason = "no", "fail"
+			f.publishAt(t, taskWorkflowHead, nil, declared, manual)
+			f.requireStoredDecision(t, first.ID, "fail")
+			if got := taskAttemptIn(t, f.workflow(t), attempt).FailedChecks; !slices.Equal(got, []string{manual.check}) {
+				t.Fatalf("the same scope named these failures %v, want %s alone", got, manual.check)
+			}
+		})
+	}
+}
+
+func TestNativeTesterWaitNoticeSurvivesRestartAndDoesNotRepeat(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	owner := f.worker(t, "session-architect")
+	wantStatus(t, "register the issue architect", f.call(t, http.MethodPut, "/role-holder-session-set", f.daemon,
+		map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+	worker := f.worker(t, "session-tester")
+	attempt := f.take(t, "test", f.team)
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	missing := checkStateAt{check: "a-missing-proof", state: "no", reason: "no_result", version: 1}
+	f.publishAt(t, taskWorkflowHead, nil, missing)
+	facts := report.Facts{Summary: "The independent check has yet to arrive", Commit: taskWorkflowHead, Body: "{}"}
+	receipt := f.reportFor(t, attempt, binding, worker, facts)
+	f.requireStoredDecision(t, receipt.ID, "waiting")
+	// An older Dispatch settler can consume generic check marks during a rolling release.
+	seedExec(t, f.database, "consume the old settler's generic marks",
+		`delete from check_states_owed where issue_key = $1`, f.issue.Key)
+	f.settler = newCheckStatesSettler(f.served.deps, nil, checkStatesTestSchedule, checkStatesHooks{})
+	wait, scheduled, err := f.settler.nextDue(t.Context())
+	if err != nil || !scheduled || wait.Seconds() <= 590 || wait.Seconds() > 600 {
+		t.Fatalf("restarted settler schedules tester notice in %s, scheduled %t, error %v, want ten minutes from acceptance", wait, scheduled, err)
+	}
+	settle := func() {
+		t.Helper()
+		marks, failures, err := dueMarksOf(t.Context(), f.database.Pool, f.issue.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := taskTesterHead(taskWorkflowHead, settlementPull, missing)
+		if _, err := f.settler.publish(t.Context(), f.issue.Key, marks, failures, checkStatesComputed{
+			artifact: &f.issue.Document, pullScopeOwed: f.scopeMarks(t), heads: []headStates{set},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settle()
+	if notices := taskNoticeDeliveries(t, f); len(notices) != 0 {
+		t.Fatalf("the architect got a notice before the deadline: %+v", notices)
+	}
+	seedExec(t, f.database, "advance only the persisted tester deadline",
+		`update workflow_run_reports set testing_notice_due_at = clock_timestamp() where issue_key = $1 and id = $2`, f.issue.Key, receipt.ID)
+	due, err := f.settler.owedIssues(t.Context())
+	if err != nil || !slices.Contains(due, f.issue.Key) {
+		t.Fatalf("tester notice after generic wake removal: due issues %v, error %v, want %s", due, err, f.issue.Key)
+	}
+	settle()
+	if replay := f.reportFor(t, attempt, binding, worker, facts); replay.ID != receipt.ID {
+		t.Fatalf("replay returned receipt %s, want %s", replay.ID, receipt.ID)
+	}
+	seedExec(t, f.database, "wake the same issue again", `select check_states_owe($1)`, f.issue.Key)
+	settle()
+	notices := taskNoticeDeliveries(t, f)
+	if len(notices) != 1 || notices[0].Target != "session:"+owner.Token ||
+		!strings.Contains(notices[0].Body, receipt.ID) || !strings.Contains(notices[0].Body, "a-missing-proof") {
+		t.Fatalf("notices after deadline and replay = %+v, want one named check notice for receipt %s", notices, receipt.ID)
+	}
+	f.requireStoredDecision(t, receipt.ID, "waiting")
+	missing.state, missing.reason = "yes", ""
+	f.publishAt(t, taskWorkflowHead, nil, missing)
+	f.requireStoredDecision(t, receipt.ID, "pass")
+}
+
+func TestNativeTesterDeadlineWakesWhenTheVacantArchitectRoleIsFilled(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	owner := f.worker(t, "session-architect-arrives")
+	worker := f.worker(t, "session-tester")
+	attempt := f.take(t, "test", f.team)
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "proof", state: "no", reason: "no_result", version: 1})
+	receipt := f.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Still waiting for the manual check",
+		Commit: taskWorkflowHead, Body: "{}"})
+	f.requireStoredDecision(t, receipt.ID, "waiting")
+	seedExec(t, f.database, "consume any generic check marks", `delete from check_states_owed where issue_key = $1`, f.issue.Key)
+	if wait, scheduled, err := f.settler.nextDue(t.Context()); err != nil || scheduled {
+		t.Fatalf("vacancy schedules notice in %s, scheduled %t, error %v", wait, scheduled, err)
+	}
+	conn, err := f.database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(t.Context(), `listen `+CheckStatesOwedChannel); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Exec(t.Context(), `unlisten `+CheckStatesOwedChannel)
+	wantStatus(t, "register the architect before the tester deadline", f.call(t, http.MethodPut, "/role-holder-session-set", f.daemon,
+		map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+	bounded, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if notice, err := conn.Conn().WaitForNotification(bounded); err != nil || notice.Channel != CheckStatesOwedChannel {
+		t.Fatalf("the new architect did not wake the sleeping check scheduler: %v %v", notice, err)
+	}
+	if wait, scheduled, err := f.settler.nextDue(t.Context()); err != nil || !scheduled || wait < 590*time.Second || wait > 600*time.Second {
+		t.Fatalf("reawakened settler schedules notice in %s, scheduled %t, error %v", wait, scheduled, err)
+	}
+	if notices := taskNoticeDeliveries(t, f); len(notices) != 0 {
+		t.Fatalf("the new architect got the notice before its deadline: %+v", notices)
+	}
 }
 
 func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
@@ -136,15 +593,26 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	other.state, other.reason = "yes", ""
 	publish(original, other, true)
 	f.requireStoredDecision(t, receipt.ID, "fail")
+	before := f.workflow(t)
+	if len(before.Attempts) != 2 || taskSlotIn(t, before, "work").Attempt != work ||
+		len(before.FailureRounds) != 1 || !slices.Equal(before.FailureRounds[0].Failed, []string{work}) {
+		t.Fatalf("publishing the failed check must keep the work selected and freeze its exact round: %+v", before)
+	}
+	architect := f.worker(t, "session-exact-testing-architect")
+	wantStatus(t, "register the architect before taking the tested work's retry",
+		f.call(t, http.MethodPut, "/role-holder-session-set", f.daemon,
+			map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+	before = f.workflow(t)
+	round := before.FailureRounds[0]
+	grant := decodeBody[report.TaskGrant](t, wantStatus(t, "take the tested work's retry",
+		f.retryAt(t, "work", architect.Token, before, report.TaskRetry{Attempt: work, Round: round.ID,
+			Reports: []string{receipt.ID}}), http.StatusOK))
 	after := f.workflow(t)
 	next := taskSlotIn(t, after, "work").Attempt
 	returned := taskAttemptIn(t, after, next)
-	// R25: a failure round waits only for running checks that attest the same attempts. The tester
-	// is the only one, so its failure finishes the round at once (FinishFailureRounds), and the
-	// snapshot, which lists open rounds alone, holds none. The work's next attempt carries the
-	// round's report as its findings, and the tester's own slot is not returned.
-	if next == work || returned.Previous != work || !slices.Equal(returned.Findings, []string{receipt.ID}) ||
-		len(after.FailureRounds) != 0 || taskSlotIn(t, after, "test").Attempt != test {
+	if len(after.Attempts) != 3 || next != grant.Attempt || next == work || returned.Previous != work ||
+		!slices.Equal(returned.Findings, []string{receipt.ID}) || len(after.FailureRounds) != 0 ||
+		taskSlotIn(t, after, "test").Attempt != test {
 		t.Fatalf("the original check did not return exactly the attested attempt %s: %+v", work, after)
 	}
 	var rounds int
@@ -382,12 +850,190 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "proof", state: "no", reason: "fail", version: 1})
 	requireImportedTaskReportReplay(t, f.taskWorkflowRig, binding, worker, old)
 	current := taskAttemptIn(t, f.workflow(t), attempt)
-	if !current.PassStands || current.CheckSerial != 0 || current.Report == nil || current.Report.ID != old.ID {
+	if current.Decision != "pass" || !current.PassStands || current.CheckSerial != 0 || current.Report == nil || current.Report.ID != old.ID {
 		t.Fatalf("imported tester's serial-less decision was replaced: original %+v, attempt %+v", old, current)
 	}
 }
 
 func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
+	testerReportsBeforeCheckFailure(t, []string{"left"}, false)
+}
+
+func TestNativeTesterSettlesACommonFailureWithoutNamingItsInputs(t *testing.T) {
+	testerReportsBeforeCheckFailure(t, nil, true)
+}
+
+func TestNativeTesterCannotReturnWorkOutsideItsFailingPull(t *testing.T) {
+	testNativeTesterReturnsItsActualFailedInput(t, false)
+}
+
+func TestNativeTesterUsesItsActualFailingPullAfterDelayedPublication(t *testing.T) {
+	testNativeTesterReturnsItsActualFailedInput(t, true)
+}
+
+func testNativeTesterReturnsItsActualFailedInput(t *testing.T, delayed bool) {
+	t.Helper()
+	f := newTaskSettlementFixture(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
+	const sibling = settlementPull + 1
+	f.serveTaskPullIdentity(settlementRepo, sibling)
+	writeHead(t, f.database, settlementRepo, sibling, taskWorkflowHead, "open", f.issue.Key)
+	seedExec(t, f.database, "give the two same-head pulls separate check scopes", `
+		update pull_request_heads set head_ref = case when number = $3 then 'left' else 'right' end
+		where repo = $1 and issue_key = $2`, settlementRepo, f.issue.Key, settlementPull)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	verifyFixturePullRepository(t, f.database, settlementRepo, sibling)
+	document := createIssueDocument(t, f.handler, f.issue.Key, "verification.md",
+		checkStatesBlock("left-proof", ciCheckOrdinary+` branches="left"`, "Exercise the left work.")+"\n"+
+			checkStatesBlock("right-proof", ciCheckOrdinary+` branches="right"`, "Exercise the right work."))
+
+	producer := f.worker(t, "session-implementer")
+	left := f.take(t, "left", f.team)
+	f.reportFor(t, left, f.confirmAt(t, left, producer, taskWorkflowHead), producer, report.Facts{
+		Summary: "Left work", Commit: taskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+	})
+	right := f.take(t, "right", f.team)
+	rightBinding := uuid.NewString()
+	wantStatus(t, "confirm the right producer's own pull", f.call(t, http.MethodPut, "/runs/"+right+"/launches/1"+durableReportBind, f.daemon, report.Binding{
+		TeamRun: f.team, Session: producer.Token, AgentKey: producer.Token, BindingID: rightBinding,
+		Repository: settlementRepo, PullRequest: sibling, Revision: taskWorkflowHead, ReadinessRevision: f.launchRevision(t, right),
+	}), http.StatusOK)
+	f.reportFor(t, right, rightBinding, producer, report.Facts{
+		Summary: "Right work", Commit: taskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: sibling},
+	})
+	attempt := f.take(t, "test", f.team)
+	tester := f.worker(t, "session-tester")
+	binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
+	leftProof := checkStateAt{check: "left-proof", version: 1, state: "no", reason: "fail"}
+	rightProof := checkStateAt{check: "right-proof", version: 1, state: "yes"}
+	set := headStates{repo: settlementRepo, head: taskWorkflowHead, verificationVersion: 1,
+		pullRequests: []int{settlementPull, sibling}, checks: []string{"left-proof", "right-proof"},
+		states: []checkStateAt{leftProof, rightProof}, pullChecks: []workflowstore.PullCheckScope{
+			{Repository: settlementRepo, Number: settlementPull, Branch: "left", Checks: []string{"left-proof"}},
+			{Repository: settlementRepo, Number: sibling, Branch: "right", Checks: []string{"right-proof"}},
+		}}
+	publish := func() {
+		t.Helper()
+		if _, err := f.settler.publish(t.Context(), f.issue.Key, nil, 0,
+			checkStatesComputed{artifact: &document.ID, pullScopeOwed: f.scopeMarks(t), heads: []headStates{set}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	facts := report.Facts{Summary: "Evidence from the left pull", Commit: taskWorkflowHead, Body: "{}", FailedTasks: []string{"right"}}
+	var receipt report.Receipt
+	if delayed {
+		set.states[0].reason = "no_result"
+		publish()
+		receipt = f.reportFor(t, attempt, binding, tester, facts)
+		f.requireStoredDecision(t, receipt.ID, "waiting")
+		set.states[0] = leftProof
+		publish()
+	} else {
+		publish()
+		requireRefused(t, f.submit(t, attempt, binding, tester, facts), http.StatusBadRequest, "RUN_REPORT_INPUT")
+		if view := f.workflow(t); taskAttemptIn(t, view, attempt).Report != nil ||
+			taskSlotIn(t, view, "left").Attempt != left || taskSlotIn(t, view, "right").Attempt != right {
+			t.Fatalf("an out-of-scope input nomination changed the work: %+v", view)
+		}
+		facts.FailedTasks = []string{"left"}
+		receipt = f.reportFor(t, attempt, binding, tester, facts)
+	}
+	f.requireStoredDecision(t, receipt.ID, "fail")
+	after := f.workflow(t)
+	standing := taskAttemptIn(t, after, attempt)
+	if standing.Report == nil || standing.Report.ID != receipt.ID || !standing.Report.Facts.SameAs(facts) {
+		t.Fatalf("settlement changed the original tester receipt for %s: %+v", attempt, standing.Report)
+	}
+	if len(after.Attempts) != 3 || taskSlotIn(t, after, "left").Attempt != left ||
+		taskSlotIn(t, after, "right").Attempt != right || len(after.Defects) != 0 {
+		t.Fatalf("recording the test must keep both attempts selected: %+v", after)
+	}
+	if delayed {
+		if standing.FailedInputs == nil || len(standing.FailedInputs) != 0 || len(after.FailureRounds) != 0 {
+			t.Fatalf("the original right nomination established no authorized return: report %+v, rounds %+v", standing, after.FailureRounds)
+		}
+		return
+	}
+	if !slices.Equal(standing.FailedInputs, []string{left}) || len(after.FailureRounds) != 1 ||
+		!slices.Equal(after.FailureRounds[0].Failed, []string{left}) {
+		t.Fatalf("the left nomination must establish an exact return basis: report %+v, rounds %+v", standing, after.FailureRounds)
+	}
+	architect := f.worker(t, "session-scoped-test-architect")
+	wantStatus(t, "register the architect for the left retry",
+		f.call(t, http.MethodPut, "/role-holder-session-set", f.daemon,
+			map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+	after = f.workflow(t)
+	grant := decodeBody[report.TaskGrant](t, wantStatus(t, "take the left pull's exact retry",
+		f.retryAt(t, "left", architect.Token, after, report.TaskRetry{
+			Attempt: left, Round: after.FailureRounds[0].ID, Reports: []string{receipt.ID},
+		}), http.StatusOK))
+	final := f.workflow(t)
+	replacement := taskAttemptIn(t, final, grant.Attempt)
+	if len(final.Attempts) != 4 || replacement.Previous != left || !replacement.Current ||
+		!slices.Equal(replacement.Findings, []string{receipt.ID}) || taskSlotIn(t, final, "right").Attempt != right {
+		t.Fatalf("only the left pull's producer should be returned: %+v", final)
+	}
+}
+
+func TestNativeTesterReceiptCannotBorrowAReplacementPullsChecks(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	attempt := f.take(t, "test", f.team)
+	worker := f.worker(t, "session-tester")
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	proof := checkStateAt{check: "proof", version: 1, state: "no", reason: "no_result"}
+	publishTesterHeads(t, f, taskTesterHead(taskWorkflowHead, settlementPull, proof))
+	receipt := f.reportFor(t, attempt, binding, worker, report.Facts{
+		Summary: "Tested the confirmed pull", Commit: taskWorkflowHead, Body: "{}",
+	})
+	f.requireStoredDecision(t, receipt.ID, "waiting")
+	repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
+	var storedRepo, storedPull int64
+	if err := f.database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id
+		from workflow_run_reports where id = $1`, receipt.ID).Scan(&storedRepo, &storedPull); err != nil ||
+		storedRepo != repositoryID || storedPull != pullID {
+		t.Fatalf("receipt started with repository/pull IDs %d/%d, want %d/%d: %v", storedRepo, storedPull, repositoryID, pullID, err)
+	}
+	setPullIdentity := func(id int64) {
+		t.Helper()
+		seedExec(t, f.database, "store the observed pull ID at the same name, number and head",
+			`update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`, settlementRepo, settlementPull, id)
+		current, err := workflowstore.ReadTaskPullHead(t.Context(), f.database.Pool, settlementRepo, settlementPull)
+		if err != nil || current.Head != taskWorkflowHead || current.RepositoryID != repositoryID || current.PullRequestID != id {
+			t.Fatalf("current pull after recording ID %d: %+v, %v", id, current, err)
+		}
+	}
+	setPullIdentity(pullID + 1)
+	proof.state, proof.reason = "yes", ""
+	publishTesterHeads(t, f, taskTesterHead(taskWorkflowHead, settlementPull, proof))
+	f.requireStoredDecision(t, receipt.ID, "waiting")
+	if current := taskAttemptIn(t, f.workflow(t), attempt); current.PassStands {
+		t.Fatalf("the replacement pull's checks gave a pass to the prior pull's receipt: %+v", current)
+	}
+
+	var replacedEvent int64
+	if err := f.database.Pool.QueryRow(t.Context(), `select event_seq from check_state_sets
+		where issue_key = $1 and repo = $2 and head_sha = $3`, f.issue.Key, settlementRepo, taskWorkflowHead).Scan(&replacedEvent); err != nil {
+		t.Fatal(err)
+	}
+	setPullIdentity(pullID)
+	restored := checkStateAt{check: "original-pull-proof", version: 1, state: "yes"}
+	publishTesterHeads(t, f, taskTesterHead(taskWorkflowHead, settlementPull, proof, restored))
+	var restoredEvent int64
+	if err := f.database.Pool.QueryRow(t.Context(), `select event_seq from check_state_sets
+		where issue_key = $1 and repo = $2 and head_sha = $3`, f.issue.Key, settlementRepo, taskWorkflowHead).Scan(&restoredEvent); err != nil ||
+		restoredEvent <= replacedEvent {
+		t.Fatalf("the restored original did not publish a new check state: event %d after %d, error %v", restoredEvent, replacedEvent, err)
+	}
+	f.requireStoredDecision(t, receipt.ID, "pass")
+}
+
+func testerReportsBeforeCheckFailure(t *testing.T, named []string, returnBoth bool) {
+	t.Helper()
 	f := newTaskSettlementFixture(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
 		map[string]any{"id": "right", "role": "implementer", "merges": false},
@@ -404,8 +1050,11 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 	binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
 	proof := checkStateAt{check: "proof", state: "no", reason: "no_result", version: 1}
 	f.publishAt(t, taskWorkflowHead, nil, proof)
-	facts := report.Facts{Summary: "Named evidence for the left input", Commit: taskWorkflowHead, Verdict: "pass",
-		FailedTasks: []string{"left"}, Body: "{}"}
+	facts := report.Facts{Summary: "Test evidence for the shared revision", Commit: taskWorkflowHead,
+		FailedTasks: named, Body: "{}"}
+	if len(named) != 0 {
+		facts.Verdict = "pass"
+	}
 	first := f.reportFor(t, attempt, binding, tester, facts)
 	f.requireStoredDecision(t, first.ID, "waiting")
 	if before := f.workflow(t); taskSlotIn(t, before, "left").Attempt != left || taskSlotIn(t, before, "right").Attempt != right {
@@ -416,8 +1065,15 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 	f.requireStoredDecision(t, first.ID, "fail")
 	after := f.workflow(t)
 	next := taskSlotIn(t, after, "left").Attempt
-	if next == left || taskAttemptIn(t, after, next).Previous != left || taskSlotIn(t, after, "right").Attempt != right || len(after.Defects) != 0 {
-		t.Fatalf("failure did not reopen only the named input %s: %+v", left, after)
+	rightAfter := taskSlotIn(t, after, "right").Attempt
+	if next == left || taskAttemptIn(t, after, next).Previous != left || (rightAfter != right) != returnBoth || len(after.Defects) != 0 {
+		t.Fatalf("shared revision failure left wrong inputs for named targets %v: %+v", named, after)
+	}
+	if returnBoth && taskAttemptIn(t, after, rightAfter).Previous != right {
+		t.Fatalf("the right input was not returned from its original attempt %s: %+v", right, after)
+	}
+	if failed := taskAttemptIn(t, after, attempt).FailedChecks; !slices.Equal(failed, []string{"proof"}) {
+		t.Fatalf("the failed tester has checks %v, want proof", failed)
 	}
 	if replay := f.reportFor(t, attempt, binding, tester, facts); replay.ID != first.ID ||
 		taskSlotIn(t, f.workflow(t), "left").Attempt != next {

@@ -180,12 +180,6 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 				continue
 			}
 		}
-		if ofRound && rec.By == viaLaunch.String() {
-			if _, replaced := s.launchReplaced(r.Issue, rec.Round); replaced {
-				decide(decided, keys, targetDecided{walk: true})
-				continue
-			}
-		}
 		state, err := s.readAct(ctx, r)
 		switch {
 		case errors.Is(err, runtime.ErrTurnBusy):
@@ -196,6 +190,19 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether a recorded replacement took the issue's pod, or forget the record of one that took nothing; its record stands",
 					append(attrs, "error", err)...)
+			}
+			held[r.Issue] = held[r.Issue] || holds
+			decide(decided, keys, targetDecided{})
+		case state == runtime.ActDecided:
+			if replacer, ok := s.runtime.(runtime.IssuePodReplacer); ok {
+				bounded, cancel := context.WithTimeout(ctx, s.plan.orphanSweep)
+				var ended roundEnd
+				due := s.replacementDue(r.Issue, supervise.PodRound(r.PodUID), r.Operation, s.plan.clock.Now(), &ended)
+				err := replacer.ReplaceIssuePod(bounded, r.Issue, r.PodUID, due)
+				cancel()
+				if err != nil && ctx.Err() == nil && !errors.Is(err, errReplacementNotDue) && !errors.Is(err, runtime.ErrProjectReleased) {
+					s.log.Warn("supervise: could not stop the roles of the recorded worker pod", append(attrs, "error", err)...)
+				}
 			}
 			held[r.Issue] = held[r.Issue] || holds
 			decide(decided, keys, targetDecided{})
@@ -297,4 +304,52 @@ func (s *supervision) readAct(ctx context.Context, r store.PodReplacement) (runt
 		return s.supervisor.store.ForgetPodReplacement(ctx, s.plan.project, r.Issue, r.Operation)
 	})
 	return state, err
+}
+
+func (s *supervision) workerEvictionDue(ctx context.Context, issue string, token claim.Token, podUID string, _ ghrepo.Repository) error {
+	if s.plan.release.held() {
+		return runtime.ErrProjectReleased
+	}
+	round := supervise.PodRound(podUID)
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
+	if err != nil {
+		return fmt.Errorf("%w: read the claims of %s: %w", errReplacementNotDue, issue, err)
+	}
+	group := s.noticeGroup(claimsOf(claims, issue))
+	clock := s.roundClockNow()
+	if allowed, why := roundPodEnds(group, round, clock); !allowed {
+		return fmt.Errorf("%w: %s", errReplacementNotDue, why)
+	}
+	records, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
+	if err != nil {
+		return fmt.Errorf("%w: read the recorded eviction of %s: %w", errReplacementNotDue, podUID, err)
+	}
+	match := func(r store.PodReplacement) bool { return r.Issue == issue && r.Act == runtime.PodAct(podUID) }
+	idx := slices.IndexFunc(records, match)
+	if idx < 0 {
+		return fmt.Errorf("%w: worker %s has no recorded replacement", errReplacementNotDue, podUID)
+	}
+	operation := records[idx].Operation
+	var members []supervise.Claim
+	for _, c := range group {
+		if !inRoundPod(c, round) {
+			continue
+		}
+		if hold := c.PodReplacement; hold.Matches(c.Locator) && hold.Operation != operation {
+			if !slices.ContainsFunc(records, func(r store.PodReplacement) bool { return match(r) && r.Operation == hold.Operation }) {
+				return fmt.Errorf("%w: worker %s is held by another operation", errReplacementNotDue, podUID)
+			}
+			operation = hold.Operation
+		}
+		if processEndRecorded(c) && !c.Gone() {
+			if err := s.confirmEndsWithoutReports(ctx, []supervise.Claim{c}); err != nil {
+				return err
+			}
+		}
+		if c.Token == token && (c.Gone() || processEndRecorded(c)) {
+			continue
+		}
+		members = append(members, c)
+	}
+	return s.holdRoundMembers(ctx, round, operation, members)
 }

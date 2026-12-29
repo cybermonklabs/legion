@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -51,7 +52,7 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {
-	actor, err := bearerSessionActor(r, actor, input.Actor)
+	actor, err := s.bearerSessionActor(r, actor, input.Actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -65,6 +66,12 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	for field, prose := range handoffTexts(text) {
+		if refused := blockBoundError(itemblocks.CheckDisplayedDecisionBlocks("body"+field, prose, pmdoc.DisplayLatest)); refused != nil {
+			s.writeHandlerError(w, r, refused)
+			return
+		}
 	}
 	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor, stepSession)
 	if err != nil {

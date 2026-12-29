@@ -1237,6 +1237,7 @@ type linkedGitHub struct {
 	heads                              map[string]int
 	branches                           map[string][]string
 	exactBranches                      map[string]string
+	defaultBranches                    map[string]string
 	uninstalled                        []string
 	unminted                           []string
 	mintStatus                         int
@@ -1341,7 +1342,11 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(repo), repo)
+		branch := linked.defaultBranches[repo]
+		if branch == "" {
+			branch = "main"
+		}
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, testRepositoryIDOf(repo), repo, branch)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch...}", func(w http.ResponseWriter, r *http.Request) {
 		repo, branch := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("branch")

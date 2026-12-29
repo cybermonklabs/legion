@@ -92,11 +92,31 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		if strip < entryNumber(stepRunWaitsContract) {
 			owed.Wait = nil
+		} else if strip < entryNumber(taskWaitEventContract) {
+			owed.Wait = withoutTaskWaitFields(owed.Wait)
 		}
 		if strip < entryNumber(owedWorkIdContract) {
 			owed.WorkID = ""
 		}
 		return owed, took
+	case AnswerWait:
+		wait, ok := body.(WaitResponse)
+		if !ok {
+			panic(fmt.Sprintf("api: the %s answer was written a %T", id, body))
+		}
+		if strip < entryNumber(taskWaitEventContract) {
+			wait.Wait = withoutTaskWaitFields(wait.Wait)
+		}
+		return wait, took
+	case AnswerWaitNews:
+		news, ok := body.(WaitNewsResponse)
+		if !ok {
+			panic(fmt.Sprintf("api: the %s answer was written a %T", id, body))
+		}
+		if strip < entryNumber(issueCheckWaitContract) {
+			news.Pending = false
+		}
+		return news, took
 	case AnswerState:
 		state, isState := body.(State)
 		if !isState {

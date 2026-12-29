@@ -109,81 +109,67 @@ func namesIssue(body, key string) bool {
 	return regexp.MustCompile(`(^|[^A-Za-z0-9])` + regexp.QuoteMeta(key) + `([^0-9]|$)`).MatchString(body)
 }
 
-func TestHistoricalIssueNamesItsCurrentPlanNeedsAsAbsent(t *testing.T) {
-	useQualifiedPlanWriter(t)
+//nolint:paralleltest // The fixture installs and removes a process-wide document writer schema.
+func TestV1IssueReadsOmitQualifiedPlanNeeds(t *testing.T) {
 	tour := newRouteTour(t)
 	activateQualifiedNeedFixture(t, tour.database)
-	waiter, _, outgoing := storedQualifiedNeed(t, tour)
-	private := newDependencyPlanIssue(t, tour, "private-work")
-	reference := waiter.need("work")
-	wantStatus(t, "select the private issue's plan", tour.serve(private.selection(t, uuid.NewString(), 2,
-		graphTask("private-work", reference))), http.StatusOK)
-	plan, err := workflowstore.NewestPlan(t.Context(), tour.database.Pool, private.issue.Key)
-	if err != nil || plan == nil || len(plan.Tasks) != 1 {
-		t.Fatalf("read the private issue's selected task: %+v, %v", plan, err)
-	}
-	incoming := servedPlanNeed{Issue: private.issue.Key, Task: plan.Tasks[0].TaskKey(), Reference: reference}
-	makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(private.issue.Key))
-
+	waiter, target, _ := storedQualifiedNeed(t, tour)
 	parent := tour.issue(t)
 	wantStatus(t, "attach the waiter to its parent", waiter.call(t, http.MethodPatch, "", tourPerson("alice"),
 		map[string]string{"parent": parent.Key}), http.StatusOK)
-	wantStatus(t, "the public reader cannot open the private waiter", private.call(t, http.MethodGet, "", tourPerson("bob"), nil),
-		http.StatusNotFound)
-	path, parentPath := "/api/v1/issues/"+waiter.issue.Key, "/api/v1/issues/"+parent.Key
-	alice := readPlanNeeds(t, tour, path, "alice")
-	wantPlanNeeds(t, "the owner's current outgoing needs", alice.PlanNeeds, outgoing)
-	wantPlanNeeds(t, "the owner's current incoming needs", alice.PlanNeededBy, incoming)
-	bob, body := readPlanNeedsBody(t, tour, path, "bob")
-	wantPlanNeeds(t, "the public reader's current outgoing needs", bob.PlanNeeds, outgoing)
-	wantPlanNeeds(t, "the public reader's current incoming needs", bob.PlanNeededBy)
-	if namesIssue(body, private.issue.Key) {
-		t.Fatalf("the public current read identifies the private waiter: %s", body)
-	}
-	children := readPlanNeeds(t, tour, parentPath, "alice").Children
-	if len(children) != 1 || children[0].Key != waiter.issue.Key || !slices.Equal(children[0].PlanNeeds, []servedPlanNeed{outgoing}) {
-		t.Fatalf("current children = %+v, want %s with plan_needs [%+v]", children, waiter.issue.Key, outgoing)
-	}
 
 	cut := databaseCut(t, tour.database)
-	readAtCut := func(path, login string) (map[string]any, []string) {
-		t.Helper()
-		response := wantStatus(t, "read plan needs at the cut as "+login,
-			dispatchRequest(t, tour.handler, http.MethodGet, withAsOf(t, path, cut), nil, login), http.StatusOK)
-		if got := response.Header().Get(contracts.DispatchAsOfHeader); got != cut.String() {
-			t.Fatalf("read as %s, cut = %q, want %s", login, got, cut)
-		}
-		if login == "bob" && namesIssue(response.Body.String(), private.issue.Key) {
-			t.Fatalf("the public historical read identifies the private waiter: %s", response.Body)
-		}
-		return decodeBody[map[string]any](t, response), absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
-	}
-	for _, login := range []string{"alice", "bob"} {
-		past, absent := readAtCut(path, login)
-		for _, key := range []string{"plan_needs", "plan_needed_by"} {
-			if _, present := past[key]; present || !slices.Contains(absent, "/"+key) {
-				t.Errorf("read as %s: %s present = %t, declared omissions = %v", login, key, present, absent)
+	for _, tc := range []struct {
+		name, key, member string
+		child             bool
+	}{
+		{name: "outgoing", key: waiter.issue.Key, member: "plan_needs"},
+		{name: "incoming", key: target.issue.Key, member: "plan_needed_by"},
+		{name: "child", key: parent.Key, member: "plan_needs", child: true},
+	} {
+		for _, historical := range []bool{false, true} {
+			path := "/api/v1/issues/" + tc.key
+			name := tc.name + "/present"
+			if historical {
+				path = withAsOf(t, path, cut)
+				name = tc.name + "/historical"
 			}
-		}
-		pastParent, absent := readAtCut(parentPath, login)
-		childRows, ok := pastParent["children"].([]any)
-		if !ok || len(childRows) != 1 {
-			t.Fatalf("read as %s: historical children = %+v, want sole child %s", login, pastParent["children"], waiter.issue.Key)
-		}
-		child, ok := childRows[0].(map[string]any)
-		if !ok || child["key"] != waiter.issue.Key {
-			t.Fatalf("read as %s: historical child = %+v, want %s", login, childRows[0], waiter.issue.Key)
-		}
-		if _, present := child["plan_needs"]; present || !namedAbsent(absent, "/children/0/plan_needs") {
-			t.Errorf("read as %s: child plan_needs present = %t, declared omissions = %v", login, present, absent)
+			t.Run(name, func(t *testing.T) {
+				response := wantStatus(t, "GET "+path,
+					dispatchRequest(t, tour.handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+				if historical && response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+					t.Fatalf("GET %s: read did not answer at %s", path, cut)
+				}
+				row := decodeBody[map[string]any](t, response)
+				if row["key"] != tc.key {
+					t.Fatalf("GET %s: issue = %v, want %s", path, row["key"], tc.key)
+				}
+				pointer := "/" + tc.member
+				if tc.child {
+					children, ok := row["children"].([]any)
+					if !ok || len(children) != 1 {
+						t.Fatalf("GET %s: children = %+v, want sole child %s", path, row["children"], waiter.issue.Key)
+					}
+					row, ok = children[0].(map[string]any)
+					if !ok || row["key"] != waiter.issue.Key {
+						t.Fatalf("GET %s: child = %+v, want %s", path, row, waiter.issue.Key)
+					}
+					pointer = "/children/0" + pointer
+				}
+				if _, present := row[tc.member]; present {
+					t.Errorf("GET %s includes qualified plan member %s", path, pointer)
+				}
+				absent := absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
+				if namedAbsent(absent, pointer) {
+					t.Errorf("GET %s declares qualified plan member %s historically absent: %v", path, pointer, absent)
+				}
+			})
 		}
 	}
 }
 
-// A build that serves while qualified-reference creation is off still reads every stored qualified
-// plan need: each issue read that names issue links names the need beside them, on the waiter and on
-// the target, and hides it from a caller who cannot see the issue at its far end, as it hides that
-// issue.
+// Version 2 reads stored qualified plan needs after qualified-reference creation is disabled.
+// Each projection shows the entire edge to a reader who can see both issues.
 //
 //nolint:paralleltest // The fixture installs and removes a process-wide document writer schema.
 func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
@@ -195,26 +181,19 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	wantStatus(t, "attach the waiter to a parent", waiter.call(t, http.MethodPatch, "", tourPerson("alice"),
 		map[string]string{"parent": parent.Key}), http.StatusOK)
 
-	t.Run("issue GET on the waiter lists the plan need", func(t *testing.T) {
-		read := readPlanNeeds(t, tour, "/api/v1/issues/"+waiter.issue.Key, "alice")
-		wantPlanNeeds(t, "GET /api/v1/issues/"+waiter.issue.Key+" plan_needs", read.PlanNeeds, need)
-	})
 	t.Run("include=plan_needs on the waiter lists the plan need", func(t *testing.T) {
 		read := readPlanNeeds(t, tour, "/api/v2/issues/"+waiter.issue.Key+"?exclude=artifacts&include=plan_needs", "alice")
 		wantPlanNeeds(t, "GET /api/v2/issues/"+waiter.issue.Key+"?include=plan_needs plan_needs", read.PlanNeeds, need)
-	})
-	t.Run("issue GET on the target lists the waiter", func(t *testing.T) {
-		read := readPlanNeeds(t, tour, "/api/v1/issues/"+target.issue.Key, "alice")
-		wantPlanNeeds(t, "GET /api/v1/issues/"+target.issue.Key+" plan_needed_by", read.PlanNeededBy, neededBy)
 	})
 	t.Run("include=blocks on the target lists the waiter", func(t *testing.T) {
 		read := readPlanNeeds(t, tour, "/api/v2/issues/"+target.issue.Key+"?exclude=artifacts&include=blocks", "alice")
 		wantPlanNeeds(t, "GET /api/v2/issues/"+target.issue.Key+"?include=blocks plan_needed_by", read.PlanNeededBy, neededBy)
 	})
-	t.Run("issue GET on the parent lists its child's plan need", func(t *testing.T) {
-		read := readPlanNeeds(t, tour, "/api/v1/issues/"+parent.Key, "alice")
+	t.Run("include=children on the parent lists its child's plan need", func(t *testing.T) {
+		path := "/api/v2/issues/" + parent.Key + "?exclude=artifacts&include=children"
+		read := readPlanNeeds(t, tour, path, "alice")
 		if len(read.Children) != 1 || read.Children[0].Key != waiter.issue.Key || !slices.Equal(read.Children[0].PlanNeeds, []servedPlanNeed{need}) {
-			t.Fatalf("GET /api/v1/issues/%s children = %+v, want %s with plan_needs [%+v]", parent.Key, read.Children, waiter.issue.Key, need)
+			t.Fatalf("GET %s children = %+v, want %s with plan_needs [%+v]", path, read.Children, waiter.issue.Key, need)
 		}
 	})
 	t.Run("blocker_evidence dependents on the target names the waiter", func(t *testing.T) {
@@ -229,19 +208,17 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	t.Run("a caller who cannot see the target is not told of it", func(t *testing.T) {
 		waiter, target, need := storedQualifiedNeed(t, tour)
 		makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(target.issue.Key))
-		for _, path := range []string{"/api/v1/issues/" + waiter.issue.Key, "/api/v2/issues/" + waiter.issue.Key + "?exclude=artifacts&include=plan_needs"} {
-			wantPlanNeeds(t, "GET "+path+" plan_needs as alice, who sees "+target.issue.Key, readPlanNeeds(t, tour, path, "alice").PlanNeeds, need)
-			wantPlanNeeds(t, "GET "+path+" plan_needs as bob, who cannot see "+target.issue.Key, readPlanNeeds(t, tour, path, "bob").PlanNeeds)
-		}
+		path := "/api/v2/issues/" + waiter.issue.Key + "?exclude=artifacts&include=plan_needs"
+		wantPlanNeeds(t, "GET "+path+" plan_needs as alice, who sees "+target.issue.Key, readPlanNeeds(t, tour, path, "alice").PlanNeeds, need)
+		wantPlanNeeds(t, "GET "+path+" plan_needs as bob, who cannot see "+target.issue.Key, readPlanNeeds(t, tour, path, "bob").PlanNeeds)
 	})
 	t.Run("a caller who cannot see the waiter is not told of it", func(t *testing.T) {
 		waiter, target, need := storedQualifiedNeed(t, tour)
 		neededBy := servedPlanNeed{Issue: waiter.issue.Key, Task: need.Task, Reference: need.Reference}
 		makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(waiter.issue.Key))
-		for _, path := range []string{"/api/v1/issues/" + target.issue.Key, "/api/v2/issues/" + target.issue.Key + "?exclude=artifacts&include=blocks"} {
-			wantPlanNeeds(t, "GET "+path+" plan_needed_by as alice, who sees "+waiter.issue.Key, readPlanNeeds(t, tour, path, "alice").PlanNeededBy, neededBy)
-			wantPlanNeeds(t, "GET "+path+" plan_needed_by as bob, who cannot see "+waiter.issue.Key, readPlanNeeds(t, tour, path, "bob").PlanNeededBy)
-		}
+		path := "/api/v2/issues/" + target.issue.Key + "?exclude=artifacts&include=blocks"
+		wantPlanNeeds(t, "GET "+path+" plan_needed_by as alice, who sees "+waiter.issue.Key, readPlanNeeds(t, tour, path, "alice").PlanNeededBy, neededBy)
+		wantPlanNeeds(t, "GET "+path+" plan_needed_by as bob, who cannot see "+waiter.issue.Key, readPlanNeeds(t, tour, path, "bob").PlanNeededBy)
 		evidence := "/api/v2/issues/" + target.issue.Key + "?exclude=artifacts&include=blocker_evidence"
 		if seen := planNeedDependents(readPlanNeeds(t, tour, evidence, "alice")); len(seen) != 1 || seen[0].Key != waiter.issue.Key {
 			t.Fatalf("GET %s as alice, who sees %s: plan-need dependents %+v, want %s", evidence, waiter.issue.Key, seen, waiter.issue.Key)
@@ -258,7 +235,9 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		hidden := target.issue.Key
 		makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(hidden))
 		v1 := "/api/v1/issues/" + waiter.issue.Key
-		wantPlanNeeds(t, "GET "+v1+" plan_needs as bob, who cannot see "+hidden, readPlanNeeds(t, tour, v1, "bob").PlanNeeds)
+		if read, body := readPlanNeedsBody(t, tour, v1, "bob"); read.PlanNeeds != nil || namesIssue(body, hidden) {
+			t.Fatalf("GET %s as bob, who cannot see %s, names it or includes plan_needs: %s", v1, hidden, body)
+		}
 		v2 := "/api/v2/issues/" + waiter.issue.Key + "?exclude=artifacts&include=plan_needs"
 		read, body := readPlanNeedsBody(t, tour, v2, "bob")
 		wantPlanNeeds(t, "GET "+v2+" plan_needs as bob, who cannot see "+hidden, read.PlanNeeds)
@@ -271,7 +250,9 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		hidden := waiter.issue.Key
 		makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(hidden))
 		v1 := "/api/v1/issues/" + target.issue.Key
-		wantPlanNeeds(t, "GET "+v1+" plan_needed_by as bob, who cannot see "+hidden, readPlanNeeds(t, tour, v1, "bob").PlanNeededBy)
+		if read, body := readPlanNeedsBody(t, tour, v1, "bob"); read.PlanNeededBy != nil || namesIssue(body, hidden) {
+			t.Fatalf("GET %s as bob, who cannot see %s, names it or includes plan_needed_by: %s", v1, hidden, body)
+		}
 		v2 := "/api/v2/issues/" + target.issue.Key + "?exclude=artifacts&include=blocks"
 		read, body := readPlanNeedsBody(t, tour, v2, "bob")
 		wantPlanNeeds(t, "GET "+v2+" plan_needed_by as bob, who cannot see "+hidden, read.PlanNeededBy)
@@ -308,32 +289,27 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 			map[string]string{"parent": parent.Key}), http.StatusOK)
 		makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(target.issue.Key))
 		makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(waiter.issue.Key))
-		v1 := "/api/v1/issues/" + waiter.issue.Key
-		wantPlanNeeds(t, "GET "+v1+" plan_needs as alice, who sees "+target.issue.Key, readPlanNeeds(t, tour, v1, "alice").PlanNeeds, need)
 		v2 := "/api/v2/issues/" + waiter.issue.Key + "?exclude=artifacts&include=plan_needs"
 		read, body := readPlanNeedsBody(t, tour, v2, "alice")
 		wantPlanNeeds(t, "GET "+v2+" plan_needs as alice, who sees "+target.issue.Key, read.PlanNeeds, need)
 		if !namesIssue(body, target.issue.Key) {
 			t.Fatalf("GET %s as alice, who sees %s, does not name it: %s", v2, target.issue.Key, body)
 		}
-		v1 = "/api/v1/issues/" + target.issue.Key
-		wantPlanNeeds(t, "GET "+v1+" plan_needed_by as alice, who sees "+waiter.issue.Key, readPlanNeeds(t, tour, v1, "alice").PlanNeededBy, neededBy)
 		v2 = "/api/v2/issues/" + target.issue.Key + "?exclude=artifacts&include=blocks"
 		read, body = readPlanNeedsBody(t, tour, v2, "alice")
 		wantPlanNeeds(t, "GET "+v2+" plan_needed_by as alice, who sees "+waiter.issue.Key, read.PlanNeededBy, neededBy)
 		if !namesIssue(body, waiter.issue.Key) {
 			t.Fatalf("GET %s as alice, who sees %s, does not name it: %s", v2, waiter.issue.Key, body)
 		}
-		for _, path := range []string{"/api/v1/issues/" + parent.Key, "/api/v2/issues/" + parent.Key + "?exclude=artifacts&include=children"} {
-			parentRead, parentBody := readPlanNeedsBody(t, tour, path, "alice")
-			if len(parentRead.Children) != 1 || parentRead.Children[0].Key != waiter.issue.Key ||
-				!slices.Equal(parentRead.Children[0].PlanNeeds, []servedPlanNeed{need}) {
-				t.Fatalf("GET %s as alice, who sees %s: children = %+v, want %s with plan_needs [%+v]",
-					path, target.issue.Key, parentRead.Children, waiter.issue.Key, need)
-			}
-			if !namesIssue(parentBody, target.issue.Key) {
-				t.Fatalf("GET %s as alice, who sees %s, does not name it: %s", path, target.issue.Key, parentBody)
-			}
+		path := "/api/v2/issues/" + parent.Key + "?exclude=artifacts&include=children"
+		parentRead, parentBody := readPlanNeedsBody(t, tour, path, "alice")
+		if len(parentRead.Children) != 1 || parentRead.Children[0].Key != waiter.issue.Key ||
+			!slices.Equal(parentRead.Children[0].PlanNeeds, []servedPlanNeed{need}) {
+			t.Fatalf("GET %s as alice, who sees %s: children = %+v, want %s with plan_needs [%+v]",
+				path, target.issue.Key, parentRead.Children, waiter.issue.Key, need)
+		}
+		if !namesIssue(parentBody, target.issue.Key) {
+			t.Fatalf("GET %s as alice, who sees %s, does not name it: %s", path, target.issue.Key, parentBody)
 		}
 	})
 	t.Run("blocker_evidence hidden viewer gets no plan-need dependent", func(t *testing.T) {

@@ -57,6 +57,7 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
             relay.signal,
             relay.prepared,
             relay.admission,
+            item.waitSignal,
           )
         }
       } finally {

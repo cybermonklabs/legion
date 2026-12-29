@@ -1,7 +1,13 @@
 package api
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -257,5 +263,195 @@ func TestClaimActivityRefusalNamesTheSendingSession(t *testing.T) {
 	}
 	if lines := h.serverLog.lines(agent.Secret); len(lines) != 0 {
 		t.Errorf("activity logs disclose the supplied secret: %q", lines)
+	}
+}
+
+type latchedClaimActivity struct {
+	ClaimActivityStore
+	entered chan struct{}
+	proceed chan struct{}
+	once    sync.Once
+}
+
+func (l *latchedClaimActivity) PutRegisteredClaimActivity(ctx context.Context, token claim.Token, generation uint64, session string, capability []byte, activity claim.SessionActivity) (bool, error) {
+	l.once.Do(func() { close(l.entered) })
+	select {
+	case <-l.proceed:
+		return l.ClaimActivityStore.PutRegisteredClaimActivity(ctx, token, generation, session, capability, activity)
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func TestAuthenticatedBackgroundActivityOrdersAgainstReleaseAdmission(t *testing.T) {
+	t.Parallel()
+	for _, writerWins := range []bool{true, false} {
+		name := "reservation wins"
+		if writerWins {
+			name = "background report wins"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+			session := "ses_release_activity"
+			registered := h.registered(boot, session)
+			machine, found := h.supervisor.Machine(token)
+			if !found {
+				t.Fatal("registered claim has no machine")
+			}
+			storage := &latchedClaimActivity{ClaimActivityStore: h.store, entered: make(chan struct{}), proceed: make(chan struct{})}
+			proceed := sync.OnceFunc(func() { close(storage.proceed) })
+			t.Cleanup(proceed)
+			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+				Pool: h.store.Pool(), ClaimActivity: storage, Log: slog.New(slog.NewTextHandler(h.serverLog, nil))})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			t.Cleanup(cancel)
+			body := claim.ActivityRequest{ClaimToken: token, SessionID: session, Secret: registered.Secret,
+				Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}}}}
+			post := func(ctx context.Context, body claim.ActivityRequest) int {
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Error(err)
+					return 0
+				}
+				response := httptest.NewRecorder()
+				h.handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/claims/activity", bytes.NewReader(raw)))
+				return response.Code
+			}
+			quiet := machine.View()
+			admit := func() (func(), bool) {
+				_, release, ok := supervise.AdmitProjectRelease(ctx, []*supervise.Machine{machine}, func(current []supervise.ClaimView) bool {
+					return quiet.SameSettledActivity(current[0])
+				})
+				return release, ok
+			}
+			if writerWins {
+				done := make(chan int, 1)
+				go func() { done <- post(ctx, body) }()
+				select {
+				case <-storage.entered:
+				case status := <-done:
+					t.Fatalf("authenticated report returned %d before entering storage", status)
+				case <-ctx.Done():
+					t.Fatal("authenticated report did not enter storage")
+				}
+				if release, admitted := admit(); admitted {
+					release()
+					t.Fatal("quiet claim admitted a release while its authenticated background report was in flight")
+				}
+				proceed()
+				select {
+				case status := <-done:
+					if status != http.StatusNoContent {
+						t.Fatalf("activity write returned %d", status)
+					}
+				case <-ctx.Done():
+					t.Fatal("the authenticated report did not complete")
+				}
+				if release, admitted := admit(); admitted {
+					release()
+					t.Fatal("the earlier quiet observation still admitted release after the activity write completed")
+				}
+				if stored := readActivity(t, h, token); !stored.background || machine.View().State != quiet.State {
+					t.Fatalf("activity did not change independently of foreground state: stored %+v, state %s", stored, machine.View().State)
+				}
+				return
+			}
+
+			release, admitted := admit()
+			if !admitted {
+				t.Fatal("the registered quiet claim did not admit release")
+			}
+			defer release()
+			waiting, stopWaiting := context.WithTimeout(ctx, 100*time.Millisecond)
+			post(waiting, body)
+			stopWaiting()
+			select {
+			case <-storage.entered:
+				t.Fatal("an authenticated background report entered storage during release admission")
+			default:
+			}
+			proceed()
+			release()
+			if status := post(ctx, body); status != http.StatusNoContent {
+				t.Fatalf("background report after release admission = %d", status)
+			}
+			body.Activity = claim.SessionActivity{At: time.Now().UTC()}
+			if status := post(ctx, body); status != http.StatusNoContent {
+				t.Fatalf("terminal activity report after release admission = %d", status)
+			}
+			if stored := readActivity(t, h, token); stored.background || stored.at.IsZero() {
+				t.Fatalf("terminal activity report was lost: %+v", stored)
+			}
+		})
+	}
+}
+
+func TestAuthenticatedActivityCannotWriteAfterDurableReleaseRetirement(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	session := "ses_release_retired_activity"
+	registered := h.registered(boot, session)
+	machine, found := h.supervisor.Machine(token)
+	if !found {
+		t.Fatal("the registered claim has no machine")
+	}
+	initial := machine.View().Claim
+	storage := &latchedClaimActivity{ClaimActivityStore: h.store, entered: make(chan struct{}), proceed: make(chan struct{})}
+	unblock := sync.OnceFunc(func() { close(storage.proceed) })
+	t.Cleanup(unblock)
+	h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+		Pool: h.store.Pool(), ClaimActivity: storage, Log: slog.New(slog.NewTextHandler(h.serverLog, nil))})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	body, err := json.Marshal(claim.ActivityRequest{ClaimToken: token, SessionID: session, Secret: registered.Secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		h.handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/claims/activity", bytes.NewReader(body)))
+		done <- response.Code
+	}()
+	select {
+	case <-storage.entered:
+	case status := <-done:
+		t.Fatalf("the live authenticated request returned %d before reaching the storage latch", status)
+	case <-ctx.Done():
+		t.Fatal("the live authenticated request did not reach the storage latch")
+	}
+	target := supervise.ProjectReleaseTarget{Claim: token, Issue: initial.Issue, Tree: initial.Tree,
+		Generation: initial.Generation, Session: initial.Session, Locator: initial.Locator}
+	admitted, release, ok := supervise.AdmitProjectRelease(ctx, []*supervise.Machine{machine}, func(views []supervise.ClaimView) bool {
+		return target.Matches(views[0].Claim)
+	})
+	if !ok {
+		t.Fatal("the forced release could not reserve its exact worker")
+	}
+	defer release()
+	if err := machine.Handle(admitted, supervise.RequestEnd{Claim: token, ProjectRelease: true,
+		CutsTurn: true, Reason: "the project release's bound passed", ProjectTarget: &target}); err != nil {
+		t.Fatal(err)
+	}
+	stored := h.stored(token)
+	if stored.State != supervise.StateQueued || stored.Generation != initial.Generation || len(stored.CapabilityHash) != 0 {
+		t.Fatalf("the end did not durably retire the same generation: state %s, generation %d, capability bytes %d",
+			stored.State, stored.Generation, len(stored.CapabilityHash))
+	}
+	before := readActivity(t, h, token)
+	unblock()
+	select {
+	case status := <-done:
+		if status == http.StatusNoContent {
+			t.Fatal("a report authenticated before the durable end was accepted after its capability retired")
+		}
+	case <-ctx.Done():
+		t.Fatal("the previously authenticated report did not finish")
+	}
+	if after := readActivity(t, h, token); after != before {
+		t.Fatalf("the report changed the retired worker's activity: before %+v, after %+v", before, after)
 	}
 }

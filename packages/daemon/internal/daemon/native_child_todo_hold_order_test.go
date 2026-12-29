@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -36,16 +39,25 @@ func (s *heldChildSnapshots) at(status string, seq int64) dispatch.WorkflowSnaps
 	return s.snapshot
 }
 
+type heldChildPagedDispatch struct {
+	heldChildObservedDispatch
+}
+
+func (b heldChildPagedDispatch) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(issue, after, b.logs[issue])
+}
+
 type heldChildRig struct {
 	t     *testing.T
 	w     *workflowRuntime
 	queue *taskIssueQueue
 	snaps *heldChildSnapshots
+	logs  *syncBuffer
 }
 
 func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed func(context.Context, pgx.Tx, *record.Postgres) error) heldChildRig {
 	t.Helper()
-	w, _, _ := writeBoard(t, "todo", 7, log, nil)
+	w, _, logs := writeBoard(t, "todo", 7, log, nil)
 	parent := writeRoot
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
 		Parent: &parent, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "in_progress", Rank: "B",
@@ -65,7 +77,7 @@ func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed fu
 	close(ready)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
-	return heldChildRig{t: t, w: w, queue: queue, snaps: snaps}
+	return heldChildRig{t: t, w: w, queue: queue, snaps: snaps, logs: logs}
 }
 
 func (r heldChildRig) event(status string, seq int64) {
@@ -121,6 +133,154 @@ func (r heldChildRig) resumed(when string, todo int64) {
 	}
 }
 
+type heldChildListingObserver struct {
+	mu        sync.Mutex
+	committed map[int64]int
+	finished  map[int64]bool
+	stopReads atomic.Int64
+}
+
+type heldChildObservedDispatch struct {
+	*eventLogDispatch
+	observed *heldChildListingObserver
+}
+
+func (b heldChildObservedDispatch) IssueEvent(ctx context.Context, issue string, event int64) (json.RawMessage, bool, error) {
+	raw, found, err := b.eventLogDispatch.IssueEvent(ctx, issue, event)
+	if issue == writeChild && event == 1006 && found && err == nil {
+		b.observed.stopReads.Add(1)
+	}
+	return raw, found, err
+}
+
+func (r heldChildRig) observeListingWorker() *heldChildListingObserver {
+	observed := &heldChildListingObserver{committed: make(map[int64]int), finished: make(map[int64]bool)}
+	r.w.dispatch = heldChildObservedDispatch{eventLogDispatch: r.w.dispatch.(*eventLogDispatch), observed: observed}
+	r.queue.lifecycleHandlers = append(r.queue.lifecycleHandlers, taskLifecycleFactWrite(func(ctx context.Context, _ pgx.Tx, fact intake.Fact) error {
+		var seq int64
+		switch f := fact.(type) {
+		case intake.DispatchIssue:
+			if f.Key == writeChild {
+				seq = f.Seq
+			}
+		case intake.StopReached:
+			if f.Issue == writeChild {
+				seq = f.Seq
+			}
+		}
+		if seq != 0 {
+			intake.OnCommitBeforeNextFact(ctx, func() {
+				observed.mu.Lock()
+				defer observed.mu.Unlock()
+				observed.committed[seq]++
+			})
+		}
+		return nil
+	}))
+	r.queue.apply = func(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+		if hint.Issue == writeChild && hint.Event == 1000+hint.Revision {
+			observed.mu.Lock()
+			defer observed.mu.Unlock()
+			observed.finished[hint.Event] = true
+		}
+		return nil
+	}
+	return observed
+}
+
+func (r heldChildRig) observedListing(observed *heldChildListingObserver, seq int64) {
+	r.t.Helper()
+	r.listing(seq)
+	event := 1000 + seq
+	what := fmt.Sprintf("the queued listing event %d at child sequence %d to finish", event, seq)
+	failure := testwait.Until(r.t, what, func() (string, bool) {
+		for _, fields := range loggedMessages(r.t, r.logs.String(), "could not replay an event a listing left to the issue worker") {
+			if fields["issue"] == writeChild && fields["event"] == float64(event) && fields["seq"] == float64(seq) {
+				return fmt.Sprint(fields["error"]), true
+			}
+		}
+		observed.mu.Lock()
+		defer observed.mu.Unlock()
+		return "", observed.finished[event]
+	})
+	if failure != "" {
+		r.t.Errorf("queued listing event %d at child sequence %d returned: %s", event, seq, failure)
+	} else {
+		r.t.Logf("queued listing event %d at child sequence %d reached the end of reconcile", event, seq)
+	}
+}
+
+func (r heldChildRig) listingReceipt(observed *heldChildListingObserver, seq int64, want int) {
+	r.t.Helper()
+	id := intake.DispatchEventID(1000 + seq)
+	receipts, err := intake.Applied(r.t.Context(), r.w.pool, "dispatch", []string{id})
+	if err != nil {
+		r.t.Fatalf("read Dispatch event %s's receipt: %v", id, err)
+	}
+	observed.mu.Lock()
+	committed := observed.committed[seq]
+	observed.mu.Unlock()
+	r.t.Logf("Dispatch event %s at child sequence %d: receipt=%t, committed handler calls=%d", id, seq, receipts[id], committed)
+	if receipts[id] != (want != 0) || committed != want {
+		r.t.Errorf("Dispatch event %s at child sequence %d: receipt=%t, committed handler calls=%d, want receipt=%t and calls=%d",
+			id, seq, receipts[id], committed, want != 0, want)
+	}
+}
+
+type heldChildStopEffects struct {
+	fence   record.StopSeen
+	endRows int
+	cursor  int64
+}
+
+func (r heldChildRig) stopEffects() heldChildStopEffects {
+	r.t.Helper()
+	got, err := store.ReadOnly(r.t.Context(), r.w.pool, "read the child stop effects", func(ctx context.Context, tx pgx.Tx) (heldChildStopEffects, error) {
+		seen, err := record.NewStore().StopsSeen(ctx, tx, writeChild)
+		if err != nil {
+			return heldChildStopEffects{}, err
+		}
+		if len(seen) != 1 || seen[writeRoot].BySeq != 8 {
+			return heldChildStopEffects{}, fmt.Errorf("child stop fences = %+v, want only %s at its own sequence 8", seen, writeRoot)
+		}
+		effects := heldChildStopEffects{fence: seen[writeRoot]}
+		err = tx.QueryRow(ctx, `select last_dispatch_seq, (select count(*) from outbox
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session')
+			from issues where key = $1`, writeChild).Scan(&effects.cursor, &effects.endRows)
+		return effects, err
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return got
+}
+
+func (r heldChildRig) replayStopNotice(observed *heldChildListingObserver) {
+	r.t.Helper()
+	before := r.stopEffects()
+	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}
+	reads := observed.stopReads.Load()
+	completed := make(chan error, 1)
+	if !r.queue.offer(r.t.Context(), hint, func(err error) { completed <- err }) {
+		r.t.Fatalf("the issue worker refused to enqueue the duplicate stop event %d", hint.Event)
+	}
+	if err := testwait.Receive(r.t, "the queued duplicate stop event 1006 to finish", completed); err != nil {
+		r.t.Errorf("queued duplicate stop event %d at child sequence %d returned: %v", hint.Event, hint.Revision, err)
+	}
+	if got := observed.stopReads.Load(); got != reads+1 {
+		r.t.Fatalf("replaying event 1006 read it %d more times, want one stored stop read", got-reads)
+	}
+	r.listingReceipt(observed, 6, 1)
+	r.held("after the duplicate stop notice at 6", writeRoot, 6)
+	after := r.stopEffects()
+	if after.fence.BySeq != before.fence.BySeq || !after.fence.At.Equal(before.fence.At) ||
+		after.endRows != before.endRows || after.cursor != before.cursor {
+		r.t.Fatalf("replaying event 1006 changed the stop effects from %+v to %+v", before, after)
+	}
+	r.t.Logf("replayed stop event 1006 at child sequence 6: source fence %s/%d, cursor %d, end-session rows %d unchanged",
+		writeRoot, after.fence.BySeq, after.cursor, after.endRows)
+}
+
 // TestANativeChildTodoOlderThanItsHoldingStopDoesNotResume: Dispatch sequences are per issue, so a
 // todo compares only with the event that holds the issue in the issue's own log. writeChild applied
 // its log through 4. A person's todo is at its own 5. Then writeRoot's stop, at writeRoot's own 8,
@@ -153,26 +313,50 @@ func TestANativeChildTodoOlderThanItsHoldingStopDoesNotResume(t *testing.T) {
 			t.Parallel()
 			r := newHeldChildRig(t, []json.RawMessage{todo(5), notice, todo(7)}, 4, walked)
 			r.held("after the walk", writeRoot, 0)
+			var observed *heldChildListingObserver
 			if tc.listing {
-				r.listing(5)
+				observed = r.observeListingWorker()
+				r.w.dispatch = heldChildPagedDispatch{heldChildObservedDispatch: r.w.dispatch.(heldChildObservedDispatch)}
+				r.observedListing(observed, 5)
+				r.listingReceipt(observed, 5, 1)
 			} else {
 				r.event("todo", 5)
 			}
 			r.held("after its todo at 5, made before the stop", writeRoot, 0)
 			if tc.listing {
-				r.listing(6)
+				r.observedListing(observed, 6)
+				r.listingReceipt(observed, 6, 1)
 			} else {
 				r.notice(6)
 			}
 			r.held("after its notice at 6, whose fence the walk took", writeRoot, 6)
 			if tc.listing {
-				r.listing(7)
+				r.replayStopNotice(observed)
+				r.observedListing(observed, 7)
+				r.listingReceipt(observed, 7, 1)
 			} else {
 				r.event("todo", 7)
 			}
 			r.resumed("after its todo at 7, made after the stop", 7)
 		})
 	}
+	t.Run("a title edit at todo leaves the listing worker empty and the child held", func(t *testing.T) {
+		t.Parallel()
+		edit := issueEvent(writeChild, 7, "issue.updated", person, map[string]any{
+			"key": writeChild, "parent": writeRoot, "rank": "B", "status": "todo", "title": "Renamed while at todo",
+			"resolved_repo": "acme/widgets", "labels": []string{}, "changed": []string{"title"},
+		})
+		r := newHeldChildRig(t, []json.RawMessage{todo(5), notice, edit}, 4, walked)
+		observed := r.observeListingWorker()
+		r.event("todo", 5)
+		r.notice(6)
+		r.listingReceipt(observed, 5, 1)
+		r.listingReceipt(observed, 6, 1)
+		r.held("before listing the title edit at 7", writeRoot, 6)
+		r.listing(7)
+		r.listingReceipt(observed, 7, 0)
+		r.held("after the queue drained without taking a Todo at 7", writeRoot, 6)
+	})
 }
 
 // TestANativeIssuesOwnBacklogHoldsUntilItsOwnLaterTodo: a hold from the issue's own backlog at its

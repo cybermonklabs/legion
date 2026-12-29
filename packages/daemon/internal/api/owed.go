@@ -99,6 +99,14 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	} else {
 		answer = owedBy(c, *position, owner)
 	}
+	if architect && answer.Wait == nil {
+		answer.Wait, err = s.owedIssueCheckWait(r.Context(), c)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the architect's issue check wait", "claim", c.Token)
+			s.writeFailure(w, r, http.StatusServiceUnavailable, "WAIT_READ_FAILED", "could not read the architect's issue check wait")
+			return
+		}
+	}
 	if position.issue != nil && answer.Wait == nil {
 		run, standing, err := s.claimRun(r.Context(), c, *position.issue)
 		if err != nil {
@@ -333,7 +341,7 @@ func (s *server) nativeTaskOwed(ctx context.Context, c supervise.Claim) (OwedRes
 			waiting.Launch == current.Launch && waiting.Session == current.Session {
 			answer.Wait = &WaitView{ID: waiting.ID, Issue: current.Issue, Generation: c.ServingRun(), Claim: c.Token,
 				Kind: "task", Task: waiting.Task, TaskAttempt: waiting.Attempt, TaskLaunch: waiting.Launch, WaitingOn: waiting.WaitingOn,
-				WakeAt: waiting.WakeAt, DeclaredAt: waiting.DeclaredAt}
+				WakeAt: waiting.WakeAt, DeclaredAt: waiting.DeclaredAt, WakeOn: waiting.WakeOn}
 			break
 		}
 	}

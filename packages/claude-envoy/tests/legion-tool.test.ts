@@ -122,6 +122,83 @@ const grantRequest = {
 
 const scratch = temporaryDirectories("claude-envoy-legion-tool-")
 
+test("the architect's issue check wait reaches the daemon and retains its returned id", async () => {
+  const architect: ClaimCapability = {
+    ...implementer,
+    role: "architect",
+    sessionID: "ses_architect",
+    claimToken: "legion-legion-legion-208-architect",
+  }
+  const golden = (await daemonFixture("issue-check-wait.json")) as {
+    wait: { id: string; waitingOn: string; wakeAt: string }
+  }
+  const head = "b".repeat(40)
+  const input = {
+    op: "declare_wait",
+    waiting_on: golden.wait.waitingOn,
+    wake_at: golden.wait.wakeAt,
+    check: "integration",
+    head,
+  }
+  for (const bad of [true, false]) {
+    const body = bad ? { wait: { ...golden.wait, task: "" } } : golden
+    const posted: Request[] = []
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch: (async (request, init) => {
+        posted.push({
+          method: init?.method ?? "GET",
+          path: new URL(request.toString()).pathname,
+          body: JSON.parse(String(init?.body)),
+        })
+        return Response.json(body)
+      }) as typeof fetch,
+    })
+    const declared: string[] = []
+    const answer = answerLegionTool(
+      {
+        daemon: client,
+        claim: () => architect,
+        branchHead: noBranchHead,
+        handoffReport: async () => ({ commit: "c0ffee" }),
+      },
+      input,
+      {
+        updateAnswered: () => {
+          throw new Error("the wait does not acknowledge an update")
+        },
+        sessionStateDirectory: scratch,
+        warn: (line) => {
+          throw new Error(line)
+        },
+        waitDeclared: (id) => {
+          declared.push(id)
+        },
+      },
+    )
+    if (bad) {
+      await expect(answer).rejects.toThrow()
+      expect(declared).toEqual([])
+    } else {
+      await expect(answer).resolves.toEqual(golden)
+      expect(declared).toEqual([golden.wait.id])
+    }
+    expect(posted).toEqual([{
+      method: "POST",
+      path: "/legion/v1/claims/wait",
+      body: {
+        claimToken: architect.claimToken,
+        sessionId: architect.sessionID,
+        secret: architect.secret,
+        waitingOn: golden.wait.waitingOn,
+        wakeAt: golden.wait.wakeAt,
+        check: "integration",
+        head,
+      },
+    }])
+  }
+})
+
 test("answerLegionTool tells the host an update answered, after marking it in the session's state directory, and nothing of a completion or a look", async () => {
   const { client } = await daemon({ state: stateAtPhase("testing") })
   const stateDirectory = join(scratch(), "sessions", SESSION_OF_THE_PANE)
@@ -376,7 +453,7 @@ test("Claude sends a bound review using the head in the report, not the review c
     session: "ses_reviewer",
     summary: "Reviewed.",
     body: report,
-    status: "applied",
+    status: "accepted",
   }
   const sent: Request[] = []
   const fetchReport = (async (input, init) => {

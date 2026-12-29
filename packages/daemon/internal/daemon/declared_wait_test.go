@@ -21,9 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -132,12 +134,41 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: leftRoot, Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
 		LastDispatchSeq: 5})
-	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, 42, "head", record.PullRequestOpen)
+	const repo, pull = "acme/widgets", 42
+	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, pull, "head", record.PullRequestOpen)
+	holdSlot(t, r.pool, leftRoot)
 	token := r.launch(leftRoot, leftRoot, claim.RoleMerger)
 	secret := r.registersThroughTheAPI(token, session)
+	// Ready registers the worker. Give this fixture the retained merge run and its queued entry.
+	entry := record.RunEntry{Entry: 1, Task: "Merge pull request 42.", From: phase.Retro}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		at := r.clock.Now()
+		run, err := recordtest.SeedEntry(ctx, tx, r.records, leftRoot, claim.RoleMerger, entry, at)
+		if err != nil {
+			return err
+		}
+		return workflow.StartOrOwe(ctx, tx, r.records, leftRoot, record.SuperviseRequest{
+			Op: "start", Tree: leftRoot, Role: claim.RoleMerger, Claim: token, Phase: phase.Merging,
+			Generation: run.Ref.Generation(), PlanTask: run.Ref.Task().String(), Entry: entry.Entry, Task: entry.Task,
+		}, at)
+	}); err != nil {
+		t.Fatalf("queue the merger's recorded attempt: %v", err)
+	}
 	r.runStarts(leftRoot, claim.RoleMerger)
+	machine := r.machine(token)
+	testwait.Returns(t, "the merger's entry to reach its claim", machine.Wait)
+	pending := machine.Claim().Pending
+	if pending == nil || pending.Entry != entry.Entry || pending.Role != "" && pending.Role != claim.RoleMerger {
+		t.Fatalf("the merger's pending delivery is %+v, want its merge entry %d", pending, entry.Entry)
+	}
 	r.takeTask(token)
 	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)
+	if served := machine.Claim().ServedEntry; served != run.Entry.Entry || served != entry.Entry {
+		t.Fatalf("the merger took entry %d, want its recorded merge entry %d", served, run.Entry.Entry)
+	}
+	if !run.PullRequest.Names(repo, pull) {
+		t.Fatalf("the merge attempt has pull request %+v, want %s#%d", run.PullRequest, repo, pull)
+	}
 	recordedWaits := func() []*api.WaitView {
 		t.Helper()
 		recorder := r.call(http.MethodGet, "/legion/v1/issues/"+leftRoot+"/record", nil, leftOperatorToken)
@@ -172,7 +203,7 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	id := answer.Wait.ID
 	requireWaitOnMergeRun(t, "the declaration's answer", answer.Wait, id, run)
 	if stored := mergeRunOf(t, r.pool, r.records, leftRoot, token); stored.Ref != run.Ref || stored.Wait == nil || stored.Wait.ID != id ||
-		stored.Wait.Session != session || stored.Wait.EndedAt != nil {
+		stored.Wait.Session != session || stored.Wait.TakenEntry != entry.Entry || stored.Wait.EndedAt != nil {
 		t.Fatalf("the merge run after the declaration is %+v, want the standing wait %s of session %s on %v", stored, id, session, run.Ref)
 	}
 	waits := recordedWaits()
@@ -381,5 +412,15 @@ func assertDaemonSettlementParentHeld(t *testing.T, pool *store.Pool, parent, ch
 	read := recordOf(t, pool, record.NewStore(), parent)
 	if read.Phase != phase.AwaitingChildren || read.ChildrenWait == nil || !slices.Equal(read.ChildrenWait.Children, []string{child}) {
 		t.Fatalf("%s stands at %s with wait %+v, want awaiting_children for %s", parent, read.Phase, read.ChildrenWait, child)
+	}
+}
+
+func recordPullRequest(t *testing.T, pool *store.Pool, records record.Store, issue, branch string, number int, head string, state record.PullRequestState) {
+	t.Helper()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: issue, Repo: "acme/widgets", Number: number,
+			Branch: branch, HeadSHA: head, Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("record pull request #%d of %s: %v", number, issue, err)
 	}
 }

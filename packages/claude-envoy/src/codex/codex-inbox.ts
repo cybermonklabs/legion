@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import type { LegionWaitEvent } from "@legion/contracts/legion-api"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { writeAtomicStateFile } from "../session-state"
 import type { TakenMessage } from "../taken-messages"
@@ -12,6 +13,7 @@ export interface CodexInboxItem {
   readonly dispatchMessageId?: string
   readonly dispatchAttempt?: number
   readonly cardDispatchMessageId?: string
+  readonly waitSignal?: LegionWaitEvent
   readonly take?: TakenMessage
   /** True for a status line, which only the `PostToolUse` hook takes and no sweep queues. */
   readonly status?: true

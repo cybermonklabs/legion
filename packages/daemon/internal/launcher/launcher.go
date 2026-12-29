@@ -67,7 +67,6 @@ type Config struct {
 	roleHomeLayers                                       string
 	roleInitLaunch                                       roleInitLauncher
 	trimDeleteLaunch                                     trimDeleteLauncher
-	workspaceReadLaunch                                  workspaceReadLauncher
 	gitLock                                              gitLockConfig
 	peerProc, ptraceScopeFile                            string
 	launcherExecutable                                   func() (string, error)
@@ -358,7 +357,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		ResumesBySession: true, ActsAfterGiveUp: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -422,9 +421,6 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.refreshGitHub(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
-		case shimwire.WorkspaceWork:
-			go m.readWorkspace(ctx, writer, command)
-			continue
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)
 		}
@@ -910,6 +906,12 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(err)
 	}
 	keeper.takeSeams(m.cfg)
+	if keeper != nil && command.Claim != "" {
+		keeper.own(command.Claim, command.Generation, m.launcherID+"-"+strconv.FormatUint(command.Generation, 10))
+		if err := keeper.open(ctx, nil); err != nil {
+			return abandon(err)
+		}
+	}
 	recreated := false
 	var sessions *ompsessions.Conn
 	if command.ResumeFile != "" {
@@ -917,8 +919,20 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return abandon(err)
 		}
 	}
-	if err := keeper.open(ctx, sessions); err != nil {
-		return abandon(err)
+	if !keeper.fenced() {
+		if err := keeper.open(ctx, sessions); err != nil {
+			return abandon(err)
+		}
+	} else {
+		closeSessions(sessions)
+		if err := keeper.startSocket(filepath.Join(dir, claudeSaveSocketName)); err != nil {
+			return abandon(err)
+		}
+		visible := filepath.Join(dir, claudeSaveSocketName)
+		if m.namespaced {
+			visible = filepath.Join(generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation), claudeSaveSocketName)
+		}
+		env = mergeEnv(env, []string{claudeSaveSocketVariable + "=" + visible})
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})

@@ -108,6 +108,199 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 	}
 }
 
+func TestIssueEventCoverageLeavesHiddenChildrenPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	const daemon, otherDaemon, otherProject = "coverage-daemon", "coverage-other-daemon", "OTH"
+	const nameOnly, scopeOnly, wrongProject = "coverage-name-only", "coverage-scope-only", "coverage-wrong-project"
+	const coverageHeader = "Dispatch-Events-Covered-Through"
+	requireTaken(t, "create the other daemon's project", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": otherProject, "name": otherProject}), http.StatusCreated)
+	own := liveDaemonTokenOf(rig.caller.jkt, brokerTestProject)
+	rig.broker.Says(daemon, own)
+	rig.broker.Says(otherDaemon, liveDaemonTokenOf(rig.caller.jkt, otherProject))
+	withoutScope := own
+	withoutScope.Scope = ""
+	rig.broker.Says(nameOnly, withoutScope)
+	worker := liveNamedToken(rig.caller.jkt)
+	worker.Scope = ciphertoken.ScopeLegionStatus
+	rig.broker.Says(scopeOnly, worker)
+	misbound := own
+	misbound.Projects = []string{otherProject}
+	rig.broker.Says(wrongProject, misbound)
+
+	parent := createdIssue(t, "create the public parent", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": brokerTestProject, "title": "Public parent for coverage", "force": true}, "bob")).Key
+	path := "/api/v1/issues/" + parent + "/events"
+	rig.makePrivate(t)
+	child := rig.issue(t, privateTestProject, "Private child for coverage", nil)
+	requireTaken(t, "link the private child", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
+		map[string]any{"parent": parent}), http.StatusOK)
+	cut := databaseCut(t, rig.database)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	requireTaken(t, "change the public parent's title", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+parent,
+		map[string]any{"title": "Visible event after the private link"}, "bob"), http.StatusOK)
+	requireTaken(t, "change the private child's status", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
+		map[string]any{"status": "in_progress"}), http.StatusOK)
+	requireTaken(t, "the daemon cannot read the private child",
+		rig.send(t, daemon, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
+
+	requirePage := func(t *testing.T, response *httptest.ResponseRecorder, covered string, wantSeq ...int) []model.Event {
+		t.Helper()
+		requireTaken(t, "read the issue event page", response, http.StatusOK)
+		var wantHeader []string
+		if covered != "" {
+			wantHeader = []string{covered}
+		}
+		if got := response.Header().Values(coverageHeader); !slices.Equal(got, wantHeader) {
+			t.Errorf("%s = %q, want %q", coverageHeader, got, wantHeader)
+		}
+		rows := decodeBody[[]model.Event](t, response)
+		seq := make([]int, 0, len(rows))
+		for _, event := range rows {
+			seq = append(seq, event.Seq)
+		}
+		if rows == nil || !slices.Equal(seq, wantSeq) {
+			t.Fatalf("event sequences = %v, want a JSON array with sequences %v: %s", seq, wantSeq, response.Body)
+		}
+		return rows
+	}
+	inside := requirePage(t, rig.asPerson(t, http.MethodGet, path+"?after=0&limit=4&coverage=1", nil), "", 1, 2, 3, 4)
+	hiddenIDs := make([]int64, 0, 2)
+	for _, hidden := range []struct {
+		seq     int
+		kind    string
+		payload map[string]string
+	}{
+		{2, "child.added", map[string]string{"child_key": child}},
+		{4, "child.status", map[string]string{"child_key": child, "from": "triage", "to": "in_progress"}},
+	} {
+		var id int64
+		var kind, actor string
+		var payload map[string]string
+		if err := rig.database.Pool.QueryRow(t.Context(),
+			`select id, type, actor->>'id', payload from events where issue_key = $1 and seq = $2`,
+			parent, hidden.seq).Scan(&id, &kind, &actor, &payload); err != nil {
+			t.Fatalf("read the stored event at sequence %d: %v", hidden.seq, err)
+		}
+		if id <= 0 || kind != hidden.kind || actor != brokerTestPerson || !maps.Equal(payload, hidden.payload) {
+			t.Fatalf("stored event at sequence %d = %d %s by %s with %v, want %s by %s with %v",
+				hidden.seq, id, kind, actor, payload, hidden.kind, brokerTestPerson, hidden.payload)
+		}
+		row := inside[hidden.seq-1]
+		if row.ID != id || row.Type != kind || row.Actor.ID != actor || row.Actor.Kind != "user" ||
+			!row.Actor.Proven || asJSON(t, row.Payload) != asJSON(t, payload) {
+			t.Fatalf("the project owner's read of sequence %d = %+v, want stored event %d with %v", hidden.seq, row, id, payload)
+		}
+		hiddenIDs = append(hiddenIDs, id)
+	}
+	requirePrivatePage := func(t *testing.T, response *httptest.ResponseRecorder, covered string, wantSeq ...int) {
+		t.Helper()
+		for _, row := range requirePage(t, response, covered, wantSeq...) {
+			if slices.Contains(hiddenIDs, row.ID) || row.ID != inside[row.Seq-1].ID {
+				t.Errorf("sequence %d carries event ID %d, want visible event ID %d", row.Seq, row.ID, inside[row.Seq-1].ID)
+			}
+		}
+		for _, text := range []string{privateTestProject, child, `"child_key"`, `"child.added"`, `"child.status"`, `"in_progress"`, asJSON(t, brokerTestPerson)} {
+			if strings.Contains(response.Body.String(), text) {
+				t.Errorf("the public parent's event page contains private child data %q: %s", text, response.Body)
+			}
+		}
+	}
+	const bounded = "?after=0&limit=2"
+	requirePrivatePage(t, rig.send(t, daemon, http.MethodGet, path+bounded, nil), "", 1, 3)
+	for _, probe := range []struct {
+		name, query, covered string
+		seq                  []int
+	}{
+		{"physical limit", bounded + "&coverage=1", "2", []int{1}},
+		{"page spanning the hidden middle", "?after=0&limit=3&coverage=1", "3", []int{1, 3}},
+		{"all-hidden tail", "?after=3&limit=2&coverage=1", "4", nil},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			requirePrivatePage(t, rig.send(t, daemon, http.MethodGet, path+probe.query, nil), probe.covered, probe.seq...)
+		})
+	}
+	requirePrivatePage(t, rig.send(t, daemon, http.MethodGet, path+bounded, nil), "", 1, 3)
+
+	for _, probe := range []struct{ name, token string }{
+		{"other project's proven daemon", otherDaemon},
+		{"ordinary project-scoped session", scopedToken},
+		{"daemon session without daemon scope", nameOnly},
+		{"daemon scope without daemon session", scopeOnly},
+		{"daemon session on a credential for another project", wrongProject},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			requirePrivatePage(t, rig.send(t, probe.token, http.MethodGet, path+bounded+"&coverage=1", nil), "", 1, 3)
+		})
+	}
+	t.Run("daemon token without proof of possession", func(t *testing.T) {
+		request := rig.caller.presenting(t, http.MethodGet, path+bounded+"&coverage=1", daemon, nil)
+		request.Header.Del("DPoP")
+		response := rig.serve(request)
+		requireTaken(t, "read with an unproved token", response, http.StatusUnauthorized)
+		if got := response.Header().Values(coverageHeader); len(got) != 0 {
+			t.Errorf("%s on authentication failure = %q, want no header", coverageHeader, got)
+		}
+	})
+	const brokerReader = "coverage-read-only-broker"
+	rig.broker.Says(brokerReader, readOnlyToken(rig.caller.jkt))
+	personalReader := mintPersonalToken(t, rig.handler, "bob", "event coverage reader", []string{model.ScopeRead}).Token
+	for _, probe := range []struct {
+		name string
+		read func(*testing.T, string) *httptest.ResponseRecorder
+	}{
+		{"read-only broker service without a named project", func(t *testing.T, target string) *httptest.ResponseRecorder {
+			return rig.send(t, brokerReader, http.MethodGet, target, nil)
+		}},
+		{"read-only personal bearer without a session", func(t *testing.T, target string) *httptest.ResponseRecorder {
+			return rig.serve(brokerRequest(t, http.MethodGet, target, nil, "Bearer "+personalReader, ""))
+		}},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			legacy := probe.read(t, path+bounded)
+			requirePrivatePage(t, legacy, "", 1, 3)
+			optedIn := probe.read(t, path+bounded+"&coverage=1")
+			requirePrivatePage(t, optedIn, "", 1, 3)
+			if optedIn.Body.String() != legacy.Body.String() {
+				t.Errorf("opted-in body = %s, want legacy body %s", optedIn.Body, legacy.Body)
+			}
+		})
+	}
+	for _, probe := range []struct{ name, query string }{
+		{"before", "?before=5&limit=1"},
+		{"descending", "?order=desc&limit=1"},
+		{"ids", fmt.Sprintf("?ids=%d,%d,%d", hiddenIDs[0], inside[2].ID, hiddenIDs[1])},
+		{"exclude", "?after=0&limit=1&exclude_types=issue.created"},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			requirePrivatePage(t, rig.send(t, daemon, http.MethodGet, path+probe.query+"&coverage=1", nil), "", 3)
+		})
+	}
+	t.Run("historical cut", func(t *testing.T) {
+		response := rig.send(t, daemon, http.MethodGet, withAsOf(t, path+bounded+"&coverage=1", cut), nil)
+		requirePrivatePage(t, response, "", 1)
+		if got := response.Header().Get(contracts.DispatchAsOfHeader); got != cut.String() {
+			t.Errorf("%s = %q, want %q", contracts.DispatchAsOfHeader, got, cut)
+		}
+	})
+	t.Run("missing physical sequence", func(t *testing.T) {
+		issue := rig.issue(t, brokerTestProject, "Disposable issue for a missing event", nil)
+		issuePath := "/api/v1/issues/" + issue
+		for _, title := range []string{"Event to delete", "Event beyond the hole"} {
+			requireTaken(t, title, rig.asPerson(t, http.MethodPatch, issuePath, map[string]any{"title": title}), http.StatusOK)
+		}
+		var removed int64
+		if err := rig.database.Pool.QueryRow(t.Context(),
+			`delete from events where issue_key = $1 and seq = 2 returning id`, issue).Scan(&removed); err != nil {
+			t.Fatalf("delete the disposable issue's event at sequence 2: %v", err)
+		}
+		query := issuePath + "/events?after=0&limit=3"
+		requirePage(t, rig.send(t, daemon, http.MethodGet, query, nil), "", 1, 3)
+		requirePage(t, rig.send(t, daemon, http.MethodGet, query+"&coverage=1", nil), "1", 1)
+	})
+}
+
 func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 	t.Parallel()
 	published := &recordingOutboxPublisher{}

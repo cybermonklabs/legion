@@ -59,10 +59,21 @@ const noProcessRecorded = "no process the claim records"
 
 var ErrPodReplacementStale = errors.New("the claim no longer records the process or the round the pod replacement read")
 
+// ErrPodReplacementActivity means the worker acquired or reported work before replacement took its hold.
+var ErrPodReplacementActivity = errors.New("the claim holds a turn or has work that has not settled")
+
 type PodReplacementHold struct {
 	Operation   string
 	Incarnation string
 	PodUID      string
+}
+
+// PodReplacementActivity fences the claim generation and work read by an idle replacement.
+type PodReplacementActivity struct {
+	Generation    uint64
+	LastTurnStart time.Time
+	ConfirmedExit bool
+	NoProcess     bool
 }
 
 func (h PodReplacementHold) Matches(loc *runtime.Locator) bool {
@@ -71,6 +82,18 @@ func (h PodReplacementHold) Matches(loc *runtime.Locator) bool {
 }
 
 func (m *Machine) HoldForPodReplacement(ctx context.Context, round string, opened time.Time, incarnation, operation string) error {
+	return m.holdForPodReplacement(ctx, round, opened, incarnation, operation, nil, false)
+}
+
+// HoldForIdlePodReplacement checks the worker's activity while locking out new work on this pod.
+func (m *Machine) HoldForIdlePodReplacement(ctx context.Context, round string, opened time.Time, judged Claim, operation string, confirmedExit bool) error {
+	if judged.Locator == nil {
+		return ErrPodReplacementStale
+	}
+	return m.holdForPodReplacement(ctx, round, opened, judged.Locator.Incarnation, operation, &judged, confirmedExit)
+}
+
+func (m *Machine) holdForPodReplacement(ctx context.Context, round string, opened time.Time, incarnation, operation string, judged *Claim, confirmedExit bool) error {
 	if !m.mu.TryLock() {
 		return ErrMachineBusy
 	}
@@ -82,17 +105,35 @@ func (m *Machine) HoldForPodReplacement(ctx context.Context, round string, opene
 	if !opened.IsZero() && (m.claim.UpdateRound != round || m.claim.UpdateOpenedAt == nil || !m.claim.UpdateOpenedAt.Equal(opened)) {
 		return ErrPodReplacementStale
 	}
+	var activity []PodReplacementActivity
+	if judged != nil {
+		ended := m.claim.ProcessEndedAt()
+		exited := confirmedExit && !ended.IsZero() && ended.Equal(judged.ProcessEndedAt()) && !m.claim.LastTurnStart.After(ended)
+		if m.claim.Generation != judged.Generation || m.claim.LastTurnStart.After(judged.LastTurnStart) ||
+			m.asked.expires.After(m.deps.Clock.Now()) || m.send != nil ||
+			!exited && (m.claim.State == StateWorking || m.resultPending()) {
+			return ErrPodReplacementActivity
+		}
+		activity = append(activity, PodReplacementActivity{Generation: m.claim.Generation,
+			LastTurnStart: m.claim.LastTurnStart, ConfirmedExit: exited, NoProcess: m.claim.RunsNothing()})
+	}
 	hold := PodReplacementHold{Operation: operation, Incarnation: incarnation, PodUID: loc.Sandbox.PodUID}
 	if m.claim.PodReplacement != (PodReplacementHold{}) && m.claim.PodReplacement != hold {
 		return ErrPodReplacementStale
 	}
+	previous := m.claim.PodReplacement
 	m.claim.PodReplacement = hold
 	m.publish()
-	held, err := m.deps.Store.HoldPodReplacement(ctx, m.claim.Token, round, opened, hold)
+	held, err := m.deps.Store.HoldPodReplacement(ctx, m.claim.Token, round, opened, hold, activity...)
 	if err != nil {
 		return err
 	}
 	if !held {
+		m.claim.PodReplacement = previous
+		m.publish()
+		if judged != nil {
+			return ErrPodReplacementActivity
+		}
 		return ErrPodReplacementStale
 	}
 	return nil

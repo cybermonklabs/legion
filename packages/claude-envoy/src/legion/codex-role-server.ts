@@ -289,7 +289,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
       await confirmCodexWait(
         untilStopped,
         sequence,
-        answer.wait.id,
+        answer.wait,
         answer.wait.wakeAt ?? wait.wakeAt,
       )
       return answer

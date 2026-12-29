@@ -1,44 +1,29 @@
 package daemon
 
 import (
-	"encoding/json"
-	"fmt"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
+func TestProjectReleaseDeletesAMultiRolePodWithoutAWorkerRequest(t *testing.T) {
 	t.Parallel()
-	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true}
-	rig := newIdleRigWith(t, idleRigOptions{reviewedPulls: []string{"pair"}, podLoadSettle: idleRigFastPodLoadSettle},
+	plan := idleRigPlan{TakeTurn: true}
+	rig := newIdleRigWith(t, idleRigOptions{BeforeBoot: seedReleaseDispatchHistory, reviewedPulls: []string{"pair"}, podLoadSettle: idleRigFastPodLoadSettle},
 		idleRigSeed{name: "pair", roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, pull: true, plan: &plan})
 	pair := rig.issue("pair")
-	rig.launchAll()
+	rig.launchReleaseFixtureIssues(pair)
 
-	rig.startRelease("45s")
+	started := rig.startRelease("45s")
 	release, _ := rig.awaitReleaseFinished()
 	line := releaseLine(t, release, pair.pod)
-	if line.Outcome != api.ReleaseDeletedLost || len(line.Asked) != 2 {
-		t.Fatalf("the pod's line is %+v, want deleted_lost with both roles asked", line)
+	if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 || !release.FinishedAt.Before(started.BoundAt) {
+		t.Fatalf("the pod's line is %+v, want it deleted before the bound without a worker request", line)
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		asks := rig.releaseAsks(pair.key, role)
-		if len(asks) != 1 {
-			t.Fatalf("the %s was asked %d times, want once; its messages: %+v", role, len(asks),
-				rig.agents.role(pair.key, string(role)).Messages)
-		}
-		var text string
-		if err := json.Unmarshal([]byte(asks[0].Text), &text); err != nil {
-			t.Fatalf("decode the release's ask to the %s, %q: %v", role, asks[0].Text, err)
-		}
-		for _, want := range []string{fmt.Sprintf(`"release:%d"`, release.ID), "ready_for_update", release.BoundAt.UTC().Format(time.RFC3339)} {
-			if !strings.Contains(text, want) {
-				t.Errorf("the release's ask to the %s does not name %q:\n%s", role, want, text)
-			}
+		if asks := rig.releaseAsks(pair.key, role); len(asks) != 0 {
+			t.Errorf("the %s received %d requests during the release", role, len(asks))
 		}
 	}
 }

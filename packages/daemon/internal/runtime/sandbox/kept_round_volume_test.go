@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -347,11 +348,33 @@ func TestScopedCodexMovedStreamWaitsForTheDestinationCacheBeforeDisplacement(t *
 				return
 			}
 
-			if err != nil || next.Sandbox == nil || next.Sandbox.PodUID == old.Sandbox.PodUID {
-				t.Fatalf("Resume with the moved stream and ready destination cache = %+v, %v, want a replacement for %s", next, err, old.Sandbox.PodUID)
+			var awaiting *runtime.AwaitingPodRound
+			if !errors.As(err, &awaiting) || awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != old.Sandbox.PodUID ||
+				next.Sandbox != nil || !strings.Contains(err.Error(), "launcher of architect is bound to pod "+old.Sandbox.PodUID+" but is not connected") {
+				t.Fatalf("a ready cache must hold the disconnected live worker %s: locator %+v, err %v", old.Sandbox.PodUID, next, err)
 			}
-			if changes := steps(t, writes, name); !slices.Contains(changes, "suspend") || !slices.Contains(changes, "run") {
-				t.Fatalf("the ready-cache replacement did not suspend and relaunch the Sandbox: %v", writes)
+			if evictions := dueWorkerEvictions(g); len(evictions) != 0 || slices.ContainsFunc(g.sent(spec.Claim), starts) {
+				t.Fatalf("the disconnected live worker was displaced or sent a new Start: evictions %v", evictions)
+			}
+			wantRetainedPod(old.Sandbox.PodUID)
+
+			// A ready destination cache cannot prove the old launcher stopped. Kubernetes now
+			// reports the decided Pod terminated, so its retained disk can be taken safely.
+			g.editPod(name, "Kubernetes to report the decided worker ended", func(pod *corev1.Pod) {
+				pod.Status.Phase = corev1.PodFailed
+				for i := range pod.Status.ContainerStatuses {
+					pod.Status.ContainerStatuses[i].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}
+				}
+			})
+			installRoundEviction(g, false)
+			g.clearActions()
+			next, err = restarted.Resume(g.ctx, &old, spec)
+			if err != nil || next.Sandbox == nil || next.Sandbox.PodUID == old.Sandbox.PodUID {
+				t.Fatalf("Resume after the decided worker ended = %+v, %v, want a replacement for %s", next, err, old.Sandbox.PodUID)
+			}
+			if changes, evictions := steps(t, g.writes(), name), dueWorkerEvictions(g); slices.Contains(changes, "suspend") ||
+				!slices.Equal(evictions, []types.UID{types.UID(old.Sandbox.PodUID)}) {
+				t.Fatalf("the replacement must evict only the decided worker: actions %v, evictions %v", changes, evictions)
 			}
 			if named := g.sandbox(name).Annotations[displacedAnnotation]; named != old.Sandbox.PodUID {
 				t.Fatalf("the changed stream did not record displacement of pod %s: annotation %q", old.Sandbox.PodUID, named)

@@ -8,6 +8,7 @@ import {
   LegionP0BoundNumber,
   LegionPlanRegisterRequest,
   type LegionState,
+  type LegionWaitView,
 } from "@legion/contracts/legion-api";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
@@ -512,6 +513,7 @@ function toolSchema(pi: PiApi): unknown {
     summary: phaseOp.summary,
     verdict: phaseOp.verdict,
     wake_at: phaseOp.wake_at,
+    wake_on: phaseOp.wake_on,
     waiting_on: phaseOp.waiting_on,
     wait_id: phaseOp.wait_id,
     ask_id: phaseOp.ask_id,
@@ -730,7 +732,7 @@ export function createLegionTool(deps: {
   readonly controllerGrant: (sessionId: string) => Promise<LegionGrant>;
 
   readonly onUpdateAnswered: (context: SessionContext) => void;
-  readonly onWaitDeclared?: (context: SessionContext, id: string) => void;
+  readonly onWaitDeclared?: (context: SessionContext, id: string, view: LegionWaitView) => void;
   readonly env?: PhaseOpRuntime["env"];
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
@@ -1037,7 +1039,7 @@ export function createLegionTool(deps: {
               branchHead,
               dispatch: () => dispatch(active.sessionID),
               restart,
-              onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
+              onWaitDeclared: (id, view) => deps.onWaitDeclared?.(context, id, view),
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
             parameters

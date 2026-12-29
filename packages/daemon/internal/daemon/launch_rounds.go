@@ -12,6 +12,7 @@ type launchRounds struct {
 	read   runtime.RoundPodEnds
 	record runtime.LaunchTakes
 	finish runtime.LaunchTook
+	check  runtime.WorkerEvictionDue
 }
 
 func (l *launchRounds) bind(read runtime.RoundPodEnds, record runtime.LaunchTakes, finish runtime.LaunchTook) {
@@ -36,4 +37,11 @@ func (l *launchRounds) took(ctx context.Context, taken runtime.TakenPod) {
 	if l.finish != nil {
 		l.finish(ctx, taken)
 	}
+}
+
+func (l *launchRounds) evictionDue(ctx context.Context, issue string, token claim.Token, podUID string, repo ghrepo.Repository) error {
+	if l.check == nil {
+		return errReplacementNotDue
+	}
+	return l.check(ctx, issue, token, podUID, repo)
 }

@@ -1353,7 +1353,7 @@ func TestReportReturnRetriesWhileTheClaimMachineIsBusy(t *testing.T) {
 	defer unblock()
 
 	go func() {
-		first <- machine.SendReportReturn(t.Context(), held.Issue, held.Generation, held.Session, func() error {
+		first <- machine.SendToHeldSession(t.Context(), held.Issue, held.Generation, held.Session, func() error {
 			close(entered)
 			<-release
 			return nil
@@ -1361,7 +1361,7 @@ func TestReportReturnRetriesWhileTheClaimMachineIsBusy(t *testing.T) {
 	}()
 	testwait.Receive(t, "the first report send to hold its claim's machine", entered)
 	go func() {
-		second <- machine.SendReportReturn(t.Context(), held.Issue, held.Generation, held.Session, func() error {
+		second <- machine.SendToHeldSession(t.Context(), held.Issue, held.Generation, held.Session, func() error {
 			return errors.New("the busy claim ran a second report send")
 		})
 	}()
@@ -4569,7 +4569,7 @@ func (s *outboxClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 
 func (s *outboxClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
-func (s *outboxClaimStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+func (s *outboxClaimStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold, _ ...supervise.PodReplacementActivity) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refused != nil {

@@ -47,6 +47,7 @@ import {
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import type { LegionWaitEvent } from "@legion/contracts/legion-api";
 import {
   type BrokerSessionName,
   forgetBrokerSession,
@@ -259,6 +260,7 @@ import {
   LOCAL_ENVOY_NOTICE,
   publishEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
+import { waitEventFrom } from "@legion/pi-shared/phase-stall";
 import type {
   AgentEndEvent,
   ContentBlock,
@@ -2046,10 +2048,12 @@ function installCards(
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
-    dispatchMessageId: string | undefined
+    dispatchMessageId: string | undefined,
+    waitEvent?: LegionWaitEvent
   ): void => {
     const known = {
       ...(identity === undefined ? {} : ledgerIdentity(identity)),
+      ...(waitEvent === undefined ? {} : { waitEvent }),
       ...(dispatchMessageId === undefined
         ? {}
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),
@@ -2194,8 +2198,8 @@ function installUnwrittenFrames(
     },
   });
   later.unwritten = unwritten;
-  const sendNotice = (content: string): void => {
-    if (!vars.shuttingDown) unwritten.sendNotice(content);
+  const sendNotice = (content: string): "stored" | undefined => {
+    if (!vars.shuttingDown) return unwritten.sendNotice(content);
   };
 
   const showReplayCard = (
@@ -2214,7 +2218,15 @@ function installUnwrittenFrames(
     ) {
       return "queued";
     }
-    const outcome = unwritten.sendCard(session, content, deliverAs, identity, claim);
+    const outcome = unwritten.sendCard(
+      session,
+      content,
+      deliverAs,
+      identity,
+      claim,
+      undefined,
+      waitEventFrom(envelope)
+    );
     return outcome === "closed" ? "failed" : outcome;
   };
 
@@ -4478,7 +4490,8 @@ function installDelivery(
             rendered.delivery?.mode === "aside" ? "aside" : "card",
             identity,
             claim,
-            rendered.delivery
+            rendered.delivery,
+            waitEventFrom(envelope)
           );
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
@@ -4774,9 +4787,9 @@ function installDelivery(
   };
   later.transcriptSessionID = transcriptSessionID;
 
-  const tellGapNotice = (notice: ConsumerGapNotice): void => {
+  const tellGapNotice = (notice: ConsumerGapNotice): "stored" | undefined => {
     logger.warn(`envoy: ${notice.message}`);
-    sendNotice(gapNoticeText(notice));
+    return sendNotice(gapNoticeText(notice));
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -5949,6 +5962,7 @@ function installAgentStream(
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile,
+    hostMoved: () => !sessionOpen(vars.sessionID),
     failed: (action, error) =>
       logger.warn(
         action === "read"

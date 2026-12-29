@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "report",
     srcs = [
+        "project_release_close.go",
         "report.go",
         "task_workflow.go",
         "wait.go",
@@ -14,11 +15,13 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
 go_test(
     name = "report_test",
+    size = "small",
     srcs = ["commit_id_forms_test.go"],
     embed = [":report"],
 )

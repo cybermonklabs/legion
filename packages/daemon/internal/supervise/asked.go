@@ -15,8 +15,11 @@ type AskedTask struct {
 	Head       string
 }
 
+const taskTurnStartBound = time.Minute
+
 type askedTask struct {
 	delivery string
+	expires  time.Time
 	news     []byte
 	carried  bool
 }
@@ -77,7 +80,7 @@ func (m *Machine) AskTask(ctx context.Context, asker Claim, generation uint64, a
 		}
 		d := *m.claim.Pending
 		answer = AskedTask{Task: m.composePrompt(d), DeliveryID: d.ID, Head: d.StartAt.MergedHead}
-		m.asked = askedTask{delivery: d.ID, news: bytes.Clone(d.News)}
+		m.asked = askedTask{delivery: d.ID, news: bytes.Clone(d.News), expires: m.deps.Clock.Now().Add(taskTurnStartBound)}
 		m.log.Info("supervise: the claim's own session asked for its task between turns; it is answered the pending task, whose turn its plugin starts, and no prompt of it goes meanwhile",
 			"delivery", d.ID, "issue", m.claim.Issue, "phase", d.Phase, "entry", d.Entry)
 		return nil

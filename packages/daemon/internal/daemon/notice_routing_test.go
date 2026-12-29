@@ -692,6 +692,8 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
+		issue   string
+		notice  record.Notice
 		session string
 		status  string
 		lingers bool
@@ -699,6 +701,10 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 		rows    int
 	}{
 		{name: "its session ended", session: "ses-root", starts: true, rows: 2},
+		{name: "a phase worker failure wakes its root architect", issue: "LEGION-1", session: "ses-root", starts: true, rows: 2,
+			notice: record.Notice{Kind: "worker-died", Role: claim.RoleImplementer, Failure: &record.NoticeFailure{Cause: string(supervise.CauseDied)}}},
+		{name: "a child architect failure wakes its root architect", issue: "LEGION-2", session: "ses-root", starts: true, rows: 2,
+			notice: record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Failure: &record.NoticeFailure{Cause: string(supervise.CauseDied)}}},
 		{name: "control: the root moved to backlog", session: "ses-root", status: "backlog", rows: 1},
 		{name: "control: an architect that never launched", rows: 1},
 		{name: "control: its tree lingers", session: "ses-root", lingers: true},
@@ -719,7 +725,12 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: tc.session}); err != nil {
 				t.Fatalf("create the root architect's claim: %v", err)
 			}
-			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
+			issue, notice := tc.issue, tc.notice
+			if issue == "" {
+				issue = "LEGION-2"
+				notice = record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
+			}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, notice, time.Now()))
 			publisher := &holderPublisher{}
 			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,

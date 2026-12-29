@@ -269,6 +269,24 @@ func roleSecretName(sandbox string, role claim.Role) string {
 	return sandbox + "-" + string(role) + "-boot"
 }
 
+func (l launch) secretBase() string {
+	if l.stagedSecretBase != "" {
+		return l.stagedSecretBase
+	}
+	return l.name
+}
+
+func podSecretBase(name string, spec corev1.PodSpec) string {
+	for _, volume := range spec.Volumes {
+		if volume.Name == provisionVolume && volume.Secret != nil {
+			if base, ok := strings.CutSuffix(volume.Secret.SecretName, "-boot"); ok && strings.HasPrefix(base, name+"-round-") {
+				return base
+			}
+		}
+	}
+	return name
+}
+
 func roleVolume(prefix string, role claim.Role) string {
 	return claim.SlotVolume(prefix, claim.Agent(role))
 }

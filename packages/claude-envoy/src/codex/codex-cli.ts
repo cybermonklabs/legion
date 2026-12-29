@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
+import { type LegionWaitEvent, LegionWaitSignalDelivery } from "@legion/contracts/legion-api"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import {
@@ -193,6 +194,7 @@ export async function prepareCodexRelayDelivery(
 export interface CodexRelayDelivery {
   readonly clientId: string
   readonly deliveryKey: string | undefined
+  readonly waitSignal: LegionWaitEvent | undefined
   readonly binding: CodexRelayBinding | undefined
   readonly prepared: CodexRelayBinding | undefined
   readonly consumed: boolean
@@ -206,6 +208,7 @@ export interface CodexRelayDelivery {
 const QueueDeliveryReceipt = z.strictObject({
   threadId: z.string(),
   deliveryKey: z.string().min(1).optional(),
+  waitSignal: LegionWaitSignalDelivery.optional(),
   prepared: RelayBinding.optional(),
   binding: RelayBinding.optional(),
 })
@@ -274,6 +277,7 @@ export async function readCodexRelayDelivery(
   return {
     clientId,
     deliveryKey: receipt.deliveryKey,
+    waitSignal: receipt.deliveryKey === undefined ? undefined : receipt.waitSignal,
     binding: receipt.binding,
     prepared: receipt.prepared,
     consumed: consumed !== undefined,
@@ -341,6 +345,7 @@ export async function queueCodexRelayDelivery(
   signal: AbortSignal,
   prepared?: CodexRelayBinding,
   admission?: CodexQueueAdmission,
+  waitSignal?: LegionWaitEvent,
 ): Promise<void> {
   if (!isCodexQueueRemote(remote)) throw new Error("The Codex relay requires a private Unix queue")
   const socketPath = remote.slice(UNIX_REMOTE_PREFIX.length)
@@ -368,7 +373,12 @@ export async function queueCodexRelayDelivery(
   const file = join(directory, `${clientId}.json`)
   let submitted = false
   let refused = false
-  const receipt = JSON.stringify({ threadId, deliveryKey, prepared })
+  const receipt = JSON.stringify({
+    threadId,
+    deliveryKey,
+    waitSignal: deliveryKey === undefined ? undefined : waitSignal,
+    prepared,
+  })
   if (admission === undefined) await writeAtomicStateFile(file, receipt)
   try {
     bound.throwIfAborted()

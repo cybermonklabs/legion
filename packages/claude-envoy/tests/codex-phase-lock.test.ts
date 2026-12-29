@@ -206,8 +206,9 @@ test("each step of the lifecycle that meets a locked phase database is done afte
       wakeAt: new Date(Date.now() + 60_000).toISOString(),
     }
     const sequence = await prepareCodexWait(source, wait)
-    standing.wait = { id, ...wait }
-    return { sequence, wakeAt: wait.wakeAt }
+    const view = { id, ...wait }
+    standing.wait = view
+    return { sequence, wakeAt: wait.wakeAt, view }
   }
   const turnId = crypto.randomUUID()
 
@@ -250,7 +251,7 @@ test("each step of the lifecycle that meets a locked phase database is done afte
   expect(role.stderr()).toBe("")
 
   const second = await declare("second-wait")
-  await confirmCodexWait(source, second.sequence, "second-wait", second.wakeAt)
+  await confirmCodexWait(source, second.sequence, second.view, second.wakeAt)
   const refused = await prepareCodexWait(source, {
     waitingOn: "a check the daemon refuses",
     wakeAt: second.wakeAt,

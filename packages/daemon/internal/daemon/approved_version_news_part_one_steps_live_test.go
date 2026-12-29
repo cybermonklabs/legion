@@ -342,7 +342,7 @@ func (r *versionNewsLive) a6() {
 // Main's daemon took it from GitHub's pull request event, which a6 published. The all-tree deleted
 // that consumer (4e533335) and the daemon's pull request reads (d7a83bf7): no event or read
 // reaches it, workflowcore.Events.PullRequest has no caller, and GET /legion/v1/state serves no
-// pull request (contract 20261225164057). What the all-tree still reads as a merge is the
+// pull request on the current contract. What the all-tree still reads as a merge is the
 // pull_requests row (record.untold's merged, the backward refusal), and what moves a merging issue
 // on it is the take_merge effect the workflow core emits, which workflow.Engine.TakeMerge carries.
 // So the row is written merged and that door applied, in the seed's exclusive transaction

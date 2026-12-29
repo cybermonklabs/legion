@@ -85,11 +85,11 @@ func (s *stopRefusingStore) PutClaimStep(ctx context.Context, token claim.Token,
 	return s.memStore.PutClaimStep(ctx, token, step)
 }
 
-func (s *stopRefusingStore) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
+func (s *stopRefusingStore) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold, activity ...PodReplacementActivity) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	return s.memStore.HoldPodReplacement(ctx, token, round, opened, hold)
+	return s.memStore.HoldPodReplacement(ctx, token, round, opened, hold, activity...)
 }
 
 func (s *stopRefusingStore) ReleasePodReplacement(ctx context.Context, token claim.Token, hold PodReplacementHold) error {

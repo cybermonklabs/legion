@@ -69,7 +69,7 @@ func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authoriz
 func (r *Runtime) deleteRoleSecrets(ctx context.Context, s *sandbox, roles []claim.Role) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	for _, role := range roles {
-		name := roleSecretName(s.Name, role)
+		name := roleSecretName(podSecretBase(s.Name, s.Spec.PodTemplate.Spec), role)
 		if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
 			return fmt.Errorf("delete Secret %s: %w", name, err)
 		}

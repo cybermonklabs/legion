@@ -206,13 +206,13 @@ func pauseActorWords(by api.PauseActorView) string {
 func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "release",
-		Short: "release every pod of the project, asking each role with unpushed work to push first, for a move to another cluster",
+		Short: "release every pod of the project for a move to another cluster",
 		Args:  clicmd.NoArguments,
 	}
 	c := newProjectCall(cmd, stdout, stderr)
-	bound := c.flags.Duration("bound", 0, "how long the release waits for the roles it asks before it deletes every pod still waiting (default the daemon's pod_update_grace_minutes)")
+	bound := c.flags.Duration("bound", 0, "how long the release waits for role turns and background work to finish (default the daemon's pod_update_grace_minutes)")
 	wait := c.flags.Duration("wait", 0, "how long the whole command may take before it ends: once the daemon answered, saying the release goes on, and before that, saying it may not have started or, for a dry run, that it records and starts nothing (default the release's bound plus 30m once the daemon answers, and --bound plus 30m — 30m with no --bound — before the daemon answers and for a dry run)")
-	dryRun := c.flags.Bool("dry-run", false, "print what a release would do from the reads now, without the settle of replacement records: read each pod's workspace, and ask, stop and delete nothing")
+	dryRun := c.flags.Bool("dry-run", false, "preview the pods and stops without inspecting their workspaces or changing them")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		return runProjectRelease(ctx, c.operatorCall, *bound, *wait, *dryRun, *c.asJSON)
 	})

@@ -135,10 +135,10 @@ func (s *server) tryIntent(
 	message, taskFinding := attempt.(*messageRelay)
 	if taskFinding && strings.HasPrefix(intent.DedupeID, taskFixFindingIntentPrefix) {
 		send.beforeSend = func(ctx context.Context, target ResolvedMention) error {
-			if err := message.validateFixFinding(ctx, target); err != nil {
+			if err := stampFirstTry(ctx); err != nil {
 				return err
 			}
-			return stampFirstTry(ctx)
+			return message.validateFixFinding(ctx, target)
 		}
 	} else if err := stampFirstTry(ctx); err != nil {
 		return model.IntentOutcome{}, err

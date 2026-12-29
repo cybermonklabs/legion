@@ -673,15 +673,6 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 				out.Tasks[place].PullRequest, out.Tasks[place].MergeWait = nil, nil
 			}
 		}
-		if i.CloseWait != nil && len(i.CloseWait.InFlight) > 0 {
-			type closeWait struct {
-				InFlight []CloseWaitHeadView `json:"inFlight,omitempty"`
-			}
-			return json.Marshal(struct {
-				wire
-				CloseWait closeWait `json:"closeWait"`
-			}{wire: out, CloseWait: closeWait{InFlight: i.CloseWait.InFlight}})
-		}
 	}
 	return json.Marshal(out)
 }

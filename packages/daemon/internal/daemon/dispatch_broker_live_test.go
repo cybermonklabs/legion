@@ -907,6 +907,7 @@ type recordingProxy struct {
 	inFlight map[int]struct{}
 	tokens   map[string]string
 	arrived  chan struct{}
+	intercept func(http.ResponseWriter, *http.Request, http.Handler) bool
 }
 
 func newRecordingProxy() *recordingProxy {
@@ -956,6 +957,7 @@ func (p *recordingProxy) at(address string) http.Handler {
 		}
 		p.mu.Lock()
 		ready := p.target != nil
+		intercept := p.intercept
 		index := len(p.records)
 		p.records = append(p.records, record)
 		p.inFlight[index] = struct{}{}
@@ -985,7 +987,9 @@ func (p *recordingProxy) at(address string) http.Handler {
 			p.mu.Unlock()
 		}()
 		if ready {
-			forward.ServeHTTP(answer, request)
+			if intercept == nil || !intercept(answer, request, forward) {
+				forward.ServeHTTP(answer, request)
+			}
 		} else {
 			http.Error(answer, "the rig's proxy has no Dispatch yet", http.StatusServiceUnavailable)
 		}

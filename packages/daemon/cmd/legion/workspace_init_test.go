@@ -1507,6 +1507,161 @@ func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
 	}
 }
 
+func provisionWithOriginSeed(t *testing.T, issue string) (*issueVolume, string) {
+	t.Helper()
+	v := newIssueVolume(t).withRemote(t, "main")
+	remote := v.env["WINIT_REMOTE"]
+	const main = "refs/heads/main"
+	v.commitAddingAFile(t, remote, main, main, "seed.txt", "main checkout\n")
+	base := v.git(t, "--git-dir="+remote, "rev-parse", main)
+	v.provisionEnv()
+	v.provisioned(t, issue)
+	if body, err := os.ReadFile(filepath.Join(v.workspace(issue), "seed.txt")); err != nil || string(body) != "main checkout\n" {
+		t.Fatalf("initial checkout has seed.txt = %q, %v, want the fixture's main checkout", body, err)
+	}
+	return v, base
+}
+
+func TestWorkspaceInitReprovisionsWith519PreserveTagsAtOrigin(t *testing.T) {
+	t.Parallel()
+	const (
+		issue       = "LEGION-42"
+		tagCount    = 519
+		sideRefs    = "refs/heads/preserved"
+		preserve    = "refs/tags/preserve"
+		mergedRefs  = "refs/heads/merged"
+		unpublished = "refs/heads/unpublished"
+		objectName  = "--format=%(objectname)"
+	)
+	v, base := provisionWithOriginSeed(t, issue)
+	remote := v.env["WINIT_REMOTE"]
+	origin := "--git-dir=" + remote
+	clone := "--git-dir=" + filepath.Join(v.clone(), ".git")
+	var stream strings.Builder
+	addSibling := func(ref, change string) {
+		fmt.Fprintf(&stream, "commit %s\ncommitter Tester <tester@example.test> 1700000000 +0000\ndata %d\n%s\nfrom %s\n", ref, len(change), change, base)
+		fmt.Fprintf(&stream, "M 100644 inline change.txt\ndata %d\n%s\n\n", len(change), change)
+	}
+	addSibling(mergedRefs+"/1", "first merged change")
+	addSibling(mergedRefs+"/2", "second merged change")
+	for i := range tagCount {
+		number := strconv.Itoa(i + 1)
+		addSibling(sideRefs+"/"+number, "preserved change "+number)
+	}
+	addSibling(unpublished, "unpublished change")
+	v.gitInput(t, stream.String(), clone, "fast-import", "--quiet")
+	v.git(t, clone, "push", "--quiet", "file://"+remote, sideRefs+"/*:"+preserve+"/*")
+
+	tagged := strings.Fields(v.git(t, origin, "for-each-ref", objectName, preserve))
+	local := strings.Fields(v.git(t, clone, "for-each-ref", objectName, sideRefs))
+	if distinct := slices.Compact(slices.Sorted(slices.Values(tagged))); len(tagged) != tagCount || len(distinct) != tagCount || !slices.Equal(tagged, local) {
+		t.Fatalf("origin has %d tags at %d distinct commits, with %d local side refs, want %d matching pairs", len(tagged), len(distinct), len(local), tagCount)
+	}
+	merged := strings.Fields(v.git(t, clone, "for-each-ref", objectName, mergedRefs))
+	if len(merged) != 2 || merged[0] == merged[1] {
+		t.Fatalf("the fixture has merged heads %q, want two distinct commits", merged)
+	}
+	unpushed := v.git(t, clone, "rev-parse", unpublished)
+	if live := strings.Fields(v.git(t, origin, "rev-list", "--all")); !slices.Contains(live, base) || slices.Contains(live, unpushed) {
+		t.Fatalf("origin must reach main %s while the local commit %s is still unpublished", base, unpushed)
+	}
+	cached := strings.Fields(v.git(t, clone, "rev-list", "--remotes=origin", "--tags"))
+	if !slices.Contains(cached, base) || slices.ContainsFunc(tagged, func(commit string) bool { return slices.Contains(cached, commit) }) {
+		t.Fatalf("the clone's fetched refs must reach main %s and miss all %d tagged commits", base, tagCount)
+	}
+	roots := []string{clone, "rev-list", "--branches=preserved/*", unpublished, merged[0], merged[1], "--not", base}
+	for i, head := range merged {
+		oneExcluded := strings.Fields(v.git(t, append(slices.Clone(roots), head)...))
+		if slices.Contains(oneExcluded, head) || !slices.Contains(oneExcluded, merged[1-i]) {
+			t.Fatalf("excluding merged head %s must remove only that head of the merged pair", head)
+		}
+	}
+	work := strings.Fields(v.git(t, append(roots, merged...)...))
+	if want := slices.Sorted(slices.Values(append(slices.Clone(tagged), unpushed))); !slices.Equal(slices.Sorted(slices.Values(work)), want) {
+		t.Fatalf("the clone has %d side commits beyond main and the merged heads, want %d tagged commits and the unpublished commit", len(work), tagCount)
+	}
+
+	const task = "legion/" + issue + ".new-task"
+	v.commitAddingAFile(t, remote, base, "refs/heads/"+task, "task.txt", "published task checkout\n")
+	want := v.git(t, origin, "rev-parse", "refs/heads/"+task)
+	tracking := "refs/remotes/origin/" + task
+	if got := v.git(t, clone, "for-each-ref", objectName, tracking); got != "" {
+		t.Fatalf("the clone already tracks the new task at %s", got)
+	}
+	v.provisioned(t, issue)
+	if got := v.git(t, clone, "for-each-ref", objectName, tracking); got != want {
+		t.Fatalf("the refreshed task tip = %q, want %s", got, want)
+	}
+	if got := v.git(t, clone, "for-each-ref", "--format=%(refname)", "refs/tags"); got != "" {
+		t.Fatalf("provision copied remote tags into the issue clone: %q", got)
+	}
+	if got := strings.Fields(v.git(t, clone, "for-each-ref", objectName, sideRefs)); !slices.Equal(got, tagged) {
+		t.Fatalf("provision changed the retained side refs: got %d, want the original %d", len(got), tagCount)
+	}
+	if got := v.git(t, clone, "rev-parse", unpublished); got != unpushed {
+		t.Fatalf("provision moved the unpublished branch to %s, want %s", got, unpushed)
+	}
+}
+
+func TestWorkspaceInitReprovisionsWithAStaleOriginTrackingRef(t *testing.T) {
+	t.Parallel()
+	const (
+		issue    = "LEGION-42"
+		topic    = "legion/" + issue + ".topic"
+		branch   = "refs/heads/" + topic
+		tracking = "refs/remotes/origin/" + topic
+	)
+	for _, name := range []string{"deleted", "force-moved"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v, base := provisionWithOriginSeed(t, issue)
+			remote := v.env["WINIT_REMOTE"]
+			origin := "--git-dir=" + remote
+			clone := "--git-dir=" + filepath.Join(v.clone(), ".git")
+			v.commitAddingAFile(t, remote, base, branch, "branch-only.txt", "old topic\n")
+			old := v.git(t, origin, "rev-parse", branch)
+			v.git(t, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "file://"+remote, branch+":"+tracking)
+
+			var want string
+			if name == "deleted" {
+				v.git(t, origin, "update-ref", "-d", branch)
+			} else {
+				v.commitAddingAFile(t, remote, base, branch, "replacement.txt", "new topic\n")
+				want = v.git(t, origin, "rev-parse", branch)
+			}
+			if tip := v.git(t, origin, "for-each-ref", "--format=%(objectname)", branch); tip != want {
+				t.Fatalf("live origin's topic tip = %q, want %q", tip, want)
+			}
+			if live := strings.Fields(v.git(t, origin, "rev-list", "--all")); !slices.Contains(live, base) || slices.Contains(live, old) {
+				t.Fatalf("live origin reaches %q, want main %s with the old topic %s unreachable", live, base, old)
+			}
+			if tip := v.git(t, clone, "rev-parse", tracking); tip != old {
+				t.Fatalf("stale tracking ref = %s, want %s", tip, old)
+			}
+			if work := v.git(t, clone, "rev-list", tracking, "--not", base); work != old {
+				t.Fatalf("work beyond main at the stale tip = %q, want the old topic commit %s", work, old)
+			}
+			if holders := v.git(t, clone, "for-each-ref", "--format=%(refname)", "--contains="+old); holders != tracking {
+				t.Fatalf("clone refs reaching %s = %q, want only %s", old, holders, tracking)
+			}
+			head := strings.Fields(v.git(t, clone, "rev-list", "HEAD"))
+			local := strings.Fields(v.jj(t, "log", "-R", v.workspace(issue), "--ignore-working-copy", "--no-graph",
+				"-r", "::(working_copies() | bookmarks() | tags())", "-T", `commit_id ++ "\n"`))
+			if !slices.Contains(head, base) || slices.Contains(head, old) || !slices.Contains(local, base) || slices.Contains(local, old) {
+				t.Fatalf("the Git head and local Jujutsu roots must reach main %s and leave %s only in the stale tracking view", base, old)
+			}
+
+			v.provisioned(t, issue)
+			if tip := v.git(t, clone, "for-each-ref", "--format=%(objectname)", tracking); tip != want {
+				t.Fatalf("refreshed tracking tip = %q, want live origin's %q", tip, want)
+			}
+			if parent := v.jj(t, "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", v.workspace(issue)); parent != base {
+				t.Fatalf("the issue checkout has parent %s, want main %s", parent, base)
+			}
+		})
+	}
+}
+
 func TestWorkspaceInitPlainFetchesTolerateAbsentIssueBranches(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

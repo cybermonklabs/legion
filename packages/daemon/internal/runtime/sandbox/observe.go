@@ -80,10 +80,94 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	if target, ok := runtime.ProjectReleaseWorker(ctx); ok {
+		// The original name can outlive the warm pool's adoption record.
+		if err := r.checkLocatorNamespace(loc); err != nil {
+			return runtime.Observation{}, err
+		}
+		return r.probeProjectReleaseProcess(ctx, target, loc)
+	}
 	if err := r.checkLocator(loc); err != nil {
 		return runtime.Observation{}, err
 	}
 	return r.evaluate(ctx, loc), nil
+}
+
+func (r *Runtime) readOriginalReleasePod(ctx context.Context, target runtime.ProjectSandbox, loc runtime.Locator) (*corev1.Pod, error) {
+	issue, issued := loc.Claim.Issue()
+	project, owned := loc.Claim.Project()
+	if !issued || !owned || project != r.project || target.Issue != issue || target.Kind != runtime.ProjectSandboxIssue ||
+		target.Name != loc.Sandbox.Name || target.PodUID != loc.Sandbox.PodUID {
+		return nil, fmt.Errorf("the release of %s does not name its recorded issue worker", loc.Claim)
+	}
+	pod, err := r.apiPod(ctx, target.Name)
+	if err != nil || pod == nil || string(pod.UID) != target.PodUID {
+		return nil, err
+	}
+	return pod, nil
+}
+
+func (r *Runtime) readProjectReleaseProcess(ctx context.Context, target runtime.ProjectSandbox, loc runtime.Locator) (*corev1.Pod, runtime.ProjectSandbox, error) {
+	if target.Tree == "" {
+		return nil, target, fmt.Errorf("the release of %s does not name its recorded tree", loc.Claim)
+	}
+	pod, err := r.readOriginalReleasePod(ctx, target, loc)
+	if err != nil || pod == nil {
+		return nil, target, err
+	}
+	s, err := r.readSandbox(ctx, target.Name)
+	if err != nil {
+		return nil, target, err
+	}
+	if s == nil || s.UID == "" || target.UID != "" && string(s.UID) != target.UID ||
+		s.Labels[labelProject] != r.project || projectSandboxKind(s.Labels) != target.Kind ||
+		s.Labels[labelIssue] != labelValue(target.Issue) || s.Labels[labelTree] != labelValue(target.Tree) ||
+		pod.Labels[labelProject] != r.project || !ownedBy(pod, s.UID) {
+		return nil, target, fmt.Errorf("the release worker %s no longer has its verified Sandbox owner", loc.Claim)
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner.Name != s.Name || owner.Kind != "Sandbox" || owner.APIVersion != sandboxGVR.GroupVersion().String() {
+		return nil, target, fmt.Errorf("the release worker %s refers to a different Sandbox owner", loc.Claim)
+	}
+	target.UID = string(s.UID)
+	return pod, target, nil
+}
+
+func (r *Runtime) projectReleaseProcessObservation(loc runtime.Locator, pod *corev1.Pod) runtime.Observation {
+	obs := runtime.Observation{Locator: loc, At: r.now(), Kind: runtime.Uncertain}
+	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+	switch {
+	case pod != nil && terminal(pod):
+		obs.Kind, obs.Detail = runtime.Gone, "the API server reports the original Pod terminal"
+	case connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation:
+		obs.Kind, obs.Detail = runtime.Alive, "the launcher still reports the original process"
+	case pod == nil:
+		obs.Kind, obs.Detail = runtime.Gone, "the API server no longer holds the original Pod"
+	case connected && exitedGeneration(state, loc.Sandbox.Generation):
+		obs.Kind, obs.Detail = runtime.Gone, "the launcher reports the original process exited"
+	default:
+		obs.Detail = "the API server holds the original Pod without exact process end evidence"
+	}
+	return obs
+}
+
+func (r *Runtime) probeProjectReleaseProcess(ctx context.Context, target runtime.ProjectSandbox, loc runtime.Locator) (runtime.Observation, error) {
+	if target.Tree == "" {
+		pod, err := r.readOriginalReleasePod(ctx, target, loc)
+		if err != nil {
+			return runtime.Observation{}, err
+		}
+		if pod != nil {
+			return runtime.Observation{Locator: loc, Kind: runtime.Uncertain, At: r.now(),
+				Detail: "the API server holds the original Pod, whose historical tree is unknown"}, nil
+		}
+		return r.projectReleaseProcessObservation(loc, nil), nil
+	}
+	pod, _, err := r.readProjectReleaseProcess(ctx, target, loc)
+	if err != nil {
+		return runtime.Observation{}, err
+	}
+	return r.projectReleaseProcessObservation(loc, pod), nil
 }
 
 func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Observation {

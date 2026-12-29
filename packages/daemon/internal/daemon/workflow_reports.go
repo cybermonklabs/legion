@@ -404,7 +404,7 @@ func (r *outbox) sendReportReturn(ctx context.Context, row record.OutboxRow, not
 	if !found {
 		return nil
 	}
-	err := machine.SendReportReturn(ctx, row.Issue, notice.Launch, notice.Session, func() error {
+	err := machine.SendToHeldSession(ctx, row.Issue, notice.Launch, notice.Session, func() error {
 		return r.sendReportReturnToLaunch(ctx, row, notice)
 	})
 	if errors.Is(err, supervise.ErrMachineBusy) {

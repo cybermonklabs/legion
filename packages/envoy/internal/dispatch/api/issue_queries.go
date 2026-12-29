@@ -1486,12 +1486,6 @@ func singleReadForm(values []string, key, value string) (bool, error) {
 type issueDetail struct {
 	model.Issue
 	Blocks []string `json:"blocks,omitzero"`
-	// PlanNeeds is the issue's stored qualified plan needs into other issues and PlanNeededBy the
-	// other issues' stored qualified plan needs into it, each as model.IssuePlanNeed names them and
-	// in the order workflowstore.QualifiedNeedsOf and QualifiedNeedsInto answer them, less those
-	// whose far-end issue the caller cannot see; nil, and left out, where the read read none.
-	PlanNeeds    *[]model.IssuePlanNeed `json:"plan_needs,omitempty"`
-	PlanNeededBy *[]model.IssuePlanNeed `json:"plan_needed_by,omitempty"`
 	model.IssueRouteReach
 	model.IssueClaimLiveness
 	Progress             model.IssueProgress             `json:"progress"`
@@ -1501,10 +1495,38 @@ type issueDetail struct {
 	Artifacts            []artifactRead                  `json:"artifacts"`
 	ArtifactCount        *int                            `json:"artifact_count,omitempty"`
 	OpenAsks             []issueOpenAsk                  `json:"open_asks"`
-	Children             []model.IssueChild              `json:"children"`
+	Children             []issueChild                    `json:"children"`
 	DesignGates          []issueDesignGate               `json:"design_gates"`
 	ReferencedByCount    *int                            `json:"referenced_by_count"`
 	ComponentsReasonTree displaymodel.DisplayTree        `json:"components_reason_tree,omitempty"`
+}
+
+type issueChild struct {
+	Key           string               `json:"key"`
+	Title         string               `json:"title"`
+	Status        string               `json:"status"`
+	SubtreeDone   int                  `json:"subtree_done"`
+	SubtreeTotal  int                  `json:"subtree_total"`
+	ActiveAt      time.Time            `json:"active_at"`
+	ExternalLinks []model.ExternalLink `json:"external_links"`
+	Needs         []string             `json:"needs,omitempty"`
+	Blockers      []model.IssueBlocker `json:"blockers" nullable:"false"`
+	Claim         *model.IssueClaim    `json:"claim,omitempty"`
+}
+
+func issueChildrenForDetail(children []model.IssueChild) []issueChild {
+	if children == nil {
+		return nil
+	}
+	rows := make([]issueChild, len(children))
+	for i, child := range children {
+		rows[i] = issueChild{
+			Key: child.Key, Title: child.Title, Status: child.Status,
+			SubtreeDone: child.SubtreeDone, SubtreeTotal: child.SubtreeTotal, ActiveAt: child.ActiveAt,
+			ExternalLinks: child.ExternalLinks, Needs: child.Needs, Blockers: child.Blockers, Claim: child.Claim,
+		}
+	}
+	return rows
 }
 
 type issuePullRequest struct {
@@ -1522,8 +1544,7 @@ type issueReadParts struct {
 
 	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
 
-	// planNeeds reads the issue's stored qualified plan needs; blocks also reads the needs into it.
-	planNeeds bool
+	planNeeds, planNeedLinks bool
 }
 
 type issueArtifactsRead int
@@ -1536,7 +1557,7 @@ const (
 )
 
 var everyIssueReadPart = issueReadParts{
-	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, planNeeds: true, openAsks: true, children: true,
+	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, openAsks: true, children: true,
 	commentCount: true, designGates: true, referencedByCount: true, pullRequest: true, approvalGate: true,
 }
 
@@ -1566,9 +1587,9 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		return issueDetail{}, err
 	}
 	read := issueDetail{
-		Issue: parts.issue, Blocks: parts.blocks, PlanNeeds: parts.planNeeds, PlanNeededBy: parts.planNeededBy,
+		Issue: parts.issue, Blocks: parts.blocks,
 		Progress: parts.progress, PullRequest: parts.pullRequest,
-		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
+		CommentCount: parts.commentCount, Children: issueChildrenForDetail(parts.children), DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
 	if requested.referencedByCount {
@@ -1613,7 +1634,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return err
 	})
 	switch {
-	case parts.blocks && !atCut:
+	case parts.blocks && parts.planNeedLinks && !atCut:
 		first.Queue(issueBlocksAndPlanNeedsStatement, []string{key}, parts.planNeeds).QueryRow(func(row pgx.Row) error {
 			var needs, neededBy []workflowstore.QualifiedNeedEdge
 			if err := row.Scan(&read.blocks, &needs, &neededBy); err != nil {
@@ -1628,7 +1649,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return nil
 		})
 	case parts.blocks:
-		first.Queue(issueBlocksStatementAtCut, key).QueryRow(func(row pgx.Row) error {
+		statement := issueBlocksStatement
+		if atCut {
+			statement = issueBlocksStatementAtCut
+		}
+		first.Queue(statement, key).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&read.blocks)
 		})
 	case parts.planNeeds && !atCut:
@@ -1718,7 +1743,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return issueRead{}, err
 	}
 
-	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts, parts.children && !atCut); err != nil {
+	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts, parts.children && parts.planNeedLinks && !atCut); err != nil {
 		return issueRead{}, err
 	}
 	return read, nil

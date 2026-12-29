@@ -61,6 +61,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.ID == "" {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
 		}
+		if value.IssueCheck && value.DeclarationEvent <= 0 || value.ResultEvent < 0 || value.ResultEvent > 0 && !value.IssueCheck {
+			return fmt.Errorf("an issue-check wake requires its declaration event and may name a result event")
+		}
 	case GoalCheckDue:
 		if value.Opening == "" || value.DueAt.IsZero() {
 			return fmt.Errorf("a goal check timer requires its opening and due time")

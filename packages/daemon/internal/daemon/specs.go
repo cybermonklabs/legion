@@ -69,7 +69,6 @@ type specs struct {
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
-	mergedHeads             func(ctx context.Context, issue string) ([]string, error)
 }
 
 func (s specs) ownersOf(app appauth.AppRole) []string {
@@ -232,11 +231,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
-	}
-	if !exact && s.mergedHeads != nil {
-		if spec.MergedHeads, err = s.mergedHeads(ctx, c.Issue); err != nil {
-			return runtime.SpawnSpec{}, fmt.Errorf("the merged heads of %s: %w", c.Token, err)
-		}
 	}
 	issue := c.Issue
 	if exact && task.Outside {

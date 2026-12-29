@@ -41,7 +41,7 @@ export interface LegionToolRuntime {
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
   readonly branchHead: PhaseOpRuntime["branchHead"]
   readonly dispatch?: (sessionID: string) => Promise<DispatchClient | undefined>
-  readonly onWaitDeclared?: (id: string) => void | Promise<void>
+  readonly onWaitDeclared?: NonNullable<PhaseOpRuntime["onWaitDeclared"]>
 }
 
 export async function executeLegionTool(
@@ -76,7 +76,7 @@ export interface LegionToolHooks {
   readonly updateAnswered: () => void | Promise<void>
   readonly sessionStateDirectory: () => string
   readonly warn: (line: string) => void
-  readonly waitDeclared?: (id: string) => void | Promise<void>
+  readonly waitDeclared?: NonNullable<PhaseOpRuntime["onWaitDeclared"]>
 }
 
 export async function answerLegionTool(

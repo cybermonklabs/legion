@@ -110,6 +110,9 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if err != nil {
 			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
 		}
+		if _, issue := kind.(issuePod); issue && podSecretBase(view.sandbox.Name, view.pod.Spec) != podSecretBase(view.sandbox.Name, view.sandbox.Spec.PodTemplate.Spec) {
+			return nil, shimwire.LauncherHelloAck{}, "launcher pod's Secret projection is awaiting Sandbox template reconciliation"
+		}
 		if !slices.Contains(r.sandboxRoles(view.sandbox), role) {
 			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
 		}
@@ -173,7 +176,7 @@ func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) s
 }
 
 func (r *Runtime) launcherCredential(ctx context.Context, s *sandbox, role claim.Role) (launcherCredential, error) {
-	return r.secretCredential(ctx, s, roleSecretName(s.Name, role))
+	return r.secretCredential(ctx, s, roleSecretName(podSecretBase(s.Name, s.Spec.PodTemplate.Spec), role))
 }
 
 // secretCredential is the credential the launcher Secret name of s holds, as launcherCredential
@@ -259,9 +262,14 @@ func (r *Runtime) bindCurrentPod(name string, sandboxUID, podUID types.UID, role
 	if _, err := podKindOf(v.sandbox.Labels); err != nil {
 		return failed(fmt.Errorf("sandbox %s's pod: %w", name, err))
 	}
-	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, roleSecretName(name, role), metav1.GetOptions{})
+	base := podSecretBase(name, v.pod.Spec)
+	if base != podSecretBase(name, v.sandbox.Spec.PodTemplate.Spec) {
+		return errNotBindable
+	}
+	secretName := roleSecretName(base, role)
+	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
-		return failed(fmt.Errorf("read launcher secret %s: %w", roleSecretName(name, role), err))
+		return failed(fmt.Errorf("read launcher secret %s: %w", secretName, err))
 	}
 	current, err := credentialOf(secret, v.sandbox)
 	if err != nil {
@@ -273,7 +281,7 @@ func (r *Runtime) bindCurrentPod(name string, sandboxUID, podUID types.UID, role
 	}
 	var unbound []claim.Role
 	for _, each := range templateRoles(v.sandbox) {
-		if credential, held := r.launcherAuth.lookup(roleSecretName(name, each), sandboxUID); !held || credential.podUID != string(podUID) {
+		if credential, held := r.launcherAuth.lookup(roleSecretName(base, each), sandboxUID); !held || credential.podUID != string(podUID) {
 			unbound = append(unbound, each)
 		}
 	}

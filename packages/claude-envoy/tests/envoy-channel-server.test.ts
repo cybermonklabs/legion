@@ -53,6 +53,7 @@ import {
   postDispatchReply,
   sessionCapabilities,
   startChannelSession,
+  terminalNotifier,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError } from "../src/mod-link"
@@ -182,6 +183,46 @@ test("writes each Envoy envelope into the session as the rendered card that name
     },
   ])
 })
+
+for (const end of ["taken", "withdrawn", "let go"] as const) {
+  test(`a deferred Claude card reports its wait signal only when read: ${end}`, async () => {
+    const row = Promise.withResolvers<"taken" | "withdrawn" | "let go">()
+    const news: unknown[] = []
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity("ses_claude", "/tmp"),
+      notifier: terminalNotifier({
+        show: async () => ({ as: "row", uuid: "queued-wait-signal", end: row.promise }),
+        showStatus: async () => undefined,
+      }),
+      reply: recordingReply().reply,
+      deliveryWritten: (key, signal) => news.push({ key, signal }),
+      stderr: (line) => void process.stderr.write(line),
+    })
+
+    const subject = "notifications.role.reviewer"
+    const result = await delivery.enqueue(
+      { subject, raw: roleForwardRaw, deliveryKey: "received-7" },
+      openDelivery,
+    )
+    if (typeof result !== "object" || !("settlement" in result)) {
+      throw new Error(`the channel did not defer the queued Claude card: ${JSON.stringify(result)}`)
+    }
+    expect(news).toEqual([])
+    row.resolve(end)
+    await result.settlement
+
+    expect(news).toEqual(
+      end === "taken"
+        ? [
+            {
+              key: "envoy.role.forward.publish.0123456789abcdef0123456789abcdef",
+              signal: { topic: "notifications.role.reviewer", issuedAt: 1_760_000_000_000 },
+            },
+          ]
+        : [],
+    )
+  })
+}
 
 function commentEventRaw(
   type: string,

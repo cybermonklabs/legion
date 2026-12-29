@@ -639,6 +639,106 @@ func TestTaskReleaseRequiresExactPostCloseLaunchProof(t *testing.T) {
 		map[string]any{"release_id": muted.ID, "ended": []any{}}), http.StatusOK)
 }
 
+func TestExactProjectCloseComparesHistoricalLaunchesAndReplaysTheOriginalReceipt(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	prior := rig.take(t, "work", team)
+	priorBinding := rig.confirm(t, prior, team, rig.worker(t, "session-before-project-release"))
+	ordinary := decodeBody[report.TaskRelease](t, wantStatus(t, "close the prior attempt", rig.call(t, http.MethodPost,
+		"/tasks/work/release/close", rig.daemon, report.TaskCloseInput{TeamRun: team, Attempt: prior}), http.StatusOK))
+	wantStatus(t, "open the prior attempt", rig.call(t, http.MethodPost, "/tasks/work/release/open", rig.daemon, report.TaskOpenInput{
+		TeamRun: team, ReleaseID: ordinary.ReleaseID, Ended: []report.LaunchEnd{{Attempt: prior, Number: 1, BindingID: priorBinding}},
+	}), http.StatusOK)
+	current := rig.take(t, "work", team)
+	currentBinding := rig.confirm(t, current, team, rig.worker(t, "session-at-project-release"))
+	retire := func(attempt string, want bool) {
+		t.Helper()
+		tag, err := rig.database.Pool.Exec(t.Context(), `update workflow_run_launches set retired = $3
+			where issue_key = $1 and run_id = $2 and launch = 1 and retired <> $3`, rig.issue.Key, attempt, want)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set retirement to %t for the exact fixture launch: %v, %v", want, tag, err)
+		}
+	}
+	retire(prior, false)
+	input := report.TaskExactCloseInput{TeamRun: team, Attempt: current, ReleaseID: uuid.NewString(),
+		ExpectedLaunches: []report.TaskExactReleaseLaunch{{Attempt: current, Number: 1, BindingID: currentBinding}}}
+	const route = "/tasks/work/release/close-exact"
+	refuse := func() {
+		t.Helper()
+		refused := wantStatus(t, "refuse an inexact project Close", rig.call(t, http.MethodPost, route, rig.daemon, input), http.StatusConflict)
+		if body := refused.Body.String(); strings.Contains(body, priorBinding) || strings.Contains(body, currentBinding) {
+			t.Fatalf("exact Close refusal disclosed a private binding: %s", body)
+		}
+		var open bool
+		err := rig.database.Pool.QueryRow(t.Context(), `select closed_at is null from workflow_task_slots
+			where issue_key = $1 and attempt = $2`, rig.issue.Key, current).Scan(&open)
+		if err != nil || !open {
+			t.Fatalf("inexact Close already froze custody: open %t, error %v", open, err)
+		}
+	}
+	refuse()
+	input.ExpectedLaunches = append(input.ExpectedLaunches, report.TaskExactReleaseLaunch{Attempt: prior, Number: 1, BindingID: uuid.NewString()})
+	refuse()
+	input.ExpectedLaunches[1].BindingID = priorBinding
+	close := func() report.TaskRelease {
+		t.Helper()
+		return decodeBody[report.TaskRelease](t, wantStatus(t, "close the exact historical census",
+			rig.call(t, http.MethodPost, route, rig.daemon, input), http.StatusOK))
+	}
+	first := close()
+	if first.ReleaseID != input.ReleaseID || first.ClosedAt == nil || len(first.Launches) != 2 ||
+		!slices.Contains(first.Launches, report.LaunchEnd{Attempt: prior, Number: 1, BindingID: priorBinding}) ||
+		!slices.Contains(first.Launches, report.LaunchEnd{Attempt: current, Number: 1, BindingID: currentBinding}) {
+		t.Fatalf("the exact Close did not capture both original bindings: %+v", first)
+	}
+	retire(prior, true)
+	retire(current, true)
+	again := close()
+	if !reflect.DeepEqual(first, again) {
+		t.Fatalf("Close replay rebuilt its launch census after retirement: first %+v, replay %+v", first, again)
+	}
+}
+
+func TestProjectOpenRetirementReturnsTypedConflictForTheOldCensus(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	attempt := rig.take(t, "work", team)
+	binding := rig.confirm(t, attempt, team, rig.worker(t, "session-retired-between-project-open"))
+	input := report.TaskExactCloseInput{TeamRun: team, Attempt: attempt, ReleaseID: uuid.NewString(),
+		ExpectedLaunches: []report.TaskExactReleaseLaunch{{Attempt: attempt, Number: 1, BindingID: binding}}}
+	closed := decodeBody[report.TaskRelease](t, wantStatus(t, "close the original active launch", rig.call(t, http.MethodPost,
+		"/tasks/work/release/close-exact", rig.daemon, input), http.StatusOK))
+	if closed.ClosedAt == nil || len(closed.Launches) != 1 {
+		t.Fatalf("expected one originally active launch: %+v", closed)
+	}
+	before := readDependencyWorkflow(t, rig)
+	slot := taskSlotIn(t, *before.TaskWorkflow, "work")
+	if slot.Attempt != attempt || slot.ReleaseID != closed.ReleaseID || slot.ClosedAt == nil {
+		t.Fatalf("Open's initial read sees another grant: %+v", slot)
+	}
+	wantStatus(t, "retire the original launch after reading the closed grant", rig.call(t, http.MethodDelete,
+		"/runs/"+attempt+"/launches/1", rig.daemon, nil), http.StatusOK)
+	proof := report.TaskOpenInput{TeamRun: team, ReleaseID: closed.ReleaseID, Ended: closed.Launches}
+	const route = "/tasks/work/release/open"
+	refused := wantStatus(t, "refuse the now larger Open census", rig.call(t, http.MethodPost, route, rig.daemon, proof), http.StatusConflict)
+	answer := decodeBody[struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}](t, refused)
+	if answer.Code != "RUN_REPORT_CONFLICT" || !strings.Contains(answer.Error, "the end proof must name each launch that requires an end") {
+		t.Fatalf("Open race returned a different typed refusal: %+v", answer)
+	}
+	stillHeld := taskSlotIn(t, *readDependencyWorkflow(t, rig).TaskWorkflow, "work")
+	if stillHeld.Attempt != attempt || stillHeld.ReleaseID != closed.ReleaseID ||
+		stillHeld.ClosedAt == nil || !stillHeld.ClosedAt.Equal(*closed.ClosedAt) {
+		t.Fatalf("the stale proof moved the closed grant: %+v", stillHeld)
+	}
+	proof.Ended = []report.LaunchEnd{}
+	wantStatus(t, "open the same grant with the still-active subset", rig.call(t, http.MethodPost, route, rig.daemon, proof), http.StatusOK)
+}
+
 func manualOutsideTask(t *testing.T) (taskWorkflowRig, taskWorkflowRig, string, func() string) {
 	t.Helper()
 	source := newTaskWorkflowRig(t)

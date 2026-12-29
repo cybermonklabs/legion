@@ -121,7 +121,7 @@ type TreeLifecycles interface {
 }
 
 type ClaimActivityStore interface {
-	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
+	PutRegisteredClaimActivity(ctx context.Context, token claim.Token, generation uint64, session string, capability []byte, activity claim.SessionActivity) (bool, error)
 }
 
 type AcceptanceJudge interface {

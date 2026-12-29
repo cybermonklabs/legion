@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Task launch briefs name their dependency revisions and link to a child
+  issue's verified close in Dispatch.
+time: 2026-12-29T10:30:26Z
+custom:
+    Issue: INFRA-3570

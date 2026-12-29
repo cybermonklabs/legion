@@ -24,6 +24,7 @@ func TestTaskFailedReviewWhileProducerIsClosedSurvivesRelease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			consumer := map[string]any{"id": "consumer", "role": "joiner", "needs": []string{"join"}, "merges": false}
 			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("first-review"), reviewOfJoin("owed-review"), consumer)
+			f.recordCurrentPullProof(t, taskWorkflowHead)
 			producer := f.take(t, "join", f.team)
 			joiner := f.worker(t, "session-joiner")
 			joinerBinding := f.confirmAt(t, producer, joiner, taskWorkflowHead)

@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,6 +16,14 @@ import (
 
 type TaskLaunchExecutionClient interface {
 	PutTaskLaunchExecution(context.Context, string, string, uint64, report.LaunchExecution) error
+}
+
+type TaskExactCloseClient interface {
+	CloseTaskReleaseExact(context.Context, string, string, report.TaskExactCloseInput) (TaskRelease, error)
+}
+
+type ProjectTaskAbortClient interface {
+	AbortProjectTaskRelease(context.Context, string, string, report.ProjectTaskAbortInput) (report.ProjectTaskAbortReceipt, error)
 }
 
 type TaskWorkflowClient interface {
@@ -99,12 +108,14 @@ type WorkflowSnapshot struct {
 	Plan                   *WorkflowPlan                   `json:"plan"`
 	PlanTask               *WorkflowTaskSlot               `json:"plan_task"`
 	Tasks                  []WorkflowTaskSlot              `json:"tasks"`
+	DormantGenerated       []WorkflowTaskSlot              `json:"dormant_generated,omitempty"`
 	Attempts               []WorkflowAttempt               `json:"attempts"`
 	FailureRounds          []WorkflowFailureRound          `json:"failure_rounds"`
 	Checks                 []WorkflowCheckSet              `json:"checks"`
 	PullRequests           []WorkflowPull                  `json:"pull_requests"`
 	Defects                []WorkflowDefect                `json:"defects"`
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
+	CIObservations         []report.TaskCIObservation      `json:"ci_observations,omitempty"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
 }
 
@@ -221,53 +232,61 @@ type WorkflowTaskGuidance struct {
 }
 
 type WorkflowTaskSlot struct {
-	ID                     string                    `json:"id"`
-	Key                    string                    `json:"key"`
-	Role                   string                    `json:"role"`
-	Serves                 *string                   `json:"serves"`
-	MergeOccurrence        *string                   `json:"merge_occurrence"`
-	ReadinessRevision      int64                     `json:"readiness_revision"`
-	Attempt                string                    `json:"attempt,omitempty"`
-	TeamRun                string                    `json:"team_run,omitempty"`
-	ReleaseID              string                    `json:"release_id,omitempty"`
-	ReleaseRequired        bool                      `json:"release_required,omitempty"`
-	ClosedAt               *time.Time                `json:"closed_at,omitempty"`
-	CompletedWithoutCommit bool                      `json:"completed_without_commit,omitempty"`
-	DeliveryReady          *bool                     `json:"delivery_ready,omitempty"`
-	Cancelled              bool                      `json:"cancelled"`
-	CancelReason           *string                   `json:"cancel_reason"`
-	Ready                  bool                      `json:"ready"`
-	LaunchReady            bool                      `json:"launch_ready"`
-	Child                  *WorkflowIssueState       `json:"child"`
-	DependencyInputs       []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
+	ID                     string                      `json:"id"`
+	Key                    string                      `json:"key"`
+	Role                   string                      `json:"role"`
+	Serves                 *string                     `json:"serves"`
+	MergeOccurrence        *string                     `json:"merge_occurrence"`
+	ReadinessRevision      int64                       `json:"readiness_revision"`
+	Attempt                string                      `json:"attempt,omitempty"`
+	TeamRun                string                      `json:"team_run,omitempty"`
+	ReleaseID              string                      `json:"release_id,omitempty"`
+	ReleaseRequired        bool                        `json:"release_required,omitempty"`
+	ClosedAt               *time.Time                  `json:"closed_at,omitempty"`
+	CompletedWithoutCommit bool                        `json:"completed_without_commit,omitempty"`
+	DeliveryReady          *bool                       `json:"delivery_ready,omitempty"`
+	Cancelled              bool                        `json:"cancelled"`
+	CancelReason           *string                     `json:"cancel_reason"`
+	Ready                  bool                        `json:"ready"`
+	LaunchReady            bool                        `json:"launch_ready"`
+	Child                  *WorkflowIssueState         `json:"child"`
+	DependencyInputs       []WorkflowDependencyInput   `json:"dependency_inputs,omitempty"`
+	Scheduling             *report.TaskSchedulingFacts `json:"scheduling,omitempty"`
 }
 
 type WorkflowAttempt struct {
-	ID                string            `json:"id"`
-	Task              string            `json:"task"`
-	TaskKey           string            `json:"task_key"`
-	TeamRun           string            `json:"team_run"`
-	TeamProject       string            `json:"team_project"`
-	TeamIssue         string            `json:"team_issue,omitempty"`
-	PlanID            string            `json:"plan_id"`
-	PlanVersion       int               `json:"plan_version"`
-	Definition        WorkflowTask      `json:"definition"`
-	RoleType          string            `json:"role_type,omitempty"`
-	Previous          string            `json:"previous_attempt,omitempty"`
-	CustodyPrevious   *string           `json:"custody_previous,omitempty"`
-	FixCheck          string            `json:"fix_check,omitempty"`
-	Inputs            []WorkflowInput   `json:"inputs"`
-	Launches          []WorkflowLaunch  `json:"launches"`
-	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
-	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
-	Report            *report.Receipt   `json:"report,omitempty"`
-	Decision          string            `json:"decision,omitempty"`
-	CheckSerial       int64             `json:"check_serial,omitempty"`
-	Current           bool              `json:"current"`
-	PassStands        bool              `json:"pass_stands"`
-	Delivered         bool              `json:"delivered"`
-	Independent       []string          `json:"independent_for"`
-	Findings          []string          `json:"findings"`
+	ID                 string            `json:"id"`
+	Task               string            `json:"task"`
+	TaskKey            string            `json:"task_key"`
+	TeamRun            string            `json:"team_run"`
+	TeamProject        string            `json:"team_project"`
+	TeamIssue          string            `json:"team_issue,omitempty"`
+	PlanID             string            `json:"plan_id"`
+	PlanVersion        int               `json:"plan_version"`
+	Definition         WorkflowTask      `json:"definition"`
+	RoleType           string            `json:"role_type,omitempty"`
+	Previous           string            `json:"previous_attempt,omitempty"`
+	PriorMergeURLs     []string          `json:"prior_merge_urls,omitempty"`
+	CustodyPrevious    *string           `json:"custody_previous,omitempty"`
+	FixCheck           string            `json:"fix_check,omitempty"`
+	Inputs             []WorkflowInput   `json:"inputs"`
+	Launches           []WorkflowLaunch  `json:"launches"`
+	PreparedPlacement  *report.Placement `json:"prepared_placement,omitempty"`
+	LegacyReviewID     int64             `json:"legacy_review_id,omitempty"`
+	Report             *report.Receipt   `json:"report,omitempty"`
+	Decision           string            `json:"decision,omitempty"`
+	CheckSerial        int64             `json:"check_serial,omitempty"`
+	FailedChecks       []string          `json:"failed_checks,omitempty"`
+	FailedInputs       []string          `json:"failed_inputs"`
+	Current            bool              `json:"current"`
+	PassStands         bool              `json:"pass_stands"`
+	Delivered          bool              `json:"delivered"`
+	ReviewHeadLeft     bool              `json:"review_head_left,omitempty"`
+	SlotCancelled      bool              `json:"slot_cancelled,omitempty"`
+	InputsSuperseded   bool              `json:"inputs_superseded,omitempty"`
+	ContinuingFailures []string          `json:"continuing_failures,omitempty"`
+	Independent        []string          `json:"independent_for"`
+	Findings           []string          `json:"findings"`
 }
 
 type WorkflowInput struct {
@@ -320,6 +339,7 @@ type WorkflowPull struct {
 	PullID          int64                   `json:"pull_id,omitempty"`
 	Head            string                  `json:"head"`
 	Merge           string                  `json:"merge,omitempty"`
+	MergedAt        *time.Time              `json:"merged_at,omitempty"`
 	State           string                  `json:"state"`
 	Base            string                  `json:"base"`
 	BaseCommit      string                  `json:"base_commit,omitempty"`
@@ -460,6 +480,7 @@ type WorkflowWait struct {
 	AcknowledgedEventID *int64                 `json:"acknowledged_event_id,omitempty"`
 	Disposition         string                 `json:"disposition,omitempty"`
 	TaskWait            *report.TaskWait       `json:"task_wait,omitempty"`
+	IssueCheckWait      *report.IssueCheckWait `json:"issue_check_wait,omitempty"`
 }
 
 type WorkflowNotice struct {
@@ -484,6 +505,7 @@ type TaskTake struct {
 	TeamIssue         string                    `json:"team_issue,omitempty"`
 	ArchitectSession  string                    `json:"architect_session,omitempty"`
 	HeldAttempt       string                    `json:"held_attempt,omitempty"`
+	Retry             *report.TaskRetry         `json:"retry,omitempty"`
 	Capability        *TaskCapability           `json:"capability,omitempty"`
 	DependencyInputs  []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
 }
@@ -569,7 +591,18 @@ func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (Workfl
 
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
-	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/take", take, &grant)
+	key := ""
+	if take.Retry != nil {
+		key = take.RequestID
+	}
+	path := workflowIssuePath(issue) + "/tasks/" + url.PathEscape(task) + "/take"
+	err := c.requestKeyed(ctx, http.MethodPost, path, key, take, &grant)
+	var lost *TransientError
+	if key != "" && ctx.Err() == nil && errors.As(err, &lost) {
+		// The first request may have committed before the reply was lost.
+		grant = TaskGrant{}
+		err = c.requestKeyed(ctx, http.MethodPost, path, key, take, &grant)
+	}
 	if err == nil && (grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" ||
 		take.HeldAttempt != "" && grant.Attempt != take.HeldAttempt) {
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)
@@ -635,6 +668,19 @@ func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLa
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {
 	return c.taskRelease(ctx, issue, task, "close", close)
+}
+
+func (c *HTTPClient) CloseTaskReleaseExact(ctx context.Context, issue, task string, input report.TaskExactCloseInput) (TaskRelease, error) {
+	return c.taskRelease(ctx, issue, task, "close-exact", input)
+}
+
+func (c *HTTPClient) AbortProjectTaskRelease(ctx context.Context, issue, task string, input report.ProjectTaskAbortInput) (report.ProjectTaskAbortReceipt, error) {
+	var receipt report.ProjectTaskAbortReceipt
+	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/release/abort", input, &receipt)
+	if err == nil && (receipt.Task != task || receipt.ReleaseID != input.ReleaseID || receipt.RestoredAttempt != input.Attempt) {
+		err = fmt.Errorf("Dispatch returned another Abort result for %s task %s", issue, task)
+	}
+	return receipt, err
 }
 
 func (c *HTTPClient) OpenTaskRelease(ctx context.Context, issue, task string, open TaskReleaseOpen) (TaskRelease, error) {

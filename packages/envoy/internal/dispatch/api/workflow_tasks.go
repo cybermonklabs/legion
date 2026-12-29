@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -79,6 +81,17 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.provesProjectDaemon)
+	if reader.provesProjectDaemon(answer.TaskWorkflow.Project) {
+		for _, slot := range answer.TaskWorkflow.Tasks {
+			if slot.Scheduling != nil && slot.Scheduling.Generated != nil && slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
+				answer.DormantGenerated = append(answer.DormantGenerated, slot)
+			}
+		}
+	} else if !reader.provesProjectDaemon(project) {
+		for i := range answer.TaskWorkflow.Tasks {
+			answer.TaskWorkflow.Tasks[i].Scheduling = nil
+		}
+	}
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
 	if wantsDisplayTrees(r) {
 		trees := builtDisplayTrees(true)
@@ -120,6 +133,9 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 		if err != nil {
 			return err
 		}
+		if caller != nil && caller.Kind == "session" && caller.Proven {
+			workflow.ProjectTaskScheduling()
+		}
 		if err := applyTaskApprovalReadiness(ctx, tx, workflow); err != nil {
 			return err
 		}
@@ -143,6 +159,9 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 					return err
 				}
 			}
+			if err := workflow.ProjectPriorMergeURLs(ctx, tx); err != nil {
+				return err
+			}
 			if err := workflow.ProjectReviewChecks(ctx, tx, readReviewCIEvidence); err != nil {
 				return err
 			}
@@ -164,6 +183,15 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 					ID: wait.ID, TaskKey: &wait.Task, Attempt: &wait.Attempt,
 					Current: wait.Current, TaskWait: &wait,
 				})
+			}
+			waitsOnChecks, err := workflow.IssueCheckWaits(ctx, tx, nil)
+			if err != nil {
+				return err
+			}
+			for _, held := range waitsOnChecks {
+				if provesIssueDaemon(caller.Credential, key) || workflowPeopleSession(*caller) != "" && caller.ID == held.CurrentSession {
+					answer.People.Waits = append(answer.People.Waits, issueCheckWaitView(held))
+				}
 			}
 		}
 		return nil
@@ -226,16 +254,8 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := store.LockOwners(ctx, tx, taskTakeOwners(key, teamIssue)...); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	err = taskSourceScope(ctx, tx, writer, key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	workflow, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, writer.callerProject), tx, key)
+	retry, _ := ctx.Value(taskRetryKey{}).(bool)
+	workflow, err := readTaskGraphForWrite(ctx, tx, writer, key, teamIssue, retry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -244,10 +264,43 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		return
 	}
 	taskKey := r.PathValue("task")
-	answer, changed, err := run(ctx, tx, writer, workflow, taskKey)
+	effect := tx
+	if retry {
+		effect, err = tx.Begin(ctx)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	answer, changed, err := run(ctx, effect, writer, workflow, taskKey)
 	if err != nil {
+		if retry {
+			if refusal, status := taskRetryRefusal(r, err); refusal != nil {
+				if rollbackErr := effect.Rollback(ctx); rollbackErr != nil {
+					s.writeHandlerError(w, r, rollbackErr)
+					return
+				}
+				receipt := taskRetryRecovery{Issue: key, Project: writer.callerProject, Status: status, Refusal: refusal}
+				if err := bindRequestKeyRecovery(ctx, tx, receipt); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if err := tx.Commit(ctx); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				writeTaskRetry(w, receipt)
+				return
+			}
+		}
 		s.writeHandlerError(w, r, taskWriteError(err))
 		return
+	}
+	if retry {
+		if err := effect.Commit(ctx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	var appending []model.Event
 	if changed {
@@ -272,6 +325,22 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		appending = append(appending, event)
 		answer = take.TaskGrant
 	}
+	if retry {
+		grant, ok := answer.(report.TaskGrant)
+		if !ok {
+			s.writeHandlerError(w, r, errors.New("task retry returned no grant"))
+			return
+		}
+		receipt := taskRetryRecovery{Issue: key, Project: writer.callerProject, Status: http.StatusOK, Grant: &grant,
+			EventIDs: make([]int64, 0, len(appending))}
+		for _, event := range appending {
+			receipt.EventIDs = append(receipt.EventIDs, event.ID)
+		}
+		if err := bindRequestKeyRecovery(ctx, tx, receipt); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -282,6 +351,17 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 
 func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[report.TaskTake](r)
+	if input.Retry != nil {
+		var err error
+		r, err = validateTaskRetryRequest(r, input)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else if _, keyed := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); keyed {
+		s.writeHandlerError(w, r, errorf(undeclaredKeyRefusal.Code, "only a task retry accepts an Idempotency-Key"))
+		return
+	}
 	requireArchitectSession := s.requiresOutsideTaskArchitectSession(r)
 	s.mutateTask(w, r, input.TeamIssue, false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		var err error
@@ -307,6 +387,19 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		held := workflow.Attempt(slot.Attempt)
 		if held != nil && workflow.RevokedByFold(held) {
 			return nil, false, workflowstore.ErrTaskStale
+		}
+		if input.Retry != nil {
+			if held == nil || held.ID != input.Retry.Attempt || held.TeamRun != input.TeamRun {
+				return nil, false, workflowstore.ErrTaskStale
+			}
+			teamIssue := cmp.Or(input.TeamIssue, workflow.Issue)
+			architect, err := currentTaskArchitect(ctx, tx, teamIssue)
+			if err != nil {
+				return nil, false, err
+			}
+			if architect == "" || architect != input.ArchitectSession {
+				return nil, false, errorf(apicode.RunReportForbidden, "the retry needs the current team architect's session")
+			}
 		}
 		if !workflow.Open && workflow.HeldRetro(held) && held.TeamIssue == workflow.Issue &&
 			(input.TeamIssue == "" || input.TeamIssue == workflow.Issue) && input.Capability == nil &&
@@ -786,7 +879,7 @@ func requireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 	return requireTaskSourceApproval(ctx, tx, workflow, approval)
 }
 
-func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
+func (s *server) bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
 	ctx := taskDependencyContext(write.request.Context(), write.writer.callerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
 	if err != nil {
@@ -885,6 +978,13 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, taskWriteError(err)
+	}
+	if a.FixCheck != "" && input.Session != "" && !hasBoundTaskSession(a, number) {
+		notices, err := appendConfirmedFixFindings(ctx, write.tx, s.deps.Events, workflow.Issue, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		write.events = append(write.events, notices...)
 	}
 	if comparison := confirmation.ReviewComparison; comparison != nil && comparison.PreviousReceipt != "" {
 		receipt, err := workflowstore.ReadRunReport(ctx, write.tx, workflow.Issue, a.Previous, comparison.PreviousReceipt)
@@ -1069,10 +1169,13 @@ func readLockedTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, n
 	return workflowstore.ReadTaskPullHead(ctx, tx, repository, number)
 }
 
-// taskReportDecision keeps the scheduler's rules (production checks on their recorded merge,
-// review commits, the tester's own failure, held retros) and ReportCustody's rule that every
-// current non-testing checker names the commit bound to its launch.
+// taskReportDecision also reads imported and historical reports, whose original
+// subjects came from their launch and submitted facts.
 func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (report.TaskDecision, int64, []string, error) {
+	return taskReportDecisionWithTesting(workflow, a, placement, facts, historical, liveSubmission, nil)
+}
+
+func taskReportDecisionWithTesting(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool, testing *testingReport) (report.TaskDecision, int64, []string, error) {
 	task := workflowstore.PlanTask(a.Definition)
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
@@ -1110,7 +1213,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		return "", 0, nil, errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
 	}
 	checking := reviewing || task.Checking()
-	if checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
+	if checking && !task.ProducesWork() && testing == nil && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
 		if liveSubmission && !historical && !task.Testing() && a.Report == nil && workflow.InputsCurrent(a) {
 			return "", 0, nil, errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")
 		}
@@ -1123,8 +1226,15 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if facts.Verdict == "fail" {
 		decision = report.TaskFail
 	}
-	if task.Testing() && (historical || decision != report.TaskFail) {
+	if testing != nil {
+		decision, serial = testing.result.Decision, testing.result.Serial
+	} else if task.Testing() && (historical || decision != report.TaskFail) {
 		decision, serial = workflow.TestingDecision(a, placement, facts.Commit, historical)
+	}
+	if testing != nil && decision == report.TaskWaiting && len(facts.FailedTasks) != 0 {
+		if _, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks); !valid {
+			return "", 0, nil, errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed")
+		}
 	}
 	if !historical && decision == report.TaskPass && !workflow.InputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
 		return slices.Contains(r.Members, a.ID)
@@ -1134,7 +1244,11 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if decision != report.TaskFail || workflow.HeldRetro(a) {
 		return decision, serial, nil, nil
 	}
-	failed, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks)
+	var result *workflowstore.TestingResult
+	if testing != nil {
+		result = &testing.result
+	}
+	failed, valid := result.FailureTargets(workflow, a, facts.FailedTasks)
 	if !valid {
 		return "", 0, nil, errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed")
 	}
@@ -1221,12 +1335,18 @@ func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
 	return nil
 }
 
+type testingReport struct {
+	head   string
+	result workflowstore.TestingResult
+}
+
 type taskReportWrite struct {
 	workflow   *workflowstore.TaskWorkflow
 	attempt    *workflowstore.TaskAttempt
 	decision   report.TaskDecision
 	serial     int64
 	failed     []string
+	testing    *testingReport
 	historical bool
 }
 
@@ -1282,7 +1402,46 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
-	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)
+	var testing *testingReport
+	if _, production := workflow.ProductionSource(a); !production && !historical && workflowstore.PlanTask(a.Definition).Testing() {
+		placement := launch.Placement
+		if output := facts.PullRequest; output != nil && placement.PullRequest > 0 &&
+			(output.Number != placement.PullRequest || !strings.EqualFold(output.Repository, placement.Repository)) {
+			return nil, errReportStale
+		}
+		head := workflow.CompletionTestHead(placement, facts.Commit)
+		if facts.Commit != "" && commitid.Valid(head) && head != placement.Revision && (placement.Revision != "" || placement.PullRequest > 0) {
+			current, err := workflowstore.ReadTaskPullHead(ctx, write.tx, placement.Repository, placement.PullRequest)
+			if err != nil {
+				return nil, err
+			}
+			if current.Ambiguous || !current.Identified() ||
+				current.InRepository == nil || !*current.InRepository ||
+				current.Issue != "" && current.Issue != workflow.Issue ||
+				placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID ||
+				placement.PullID != 0 && placement.PullID != current.PullRequestID ||
+				workflow.CompletionTestHead(placement, "") != current.Head {
+				return nil, errReportStale
+			}
+			if current.Head != head {
+				var former bool
+				if err := write.tx.QueryRow(ctx, `select exists (
+					select from pull_request_former_heads f
+					join pull_request_heads h on h.repo = f.repo and h.number = f.number
+					where f.repo = $1 and f.number = $2 and f.head_sha = $3 and h.head_sha = $4
+					and h.state = 'open' and (greatest(h.closed_at, h.opened_at) is null
+						or f.event_at > greatest(h.closed_at, h.opened_at))
+				)`, current.Repository, placement.PullRequest, head, current.Head).Scan(&former); err != nil {
+					return nil, err
+				}
+				if !former {
+					return nil, errReportStale
+				}
+			}
+		}
+		testing = &testingReport{head: head, result: workflow.JudgeTesting(a, placement, head)}
+	}
+	decision, serial, failed, err := taskReportDecisionWithTesting(workflow, a, launch.Placement, facts, historical, true, testing)
 	if err != nil {
 		return nil, err
 	}
@@ -1295,7 +1454,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			decision = report.TaskWaiting
 		}
 	}
-	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
+	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, testing: testing, historical: historical}, nil
 }
 
 // The original worker may report after its native planning grant passes to
@@ -1362,6 +1521,94 @@ func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 	events, err := appendTaskNotices(ctx, write.tx, s.deps.Events, write.issue, []taskNoticeMessage{{session: architect, body: body}})
 	write.events = append(write.events, events...)
 	return err
+}
+
+func (s *server) acceptedTestingNotices(ctx context.Context, tx pgx.Tx, task *taskReportWrite, receipt report.Receipt) ([]model.Event, error) {
+	issue := receipt.Issue
+	var messages []taskNoticeMessage
+	if receipt.Verdict != "" {
+		messages = append(messages, taskNoticeMessage{session: receipt.Session,
+			body: fmt.Sprintf("VERDICT_NOT_TAKEN: Dispatch recorded tester report `%s`. Applicable check states decide the result.", receipt.ID)})
+	}
+	if task.decision == report.TaskWaiting {
+		var architect string
+		if task.testing.head == "" {
+			var err error
+			architect, err = currentTaskArchitect(ctx, tx, issue)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if architect != "" {
+			messages = append(messages, taskNoticeMessage{session: architect,
+				body: fmt.Sprintf("Tester report `%s` for task `%s` identifies no tested revision. The task is still testing.", receipt.ID, task.attempt.Task)})
+		} else if _, err := tx.Exec(ctx, `
+			with waiting as (
+				update workflow_run_reports
+				set testing_notice_due_at = statement_timestamp() + case when tested_head = '' then interval '0' else interval '10 minutes' end
+				where issue_key = $1 and id = $2 returning id
+			)
+			select pg_notify('dispatch_check_states_owed', '') from waiting`, issue, receipt.ID); err != nil {
+			return nil, err
+		}
+	}
+	return appendTaskNotices(ctx, tx, s.deps.Events, issue, messages)
+}
+
+// appendDueTestingNotices runs after check settlement under the same issue lock.
+// Clearing the deadline and publishing the notice commit together.
+func appendDueTestingNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string) ([]model.Event, error) {
+	rows, err := tx.Query(ctx, `
+		select r.id::text, r.run_id::text, r.tested_head `+schedulableTestingNotices+`
+		and r.issue_key = $1 and r.testing_notice_due_at <= statement_timestamp()
+		order by r.seq`, issue)
+	if err != nil {
+		return nil, err
+	}
+	type pendingTest struct{ Receipt, Run, Head string }
+	due, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pendingTest])
+	if err != nil || len(due) == 0 {
+		return nil, err
+	}
+	architect, err := currentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil || !workflow.Open {
+		return nil, err
+	}
+	var messages []taskNoticeMessage
+	for _, reportDue := range due {
+		if _, err := tx.Exec(ctx, `update workflow_run_reports set testing_notice_due_at = null
+			where issue_key = $1 and id = $2`, issue, reportDue.Receipt); err != nil {
+			return nil, err
+		}
+		attempt := workflow.Attempt(reportDue.Run)
+		if attempt == nil || !attempt.Current || attempt.Report == nil || attempt.Report.ID != reportDue.Receipt {
+			continue
+		}
+		launch := attempt.LatestLaunch()
+		if launch == nil || launch.Retired || launch.Placement == nil || attempt.Report.Launch != uint64(launch.Number) {
+			continue
+		}
+		body := fmt.Sprintf("Tester report `%s` for task `%s` identifies no tested revision. The task is still testing.", reportDue.Receipt, attempt.Task)
+		if reportDue.Head != "" {
+			result := workflow.JudgeTesting(attempt, launch.Placement, reportDue.Head)
+			var reason string
+			switch {
+			case !result.ScopeKnown:
+				reason = fmt.Sprintf("Dispatch is waiting for the applicable check set at `%s`", reportDue.Head)
+			case len(result.Missing) != 0:
+				reason = fmt.Sprintf("Dispatch is waiting for these check states at `%s`: %s", reportDue.Head, strings.Join(result.Missing, ", "))
+			default:
+				reason = fmt.Sprintf("Dispatch is waiting for the check decision at `%s` (serial %d)", reportDue.Head, result.Serial)
+			}
+			body = fmt.Sprintf("Tester report `%s` for task `%s` is still waiting after ten minutes. %s.", reportDue.Receipt, attempt.Task, reason)
+		}
+		messages = append(messages, taskNoticeMessage{session: architect, body: body})
+	}
+	return appendTaskNotices(ctx, tx, broker, issue, messages)
 }
 
 func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, attempt *workflowstore.TaskAttempt) error {

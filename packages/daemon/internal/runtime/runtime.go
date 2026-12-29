@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -72,6 +73,9 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 var ErrSessionStore = errors.New("the session store could not be asked")
 
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
+
+// ErrProjectStopNotSent certifies that this STOP attempt did not reach the frame writer.
+var ErrProjectStopNotSent = errors.New("the exact project STOP did not send a frame")
 
 var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
 
@@ -152,6 +156,7 @@ const (
 	ActUncertain ActState = iota
 	ActNotMade
 	ActMade
+	ActDecided
 )
 
 type ActReader interface {
@@ -248,10 +253,6 @@ type IssuePodReviewCommits interface {
 // of a SHA-256 repository's 64-digit head, so a review launch at such a head waits for its round.
 type IssuePodSHA256ReviewHeads interface {
 	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
-}
-
-type IssuePodMergedHeads interface {
-	PodLacksMergedHeads(issue string) (pod string, lacks bool)
 }
 
 func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
@@ -378,10 +379,8 @@ type GatewayClassWrite struct {
 
 type ProjectPods interface {
 	IssueSuspender
-	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
-	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
 	DeleteProjectSandbox(ctx context.Context, name string) error
 	ReleaseProjectController(ctx context.Context, token claim.Token) error
 }
@@ -398,6 +397,7 @@ const (
 
 type ProjectSandbox struct {
 	Name            string
+	UID             string
 	Kind            ProjectSandboxKind
 	Issue           string
 	Tree            string
@@ -405,88 +405,57 @@ type ProjectSandbox struct {
 	ConfiguredImage bool
 }
 
-type workspaceReadBudgetKey struct{}
+type projectReleaseWorkerKey struct{}
 
-func WithWorkspaceReadBudget(ctx context.Context, budget time.Duration) context.Context {
-	return context.WithValue(ctx, workspaceReadBudgetKey{}, budget)
+// WithProjectReleaseWorker binds a release STOP to its inventoried Sandbox and Pod.
+func WithProjectReleaseWorker(ctx context.Context, worker ProjectSandbox) context.Context {
+	return context.WithValue(ctx, projectReleaseWorkerKey{}, worker)
 }
 
-func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.Duration {
-	if budget, ok := ctx.Value(workspaceReadBudgetKey{}).(time.Duration); ok {
-		return max(budget, defaultBudget)
+// ProjectReleaseWorker returns the worker identity attached to a release STOP.
+func ProjectReleaseWorker(ctx context.Context) (ProjectSandbox, bool) {
+	worker, ok := ctx.Value(projectReleaseWorkerKey{}).(ProjectSandbox)
+	return worker, ok
+}
+
+// ProjectStopFrame lets a checked STOP and its deadline race for the frame writer.
+type ProjectStopFrame struct{ state atomic.Uint32 }
+
+const (
+	stopFrameUntracked uint32 = iota
+	stopFrameArmed
+	stopFrameWriting
+	stopFramePrevented
+)
+
+type projectStopFrameKey struct{}
+
+// TrackProjectStopFrame attaches a witness to one exact STOP invocation.
+func TrackProjectStopFrame(ctx context.Context, frame *ProjectStopFrame) context.Context {
+	return context.WithValue(ctx, projectStopFrameKey{}, frame)
+}
+
+// ProjectStopFrameFrom reports the witness attached for this invocation, if any.
+func ProjectStopFrameFrom(ctx context.Context) *ProjectStopFrame {
+	frame, _ := ctx.Value(projectStopFrameKey{}).(*ProjectStopFrame)
+	return frame
+}
+
+// Arm opts a checked transport into the frame boundary before it can write.
+func (f *ProjectStopFrame) Arm() {
+	if f != nil {
+		f.state.CompareAndSwap(stopFrameUntracked, stopFrameArmed)
 	}
-	return defaultBudget
 }
 
-type WorkspaceWorkReader interface {
-	WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (WorkspaceWork, error)
+// Begin takes the witness under the writer gate before any bytes can be written.
+func (f *ProjectStopFrame) Begin() bool {
+	return f == nil || f.state.CompareAndSwap(stopFrameArmed, stopFrameWriting)
 }
 
-type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
-}
-
-var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
-
-var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
-
-type NoWorkspaceReaderError struct {
-	Issue       string
-	PodUID      string
-	Evidence    []string
-	ShimRefused bool
-}
-
-func (e *NoWorkspaceReaderError) Error() string {
-	return fmt.Sprintf("read %s's workspace: %v: pod %s: %s", e.Issue, ErrNoWorkspaceReader, e.PodUID, strings.Join(e.Evidence, "; "))
-}
-
-func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
-
-type WorkspaceWork struct {
-	Head        string
-	Changed     bool
-	Commits     []string
-	Count       int
-	PodUID      string
-	MergedHeads []string
-	OriginHeld  []string
-	// SideHeadsRead is the answer's own word that it read the side heads or every head
-	// (shimwire.WorkspaceWorkResult SideHeads or AllHeads), so its list is all the work there is.
-	SideHeadsRead bool
-}
-
-func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
-
-func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err error) []any {
-	scope := shimwire.ReadScope(allHeads)
-	if err != nil {
-		return []any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
-			"workspaceReadError", err.Error()}
-	}
-	found := "found no work"
-	if work.HoldsWork() {
-		found = "found work"
-	}
-	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
-		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count,
-		"workspaceMergedHeads", work.MergedHeads, "workspaceOriginHeld", work.OriginHeld}
-}
-
-var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
-
-func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, refused string, err error) {
-	if err := answer.Validate(); err != nil {
-		return WorkspaceWork{}, "", err
-	}
-	if !answer.OK {
-		return WorkspaceWork{}, answer.Error, nil
-	}
-	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
-		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
-	}
-	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count,
-		SideHeadsRead: answer.SideHeads || answer.AllHeads}, "", nil
+// Prevent guarantees that this tracked invocation can never enter the frame writer.
+func (f *ProjectStopFrame) Prevent() bool {
+	return f != nil && (f.state.CompareAndSwap(stopFrameArmed, stopFramePrevented) || f.state.Load() == stopFramePrevented)
 }
 
 type KeptPodStart func(ctx context.Context, issue, podUID string, keptSince time.Time) error
@@ -509,6 +478,8 @@ type MemoryGuardKilled func(ctx context.Context, issue string, token claim.Token
 type ControllerMemoryGuardKilled func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
 
 type VolumeReported func(ctx context.Context, issue, podUID string, report shimwire.LauncherVolumeReport) error
+
+type WorkerEvictionDue func(ctx context.Context, issue string, token claim.Token, podUID string, repo ghrepo.Repository) error
 
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
@@ -616,7 +587,6 @@ type SpawnSpec struct {
 	// ReviewTask is the classification of a native task. A nil value uses the phase role.
 	ReviewTask   *bool
 	Model        string
-	MergedHeads  []string
 	PlanRole     bool
 	PhaseCommits PhaseCommits
 

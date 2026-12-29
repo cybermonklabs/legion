@@ -130,11 +130,6 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 					told = append(told, event)
 					return nil
 				}
-				if r.runner.release != nil {
-					r.runner.release.recorded(releaseAskHook{id: 7, bound: time.Now().Add(time.Hour), reached: func(token claim.Token) {
-						t.Errorf("the release counts %s as asked, though no session has its ask", token)
-					}})
-				}
 				starts := roleStarts(t, r.runner)
 				r.run(t, 0)
 				if sends := r.service.sends(); len(sends) != 1 || r.waits(t) {
@@ -289,17 +284,22 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			t.Parallel()
 			base := time.Now().UTC().Truncate(time.Second)
 			r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)})
-			if session := tellOwner(t, r, newRoleService(t, reply)); session != "" {
-				t.Fatalf("the owner step counts as told to %s, want nobody", session)
+			service := newRoleService(t, reply)
+			var told []workerevent.Event
+			session, _ := tellOwnerLogged(t, r, service, func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
+				told = append(told, event)
+				return nil
+			})
+			if session != "" || len(service.keysThatReached("ses-owner")) != 0 {
+				t.Fatalf("the owner step counts as told to %q, want no delivery to the owner and no receipt", session)
+			}
+			for _, event := range told {
+				if event.Session != "" {
+					t.Errorf("the worker lane says that %s has the owner step: %+v", event.Session, event)
+				}
 			}
 		})
 	}
-}
-
-func tellOwner(t *testing.T, r *acceptanceRig, service *roleServiceStandIn) (told string) {
-	t.Helper()
-	told, _ = tellOwnerLogged(t, r, service, nil)
-	return told
 }
 
 func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *roleServiceStandIn, event workerEventQueue) (told string, superseded []map[string]any) {
@@ -314,18 +314,34 @@ func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *roleServiceStandIn
 	runner.log, runner.queueWorkerEvent = slog.New(slog.NewJSONHandler(logs, nil)), event
 	step := &record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}
 	notice := record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleArchitect, Reason: "accept the widget", OwnerStep: step}
-	row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, notice, time.Now()))
-	if err := runner.notice(r.ctx, row, notice); err != nil {
-		t.Fatalf("run the owner step's notice: %v", err)
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, notice, time.Now()))
+	id := noticeRowID(t, r.pool)
+	runRowAt(t, runner, id, 0)
+	if _, waits := outboxRowOf(t, r.pool, id); waits {
+		t.Fatalf("owner-step notice %d is still queued after its answer", id)
 	}
 	if sends := service.sends(); len(sends) != 1 {
 		t.Fatalf("the owner step went out %d times, want once", len(sends))
 	}
-	if err := r.pool.QueryRow(r.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
-		r.issue.Key).Scan(&told); err != nil {
+	var run record.Run
+	var found bool
+	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		run, found, err = r.records.RunOfNotice(ctx, tx, r.issue.Key, *step)
+		return err
+	}); err != nil {
 		t.Fatalf("read whom the owner step reached: %v", err)
 	}
-	return told, loggedLines(t, logs.String(), "superseded")
+	if !found || run.Ref.Generation() != r.issue.Generation || run.Claim != r.token || run.Mark != record.RunOpen {
+		t.Fatalf("the owner-step notice selected run %+v (found %t), want the current open run of %s", run, found, r.token)
+	}
+	if run.NoticeEndedAt.IsZero() {
+		t.Fatal("the selected owner-step receipt records no end to the notice")
+	}
+	if run.OwnerTold.Session == "" && run.OwnerTold.Launch != 0 {
+		t.Fatalf("the owner-step receipt marks launch %d without a session", run.OwnerTold.Launch)
+	}
+	return run.OwnerTold.Session, loggedLines(t, logs.String(), "superseded")
 }
 
 func raiseUntilTheWriteWaits(t *testing.T, r *servedRow, epoch uint64) (ended func()) {

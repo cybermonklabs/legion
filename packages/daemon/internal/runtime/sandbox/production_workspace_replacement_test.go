@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,7 +23,6 @@ import (
 
 func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T) {
 	t.Parallel()
-	const oldPod = "uid-pod-old"
 	for _, tc := range []struct {
 		name   string
 		pinned bool
@@ -31,24 +31,51 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 		{name: "ordinary_launch_reaches_the_same_replacement"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var taken tookLaunches
-			g := supersededIssue(t, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = taken.record }))
-			g.connectRunning(otherToken, 1)
-			g.eventually("the old reviewer's launcher to report its child", func() bool {
-				state, connected := g.r.launchers.state(otherToken, oldPod)
-				return connected && state.Child != nil && state.Child.Generation == 1
-			})
-			prior, err := g.r.launcherWorkspaceRead(g.ctx, testTree, oldPod, nil)
-			baseline := len(g.workspaceReadsSent())
-			if err != nil || baseline != 1 || prior.PodUID != oldPod || !slices.Contains(prior.Commits, tookCommit) {
-				t.Fatalf("the old Pod's workspace reader did not observe the fixture's unpublished commit: %d reads, %+v, %v", baseline, prior, err)
-			}
-
 			taskKey := "generated/production/1/default/second"
 			sum := sha256.Sum256([]byte(taskKey))
-			worker, err := claim.AgentToken(testProject, testTree, claim.Agent(fmt.Sprintf("task-%x", sum[:12])))
+			slot := claim.Agent(fmt.Sprintf("task-%x", sum[:12]))
+			worker, err := claim.AgentToken(testProject, testTree, slot)
 			if err != nil {
 				t.Fatal(err)
+			}
+			g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)),
+				withPlanAgents(map[claim.Agent]claim.Role{slot: claim.RoleTester}))
+			reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+			name, oldPod := reviewer.Sandbox.Name, reviewer.Sandbox.PodUID
+			before := g.sandbox(name)
+			if !ownsKeptVolume(before) || len(before.Spec.VolumeClaimTemplates) != 1 {
+				t.Fatalf("the reviewer's Sandbox has no reusable workspace claim: %+v", before.Spec.VolumeClaimTemplates)
+			}
+			claimName := IssueClaimName(reviewer.Claim)
+			pvc := &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: claimName, Namespace: testNamespace, UID: "pvc-production-reviewer",
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(before, sandboxGVR.GroupVersion().WithKind("Sandbox"))}},
+				Spec: before.Spec.VolumeClaimTemplates[0].Spec,
+			}
+			if err := g.kube.Tracker().Add(pvc); err != nil {
+				t.Fatal(err)
+			}
+			var taken tookLaunches
+			var dueReads int
+			r := secondRuntime(t, g, func(o *Options) {
+				keptVolumes(SandboxMicroVM)(o)
+				o.SessionStore = cloudSQLStore
+				o.LaunchTook = taken.record
+				o.RoundPodEnds = func(_ context.Context, token claim.Token, uid string, _ ghrepo.Repository) (bool, error) {
+					dueReads++
+					if token != worker || uid != oldPod {
+						t.Errorf("the launch read a replacement for claim %s pod %s, want %s pod %s", token, uid, worker, oldPod)
+					}
+					return !tc.pinned, nil
+				}
+			})()
+			g.connectRunning(otherToken, reviewer.Sandbox.Generation)
+			connectRoundRoles(g, name)
+			baseline := g.sendWorkspaceReadControls(otherToken, oldPod)
+			drift, err := r.IssuePodDrift(g.ctx, testTree, oldPod, []claim.Role{claim.RoleReviewer})
+			if err != nil || !drift.OpensRound() || !slices.Contains(drift.Kinds(), runtime.DriftSessionStore) ||
+				slices.Contains(drift.Kinds(), runtime.DriftSupersededDisk) {
+				t.Fatalf("reviewer drift = %v, %v, want session-store drift and a reusable disk", drift, err)
 			}
 			spec := testSpec(t, worker, claim.RoleTester, testTree)
 			if tc.pinned {
@@ -56,66 +83,108 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 				spec.WaitForPodRound = true
 			}
 			g.launcher(worker)
-			loc, err := g.r.Spawn(g.ctx, spec)
-			reads, replacements := len(g.workspaceReadsSent()), taken.all()
-			if !tc.pinned {
-				// ruling: replacement makes no workspace read (E3 ca726aa8)
-				if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID == oldPod || reads != baseline || len(replacements) != 1 {
-					t.Fatalf("ordinary launch did not replace the old Pod through the disk path: reads %d to %d, replacements %+v, locator %+v, error %v",
-						baseline, reads, replacements, loc, err)
+			installRoundEviction(g, false)
+			g.clearActions()
+			loc, err := r.Spawn(g.ctx, spec)
+			if tc.pinned {
+				var wait *runtime.AwaitingPodRound
+				if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != oldPod ||
+					wait.Pod.Claim != worker || wait.Pod.Sandbox.Generation != spec.Generation || !strings.Contains(wait.Reason, "different session store") {
+					t.Fatalf("production did not wait for the exact reviewer Pod: %+v, %v", wait, err)
 				}
-				want := takenBy(worker, oldPod, runtime.VolumeAct("uid-sandbox-superseded"), "")
-				want.WithPod = true
-				taken.want(t, want, "disk shape")
-				return
+				if dueReads != 0 || len(g.workspaceReadsSent()) != baseline || len(taken.all()) != 0 || len(dueWorkerEvictions(g)) != 0 {
+					t.Fatalf("the pinned launch inspected or began replacing the reviewer Pod %s: due reads=%d, workspace reads=%d, taken=%v, evictions=%v",
+						oldPod, dueReads, len(g.workspaceReadsSent()), taken.all(), dueWorkerEvictions(g))
+				}
+				if state, connected := r.launchers.state(otherToken, oldPod); !connected || state.Child == nil || state.Child.Generation != reviewer.Sandbox.Generation {
+					t.Fatalf("the reviewer lost its running child in Pod %s: %+v, connected=%t", oldPod, state, connected)
+				}
+				held := errors.New("a sibling still holds its turn")
+				if err := r.ReplaceIssuePod(g.ctx, testTree, oldPod, func(context.Context) error { return held }); !errors.Is(err, held) {
+					t.Fatalf("replacement under the sibling hold = %v, want the due check refusal", err)
+				}
+				if pod := g.pod(name); pod == nil || string(pod.UID) != oldPod || len(dueWorkerEvictions(g)) != 0 {
+					t.Fatalf("the due check did not protect %s: %+v, evictions %v", oldPod, pod, dueWorkerEvictions(g))
+				}
+				if err := r.ReplaceIssuePod(g.ctx, testTree, oldPod, stillDue); err != nil {
+					t.Fatalf("record replacement when the worker is due: %v", err)
+				}
+				spec.Generation++
+				loc, err = r.Spawn(g.ctx, spec)
+			} else if dueReads != 1 {
+				t.Fatalf("ordinary launch read worker replacement %d times, want one decision", dueReads)
 			}
-			if reads != baseline || len(replacements) != 0 {
-				t.Fatalf("production tester %s inspected or began replacing the live reviewer Pod %s: workspace reads %d to %d, replacement notices %d, resulting locator %+v, error %v",
-					worker, oldPod, baseline, reads, len(replacements), loc, err)
+			if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID == oldPod || loc.Claim != worker {
+				t.Fatalf("tester did not start on the successor to %s: %+v, %v", oldPod, loc, err)
 			}
-			var wait *runtime.AwaitingPodRound
-			if !errors.Is(err, runtime.ErrTaskPodHeld) || !errors.As(err, &wait) || wait.Pod.Sandbox == nil ||
-				wait.Pod.Sandbox.PodUID != oldPod || wait.Pod.Claim != worker ||
-				wait.Pod.Sandbox.Generation != spec.Generation || !strings.Contains(wait.Reason, "disk shape") {
-				t.Fatalf("production did not wait for the exact Pod at the disk replacement decision: %+v, %v", wait, err)
-			}
-			if pod := g.r.storedPod(SandboxName(worker)); pod == nil || string(pod.UID) != oldPod {
-				t.Fatalf("the live reviewer Pod %s no longer stands after production startup: %+v", oldPod, pod)
-			}
-			if state, connected := g.r.launchers.state(otherToken, oldPod); !connected || state.Child == nil || state.Child.Generation != 1 {
-				t.Fatalf("the reviewer lost its running child in Pod %s: %+v, connected=%t", oldPod, state, connected)
-			}
-			drift, err := g.r.IssuePodDrift(g.ctx, testTree, oldPod, []claim.Role{claim.RoleReviewer})
-			if err != nil || !drift.OpensRound() || !slices.Contains(drift.Kinds(), runtime.DriftSupersededDisk) {
-				t.Fatalf("the Pod sweep could not see the superseded disk of %s in its template: %v, %v", oldPod, drift, err)
-			}
-			held := errors.New("a sibling still holds its turn")
-			if err := g.r.ReplaceIssuePod(g.ctx, testTree, oldPod, func(context.Context) error { return held }); !errors.Is(err, held) {
-				t.Fatalf("replacement under the sibling hold = %v, want the due check refusal", err)
-			}
-			if pod := g.r.storedPod(SandboxName(worker)); pod == nil || string(pod.UID) != oldPod {
-				t.Fatalf("the due check did not protect %s: %+v", oldPod, pod)
-			}
-			if err := g.r.ReplaceIssuePod(g.ctx, testTree, oldPod, stillDue); err != nil {
-				t.Fatalf("replace the exact Pod when its round is due: %v", err)
-			}
-			spec.Generation++
-			next, err := g.r.Spawn(g.ctx, spec)
-			if err != nil || next.Sandbox == nil || next.Sandbox.PodUID == oldPod {
-				t.Fatalf("the pinned launch could not start after the exact Pod left: %+v, %v", next, err)
-			}
-			if err := g.r.ReplaceIssuePod(g.ctx, testTree, oldPod, func(context.Context) error {
+			assertDuePreparationFor(t, g, name, launcherOf(slot))
+			if err := r.ReplaceIssuePod(g.ctx, testTree, oldPod, func(context.Context) error {
 				return errors.New("the predecessor's due check must not run against its successor")
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if pod := g.r.storedPod(SandboxName(worker)); pod == nil || string(pod.UID) != next.Sandbox.PodUID {
-				t.Fatalf("the old round displaced the successor %s: %+v", next.Sandbox.PodUID, pod)
+			if pod := g.pod(name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID || g.sandbox(name).UID != before.UID ||
+				!slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+					return v.Name == issueVolume && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == claimName
+				}) {
+				t.Fatalf("the replacement changed its retained Sandbox or disk, or lost the successor %s: %+v", loc.Sandbox.PodUID, pod)
 			}
-			if got := len(g.workspaceReadsSent()); got != baseline {
-				t.Fatalf("workspace reads after the due replacement and retry = %d, want %d", got, baseline)
+			observed, err := g.kube.CoreV1().PersistentVolumeClaims(testNamespace).Get(g.ctx, claimName, metav1.GetOptions{})
+			if err != nil || observed.UID != pvc.UID || !ownedBySandbox(observed.OwnerReferences, before.UID) {
+				t.Fatalf("the successor lost the exact claim %s: %+v, %v", pvc.UID, observed, err)
+			}
+			if got := len(g.workspaceReadsSent()); got != baseline || !slices.Equal(dueWorkerEvictions(g), []types.UID{types.UID(oldPod)}) {
+				t.Fatalf("workspace reads = %d, want %d; evictions %v, want only %s", got, baseline, dueWorkerEvictions(g), oldPod)
 			}
 		})
+	}
+}
+
+func TestExactReplacementRefusesThePrePodOwnedDisk(t *testing.T) {
+	t.Parallel()
+	const oldPod = "uid-pod-old"
+	var recorded tookLaunches
+	g := supersededIssue(t, withOptions(func(o *Options) {
+		o.LaunchTakes = func(ctx context.Context, taken runtime.TakenPod) error {
+			recorded.record(ctx, taken)
+			return nil
+		}
+	}))
+	g.connectRunning(otherToken, 1)
+	g.eventually("the legacy Pod's reviewer to report its child", func() bool {
+		state, connected := g.r.launchers.state(otherToken, oldPod)
+		return connected && state.Child != nil && state.Child.Generation == 1
+	})
+	baseline := g.sendWorkspaceReadControls(otherToken, oldPod)
+	spec := workerSpec(t)
+	name := SandboxName(spec.Claim)
+	before := g.sandbox(name)
+	drift, err := g.r.IssuePodDrift(g.ctx, testTree, oldPod, []claim.Role{claim.RoleReviewer})
+	if err != nil || !drift.OpensRound() || !slices.Contains(drift.Kinds(), runtime.DriftSupersededDisk) {
+		t.Fatalf("legacy disk precondition: drift %v, %v", drift, err)
+	}
+	spec.WaitForPodRound, spec.ReviewHead = true, strings.Repeat("b", 40)
+	g.clearActions()
+	if loc, err := g.r.Spawn(g.ctx, spec); loc.Sandbox != nil || !errors.Is(err, runtime.ErrScopedVolumeIncompatible) {
+		t.Fatalf("pinned launch into the legacy Pod = %+v, %v, want the unsupported disk refusal", loc, err)
+	}
+	dueCalled := false
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, oldPod, func(context.Context) error {
+		dueCalled = true
+		return nil
+	}); !errors.Is(err, runtime.ErrScopedVolumeIncompatible) || dueCalled {
+		t.Fatalf("the legacy disk was not refused before recording the replacement: due=%t, err=%v", dueCalled, err)
+	}
+	spec.WaitForPodRound, spec.ReviewHead = false, ""
+	if loc, err := g.r.Spawn(g.ctx, spec); loc.Sandbox != nil || !errors.Is(err, runtime.ErrScopedVolumeIncompatible) {
+		t.Fatalf("ordinary launch into the legacy Pod = %+v, %v, want the unsupported disk refusal", loc, err)
+	}
+	if pod := g.pod(name); pod == nil || string(pod.UID) != oldPod || pod.DeletionTimestamp != nil || g.sandbox(name).UID != before.UID ||
+		len(recorded.all()) != 0 || len(g.writes()) != 0 || len(g.workspaceReadsSent()) != baseline {
+		t.Fatalf("legacy refusal did not preserve Pod %s and its workspace: pod %+v, recorded %+v, writes %v, reads %d", oldPod, pod, recorded.all(), g.writes(), len(g.workspaceReadsSent()))
+	}
+	if state, connected := g.r.launchers.state(otherToken, oldPod); !connected || state.Child == nil || state.Child.Generation != 1 {
+		t.Fatalf("the legacy refusal stopped its reviewer: %+v, connected=%t", state, connected)
 	}
 }
 

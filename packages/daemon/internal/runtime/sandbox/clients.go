@@ -70,11 +70,19 @@ func clientsOf(rc *rest.Config) (kubeClients, error) {
 	if err != nil {
 		return kubeClients{}, fmt.Errorf("sandbox runtime: dynamic client: %w", err)
 	}
-	kube, err := kubernetes.NewForConfig(rc)
+	kube, err := coreClient(rc)
 	if err != nil {
 		return kubeClients{}, fmt.Errorf("sandbox runtime: kubernetes client: %w", err)
 	}
 	return kubeClients{dyn: dyn, kube: kube}, nil
+}
+
+func coreClient(rc *rest.Config) (*kubernetes.Clientset, error) {
+	config := rest.CopyConfig(rc)
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return evictionTransport{next}
+	})
+	return kubernetes.NewForConfig(config)
 }
 
 type rulesRetirementRequest struct{}

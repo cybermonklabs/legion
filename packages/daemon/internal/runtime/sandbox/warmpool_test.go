@@ -92,6 +92,48 @@ func TestAnAdoptedPodsStartNamesTheOwnersItReceives(t *testing.T) {
 	}
 }
 
+func TestProjectReleaseProvesAnOriginalWarmPodAbsentAfterItDropsFromTheIndex(t *testing.T) {
+	t.Parallel()
+	g := newWarmRig(t, 1)
+	warm := g.awaitReadyGuests(1)[0]
+	loc := g.spawn(workerSpec(t))
+	pod, err := g.r.apiPod(g.ctx, warm.Name)
+	if err != nil || pod == nil || loc.Sandbox.Name != warm.Name || string(pod.UID) != loc.Sandbox.PodUID ||
+		loc.Sandbox.Name == SandboxName(loc.Claim) || terminal(pod) {
+		t.Fatalf("wanted the original live warm Pod: %+v, %+v, %v", loc, pod, err)
+	}
+	target := runtime.ProjectSandbox{Name: warm.Name, Kind: runtime.ProjectSandboxIssue,
+		Issue: testTree, Tree: testTree, PodUID: loc.Sandbox.PodUID}
+	ctx := runtime.WithProjectReleaseWorker(g.ctx, target)
+	cached, found, err := g.r.sandboxes.GetStore().GetByKey(testNamespace + "/" + warm.Name)
+	if err != nil || !found {
+		t.Fatalf("the warm Pod is not retained in the informer: %v", err)
+	}
+	if err := g.r.sandboxes.GetStore().Delete(cached); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.r.sandboxOf(loc.Claim); got != SandboxName(loc.Claim) {
+		t.Fatalf("the informer must have forgotten the adopted name, got %q", got)
+	}
+	obs, err := g.r.Probe(ctx, loc)
+	if err == nil && obs.Kind == runtime.Gone {
+		t.Fatalf("forgetting the adopted Pod proved that the live original ended: %+v", obs)
+	}
+	launcher, err := g.r.launchers.await(ctx, loc.Claim, loc.Sandbox.PodUID)
+	if err != nil {
+		t.Fatalf("the original launcher did not connect: %v", err)
+	}
+	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, warm.Name); err != nil {
+		t.Fatal(err)
+	}
+	launcher.close()
+	obs, err = g.r.Probe(ctx, loc)
+	if err != nil || obs.Kind != runtime.Gone || obs.Displaced || obs.At.IsZero() ||
+		obs.Locator.Incarnation != loc.Incarnation || obs.Locator.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("fresh read did not prove the exact original warm Pod absent: %+v, %v", obs, err)
+	}
+}
+
 // A new issue of a repository with a warm pool takes a ready warm pod rather than making a pod of
 // its own, and the pool makes another in its place at once, before its next timed pass. The
 // adopted warm pod's Sandbox carries the issue's label and its tree, and keeps the pool's

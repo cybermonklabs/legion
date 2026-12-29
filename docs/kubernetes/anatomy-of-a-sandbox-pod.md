@@ -177,7 +177,8 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
      The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
 
    - Where git runs.
-     The launcher starts `legion launcher pack-refs` (`launcher.PackRefs`) in a user, mount, PID and IPC namespace of its own, covered through the one function the launcher's workspace read uses (`containEveryRoleCover`): the cover a role's own namespace is built over (`RoleCover`), as the cache trimmer's deleter's is, and the volume's reviews directory, which every role's namespace covers.
+     In a gVisor pod, the launcher starts `legion launcher pack-refs` (`launcher.PackRefs`) in its own user, mount, PID and IPC namespaces.
+     It applies the same `RoleCover` as the role namespaces and the cache trimmer's deleter, and also covers the volume's reviews directory (`containEveryRoleCover`).
      There each role's private, state and agent-secrets directories, the pod's shared config home, the container's own temporary directories and the reviews directory, where an earlier build kept the reviewer's own clone, are empty, and the rest of `/legion`, where the clone is, is as the container mounted it.
      So what git reads or writes through a path a role planted in the clone is a file that role could reach itself, whatever git reads and whatever release of git the image carries: git prints part of what it reads in its errors, and the pack's line carries them into the container's log, which every role reads.
      That process is the namespace's init, and git is its child in a process group of its own and in the role's own unprivileged user namespace nested in the init's (`enterRoleUserNamespace`), where the covers are locked: git can neither unmount nor remount one.
@@ -463,6 +464,7 @@ Whatever the bearer, the acting session is the one the request body names (`bear
 Dispatch takes any other bearer as a service token or a personal token (`optionalActor`, `server.go`), and every role's session then carries that token's service or owner as well.
 `dispatch whoami` in a role tells the two apart:
 for a shared agent token it answers `Session <id> runs under the shared token: no owner, …` (`packages/envoy-client/src/dispatch-commands/session.ts`).
+A personal token in `dispatch_token_file` names no session that a broker token proved last for another person: Dispatch answers `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`), so the roles' sessions must be proved last for the token's owner or for no person.
 
 Under `dispatch_token_broker: true` the daemon's token proves the session of the daemon's own project, `legion-daemon:<PROJECT>`, and Dispatch refuses a write whose actor names another session (`403 ACTOR_SESSION_MISMATCH`).
 So every write of the daemon's names that session, on an issue of another project too (`daemonDispatchClient`, `packages/daemon/internal/daemon/daemon_credentials.go`).

@@ -14,6 +14,7 @@ import {
   ROLE_TOPIC_PREFIX,
   zodSchemaApi,
 } from "@legion/contracts"
+import type { LegionWaitEvent } from "@legion/contracts/legion-api"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
 import {
   type CloseRefusal,
@@ -122,6 +123,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops"
+import { waitEventFrom } from "@legion/pi-shared/phase-stall"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -302,6 +304,7 @@ interface ChannelNotificationOf<Take, Block> {
   readonly eventId?: string
   readonly messageId?: string
   readonly dispatchMessageId?: string
+  readonly signal?: LegionWaitEvent
   readonly take?: Take
   readonly blocks?: readonly Block[]
   /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
@@ -1010,7 +1013,7 @@ interface ChannelSessionOptionsOf<Notification, Router, Title> {
   readonly notifier: ChannelNotifierOf<Notification>
   readonly capabilities: () => readonly DeliveryCapability[]
   readonly router?: Router
-  readonly deliveryWritten?: (deliveryKey: string | undefined) => void
+  readonly deliveryWritten?: (deliveryKey: string | undefined, event?: LegionWaitEvent) => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -1177,7 +1180,9 @@ interface ChannelDeliveryInputOf<Notification, Routing, Take> {
   readonly reply: ChannelReply
   readonly tell?: TellSession
   readonly routing?: () => Routing | undefined
-  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
+  readonly deliveryWritten?:
+    | ((deliveryKey: string | undefined, event?: LegionWaitEvent) => void)
+    | undefined
   readonly taken?: (take: Take) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
@@ -1875,8 +1880,11 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
           write === undefined
             ? await guardWrite(async () => {
                 startHandoff()
-                input.deliveryWritten?.(deliveryKey)
-                const card = notification(shown, shown.content)
+                const signal = deliveryKey === undefined ? undefined : waitEventFrom(shown.envelope)
+                const card = {
+                  ...notification(shown, shown.content),
+                  ...(signal === undefined ? {} : { signal }),
+                }
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
                   : input.notifier.notification(card, deliveryKey, () => {
@@ -1889,6 +1897,14 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
                     })
               })
             : await write.handoff()
+        const reportWritten = (): void => {
+          if (write === undefined) {
+            input.deliveryWritten?.(
+              shown.envelope?.dedupe_key ?? deliveryKey,
+              waitEventFrom(shown.envelope),
+            )
+          }
+        }
         if (typeof outcome === "object" && "settlement" in outcome) {
           return {
             waits: true,
@@ -1897,6 +1913,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
               : {}),
             settlement: outcome.settlement.then((end) => {
               if (end === "withdrawn") return end
+              if (end === "taken" && input.identity.id === recipient) reportWritten()
               recordShownTake({ input, rendered, recipient, write, outcome: "taken" })
               list(rendered)
               return true
@@ -1912,6 +1929,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
           typeof outcome === "object" && "receipt" in outcome ? outcome.receipt : undefined
         const takenOutcome = outcome === "taken" || pending !== undefined ? "taken" : outcome
         checkSession()
+        reportWritten()
         recordShownTake({ input, rendered, recipient, write, outcome: takenOutcome })
         list(rendered)
         if (pending !== undefined) return { receipt: pending }
@@ -4121,7 +4139,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         request.params.arguments ?? {},
         {
           updateAnswered: () => phaseHook?.updateAnswered(),
-          waitDeclared: (id) => phaseHook?.waitDeclared(id),
+          waitDeclared: (id, view) => phaseHook?.waitDeclared(id, view),
           sessionStateDirectory,
           warn: logLegionLine,
         },
@@ -4352,7 +4370,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           ...(phaseHook === undefined
             ? {}
             : {
-                deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+                deliveryWritten: (key, event) => void phaseHook.news(key, event),
               }),
           client,
           heartbeatMs: envoy.heartbeatMs,

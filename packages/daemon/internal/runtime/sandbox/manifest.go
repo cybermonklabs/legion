@@ -254,6 +254,7 @@ type launch struct {
 	gatewayMark      gatewayMark
 	pool             bool
 	workDiskNonce    string
+	stagedSecretBase string
 }
 
 type gatewayMark struct {
@@ -856,7 +857,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	if _, issue := l.kind.(issuePod); !issue {
 		role := claim.RoleController
 		token := corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
+			SecretName: roleSecretName(l.secretBase(), role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
 			DefaultMode: new(int32(0o440)),
 		}}
 		roleVolumes = append(roleVolumes,
@@ -867,7 +868,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName:  roleSecretName(l.name, role),
+				SecretName:  roleSecretName(l.secretBase(), role),
 				Items:       items,
 				DefaultMode: new(int32(0o440)),
 			}}
@@ -890,7 +891,7 @@ func issueRoleSecrets(l launch) corev1.Volume {
 		items[0] = corev1.KeyToPath{Key: LauncherTokenFile, Path: dir + "/" + launcher.RoleLauncherDir + "/" + LauncherTokenFile}
 		items = appendGhItems(items, dirs, dir+"/"+launcher.RoleGHDir+"/")
 		sources = append(sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{
-			LocalObjectReference: corev1.LocalObjectReference{Name: roleSecretName(l.name, role)}, Items: items,
+			LocalObjectReference: corev1.LocalObjectReference{Name: roleSecretName(l.secretBase(), role)}, Items: items,
 		}})
 	}
 	return corev1.Volume{Name: roleSecretsVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{

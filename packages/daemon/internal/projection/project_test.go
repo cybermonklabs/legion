@@ -266,6 +266,35 @@ func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
 	var _ api.State = got
 }
 
+func TestProjectRetainsInFlightCloseHeadsForHistoricalAnswers(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const head = "8f0ecfb8a1ee42b3e6378561532842befd2946a3"
+	since := projectedAt.Add(-time.Minute)
+	store := projectionStore{issues: []record.Issue{{
+		Key: issue, Tree: issue, Project: "LEGION", Repo: "acme/widgets",
+		DefaultBranch: "main", Phase: phase.Verifying, Status: "testing",
+		CloseWaitSince: &since, NextChanges: 1,
+		CloseWait: json.RawMessage(`{"inFlight":[{"task":"delivery","head":"8f0ecfb8a1ee42b3e6378561532842befd2946a3","since":"2026-09-22T23:59:00Z"}]}`),
+	}}}
+	state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := state.Issues[issue].CloseWait
+	want := []api.CloseWaitHeadView{{Task: "delivery", Head: head, Since: since}}
+	if wait == nil || !slices.Equal(wait.InFlight, want) || wait.Since == nil || !wait.Since.Equal(since) || wait.NextChanges != 1 {
+		t.Fatalf("retained close wait = %#v, want %v since %s and one next change", wait, want, since)
+	}
+	body, err := json.Marshal(state.Issues[issue])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), `"closeWait"`) {
+		t.Fatalf("the current issue leaked a historical close wait: %s", body)
+	}
+}
+
 func TestProjectShowsWhatAnAwaitingRootWaitsOn(t *testing.T) {
 	since := projectedAt.Add(-time.Hour)
 	answeredAt := projectedAt.Add(-time.Minute)

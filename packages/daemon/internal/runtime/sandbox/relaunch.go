@@ -169,7 +169,37 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lostCreate = s.UID
 	}
 	pod := r.storedPod(s.Name)
-	if spec.WaitForPodRound && !taskPod {
+	var roundTarget types.UID
+	var roundBasis *roundTemplates
+	if roundCovers(l.kind) && !taskPod {
+		s, err = r.launchRead(bounded, s)
+		if err != nil {
+			return fail("read the worker Sandbox before launch", err)
+		}
+		roundTarget = s.roundTarget()
+		if s.Annotations[roundSandboxUIDAnnotation] != "" && roundTarget == "" {
+			return fail("read the decided worker Sandbox", fmt.Errorf("the recorded replacement no longer names this Sandbox UID"))
+		}
+		if roundTarget != "" {
+			s, err = r.readRoundSandbox(bounded, s, roundTarget)
+			if err != nil {
+				return fail("read the decided worker Sandbox", err)
+			}
+			roundBasis, err = r.readRoundTemplates(bounded, s, roundTarget)
+			if err != nil {
+				return fail("read the recorded worker templates", err)
+			}
+			pod, err = r.apiPod(bounded, s.Name)
+			if err != nil {
+				return fail("read the pod of the decided worker Sandbox", err)
+			}
+			if pod != nil && !r.roundOwnsPod(s, pod) {
+				return fail("keep the decided worker Sandbox", fmt.Errorf("pod %s is not its owned project worker", pod.UID))
+			}
+		}
+	}
+	carryRound := roundTarget != "" && (pod == nil || pod.UID == roundTarget)
+	if spec.WaitForPodRound && !taskPod && roundTarget == "" {
 		pod, err = r.pinnedIssuePod(bounded, s)
 		if err != nil {
 			return fail("read the issue pod for its pinned production start", err)
@@ -177,6 +207,24 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if taskPod && (pod == nil || string(pod.UID) != spec.TaskPodUID || !r.livePod(s, pod) || beforeLaunchers(pod)) {
 		return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+	}
+	reconciledSuccessor := roundTarget != "" && !carryRound
+	if reconciledSuccessor {
+		s, err = r.reconcileRoundTemplate(bounded, s, pod, roundTarget, roundBasis)
+		if err != nil {
+			return fail("reconcile the standing successor's template", err)
+		}
+		if err := r.releaseHolds("bind the successor of pod " + string(roundTarget)); err != nil {
+			return runtime.Locator{}, err
+		}
+		if err := r.bindLauncherSecrets(bounded, s, templateRoles(s), string(pod.UID)); err != nil {
+			return fail("bind the standing successor's role launchers", err)
+		}
+		s, err = r.finishRoundTarget(bounded, s, pod, roundTarget)
+		if err != nil {
+			return fail("settle the recorded worker's replacement", err)
+		}
+		roundTarget = ""
 	}
 	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
 	live := liveness.live
@@ -323,7 +371,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	kind := launchReplacement
-	if !taskPod && !spec.WaitForPodRound && !replace && covered && r.roundPodEnds != nil {
+	if carryRound {
+		replace, kind = true, roundReplacement
+	}
+	if !reconciledSuccessor && roundTarget == "" && !taskPod && !spec.WaitForPodRound && !replace && covered && r.roundPodEnds != nil {
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -422,10 +473,17 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		l.spec.Plugins = r.plugins
 	}
 	if replace {
+		if reconciledSuccessor {
+			loc := r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation)
+			loc.Sandbox.Name = l.name
+			return fail("keep the observed successor for its own replacement decision", &runtime.AwaitingPodRound{
+				Pod: loc, Reason: took,
+			})
+		}
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
-		if spec.WaitForPodRound && covered {
+		if spec.WaitForPodRound && covered && !carryRound {
 			currentSandbox, err := r.pinnedIssueSandbox(bounded, s)
 			if err != nil {
 				return fail("keep the judged issue sandbox", err)
@@ -454,41 +512,75 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("check the repository cache for its replacement", err)
 			}
 		}
+		if replacement != "" && (carryRound || live && covered) {
+			return fail("keep the disk of the worker", fmt.Errorf("%w (%s)", runtime.ErrScopedVolumeIncompatible, replacement))
+		}
 		taken := launchTaken(&l, s, pod, kind, replacement, took)
 		if taken != nil && r.launchTakes != nil {
 			if err := r.launchTakes(bounded, *taken); err != nil {
 				return fail("record what its replacement takes", err)
 			}
 		}
-		switch {
-		case live:
-			suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
+		if live && covered && !carryRound {
+			if err := r.workerEvictionDue(bounded, spec.Issue, spec.Claim, pod.UID, l.spec.Repository); err != nil {
+				return fail("keep the worker while its replacement is held", errors.Join(err, r.awaitingPodRound(&l, pod, err.Error())))
+			}
+			s, err = r.markRoundPod(bounded, s, pod)
 			if err != nil {
-				return fail("suspend its sandbox", err)
+				return fail("record the worker replacement", err)
 			}
-			s = suspended
-		case s.mode() != modeSuspended:
-			if s, err = r.suspendRecordingEnd(bounded, s, pod); err != nil {
-				return fail("suspend its sandbox", err)
+			roundTarget, carryRound = pod.UID, true
+		}
+		if carryRound {
+			if err := r.checkScopedDisk(s); err != nil {
+				return fail("keep the disk of the decided worker", err)
 			}
-		default:
-			if s, err = r.suspendOver(bounded, s, pod, daemonEnd{}); err != nil {
-				return fail("reconcile its suspended Sandbox", err)
+			if pod != nil && pod.DeletionTimestamp == nil {
+				if err := r.workerEvictionDue(bounded, spec.Issue, spec.Claim, roundTarget, l.spec.Repository); err != nil {
+					return fail("keep the decided worker while its replacement is held", err)
+				}
+				if err := r.stopRoundRoles(bounded, s, pod); err != nil {
+					return fail("stop the roles of the decided pod", errors.Join(err, &runtime.AwaitingPodRound{
+						Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+						Reason: "the decided worker's role launchers have not confirmed that they stopped",
+					}))
+				}
 			}
 		}
-		old, err := r.awaitPodGone(bounded, s, replacement == "")
-		if err != nil {
-			return fail("wait out its previous pod", err)
-		}
-		if replacement != "" {
-			if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
-				return fail("replace its sandbox ("+string(replacement)+")", err)
+		old := map[types.UID]bool{}
+		if carryRound {
+			old[roundTarget] = true
+		} else {
+			switch {
+			case live:
+				suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
+				if err != nil {
+					return fail("suspend its sandbox", err)
+				}
+				s = suspended
+			case s.mode() != modeSuspended:
+				if s, err = r.suspendRecordingEnd(bounded, s, pod); err != nil {
+					return fail("suspend its sandbox", err)
+				}
+			default:
+				if s, err = r.suspendOver(bounded, s, pod, daemonEnd{}); err != nil {
+					return fail("reconcile its suspended Sandbox", err)
+				}
 			}
-			if r.takeLostCreate(l.name) {
-				lostCreate = s.UID
+			old, err = r.awaitPodGone(bounded, s, replacement == "")
+			if err != nil {
+				return fail("wait out its previous pod", err)
+			}
+			if replacement != "" {
+				if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
+					return fail("replace its sandbox ("+string(replacement)+")", err)
+				}
+				if r.takeLostCreate(l.name) {
+					lostCreate = s.UID
+				}
 			}
 		}
-		if taken != nil && r.launchTook != nil {
+		if !carryRound && taken != nil && r.launchTook != nil {
 			r.launchTook(ctx, *taken)
 		}
 		if s.Annotations[secretsReleasedAnnotation] != "" {
@@ -497,44 +589,133 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 			r.forgetTaken(s.Name)
 		}
-		if err := l.kind.provision(bounded, r, &l, s); err != nil {
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, tellDue(err)))
+		if carryRound && roundBasis == nil {
+			l.stagedSecretBase = s.Name + "-round-" + uuid.NewString()
 		}
-		dropped := slices.DeleteFunc(templateRoles(s), func(role claim.Role) bool { return slices.Contains(l.roles, role) })
-		if err := r.deleteRoleSecrets(bounded, s, dropped); err != nil {
-			return fail("delete the Secrets of the roles its new pod drops", err)
+		if !carryRound || roundBasis == nil {
+			if err := l.kind.provision(bounded, r, &l, s); err != nil {
+				return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, tellDue(err)))
+			}
+			if !carryRound {
+				dropped := slices.DeleteFunc(templateRoles(s), func(role claim.Role) bool { return slices.Contains(l.roles, role) })
+				if err := r.deleteRoleSecrets(bounded, s, dropped); err != nil {
+					return fail("delete the Secrets of the roles its new pod drops", err)
+				}
+			}
+			if err := r.writeLauncherSecrets(bounded, s, &l); err != nil {
+				return fail("write its launcher secrets", err)
+			}
 		}
-		if err := r.writeLauncherSecrets(bounded, s, &l); err != nil {
-			return fail("write its launcher secrets", err)
+		if carryRound && roundBasis == nil {
+			standing, err := r.apiPod(bounded, s.Name)
+			if err != nil {
+				return fail("read the decided pod before writing its template", err)
+			}
+			if standing != nil && (!r.roundOwnsPod(s, standing) || standing.UID != roundTarget) {
+				return fail("write the decided pod's successor template", fmt.Errorf("pod %s stands in place of the recorded pod %s", standing.UID, roundTarget))
+			}
 		}
-		if err := r.writeLaunchTemplate(bounded, &l, s); err != nil {
-			r.suspendFailedLaunch(ctx, spec.Claim, s)
-			return fail("write its pod template", err)
+		resumeFailed := func(step string, err error) (runtime.Locator, error) {
+			if !carryRound {
+				r.suspendFailedLaunch(ctx, spec.Claim, s)
+			}
+			return fail(step, err)
+		}
+		templateTarget := types.UID("")
+		if carryRound {
+			templateTarget = roundTarget
+		}
+		if !carryRound || roundBasis == nil {
+			if err := r.writeLaunchTemplate(bounded, &l, s, templateTarget); err != nil {
+				return resumeFailed("write its pod template", err)
+			}
 		}
 		lostCreate = ""
 		r.holdLaunch(bounded, r.launchAfterTemplate, l, s)
 		last, want, err := r.settleLaunchMark(bounded, l, s)
 		if err != nil {
-			r.suspendFailedLaunch(ctx, spec.Claim, s)
-			return fail("settle its gateway-class mark", err)
+			return resumeFailed("settle its gateway-class mark", err)
 		}
 		r.holdLaunch(bounded, r.launchBeforeRunning, l, s)
 		if err := r.releaseHolds("launch " + string(spec.Claim) + ": set its sandbox running"); err != nil {
 			return runtime.Locator{}, err
 		}
-		running, err := r.setLaunchRunning(bounded, l, last, want)
-		if err != nil {
-			r.suspendFailedLaunch(ctx, spec.Claim, s)
-			return fail("set its sandbox running", err)
+		running := last
+		if carryRound {
+			if roundBasis == nil {
+				roundBasis, err = r.readRoundTemplates(bounded, running, roundTarget)
+				if err != nil {
+					return fail("read the prepared successor template", err)
+				}
+			}
+			if roundBasis == nil {
+				return fail("hold the intended successor template", fmt.Errorf("sandbox %s has no prepared successor template", s.Name))
+			}
+			guard := func(ctx context.Context) error {
+				if err := r.releaseHolds("evict pod " + string(roundTarget)); err != nil {
+					return err
+				}
+				if err := r.workerEvictionDue(ctx, spec.Issue, spec.Claim, roundTarget, l.spec.Repository); err != nil {
+					return err
+				}
+				current, err := r.readRoundSandbox(ctx, s, roundTarget)
+				if err != nil {
+					return err
+				}
+				standing, err := r.apiPod(ctx, s.Name)
+				if err != nil {
+					return err
+				}
+				if standing == nil || standing.UID != roundTarget || standing.DeletionTimestamp != nil {
+					return errEvictionTargetGone
+				}
+				if !r.roundOwnsPod(current, standing) || current.Annotations[roundTemplatesAnnotation] != running.Annotations[roundTemplatesAnnotation] ||
+					!sameBuiltTemplate(current.Spec.PodTemplate, roundBasis.Candidate) {
+					return fmt.Errorf("sandbox %s no longer holds the decided Pod and its prepared successor template", s.Name)
+				}
+				if err := r.holdRoundSecrets(ctx, current); err != nil {
+					return err
+				}
+				return r.releaseHolds("evict pod " + string(roundTarget))
+			}
+			if pod != nil && pod.DeletionTimestamp == nil {
+				if _, err := r.evictWithin(bounded, s.Name, roundTarget, guard); err != nil {
+					return fail("evict the decided worker pod "+string(roundTarget), err)
+				}
+			}
+		} else {
+			running, err = r.setLaunchRunning(bounded, l, last, want)
+			if err != nil {
+				return resumeFailed("set its sandbox running", err)
+			}
 		}
 		pod, err = r.awaitNewPod(bounded, running, old)
 		if err != nil {
-			r.suspendFailedLaunch(ctx, spec.Claim, s)
-			return fail("wait for its new pod", err)
+			return resumeFailed("wait for its new pod", err)
+		}
+		if carryRound {
+			actual, err := r.reconcileRoundTemplate(bounded, running, pod, roundTarget, roundBasis)
+			if err != nil {
+				return fail("reconcile the standing successor's template", err)
+			}
+			running = actual
 		}
 		s = running
-		if err := r.bindLauncherSecrets(bounded, s, l.roles, string(pod.UID)); err != nil {
+		if err := r.bindLauncherSecrets(bounded, s, templateRoles(s), string(pod.UID)); err != nil {
 			return fail("bind its role launchers to the new pod", err)
+		}
+		if carryRound {
+			s, err = r.finishRoundTarget(bounded, s, pod, roundTarget)
+			if err != nil {
+				return fail("settle the recorded worker's replacement", err)
+			}
+			if taken != nil && r.launchTook != nil {
+				r.launchTook(ctx, *taken)
+			}
+			if l.stagedSecretBase == "" || podSecretBase(s.Name, s.Spec.PodTemplate.Spec) != l.stagedSecretBase {
+				return fail("start its role", fmt.Errorf("%w: successor %s is reconciled with its template and can be used on the next launch",
+					runtime.ErrTaskPodHeld, pod.UID))
+			}
 		}
 	}
 	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
@@ -1362,6 +1543,9 @@ func volumeFault(s *sandbox, pod *corev1.Pod) string {
 }
 
 func (r *Runtime) checkScopedDisk(s *sandbox) error {
+	if len(s.Spec.VolumeClaimTemplates) != 0 && !ownsKeptVolume(s) {
+		return fmt.Errorf("preserve the issue's volume: %w (%s)", runtime.ErrScopedVolumeIncompatible, replacedFromPreviousRelease)
+	}
 	if !ownsScopedVolume(s) {
 		return nil
 	}
@@ -1652,7 +1836,7 @@ func templateWrite(m templateMark, decision markWrite) markWrite {
 	return markWrite{op: markSet, high: m.high(), seq: max(m.seq, 0)}
 }
 
-func (r *Runtime) writeLaunchTemplate(ctx context.Context, l *launch, s *sandbox) error {
+func (r *Runtime) writeLaunchTemplate(ctx context.Context, l *launch, s *sandbox, target types.UID) error {
 	overloaded := 0
 	var built *podTemplate
 	var fenced *sandbox
@@ -1665,8 +1849,30 @@ func (r *Runtime) writeLaunchTemplate(ctx context.Context, l *launch, s *sandbox
 		if err != nil {
 			return dueAfter(*l, s.UID, due, err)
 		}
-		if built != nil && sameBuiltTemplate(*built, read.Spec.PodTemplate) {
+		if target != "" {
+			if err := r.roundSandboxAuthority(read); err != nil {
+				return err
+			}
+			if read.roundTarget() != target || read.Labels[labelIssue] != s.Labels[labelIssue] {
+				return fmt.Errorf("sandbox %s changed its issue or replacement decision while preparing pod %s's successor", s.Name, target)
+			}
+		}
+		if built != nil && sameBuiltTemplate(*built, read.Spec.PodTemplate) &&
+			(target == "" || read.Annotations[roundTemplatesAnnotation] == l.stagedSecretBase+"-templates") {
 			return nil
+		}
+		if target != "" {
+			if read.Annotations[roundTemplatesAnnotation] != "" || !sameBuiltTemplate(read.Spec.PodTemplate, s.Spec.PodTemplate) ||
+				!slices.EqualFunc(read.Spec.VolumeClaimTemplates, s.Spec.VolumeClaimTemplates, sameClaimTemplate) {
+				return fmt.Errorf("sandbox %s's template or disk changed during the decided worker replacement", s.Name)
+			}
+			standing, err := r.apiPod(ctx, s.Name)
+			if err != nil {
+				return err
+			}
+			if standing != nil && (!r.roundOwnsPod(read, standing) || standing.UID != target) {
+				return fmt.Errorf("pod %s stands in place of the recorded pod %s", standing.UID, target)
+			}
 		}
 		if fenced != nil && unmoved(fenced, read) {
 			return dueMark(*l, s.UID, due)
@@ -1685,8 +1891,17 @@ func (r *Runtime) writeLaunchTemplate(ctx context.Context, l *launch, s *sandbox
 		template := r.podTemplate(*l)
 		built, fenced = &template, nil
 		fields := append(markFields(read.Name, string(read.UID), want), "value", carried.value(), "counter", carried.counter(), "cause", want.cause())
-		_, err = r.sendMark(ctx, read, append(markFence(read, m, decision.op == markRemove),
-			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: template}))
+		ops := append(markFence(read, m, decision.op == markRemove),
+			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: template})
+		if target != "" {
+			name, err := r.recordRoundTemplates(ctx, l, s, target, template)
+			if err != nil {
+				return fmt.Errorf("record the worker templates: %w", err)
+			}
+			ops = append([]jsonPatchOp{{Op: "test", Path: "/metadata/resourceVersion", Value: read.ResourceVersion}}, ops...)
+			ops = append(ops, jsonPatchOp{Op: "add", Path: "/metadata/annotations/" + labelPatchEscape.Replace(roundTemplatesAnnotation), Value: name})
+		}
+		_, err = r.sendMark(ctx, read, ops)
 		if err == nil {
 			if decision.op != markNone {
 				r.log.Info(markWrittenLine, fields...)
@@ -1972,7 +2187,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 			rendered := bundle.Dirs[dir]
 			data[GitHubHostsKey(dir)], data[GitHubConfigKey(dir)] = []byte(rendered.Hosts), []byte(rendered.Config)
 		}
-		meta := r.secretMeta(s, *l, roleSecretName(s.Name, role))
+		meta := r.secretMeta(s, *l, roleSecretName(l.secretBase(), role))
 		if meta.Annotations == nil {
 			meta.Annotations = map[string]string{}
 		}
@@ -1986,7 +2201,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		if role != claim.RoleController {
 			meta.Annotations[builtAppAnnotation] = written.App
 		}
-		if err := r.upsertSecret(ctx, corev1.Secret{
+		if err := r.writeLaunchSecret(ctx, l, corev1.Secret{
 			ObjectMeta: meta,
 			Type:       corev1.SecretTypeOpaque,
 			Data:       data,
@@ -2082,6 +2297,14 @@ func (r *Runtime) secretMeta(s *sandbox, l launch, name string) metav1.ObjectMet
 			APIVersion: sandboxGVR.GroupVersion().String(), Kind: "Sandbox", Name: s.Name, UID: s.UID,
 		}},
 	}
+}
+
+func (r *Runtime) writeLaunchSecret(ctx context.Context, l *launch, want corev1.Secret) error {
+	if l.stagedSecretBase == "" {
+		return r.upsertSecret(ctx, want)
+	}
+	_, err := r.kube.CoreV1().Secrets(r.namespace).Create(ctx, &want, metav1.CreateOptions{})
+	return err
 }
 
 func (r *Runtime) upsertSecret(ctx context.Context, want corev1.Secret) error {

@@ -273,6 +273,102 @@ func TestAnIntermediateMergeSuppliesNoDelivery(t *testing.T) {
 	requireListedEligibility(t, rig.handler, "with "+blocker+" merged into an intermediate base", dependent, false, []string{blocker})
 }
 
+func TestAProtectedMergeOfAClosedChildIsRecordedWithoutReopeningIt(t *testing.T) {
+	t.Parallel()
+	parent, worker := newDeliveryRig(t)
+	project := legionProjectOf(parent.issue.Key)
+	child := createAtCutIssue(t, parent.handler, project, "Child with an open pull request",
+		map[string]any{"parent": parent.issue.Key})
+	rig := taskWorkflowRig{routeTour: parent.routeTour, issue: tourIssue{Key: child}, daemon: parent.daemon}
+	wantStatus(t, "select the child's plan with a configured production check",
+		rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+			"source": "default", "generation": 1, "production_check_role": "tester",
+			"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": true}},
+		}), http.StatusOK)
+
+	const number = 1616
+	const merge = "1616abcdef0123456789abcdef0123456789abcd"
+	opened := databaseNow(t, rig.database.Pool)
+	pull := withTestPullIDs(delivery.PullRequestHead{
+		Repo: protectedDeliveryRepo, Number: number, HeadSHA: deliveryHeadSHA(number), HeadRef: "legion/child-work",
+		BaseRef: "main", State: "open", IssueKey: &child, AttributionSource: "title", AttributionComplete: true,
+		VerifiedHeadRepository: protectedDeliveryRepo, EventAt: &opened, CheckedAt: &opened,
+	})
+	writePull := func() {
+		t.Helper()
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, pull); err != nil {
+			t.Fatalf("record %s#%d as %s: %v", pull.Repo, pull.Number, pull.State, err)
+		}
+	}
+	writePull()
+	team := uuid.NewString()
+	attempt := reportTaskPull(t, rig, "work", team, worker, number)
+	fixture := taskSettlementFixture{taskWorkflowRig: rig, team: team}
+	before := fixture.workflow(t)
+	work := taskAttemptIn(t, before, attempt)
+	if !before.Open || work.Delivered || work.Report == nil || work.Report.Commit != pull.HeadSHA ||
+		!slices.ContainsFunc(before.PullRequests, func(observed report.TaskPull) bool {
+			return observed.Repository == pull.Repo && observed.Number == number && observed.Head == pull.HeadSHA && observed.State == "open"
+		}) {
+		t.Fatalf("before close, want open child %s with authored work and its open pull. Got open=%t, work=%+v, pulls=%+v",
+			child, before.Open, work, before.PullRequests)
+	}
+	closeTestIssue(t, rig.handler, child)
+	closed := readTestIssue(t, rig.handler, child)
+	if closed.Status != "done" || closed.ClosedAt == nil || closed.Parent == nil || *closed.Parent != parent.issue.Key {
+		t.Fatalf("manual close did not leave child %s done under %s: %+v", child, parent.issue.Key, closed)
+	}
+	root := readTestIssue(t, rig.handler, parent.issue.Key)
+	if root.Status == "done" || rig.eventCount(t, child, delivery.FinalizedEventType) != 0 {
+		t.Fatalf("before the merge, want an open parent and no finalization for %s", child)
+	}
+
+	merged := databaseNow(t, rig.database.Pool)
+	pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &merged
+	pull.EventAt, pull.CheckedAt = &merged, &merged
+	want := delivery.PullRequestFinalizedEventPayload{
+		Repository: protectedDeliveryRepo, Number: number, Head: pull.HeadSHA, Merge: merge,
+		State: "merged", Base: "main", Protected: true,
+	}
+	afterClose := eventHead(t, rig.database)
+	var firstID int64
+	for write := range 2 {
+		writePull()
+		var id int64
+		var got delivery.PullRequestFinalizedEventPayload
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select id, payload from events where issue_key = $1 and type = $2`,
+			child, delivery.FinalizedEventType).Scan(&id, &got); err != nil {
+			t.Fatalf("read the protected finalization of closed child %s: %v", child, err)
+		}
+		if count := rig.eventCount(t, child, delivery.FinalizedEventType); count != 1 ||
+			id <= afterClose || got != want || write == 1 && id != firstID {
+			t.Fatalf("write %d left %d finalizations for %s, got %d %+v, want one unchanged event %+v after %d",
+				write+1, count, child, id, got, want, afterClose)
+		}
+		firstID = id
+	}
+
+	after := fixture.workflow(t)
+	if work := taskAttemptIn(t, after, attempt); !work.Delivered || after.Open || len(after.Attempts) != 1 {
+		t.Fatalf("late merge should deliver the authored attempt on the closed child without another attempt: work=%+v open=%t attempts=%+v",
+			work, after.Open, after.Attempts)
+	}
+	for _, slot := range after.Tasks {
+		if slot.LaunchReady || slot.Ready && (slot.Role == "merger" || slot.Role == "retro") {
+			t.Fatalf("late merge made closed child %s ready to start old work: %+v", child, slot)
+		}
+	}
+	current := readTestIssue(t, rig.handler, child)
+	if current.Status != "done" || current.ClosedAt == nil || !current.ClosedAt.Equal(*closed.ClosedAt) ||
+		rig.eventCount(t, child, "issue.closed") != 1 {
+		t.Fatalf("late merge changed the child's manual close: before=%+v after=%+v", closed, current)
+	}
+	if current := readTestIssue(t, rig.handler, root.Key); current.Status != root.Status || current.ClosedAt != nil {
+		t.Fatalf("late merge changed the parent's status: before=%s after=%+v", root.Status, current)
+	}
+}
+
 // A child cancelled without delivery supplies none: its planned merge never landed, so its blocker
 // stands until the child is done. An open pull request is no delivery either (R51), which is the
 // same row in another state.

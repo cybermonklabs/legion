@@ -7,7 +7,6 @@ CHECK_STATES_TESTS = [
 ]
 
 _SOURCE_WALK = [
-    "TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions",
     "TestTheVocabularyNamesEveryFactType",
 ]
 
@@ -146,6 +145,8 @@ go_test(
         "handlerlimit_test.go",
         "handoff_test.go",
         "hash_gate_test.go",
+        "hidden_child_gap_siblings_test.go",
+        "hidden_child_gap_test.go",
         "intake_test.go",
         "kept_notices_test.go",
         "kept_test.go",

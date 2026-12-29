@@ -661,7 +661,7 @@ const preconditionFailed = "PRECONDITION_FAILED"
 func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	events := []json.RawMessage{}
 	for {
-		page, err := c.EventsPage(ctx, key, after)
+		page, err := c.eventsPage(ctx, key, after, false)
 		if err != nil {
 			var unread *EventLogError
 			if errors.As(err, &unread) {
@@ -678,12 +678,28 @@ func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) (
 }
 
 func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (EventPage, error) {
+	return c.eventsPage(ctx, key, after, true)
+}
+
+const eventsCoveredThroughHeader = "Dispatch-Events-Covered-Through"
+
+func (c *HTTPClient) eventsPage(ctx context.Context, key string, after int64, coverage bool) (EventPage, error) {
 	query := url.Values{}
 	query.Set("after", fmt.Sprint(after))
 	query.Set("limit", fmt.Sprint(eventPageLimit))
-	var events []json.RawMessage
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), nil, &events); err != nil {
+	if coverage {
+		query.Set("coverage", "1")
+	}
+	path := "/api/v1/issues/" + url.PathEscape(key) + "/events?" + query.Encode()
+	var headers http.Header
+	payload, err := c.callReadingHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, nil, &headers)
+	if err != nil {
 		return EventPage{}, err
+	}
+	var events []json.RawMessage
+	if err := json.Unmarshal(payload, &events); err != nil {
+		return EventPage{}, failedRead(path, "the response does not match the expected JSON",
+			fmt.Errorf("decode Dispatch GET %s response: %w", path, err))
 	}
 	last := after
 	for i, raw := range events {
@@ -699,13 +715,23 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 		}
 		last = event.Seq
 	}
-	return EventPage{Events: events, Last: last, More: len(events) == eventPageLimit}, nil
+	page := EventPage{Events: events, Last: last, More: len(events) == eventPageLimit}
+	if values := headers.Values(eventsCoveredThroughHeader); coverage && len(values) != 0 {
+		bound, err := strconv.ParseInt(values[0], 10, 64)
+		if err != nil || len(values) != 1 || events == nil || after < 0 || bound < last || bound-after > eventPageLimit {
+			return EventPage{}, failedRead(path, "the event coverage header does not match the page",
+				fmt.Errorf("Dispatch event coverage header does not match the page for %s after revision %d", key, after))
+		}
+		page.CoveredThrough = &bound
+	}
+	return page, nil
 }
 
 type EventPage struct {
-	Events []json.RawMessage
-	Last   int64
-	More   bool
+	Events         []json.RawMessage
+	Last           int64
+	More           bool
+	CoveredThrough *int64
 }
 
 func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
@@ -1239,7 +1265,11 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	return c.callWithHeaders(ctx, client, method, path, key, body, decoded, nil)
 }
 
-func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, err error) {
+func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) ([]byte, error) {
+	return c.callReadingHeaders(ctx, client, method, path, key, body, decoded, headers, nil)
+}
+
+func (c *HTTPClient) callReadingHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header, received *http.Header) (_ []byte, err error) {
 	withTimeout := context.WithTimeout
 	if c.requestClock != nil {
 		if clk := c.requestClock(method, path); clk != nil {
@@ -1315,6 +1345,9 @@ func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, m
 	}
 	if key != "" && !echoed {
 		return nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
+	}
+	if received != nil {
+		*received = response.Header
 	}
 	return payload, nil
 }

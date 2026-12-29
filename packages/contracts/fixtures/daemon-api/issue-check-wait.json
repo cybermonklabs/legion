@@ -1,0 +1,15 @@
+{
+  "wait": {
+    "id": "issue-wait-a",
+    "issue": "LEGION-208",
+    "generation": 1,
+    "kind": "issue",
+    "position": 0,
+    "attempt": 0,
+    "claim": "legion-legion-legion-208-architect",
+    "waitingOn": "The protected merge's integration result",
+    "wakeAt": "2026-12-09T00:18:48Z",
+    "declaredAt": "2026-12-08T23:18:48Z",
+    "takenEntry": 0
+  }
+}

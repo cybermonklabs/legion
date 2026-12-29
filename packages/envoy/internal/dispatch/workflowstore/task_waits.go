@@ -11,7 +11,7 @@ import (
 )
 
 const taskWaitRows = `select w.id::text, a.task_key, w.attempt::text, w.launch, w.session, w.waiting_on,
-	w.wake_at, w.declared_at, w.ended_at
+	w.wake_at, w.declared_at, w.ended_at, w.wake_on
 	from workflow_task_waits w
 	join workflow_task_attempts a on a.issue_key = w.issue_key and a.id = w.attempt
 	where w.issue_key = $1`
@@ -19,7 +19,7 @@ const taskWaitRows = `select w.id::text, a.task_key, w.attempt::text, w.launch, 
 func scanTaskWait(row pgx.Row) (report.TaskWait, error) {
 	var wait report.TaskWait
 	err := row.Scan(&wait.ID, &wait.Task, &wait.Attempt, &wait.Launch, &wait.Session, &wait.WaitingOn,
-		&wait.WakeAt, &wait.DeclaredAt, &wait.EndedAt)
+		&wait.WakeAt, &wait.DeclaredAt, &wait.EndedAt, &wait.WakeOn)
 	return wait, err
 }
 
@@ -48,7 +48,7 @@ func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string
 	wait, err := scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
 	if err == nil {
 		if wait.Attempt != in.Attempt || wait.Launch != in.Launch || wait.Session != in.Session ||
-			wait.WaitingOn != in.WaitingOn || !wait.WakeAt.Equal(in.WakeAt) {
+			wait.WaitingOn != in.WaitingOn || !wait.WakeAt.Equal(in.WakeAt) || !sameTaskWaitSignal(wait.WakeOn, in.WakeOn) {
 			return report.TaskWait{}, false, ErrTaskStale
 		}
 		wait.Current = w.taskWaitCurrent(wait)
@@ -63,14 +63,21 @@ func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string
 		return report.TaskWait{}, false, err
 	}
 	if _, err := tx.Exec(ctx, `insert into workflow_task_waits
-		(issue_key, id, attempt, launch, session, waiting_on, wake_at, declared_at)
-		values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8)`,
-		w.Issue, id, in.Attempt, in.Launch, in.Session, in.WaitingOn, in.WakeAt, now); err != nil {
+		(issue_key, id, attempt, launch, session, waiting_on, wake_at, declared_at, wake_on)
+		values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)`,
+		w.Issue, id, in.Attempt, in.Launch, in.Session, in.WaitingOn, in.WakeAt, now, in.WakeOn); err != nil {
 		return report.TaskWait{}, false, err
 	}
 	wait, err = scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
 	wait.Current = err == nil && w.taskWaitCurrent(wait)
 	return wait, err == nil, err
+}
+
+func sameTaskWaitSignal(left, right *report.TaskWaitSignal) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }
 
 func (w *TaskWorkflow) EndTaskWait(ctx context.Context, tx pgx.Tx, id string, proof report.TaskWaitProof, now time.Time) (report.TaskWait, bool, error) {

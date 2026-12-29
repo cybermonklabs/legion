@@ -18,6 +18,7 @@ import {
   LEGION_PLAN_REASON_MAX,
   LegionInstant,
   type LegionIssue,
+  type LegionWaitView,
   legionHandoffReportRules,
   legionPlanRatingLoneField,
   legionPlanRatingScale,
@@ -191,6 +192,16 @@ export const PhaseOpArguments = z.discriminatedUnion(
       wait_id: z.string().uuid().optional(),
       ask_id: z.string().uuid().optional(),
       ask_revision: z.number().int().positive().optional(),
+      check: requiredString("declare_wait", "check").optional(),
+      head: requiredString("declare_wait", "head").optional(),
+      wake_on: z
+        .object({
+          topic: requiredString("declare_wait", "wake_on.topic"),
+          run_id: z.number().int().positive().optional(),
+          run_attempt: z.number().int().positive().optional(),
+          sha: z.string().min(1).optional(),
+        })
+        .optional(),
       wake_at: rfc3339String(
         "declare_wait",
         "wake_at",
@@ -536,7 +547,9 @@ export function legionToolDescription(host: {
     "last report names no running subagent or background job. No answer delays that moment, and the end of a turn is no answer. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session.\n\n" +
     "`declare_wait` does not complete a step. For a worker wait, give `waiting_on` and `wake_at`. " +
-    "Use an RFC 3339 time with seconds. Give a time at most 24 hours ahead. A past time is due immediately.\n\n" +
+    "Use an RFC 3339 time with seconds. Give a time at most 24 hours ahead. A past time is due immediately. " +
+    "For an Envoy event, subscribe first, then set `wake_on.topic` to its full exact topic. " +
+    "Give `wake_on.run_id` and `wake_on.run_attempt` for a GitHub workflow completion, or `wake_on.sha` for a pull request's checks.\n\n" +
     "Only the issue's architect can declare or acknowledge a wait on a person. " +
     "For `declare_wait`, give `wait_id`, `ask_id`, `ask_revision` and `wake_at`. " +
     "Make a new UUID for `wait_id`. Copy `ask_id` and `ask_revision` from the issue's workflow. Use `wake_at` for the deadline. " +
@@ -571,7 +584,7 @@ export interface PhaseOpRuntime {
   readonly env?: NodeJS.ProcessEnv;
   readonly handoffReport: HandoffReporter;
   readonly branchHead: (step: StepCopy) => Promise<string>;
-  readonly onWaitDeclared?: (id: string) => void | Promise<void>;
+  readonly onWaitDeclared?: (id: string, view: LegionWaitView) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
   readonly dispatch?: () => Promise<DispatchClient | undefined>;
 }
@@ -677,9 +690,14 @@ export async function executePhaseOp(
     case "declare_wait": {
       const { ask_id, ask_revision, wait_id } = args;
       if (ask_id !== undefined || ask_revision !== undefined || wait_id !== undefined) {
+        if (args.check !== undefined || args.head !== undefined) {
+          throw new Error("A person wait uses the ask revision and does not specify check or head.");
+        }
         if (ask_id === undefined || ask_revision === undefined || wait_id === undefined) {
           throw new Error("A person wait requires ask_id, ask_revision and wait_id together.");
         }
+        if (args.wake_on !== undefined)
+          throw new Error("A person wait uses its Dispatch ask and deadline.");
         const dispatch = await architectDispatch(runtime);
         const wait = await dispatch.writePersonWait(
           claim.issue,
@@ -689,15 +707,20 @@ export async function executePhaseOp(
         );
         return { wait };
       }
-      if (!args.waiting_on) throw new Error("declare_wait requires waiting_on for a worker wait");
+      if (!args.waiting_on) throw new Error("declare_wait requires waiting_on");
+      if ((args.check === undefined) !== (args.head === undefined)) {
+        throw new Error("An issue check wait specifies both check and head.");
+      }
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
+        ...(args.check === undefined ? {} : { check: args.check, head: args.head }),
+        ...(args.wake_on === undefined ? {} : { wakeOn: args.wake_on }),
       });
-      await runtime.onWaitDeclared?.(answer.wait.id);
+      await runtime.onWaitDeclared?.(answer.wait.id, answer.wait);
       return answer;
     }
     case "acknowledge_wait": {

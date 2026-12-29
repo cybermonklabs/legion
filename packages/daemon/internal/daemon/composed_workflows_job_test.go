@@ -33,7 +33,23 @@ func TestComposedWorkflowsOutsideJob(t *testing.T) {
 	evidence := filepath.Join(artifacts, "composed-workflows-"+pick)
 	var command *exec.Cmd
 	var probe string
-	if pick == "red" || pick == "child-wait-open" {
+	tags := "e2e"
+	switch pick {
+	case "red":
+		probe = "TestComposedWorkflowsOutsideRed"
+	case "child-wait-open":
+		probe = "TestComposedWorkflowOpenChildLive"
+	case "native-joined-tester-first":
+		probe = "TestNativeJoinedOutageTesterFirst"
+		tags = "e2e,testhooks"
+	case "native-joined-reviewer-first":
+		probe = "TestNativeJoinedOutageReviewerFirst"
+		tags = "e2e,testhooks"
+	case "native-joined-j-only":
+		probe = "TestNativeJoinedOutageRejectsUnattestedTarget"
+		tags = "e2e,testhooks"
+	}
+	if probe != "" {
 		natsURL := os.Getenv("LEGION_TEST_NATS_URL")
 		if natsURL == "" {
 			t.Fatal("the Job did not start its NATS server for the tagged probes")
@@ -41,11 +57,7 @@ func TestComposedWorkflowsOutsideJob(t *testing.T) {
 		if err := os.MkdirAll(evidence, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		probe = "TestComposedWorkflowsOutsideRed"
-		if pick == "child-wait-open" {
-			probe = "TestComposedWorkflowOpenChildLive"
-		}
-		command = exec.CommandContext(t.Context(), "go", "-C", "packages/daemon", "test", "-tags", "e2e", "-v", "-count=1",
+		command = exec.CommandContext(t.Context(), "go", "-C", "packages/daemon", "test", "-tags", tags, "-v", "-count=1",
 			"-run", "^"+probe+"$", "./internal/daemon")
 		command.Env = append(os.Environ(), "LEGION_E2E_REPO_ROOT="+root, "LEGION_E2E_NATS_URL="+natsURL, "LEGION_E2E_COMPOSED_EVIDENCE="+evidence)
 	} else {

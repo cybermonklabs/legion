@@ -1,0 +1,21 @@
+{
+  "answers": [
+    {
+      "answer": "wait-news",
+      "addKeyPaths": [
+        "pending"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/wait",
+      "addFieldPaths": [
+        "check",
+        "head"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

@@ -165,10 +165,11 @@ func workflowPeopleSession(caller model.Actor) string {
 }
 
 type workflowWaitAcknowledgement struct {
-	AnswerEvent   int64                 `json:"answer_event_id,omitempty" minimum:"1"`
-	DeadlineEvent int64                 `json:"deadline_event_id,omitempty" minimum:"1"`
-	Disposition   string                `json:"disposition,omitempty" enum:"received,superseded"`
-	TaskWait      *report.TaskWaitProof `json:"task_wait,omitempty"`
+	AnswerEvent    int64                      `json:"answer_event_id,omitempty" minimum:"1"`
+	DeadlineEvent  int64                      `json:"deadline_event_id,omitempty" minimum:"1"`
+	Disposition    string                     `json:"disposition,omitempty" enum:"received,superseded"`
+	TaskWait       *report.TaskWaitProof      `json:"task_wait,omitempty"`
+	IssueCheckWait *report.IssueCheckWaitWake `json:"issue_check_wait,omitempty"`
 }
 
 var errWorkflowWaitAuthority = errorf(apicode.RoleHolderForbidden, "writing this wait requires the issue's current architect with a proven session and a daemon-proven assignment")
@@ -239,6 +240,14 @@ func (s *server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 
 func (s *server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
 	request := v2Body[workflowWaitRequest](r)
+	if request.IssueCheckWait != nil {
+		if request.TaskWait != nil || request.AskID != "" || request.AskRevision != 0 || request.Deadline != nil {
+			writeError(w, r, apicode.InvalidAsk, "declare only the issue check wait, the task wait or the ask wait")
+			return
+		}
+		s.writeIssueCheckWait(w, r, request.IssueCheckWait, nil)
+		return
+	}
 	if request.TaskWait != nil {
 		if request.AskID != "" || request.AskRevision != 0 || request.Deadline != nil {
 			writeError(w, r, apicode.InvalidAsk, "declare a task wait or an ask wait")
@@ -322,6 +331,14 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 
 func (s *server) putWorkflowWaitAcknowledgement(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[workflowWaitAcknowledgement](r)
+	if input.IssueCheckWait != nil {
+		if input.TaskWait != nil || input.AnswerEvent != 0 || input.DeadlineEvent != 0 || input.Disposition != "" {
+			writeError(w, r, apicode.InvalidAsk, "acknowledge only the issue check wait, the task wait or the ask wait")
+			return
+		}
+		s.writeIssueCheckWait(w, r, nil, input.IssueCheckWait)
+		return
+	}
 	if input.TaskWait != nil {
 		if input.AnswerEvent != 0 || input.DeadlineEvent != 0 || input.Disposition != "" {
 			writeError(w, r, apicode.InvalidAsk, "settle a task wait or acknowledge an ask answer")
