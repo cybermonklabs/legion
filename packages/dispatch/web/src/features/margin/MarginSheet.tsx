@@ -54,7 +54,7 @@ type MarginDialog = "review" | "thread";
 export interface MarginSheetModel {
   readerNavigated: () => boolean;
   actions: {
-    closeComposer: (composer: MarginComposer) => void;
+    closeComposer: (composer: MarginComposer, returnToDocument?: boolean) => void;
     onAction: (id: string, action: MarginItemAction) => void;
     onComposerKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
     onEdit: SaveCommentEdit;
@@ -443,9 +443,9 @@ export function MarginSheet({
                 composer={composer}
                 hidden={tab.value !== "comments"}
                 isClosed={isClosed}
-                onClose={(closed, byReader) => {
+                onClose={(closed, byReader, emptyEscape) => {
                   composeClosed.current = byReader;
-                  actions.closeComposer(closed);
+                  actions.closeComposer(closed, !byReader || emptyEscape);
                 }}
                 onKindChange={actions.onComposerKindChange}
                 onScreen={

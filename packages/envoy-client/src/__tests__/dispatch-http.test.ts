@@ -2618,30 +2618,34 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   });
 
-  test("a write refused on every attempt asks five times under its key, then ends with the refusal", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(429, "EDIT_QUEUE_FULL"),
-      refusal(429, "EDIT_QUEUE_FULL", "soon"),
-      refusal(429, "EDIT_QUEUE_FULL"),
-      refusal(429, "EDIT_QUEUE_FULL", "soon"),
-      refusal(429, "EDIT_QUEUE_FULL"),
-    ]);
-    const { state, writeRetry } = fakeClock();
-    const client = retryClient(fetchImpl, writeRetry);
+  test.each([
+    ["OVERLOADED", [1_000, 2_000, 4_000, 8_000]],
+    ["EDIT_QUEUE_FULL", [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000, 8_000]],
+  ] as const)(
+    "a write refused %s on every attempt with no Retry-After it can read waits %j under one key, then ends with the refusal",
+    async (code, waits) => {
+      const { fetchImpl, requests } = fakeFetch(
+        Array.from({ length: waits.length + 1 }, (_, attempt) =>
+          refusal(429, code, attempt % 2 === 0 ? undefined : "soon")
+        )
+      );
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
 
-    await expect(
-      client.docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
-    ).rejects.toMatchObject({
-      name: "DispatchServiceError",
-      code: "EDIT_QUEUE_FULL",
-      status: 429,
-    });
-    const keys = keysOf(requests);
-    expect(keys).toHaveLength(5);
-    expect(keys[0]).toBeString();
-    expect(new Set(keys).size).toBe(1);
-    expect(state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
-  });
+      await expect(
+        client.docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
+      ).rejects.toMatchObject({
+        name: "DispatchServiceError",
+        code,
+        status: 429,
+      });
+      const keys = keysOf(requests);
+      expect(keys).toHaveLength(waits.length + 1);
+      expect(keys[0]).toBeString();
+      expect(new Set(keys).size).toBe(1);
+      expect(state.waits).toEqual([...waits]);
+    }
+  );
 
   test("repeats a write cut off for silence under the key its first attempt carried", async () => {
     const { fetchImpl, requests, probes } = keyedDispatch([

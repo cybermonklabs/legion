@@ -1,4 +1,4 @@
-import { TradeRetryingError } from "@legion/cipher-client/token-errors";
+import { isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
   AcceptedMessageDelivery,
   AcceptSuggestionResponse,
@@ -528,6 +528,26 @@ export class DispatchNoRouteError extends DispatchServiceError {
   }
 }
 
+export function refusedForGood(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    !(error instanceof DispatchNoRouteError || isNoRoute(error)) &&
+    error.status !== 401 &&
+    !outage(error.status)
+  );
+}
+
+export function signInNotAccepted(error: unknown): boolean {
+  const last = error instanceof DispatchWriteUnsettledError ? error.last : error;
+  if (last instanceof AirlockRefusedError || last instanceof AirlockTunnelRefusedError) {
+    return last.status !== 0 && !outage(last.status);
+  }
+  return last instanceof DispatchServiceError
+    ? last.status === 401 || !(last.fromDispatch || outage(last.status))
+    : isFinalRefusal(last);
+}
+
 export class DispatchUnreachableError extends Error {
   readonly code: string | undefined;
 
@@ -774,6 +794,7 @@ function requestSignal(signal: AbortSignal | undefined, deadlineMs: number): Abo
 export interface DispatchWriteRetry {
   readonly pausesMs: readonly number[];
   readonly withinMs: number;
+  readonly queueFullWithinMs: number;
   readonly silenceMs: number;
   readonly inFlightPauseMs: number;
   readonly inFlightWithinMs: number;
@@ -788,6 +809,7 @@ export interface DispatchWriteRetry {
 export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
   pausesMs: [1_000, 2_000, 4_000, 8_000],
   withinMs: 30_000,
+  queueFullWithinMs: 48_000,
   silenceMs: 20_000,
   inFlightPauseMs: 3_000,
   inFlightWithinMs: 55_000,
@@ -3664,6 +3686,7 @@ export class DispatchClient {
     const {
       pausesMs,
       withinMs,
+      queueFullWithinMs,
       silenceMs,
       inFlightPauseMs,
       inFlightWithinMs,
@@ -3871,6 +3894,9 @@ export class DispatchClient {
           } else if (inFlight) {
             scheduled = inFlightPace;
             latest = lastAsk;
+          } else if (last.answer?.code === "EDIT_QUEUE_FULL") {
+            scheduled = pausesMs[paced - 1] ?? pausesMs.at(-1);
+            latest = Math.min(this.#madeAt + queueFullWithinMs, lastAsk);
           } else {
             scheduled = pausesMs[paced - 1];
             latest = Math.min(started + withinMs, lastAsk);

@@ -9,9 +9,66 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+type webhookLine struct {
+	http.ResponseWriter
+	route               eventline.WebhookRoute
+	event, action, hook string
+	bodyBytes           int
+	status              int
+	stored, duplicate   bool
+	observation         eventline.Observation
+}
+
+func (l *webhookLine) commit(status int) {
+	if l.status == 0 && status >= http.StatusOK {
+		l.status = status
+	}
+}
+
+func (l *webhookLine) WriteHeader(status int) {
+	l.commit(status)
+	l.ResponseWriter.WriteHeader(status)
+}
+
+func (l *webhookLine) Write(body []byte) (int, error) {
+	l.commit(http.StatusOK)
+	return l.ResponseWriter.Write(body)
+}
+
+func (l *webhookLine) Unwrap() http.ResponseWriter { return l.ResponseWriter }
+
+func (l *webhookLine) published(duplicate, resent bool) {
+	if publishResult(duplicate, resent) == "duplicate" {
+		l.duplicate = true
+	} else {
+		l.stored = true
+	}
+}
+
+func (l *webhookLine) result() eventline.WebhookResult {
+	switch {
+	case l.status >= http.StatusBadRequest:
+		return eventline.WebhookRefused
+	case l.stored:
+		return eventline.WebhookStored
+	case l.duplicate:
+		return eventline.WebhookDuplicate
+	}
+	return eventline.WebhookIgnored
+}
+
+func (l *webhookLine) write() {
+	if l.observation != "" {
+		eventline.NewCheckRunWebhook(l.action, l.hook, l.result(), l.bodyBytes, l.observation).Write()
+		return
+	}
+	eventline.NewWebhook(l.route, l.event, l.action, l.hook, l.result(), l.bodyBytes).Write()
+}
 
 type HandlerOption func(*handlerWaits)
 
