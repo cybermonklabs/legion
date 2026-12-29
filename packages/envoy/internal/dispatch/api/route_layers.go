@@ -74,7 +74,7 @@ func (s *server) judgeCallerRule(_ context.Context, _ queryer, caller ruleCaller
 	case callerIssueCreator:
 		refusal = issueCreateScopeRefusal(issueCreateNeitherScopeText)
 	default:
-		return layerJudgement{}, fmt.Errorf("the capability check judges no caller rule %s, which %s %s states", rule.Kind, step.route.Method, step.route.Pattern)
+		return layerJudgement{}, fmt.Errorf("the capability check judges no caller rule %s, which %s %s states", callerKindName(rule.Kind), step.route.Method, step.route.Pattern)
 	}
 	if !callerKindFactsOf(rule.Kind).refuses(s, nil, caller.actor, caller.human) {
 		return layerJudgement{}, nil

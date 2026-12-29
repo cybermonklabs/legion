@@ -219,7 +219,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 	}
 	for _, kind := range []callerKind{callerPerson, callerBearer, callerIssueCreator, callerFollower} {
 		if !refused[kind] {
-			t.Errorf("no route of the caller rule %s refused a caller of this test", kind)
+			t.Errorf("no route of the caller rule %s refused a caller of this test", callerKindName(kind))
 		}
 	}
 }
