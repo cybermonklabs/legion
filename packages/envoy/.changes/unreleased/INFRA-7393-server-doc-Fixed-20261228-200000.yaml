@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The package comment of `cmd/dispatch`, which held text moved out of the server README, is deleted
-  but for its section on lock waits, and so are the comments on `textversions.Run`, `embedqueue.Run`
-  and `embedqueue.RunCounts`, and those of `internal/dispatch/accesslog` that held such text.
-time: 2026-12-28T20:00:00Z
-custom:
-    Issue: INFRA-7393
