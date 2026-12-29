@@ -55,7 +55,28 @@ func enqueueLegacyFixtures(t *testing.T, db *store.Store) {
 			covers=excluded.covers,project_key=excluded.project_key,attempt_count=excluded.attempt_count,
 			confirmed_failures=excluded.confirmed_failures,next_attempt_at=excluded.next_attempt_at,
 			dead=excluded.dead,dead_model=excluded.dead_model,pending_since=excluded.pending_since
-		where q.content_hash is distinct from excluded.content_hash`)
+		where public.search_upkeep_kept_triggers_stand() and q.content_hash is distinct from excluded.content_hash`)
+}
+
+// recountTestQueue counts what a test wrote with triggers off, which left no mark.
+func recountTestQueue(t *testing.T, db *store.Store) {
+	t.Helper()
+	activateTestQueue(t, db)
+	enqueueLegacyFixtures(t, db)
+	if active, err := (CountsDeps{Store: db}).recountUpkeep(t.Context()); err != nil || !active {
+		t.Fatalf("recount the search coverage: active=%t, %v", active, err)
+	}
+}
+
+func enqueueIssueFixture(t *testing.T, q querier, key string) {
+	t.Helper()
+	mustExec(t, q, `insert into embedding_queue as waiting (kind,id,text_snapshot,content_hash,project_key)
+		select 'issue',i.key,t.text,`+contentHash("t.text")+`,i.project_key
+		from issues i cross join lateral (select `+issueText+` as text) t where i.key=$1
+		on conflict (kind,id) do update set text_snapshot=excluded.text_snapshot,content_hash=excluded.content_hash,
+			project_key=excluded.project_key,attempt_count=0,confirmed_failures=0,next_attempt_at=now(),
+			dead=false,dead_model=null,pending_since=now()
+		where waiting.content_hash is distinct from excluded.content_hash`, key)
 }
 
 func legacyQueueDeps(t *testing.T, deps Deps) Deps {

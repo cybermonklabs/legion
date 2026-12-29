@@ -30,6 +30,35 @@ bazel test //packages/envoy/cmd/dispatch:dispatch_multiprocess_test
 
 `dispatch_memory_test` skips the tests that have targets of their own in [`BUILD.bazel`](BUILD.bazel).
 
+## Search upkeep
+
+The tests in `twobuild_upkeep_test.go`, `twobuild_upkeep_switch_test.go` and `twobuild_upkeep_removal_test.go` have the build tag `upkeepbuild` and a target each, so neither comparison above runs them.
+The expansion and contraction cases need the schema that one particular commit leaves, so `MODULE.bazel` fixes their builds.
+The removal cases instead use `ROLLBACK_FLOOR_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`, whose build must already hold the removal fence.
+`TWO_BUILDS_PREVIOUS` changes none of these inputs.
+The cold-start tests use only this tree's server and seed command.
+The targets are `small`, so CI can run them on a pull request whose change reaches them.
+From the repository root, run them all:
+
+```sh
+bazel test $(bazel query 'filter(":dispatch_upkeep_", tests(//packages/envoy/cmd/dispatch:all))')
+```
+
+To run them without Bazel, build the commit that `upkeepReleaseBeforeCommit` in `twobuild_upkeep_test.go` names into `$TMPDIR/upkeep-release-before`, the one that `upkeepExpandedCommit` names into `$TMPDIR/upkeep-expanded`, and the rollback floor into `$TMPDIR/upkeep-rollback-floor`.
+Use [`build-dispatch-build.sh --commit`](../../scripts/README.md#build-dispatch-buildsh) from a checkout whose history holds the commit.
+Then, from the repository root, with `DISPATCH_TEST_DATABASE_URL` set to a test Postgres server, run:
+
+```sh
+tests=$(go run ./tools/tagged-tests --tag upkeepbuild packages/envoy/cmd/dispatch) &&
+DISPATCH_UPKEEP_RELEASE_BEFORE_BUILD="$TMPDIR/upkeep-release-before" \
+DISPATCH_UPKEEP_EXPANDED_BUILD="$TMPDIR/upkeep-expanded" \
+DISPATCH_ROLLBACK_FLOOR_BUILD="$TMPDIR/upkeep-rollback-floor" \
+  go test -tags testhooks,twobuild,upkeepbuild -count=1 -parallel=1 -timeout 30m -v -run "$tests" ./packages/envoy/cmd/dispatch
+```
+
+Give all three tags: the tests use helpers under `twobuild`, and without `upkeepbuild` the command passes with none of these tests run.
+A test that needs an earlier build fails, and does not skip, when its variable is unset or names a build of another commit.
+
 ## Forward repair
 
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B); `TestForwardRepairDeniesDispatchPublishWithListenerGrant` reads the last alone.

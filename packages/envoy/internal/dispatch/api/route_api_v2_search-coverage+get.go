@@ -20,13 +20,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"when none lacks). not_indexed names every kind of node neither leg of search holds a row of - component, " +
 			"session, document_version, result and handoff - items being how many of it the " +
 			"database holds. Every number reads one database snapshot under a 10 s statement_timeout. " +
-			"With the fleet gate on, the report combines applied counts with committed marks the upkeep worker " +
-			"has not applied. With the gate off and the kept triggers installed, it reads the kept base and " +
-			"unfolded deltas. A statement that exceeds the timeout does not finish, so its counts are unknown, " +
+			"Once the search upkeep is active, the report combines applied counts with committed marks the " +
+			"upkeep worker has not applied. Before the database first switches to it, the report combines the " +
+			"base counts the older count triggers keep with the deltas not yet folded into them. " +
+			"A statement that exceeds the timeout does not finish, so its counts are unknown, " +
 			"and returns 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero. The route returns 503 " +
-			"SEARCH_COVERAGE_NOT_FILLED while the new counts have not " +
-			"activated and no kept schema is available. More than 100,000 relevant unapplied marks or unfolded " +
-			"deltas returns 503 SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. " +
+			"SEARCH_COVERAGE_NOT_FILLED only while the search upkeep is not active and the older count triggers " +
+			"no longer work. More than 100,000 relevant unapplied marks or unfolded deltas returns 503 " +
+			"SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. " +
 			"The report counts the items of every project, so it is answered only to a caller that may read every " +
 			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  s.searchCoverage,
@@ -34,8 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{
 			Status: http.StatusOK, Response: model.SearchCoverage{},
 			NoETag: "Its oldest_lacking_seconds, in total and in each kind, is the seconds from the oldest item that " +
-				"lacks a vector to the read's now() (embedqueue's coverageReadStatement), so it moves each second " +
-				"while any item waits.",
+				"lacks a vector to the read's now(), so it moves each second while any item waits.",
 		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal,
 			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal,

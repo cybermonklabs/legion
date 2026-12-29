@@ -1,4 +1,4 @@
-//go:build twobuild
+//go:build upkeepbuild
 
 package main
 
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -41,6 +42,15 @@ const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.tit
 const releaseBeforeProcesses = `server_processes
 	where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)`
 
+const (
+	upkeepReleaseBeforeBuildVariable = "DISPATCH_UPKEEP_RELEASE_BEFORE_BUILD"
+	upkeepExpandedBuildVariable      = "DISPATCH_UPKEEP_EXPANDED_BUILD"
+	upkeepReleaseBeforeCommit        = "7b04cd31309fe3873449a0f2284199dc244c3742"
+	upkeepExpandedCommit             = "280dee926e528561a5ddb01bf5eab7d3fd806391"
+)
+
+const coverageRecountedLine = `msg="dispatch embedqueue: coverage counts recounted"`
+
 func holdInTransaction(t *testing.T, database *store.Store, statement string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -62,33 +72,45 @@ func release(t *testing.T, holder pgx.Tx) {
 	}
 }
 
+func openUpkeepBuild(t *testing.T, variable, commit, what string) previousBuild {
+	t.Helper()
+	if _, set := os.LookupEnv(variable); !set {
+		t.Fatalf("%s is required for %s; build commit %s with packages/envoy/scripts/build-dispatch-build.sh --commit %s --out <dir>, then set %s=<dir>",
+			variable, what, commit, commit, variable)
+	}
+	return openPinnedBuild(t, variable, commit, what, "upkeep compatibility fixture")
+}
+
 func openReleaseBeforeBuild(t *testing.T) previousBuild {
 	t.Helper()
-	build := openPreviousBuild(t)
-	if _, current := twoBuildCurrentSource(t); build.commit == current {
-		t.Skip("this lane uses the head as both builds; the case needs the release before")
-	}
-	return build
+	return openUpkeepBuild(t, upkeepReleaseBeforeBuildVariable, upkeepReleaseBeforeCommit, "the historical pre-upkeep release")
 }
 
 func newUpkeepCoverageBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
-	b := newTwoBuildsOf(t, openReleaseBeforeBuild(t))
-	b.database = storetest.WithCoverageClock(t, b.database)
-	return b
+	previous := openReleaseBeforeBuild(t)
+	expanded := openUpkeepBuild(t, upkeepExpandedBuildVariable, upkeepExpandedCommit, "the complete pre-B expansion")
+	current := expanded.executable()
+	database := laneDatabaseAfter(t, previous, current)
+	requireEarlierBuildFirst(t, database, previous.commit)
+	if !upkeepSQLBool(t, database, `select public.search_upkeep_kept_triggers_stand()`) {
+		t.Fatal("the historical expansion requires A's schema with the legacy functions still active")
+	}
+	return twoBuildsOn(t, previous, current, storetest.WithCoverageClock(t, database))
 }
 
 func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *testing.T) {
 	previous := openReleaseBeforeBuild(t)
+	expanded := openUpkeepBuild(t, upkeepExpandedBuildVariable, upkeepExpandedCommit, "the complete pre-B expansion")
 	db := storetest.OpenFrom(t, "upkeep previous schema "+previous.dir, func(url string) error {
 		migrateInOrder(t, url, laneStep{previous.executable(), "boot"})
 		return nil
 	})
 	db = storetest.WithCoverageClock(t, db)
 	if upkeepSQLBool(t, db, `select to_regclass('embedding_queue') is not null`) {
-		t.Skip("this lane uses the head as both builds; the case requires the schema from before upkeep")
+		t.Fatal("the historical predecessor already has embedding_queue; the expand proof requires its pre-upkeep schema")
 	}
-	pair := &twoBuilds{dispatchPair: newPairOn(t, db), build: previous, executable: currentTwoBuildExecutable(t)}
+	pair := twoBuildsOn(t, previous, expanded.executable(), db)
 	older := pair.startPrevious(t, upkeepBlockIndexWake())
 	source := readCoverageOracles(t).before
 	older.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
@@ -605,7 +627,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 }
 
 func TestTheRegistrationTriggerReadsBothBuildsRegistrations(t *testing.T) {
-	b := newTwoBuildsOf(t, openReleaseBeforeBuild(t))
+	b := newUpkeepCoverageBuilds(t)
 	db := b.database
 	head := b.startCurrent(t, nil)
 	waitForUpkeepGate(t, db, true)
@@ -620,7 +642,7 @@ func TestTheRegistrationTriggerReadsBothBuildsRegistrations(t *testing.T) {
 	b.startPrevious(t, nil)
 	upkeepWaitFor(t, db, "the previous build to register", `select exists (select from server_processes)`)
 	if upkeepSQLBool(t, db, registered) {
-		t.Skip("this lane runs the head as both builds: the previous build's registration wrote a row of server_process_search_upkeep, so it is this build's, which leaves marking on; the step needs the release before's registration, which writes server_processes alone")
+		t.Fatal("the historical predecessor registered search upkeep; the proof requires its earlier registration protocol")
 	}
 	if marking, activated := readUpkeepState(t, db); marking || activated {
 		t.Fatalf("the release before's registration left marking %t and activated_at set %t; want neither", marking, activated)
@@ -680,9 +702,6 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		}
 	}()
 	p.waitHealthy(t)
-	if !dropped {
-		p.awaitLog(t, coverageRecountedLine)
-	}
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
 	if dropped {
 		requireBothUpkeepRoutesNotFilled(t, p)
@@ -745,7 +764,7 @@ func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
 func requireEarlierUpkeep(t *testing.T, db *store.Store) {
 	t.Helper()
 	if !upkeepSQLBool(t, db, `select exists (select from `+releaseBeforeProcesses+`)`) {
-		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
+		t.Fatal("the historical predecessor did not register its earlier queue protocol")
 	}
 }
 

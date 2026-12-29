@@ -7,20 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
-
-// A fold or a recount waits for the coverage counts' lock past the role's default
-// statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait):
-// the one ahead holds the lock through its whole transaction
-// (storetest.RequireLockWaitsPastTheRolesDefault). In production the counts transaction sets its
-// own bound first (countsTransaction), which the wait keeps.
-//
-//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
-func TestTheCoverageCountsLockWaitsPastTheRolesDefault(t *testing.T) {
-	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
-		{Name: "the coverage counts (lockCounts)", Hold: lockCounts, Wait: lockCounts},
-	})
-}
 
 // The queue's store, retry and repair wait for the tables and the rows they lock past the role's
 // default statement_timeout and give their transaction back the bound in force before
@@ -51,5 +39,20 @@ func TestTheQueuesLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "an item's queue row (lockQueuedRows)", Hold: queued, Wait: queued},
 		{Name: "an item's queue row for a repair (lockQueueItemRows)", Hold: items, Wait: items},
 		{Name: "the upkeep recount's input tables (lockRecountInputs)", Hold: exclusive("handoffs"), Wait: lockRecountInputs},
+	})
+}
+
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestTheKeptFoldLocksWaitPastTheRolesDefault(t *testing.T) {
+	fence := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := upkeep.HoldKeptTriggers(ctx, tx)
+		return err
+	}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
+		{Name: "the kept fold's counts lock", Hold: lockCounts, Wait: lockCounts},
+		{Name: "the kept fold's switch fence", Hold: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `lock table public.search_upkeep_switched in exclusive mode`)
+			return err
+		}, Wait: fence},
 	})
 }

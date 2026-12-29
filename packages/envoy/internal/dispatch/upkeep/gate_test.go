@@ -18,6 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,7 +37,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 		t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 		w, _ := f.worker(t)
 		must(t, w.Activate(t.Context()))
-		gate(t, f, true, true)
+		gate(t, f, true, false)
 	})
 	t.Run("the migration starts with an older process already registered", func(t *testing.T) {
 		const beforeUpkeepMigrations = 20261201075933
@@ -45,7 +47,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 		must(t, db.MigrateThrough(t.Context(), beforeUpkeepMigrations))
 		f := &fixture{Store: db}
 		older := registerOlder(t, f)
-		must(t, db.Migrate(t.Context()))
+		must(t, db.MigrateThrough(t.Context(), beforeUpkeepSwitch))
 		exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
 		exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 		addMarks(t, f, 1)
@@ -58,7 +60,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 		requireNoMarkLeft(t, f)
 	})
 	t.Run("an older registration turns marking off in its transaction", func(t *testing.T) {
-		f := openFixture(t, false)
+		f := openBeforeUpkeepSwitch(t)
 		w, _ := f.worker(t)
 		must(t, w.Activate(t.Context()))
 		tx := begin(t, f, pgx.ReadCommitted)
@@ -73,9 +75,19 @@ func TestSearchUpkeepGate(t *testing.T) {
 		gate(t, f, false, true)
 	})
 	t.Run("an older process still live keeps the gate off", func(t *testing.T) {
-		f := openFixture(t, false)
+		f := openBeforeUpkeepSwitch(t)
 		registerOlder(t, f)
 		exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
+		gate(t, f, false, true)
+	})
+	t.Run("an older process still live keeps the first activation from starting", func(t *testing.T) {
+		f := openFixture(t, false)
+		registerOlder(t, f)
+		exec(t, f.Pool, `update search_upkeep_state set older_seen_at = now() - interval '151 seconds' where id`)
+		w, _ := f.worker(t)
+		if err := w.Activate(t.Context()); err == nil {
+			t.Fatal("activation beside a live older process succeeded")
+		}
 		gate(t, f, false, true)
 	})
 	t.Run("last older process gone less than 150 seconds", func(t *testing.T) {
@@ -105,7 +117,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 			return nil
 		})
 		must(t, w.Activate(t.Context()))
-		gate(t, f, true, true)
+		gate(t, f, true, false)
 		drain(t, w, f)
 		last := currentText(t, f, issue.Key)
 		requireQueue(t, f, issue.Key, last)
@@ -116,7 +128,6 @@ func TestSearchUpkeepGate(t *testing.T) {
 		f := openFixture(t, false)
 		f.api(t)
 		older := registerOlder(t, f)
-		issue := f.create(t, "Last title before activation", "")
 		olderGone(t, f, older)
 		w, _ := f.worker(t)
 
@@ -142,12 +153,16 @@ func TestSearchUpkeepGate(t *testing.T) {
 				where datname = current_database() and pid <> pg_backend_pid()
 				  and query like '%virtualxid = any($1)%'`) == 1
 		})
-		const title = "Written with the pre-activation snapshot"
-		exec(t, local, `update issues set title = $1 where key = $2`, title, issue.Key)
+		exec(t, local, `insert into issues (key, project_key, number, title, created_by, rank)
+			values ('UP-10000', 'UP', 10000, 'Written with the pre-activation snapshot', '{"kind":"user","id":"alice"}', 'A')`)
 		must(t, local.Commit(t.Context()))
 		must(t, testwait.Receive(t, "activation to finish without waiting for the foreign transaction", activation))
-		gate(t, f, true, true)
-		requireQueue(t, f, issue.Key, title)
+		gate(t, f, true, false)
+		requireNoMarkLeft(t, f)
+		if n := number(t, f, `select count(*) from search_upkeep_issues where key = 'UP-10000' and has_text`); n != 1 {
+			t.Fatalf("the activation classed the issue written without a mark %d times, want once: it did not wait for its transaction", n)
+		}
+		requireHeadCounts(t, f)
 	})
 	t.Run("an older process registers during activation", func(t *testing.T) {
 		for _, during := range []string{"step two", "before step three commits"} {
@@ -162,7 +177,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 					return nil
 				}
 				if during == "step two" {
-					w.BeforeReconcileWrite(register)
+					w.BeforeWindowsDrop(register)
 				} else {
 					w.BeforeActivationFill(func(ctx context.Context, _ pgx.Tx) error { return register(ctx) })
 				}
@@ -174,37 +189,33 @@ func TestSearchUpkeepGate(t *testing.T) {
 					t.Fatal("interrupted activation overwrote the older registration")
 				}
 				olderGone(t, f, older)
-				w.BeforeReconcileWrite(nil)
+				w.BeforeWindowsDrop(nil)
 				w.BeforeActivationFill(nil)
 				must(t, w.Activate(t.Context()))
-				gate(t, f, true, true)
+				gate(t, f, true, false)
 				drain(t, w, f)
 			})
 		}
 	})
-	t.Run("a lost hold stops activation and its successor reconciles the old shape", func(t *testing.T) {
+	t.Run("a lost hold stops activation and its successor starts it over", func(t *testing.T) {
 		f := openFixture(t, false)
 		f.api(t)
-		older := registerOlder(t, f)
-		a, b := f.create(t, "Waiting to embed", ""), f.create(t, "Dead letter", "")
-		exec(t, f.Pool, `update embeddings set dead = true, dead_model = 'test-model' where kind = 'issue' and id = $1`, b.Key)
-		olderGone(t, f, older)
+		window := queueRemovedWindow(t, f, f.create(t, "The owner of a removed window", "").PrimaryArtifactID)
 		w, hold := f.worker(t)
-		w.BeforeReconcileWrite(func(ctx context.Context) error { return hold.Release(ctx) })
+		w.BeforeWindowsDrop(func(ctx context.Context) error { return hold.Release(ctx) })
 		if err := w.Activate(t.Context()); !errors.Is(err, duty.ErrHoldLost) {
 			t.Fatalf("activation after hold loss: %v", err)
 		}
 		gate(t, f, false, true)
-		if n := number(t, f, `select count(*) from embedding_queue`); n != 0 {
-			t.Fatalf("the former holder committed %d queue rows", n)
+		const queued = `select count(*) from embedding_queue where kind = 'document_block' and id = $1`
+		if n := number(t, f, queued, window); n != 1 {
+			t.Fatalf("the queue holds %d rows of the removed window after the former holder stopped, want its 1: the holder committed its drop", n)
 		}
 		w, _ = f.worker(t)
 		must(t, w.Activate(t.Context()))
-		drain(t, w, f)
-		requireQueue(t, f, a.Key, "Waiting to embed")
-		requireQueue(t, f, b.Key, "Dead letter")
-		if n := number(t, f, `select count(*) from embedding_queue where id = $1 and dead and dead_model = 'test-model'`, b.Key); n != 1 {
-			t.Fatal("the old shape's dead item was not reconciled")
+		gate(t, f, true, false)
+		if n := number(t, f, queued, window); n != 0 {
+			t.Fatalf("the successor's activation left %d rows of the removed window, want none", n)
 		}
 	})
 	t.Run("cold start without the kept triggers preserves a queue-only item", func(t *testing.T) {
@@ -240,18 +251,20 @@ func TestSearchUpkeepGate(t *testing.T) {
 			t.Fatal("discard removed a keyword mark or applied a count")
 		}
 	})
-	t.Run("an older registration after the trigger drop logs but leaves the gate on", func(t *testing.T) {
-		f := openFixture(t, true)
-		w, hold := f.worker(t)
-		must(t, w.Activate(t.Context()))
-		must(t, hold.Release(t.Context()))
-		registerOlder(t, f)
-		gate(t, f, true, false)
-		var output logtest.Buffer
-		f.start(t, slog.New(slog.NewTextHandler(&output, nil)))
-		logtest.AwaitLogged(t, &output, "the unsupported process warning",
-			"an older process registered without the kept triggers")
-	})
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("an older registration after the switch logs but leaves the gate on, dropped=%t", dropped), func(t *testing.T) {
+			f := openFixture(t, dropped)
+			w, hold := f.worker(t)
+			must(t, w.Activate(t.Context()))
+			must(t, hold.Release(t.Context()))
+			registerOlder(t, f)
+			gate(t, f, true, false)
+			var output logtest.Buffer
+			f.start(t, slog.New(slog.NewTextHandler(&output, nil)))
+			logtest.AwaitLogged(t, &output, "the unsupported process warning",
+				"an older process registered without the kept triggers")
+		})
+	}
 }
 
 func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
@@ -281,7 +294,7 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	if !strings.Contains(waited, " transactions=1 waited=") {
 		t.Fatalf("the activation logged %q, want the end of a wait for one transaction and its span", waited)
 	}
-	gate(t, f, true, true)
+	gate(t, f, true, false)
 }
 
 const oldRegister = `insert into server_processes (instance, commit, owner_lock_protocol) values ($1, 'earlier', 1)`
@@ -308,9 +321,21 @@ func addMarks(t *testing.T, f *fixture, n int) {
 var releaseBeforeAdmit string
 
 func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
-	f := openFixture(t, false)
 	activated := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	activate := func() {
+	t.Run("active before the switch", func(t *testing.T) {
+		registrationTriggerReadsItsOwnRow(t, openBeforeUpkeepSwitch(t), &activated, false)
+	})
+	t.Run("not yet active", func(t *testing.T) {
+		registrationTriggerReadsItsOwnRow(t, openFixture(t, false), nil, false)
+	})
+	t.Run("switched", func(t *testing.T) {
+		registrationTriggerReadsItsOwnRow(t, openFixture(t, false), &activated, true)
+	})
+}
+
+func registrationTriggerReadsItsOwnRow(t *testing.T, f *fixture, activated *time.Time, switched bool) {
+	t.Helper()
+	turnOn := func() {
 		t.Helper()
 		exec(t, f.Pool, `update search_upkeep_state set marking = true, activated_at = $1 where id`, activated)
 	}
@@ -323,24 +348,29 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 	}
 	requireOn := func(what string, q store.Queryer) {
 		t.Helper()
-		if marking, at := state(q); !marking || at == nil || !at.Equal(activated) {
-			t.Errorf("%s: marking %t, activated_at %v; want marking on and activated_at %s as it was", what, marking, at, activated)
+		marking, at := state(q)
+		if !marking || (at == nil) != (activated == nil) || at != nil && !at.Equal(*activated) {
+			t.Errorf("%s: marking %t, activated_at %v; want marking on and activated_at %v as it was", what, marking, at, activated)
 		}
 	}
-	requireOff := func(what string, q store.Queryer) {
+	requireOffUnlessSwitched := func(what string, q store.Queryer) {
 		t.Helper()
+		if switched {
+			requireOn(what, q)
+			return
+		}
 		if marking, at := state(q); marking || at != nil {
 			t.Errorf("%s: marking %t, activated_at %v; want marking off and no activation", what, marking, at)
 		}
 	}
 
-	activate()
+	turnOn()
 	registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SigningKeys: []string{"key"}}, nil)
 	must(t, err)
 	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 	requireOn("(a) this build's registration", f.Pool)
 
-	activate()
+	turnOn()
 	earlier := uuid.NewString()
 	admitEarlier := func(db executer) {
 		t.Helper()
@@ -349,177 +379,191 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
 	admitEarlier(tx)
-	requireOff("(b) the release before's registration, read in its transaction", tx)
+	requireOffUnlessSwitched("(b) the release before's registration, read in its transaction", tx)
 	must(t, tx.Commit(t.Context()))
 
-	activate()
+	turnOn()
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, earlier)
 	requireOn("(c) a heartbeat of the release before's process", f.Pool)
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() - interval '1 hour' where instance = $1`, earlier)
 	admitEarlier(f.Pool)
 	requireOn("(c) the release before's renewal of its lapsed row", f.Pool)
 
-	activate()
+	turnOn()
 	mine := uuid.NewString()
 	tx = begin(t, f, pgx.ReadCommitted)
 	exec(t, tx, `insert into server_processes (instance, signing_keys, owner_lock_protocol, legion_state_intake) values ($1, '{key}', $2, $3)`,
 		mine, store.OwnerLockProtocol, processes.LegionStateIntake)
 	exec(t, tx, `insert into server_process_search_upkeep (instance) values ($1)`, mine)
-	requireOff("(d) this build's two rows in two statements, the process row first", tx)
+	requireOffUnlessSwitched("(d) this build's two rows in two statements, the process row first", tx)
 }
 
-// While the kept triggers stand, a live process of the release before closes the gate: writes leave
-// no mark and the holder applies nothing until that process is gone. With them dropped, such a
-// process closes no gate: ReadGateInTx closes it only beside the kept triggers, and the drop takes
-// the registration trigger that clears marking. So the holder applies the same writes as they come.
 func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
+	marksDoNotPileUpBesideAnOlderProcess(t, openBeforeUpkeepSwitch(t), true)
+}
+
+//nolint:paralleltest // it requires the holder to apply a write within 2 s, a wall-clock bound parallel tests' load could push past.
+func TestMarksDoNotPileUpBesideAnOlderProcessOnceSwitched(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			f := openCoverageFixture(t, dropped)
-			f.api(t)
-			w, hold := f.worker(t)
-			must(t, w.Activate(t.Context()))
-			issue := f.create(t, "Title before the older process", "")
-			drain(t, w, f)
-			requireItemState(t, f, nil)
-			requireHeadCounts(t, f)
-			requireCoverageRoutes(t, f, "")
-			must(t, hold.Release(t.Context()))
-			const held = "Title whose write was in flight at registration"
-			barrier := holdTitle(t, f, held, false)
-			write := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": held})
-			storetest.WaitForLockWaiters(t, barrier, 1)
-			older := registerOlder(t, f)
-			f.start(t, nil)
-			must(t, barrier.Rollback(t.Context()))
-			answered(t, testwait.Receive(t, "the in-flight title to commit", write), http.StatusOK)
-			testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the holder to discard or apply the in-flight write's marks", func() bool {
-				return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
-			})
-			before := number(t, f, `select count(*) from search_upkeep_enqueues`)
-			for i := range 1200 {
-				if i%20 == 0 {
-					exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
-				}
-				f.title(t, issue.Key, fmt.Sprintf("Title while marking is off %d", i))
-			}
-			if dropped {
-				testwait.Until(t, "the holder to apply the writes it saw no closed gate for", func() (int, bool) {
-					n := number(t, f, ownMarks, upkeep.OwnSources)
-					return n, n == 0
-				})
-			}
-			requireNoMarkLeft(t, f)
-			wrote := number(t, f, `select count(*) from search_upkeep_enqueues`)
-			if !dropped && wrote != before {
-				t.Fatalf("the worker applied %d records while the gate was off", wrote-before)
-			}
-			if dropped && wrote == before {
-				t.Fatal("with the kept triggers dropped the holder applied none of the writes, as if the release before's process had closed the gate")
-			}
-			olderGone(t, f, older)
-			testwait.Eventually(t, "the holder to reactivate", func() bool {
-				g, err := upkeep.ReadGate(t.Context(), f.Pool)
-				must(t, err)
-				return g.On
-			})
-			requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
-			testwait.Eventually(t, "no marks left after reactivation", func() bool {
-				return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
-			})
-			requireNoMarkLeft(t, f)
-			requireHeadCounts(t, f)
-			for _, path := range coveragePaths {
-				data := f.request(t, http.MethodGet, path, nil, http.StatusOK)
-				var got model.SearchCoverage
-				must(t, json.Unmarshal(data, &got))
-				if got.Kinds.Issue.Items != 1 || got.Kinds.Issue.Lacking != 1 {
-					t.Fatalf("%s: issue counts = %+v, want one lacking issue", path, got.Kinds.Issue)
-				}
-			}
-			requireItemState(t, f, nil)
-			requireCoverageRoutes(t, f, "")
+			marksDoNotPileUpBesideAnOlderProcess(t, openFixture(t, dropped), false)
 		})
 	}
 }
 
-// A keyword mark survives every delete of search upkeep's own marks. With the kept triggers dropped,
-// a live process of the release before closes no gate, so GateOff deletes nothing there: a real
-// write's marks stay for the next batch. A synthetic count mark stands in for them only where
-// GateOff discards it, since a batch would apply it and break the counts. Each schema has a test of
-// its own, so that the two halves' dispatch-seed runs fall in different shards.
+func marksDoNotPileUpBesideAnOlderProcess(t *testing.T, f *fixture, closes bool) {
+	t.Helper()
+	f.Store = storetest.WithCoverageClock(t, f.Store)
+	f.api(t)
+	w, hold := f.worker(t)
+	must(t, w.Activate(t.Context()))
+	issue := f.create(t, "Title before the older process", "")
+	drain(t, w, f)
+	requireItemState(t, f, nil)
+	requireHeadCounts(t, f)
+	requireCoverageRoutes(t, f, "")
+	must(t, hold.Release(t.Context()))
+	const held = "Title whose write was in flight at registration"
+	barrier := holdTitle(t, f, held, false)
+	write := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": held})
+	storetest.WaitForLockWaiters(t, barrier, 1)
+	older := registerOlder(t, f)
+	f.start(t, nil)
+	must(t, barrier.Rollback(t.Context()))
+	answered(t, testwait.Receive(t, "the in-flight title to commit", write), http.StatusOK)
+	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the holder to discard or apply the in-flight write's marks", func() bool {
+		return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
+	})
+	before := number(t, f, `select count(*) from search_upkeep_enqueues`)
+	for i := range 1200 {
+		if i%20 == 0 {
+			exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
+		}
+		f.title(t, issue.Key, fmt.Sprintf("Title beside the older process %d", i))
+	}
+	if !closes {
+		testwait.Until(t, "the holder to apply the writes it saw no closed gate for", func() (int, bool) {
+			n := number(t, f, ownMarks, upkeep.OwnSources)
+			return n, n == 0
+		})
+	}
+	requireNoMarkLeft(t, f)
+	wrote := number(t, f, `select count(*) from search_upkeep_enqueues`)
+	if closes && wrote != before {
+		t.Fatalf("the worker applied %d records while the gate was off", wrote-before)
+	}
+	if !closes && wrote == before {
+		t.Fatal("the holder applied none of the writes, as if the release before's process had closed the gate")
+	}
+	olderGone(t, f, older)
+	testwait.Eventually(t, "the gate to be on once the older process is gone", func() bool {
+		g, err := upkeep.ReadGate(t.Context(), f.Pool)
+		must(t, err)
+		return g.On
+	})
+	if closes {
+		must(t, embedqueue.Cover(t.Context(), f.embedding(t, embed.NewDev())))
+	}
+	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
+	testwait.Eventually(t, "no marks left with the gate on", func() bool {
+		return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
+	})
+	requireNoMarkLeft(t, f)
+	requireHeadCounts(t, f)
+	for _, path := range coveragePaths {
+		data := f.request(t, http.MethodGet, path, nil, http.StatusOK)
+		var got model.SearchCoverage
+		must(t, json.Unmarshal(data, &got))
+		if got.Kinds.Issue.Items != 1 || got.Kinds.Issue.Lacking != 1 {
+			t.Fatalf("%s: issue counts = %+v, want one lacking issue", path, got.Kinds.Issue)
+		}
+	}
+	requireItemState(t, f, nil)
+	requireCoverageRoutes(t, f, "")
+}
+
+// A synthetic count mark stands in for a real write's marks only where GateOff discards it, since a
+// batch would apply it and break the counts. The two dispatch-seed runs are in tests of their own so
+// that they fall in different shards.
 func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
-	keywordMarkSurvivesEveryDelete(t, false)
+	keywordMarkSurvivesEveryDelete(t, openFixture(t, false), false)
+	keywordMarkSurvivesTheSeed(t, openFixture(t, false))
 }
 
 func TestAKeywordMarkSurvivesEveryDeleteOfThisIssueWithoutTheKeptTriggers(t *testing.T) {
-	keywordMarkSurvivesEveryDelete(t, true)
+	keywordMarkSurvivesEveryDelete(t, openFixture(t, true), false)
+	keywordMarkSurvivesTheSeed(t, openFixture(t, true))
 }
 
-func keywordMarkSurvivesEveryDelete(t *testing.T, dropped bool) {
-	t.Helper()
-	t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-		f := openCoverageFixture(t, dropped)
-		f.api(t)
-		w, _ := f.worker(t)
-		exec(t, f.Pool, `insert into search_upkeep_marks(source) values ('keyword')`)
-		check := func() {
-			t.Helper()
-			if n := number(t, f, `select count(*) from search_upkeep_marks where source = 'keyword'`); n != 1 {
-				t.Fatalf("%d keyword marks, want 1", n)
-			}
-		}
-		addMarks(t, f, 1)
-		must(t, w.Activate(t.Context()))
-		requireNoMarkLeft(t, f)
-		check()
-		issue := f.create(t, "Worker batch", "")
-		drain(t, w, f)
-		check()
-		requireItemState(t, f, nil)
-		requireHeadCounts(t, f)
-		requireCoverageRoutes(t, f, "")
-		if !dropped {
-			addMarks(t, f, 1)
-		}
-		older := registerOlder(t, f)
-		if dropped {
-			f.title(t, issue.Key, "Written beside the release before's process")
-		}
-		must(t, w.GateOff(t.Context()))
-		if left := number(t, f, ownMarks, upkeep.OwnSources); dropped == (left == 0) {
-			t.Fatalf("GateOff beside the release before's process left %d own marks; want them kept %t", left, dropped)
-		}
-		check()
-		g, err := upkeep.ReadGate(t.Context(), f.Pool)
-		must(t, err)
-		if g.On == !dropped {
-			t.Fatalf("after GateOff beside the release before's process the gate is on %t; want %t", g.On, dropped)
-		}
-		olderGone(t, f, older)
-		if !dropped {
-			requireHeadCounts(t, f)
-			must(t, w.Activate(t.Context()))
-		}
-		drain(t, w, f)
-		check()
-		requireItemState(t, f, nil)
-		requireHeadCounts(t, f)
-		requireCoverageRoutes(t, f, "")
-		requireNoMarkLeft(t, f)
+func TestAKeywordMarkSurvivesEveryDeleteOfThisIssueBeforeTheSwitch(t *testing.T) {
+	t.Parallel()
+	keywordMarkSurvivesEveryDelete(t, openBeforeUpkeepSwitch(t), true)
+}
 
-		seed := openFixture(t, dropped)
-		exec(t, seed.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
-		bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
-		cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.001", "--database-url", seed.Pool.Config().ConnString())
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("run dispatch-seed: %v\n%s", err, output)
+func keywordMarkSurvivesEveryDelete(t *testing.T, f *fixture, closes bool) {
+	t.Helper()
+	f.Store = storetest.WithCoverageClock(t, f.Store)
+	f.api(t)
+	w, _ := f.worker(t)
+	exec(t, f.Pool, `insert into search_upkeep_marks(source) values ('keyword')`)
+	check := func() {
+		t.Helper()
+		if n := number(t, f, `select count(*) from search_upkeep_marks where source = 'keyword'`); n != 1 {
+			t.Fatalf("%d keyword marks, want 1", n)
 		}
-		requireNoMarkLeft(t, seed)
-		if n := number(t, seed, `select count(*) from search_upkeep_marks where source='keyword' and key='seed sentinel'`); n != 1 {
-			t.Fatalf("dispatch-seed left %d keyword sentinel marks, want 1", n)
-		}
-	})
+	}
+	addMarks(t, f, 1)
+	must(t, w.Activate(t.Context()))
+	requireNoMarkLeft(t, f)
+	check()
+	issue := f.create(t, "Worker batch", "")
+	drain(t, w, f)
+	check()
+	requireItemState(t, f, nil)
+	requireHeadCounts(t, f)
+	requireCoverageRoutes(t, f, "")
+	if closes {
+		addMarks(t, f, 1)
+	}
+	older := registerOlder(t, f)
+	if !closes {
+		f.title(t, issue.Key, "Written beside the release before's process")
+	}
+	must(t, w.GateOff(t.Context()))
+	if left := number(t, f, ownMarks, upkeep.OwnSources); closes != (left == 0) {
+		t.Fatalf("GateOff beside the release before's process left %d own marks; want them kept %t", left, !closes)
+	}
+	check()
+	g, err := upkeep.ReadGate(t.Context(), f.Pool)
+	must(t, err)
+	if g.On == closes {
+		t.Fatalf("after GateOff beside the release before's process the gate is on %t; want %t", g.On, !closes)
+	}
+	olderGone(t, f, older)
+	if closes {
+		requireHeadCounts(t, f)
+		must(t, w.Activate(t.Context()))
+	}
+	drain(t, w, f)
+	check()
+	requireItemState(t, f, nil)
+	requireHeadCounts(t, f)
+	requireCoverageRoutes(t, f, "")
+	requireNoMarkLeft(t, f)
+}
+
+func keywordMarkSurvivesTheSeed(t *testing.T, f *fixture) {
+	t.Helper()
+	exec(t, f.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
+	bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
+	cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.001", "--database-url", f.Pool.Config().ConnString())
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run dispatch-seed: %v\n%s", err, output)
+	}
+	requireNoMarkLeft(t, f)
+	if n := number(t, f, `select count(*) from search_upkeep_marks where source='keyword' and key='seed sentinel'`); n != 1 {
+		t.Fatalf("dispatch-seed left %d keyword sentinel marks, want 1", n)
+	}
 }
 
 func TestTheWorkersReleaseBoundIsTwoSecondsUnlessShorter(t *testing.T) {

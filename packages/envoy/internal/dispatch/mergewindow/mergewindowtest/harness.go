@@ -858,18 +858,36 @@ func (h *Harness) Done(key string) {
 	h.Exec(`update issues set status = 'done', closed_at = now() where key = $1`, key)
 }
 
-// Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
-// blocked by issue: issue's unfinished dependency closure holds them all, so with n past
-// deliveryrank.MaxClosure the window reads no rank of issue. Production writes one issue in a
-// statement, so these writes run without its statement_timeout and queue no search work. The
-// harness lifts the timeout itself, since a non-test file may not import storetest (textcheck).
+// Dependents bypasses legacy search work and the per-write timeout because production never
+// writes this bulk fixture in one statement. A non-test file may not import storetest (textcheck).
 // PostgreSQL refuses to switch a trigger while the transaction's inserts still owe
 // task_progress_owe_issues, so the switches stand outside it.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
-	h.Exec(`alter table issues disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
 	ctx := h.t.Context()
+	rows, err := h.Store.Pool.Query(ctx, `select tgname from pg_catalog.pg_trigger
+		where tgrelid = 'public.issues'::regclass
+			and tgname in ('issues_embeddings_enqueue', 'search_coverage_issues_rows')
+		order by tgname`)
+	if err != nil {
+		h.t.Fatalf("read the issue triggers before the bulk fixture: %v", err)
+	}
+	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		h.t.Fatalf("read the issue triggers: %v", err)
+	}
+	disabled := make([]string, 0, len(triggers))
+	restored := make([]string, 0, len(triggers))
+	for _, trigger := range triggers {
+		name := pgx.Identifier{trigger}.Sanitize()
+		disabled = append(disabled, "disable trigger "+name)
+		restored = append(restored, "enable trigger "+name)
+	}
+	if len(disabled) > 0 {
+		h.Exec("alter table public.issues " + strings.Join(disabled, ", "))
+		defer h.Exec("alter table public.issues " + strings.Join(restored, ", "))
+	}
 	if err := pgx.BeginFunc(ctx, h.Store.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
 			return err
@@ -887,7 +905,6 @@ func (h *Harness) Dependents(issue, project string, n int) {
 	}); err != nil {
 		h.t.Fatalf("write %d dependents of %s: %v", n, issue, err)
 	}
-	h.Exec(`alter table issues enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the

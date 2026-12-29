@@ -164,8 +164,9 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 }
 
 type retirementHooks struct {
-	afterDrop   func(ctx context.Context, index string)
-	beforeCheck func(ctx context.Context, index string)
+	afterDrop    func(ctx context.Context, index string)
+	beforeCheck  func(ctx context.Context, index string)
+	beforeCommit func(ctx context.Context, object string)
 }
 
 type retirementDrop struct{ name, what string }

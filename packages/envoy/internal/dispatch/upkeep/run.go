@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,15 +57,13 @@ type runner struct {
 	Config
 	holder               uuid.UUID
 	warnedOlder          bool
+	warnedOwed           bool
 	afterIssueMarks      func(context.Context) error
 	beforeBatchCommit    func(context.Context) error
 	beforeActivationFill func(context.Context, pgx.Tx) error
-	beforeReconcileWrite func(context.Context) error
-	afterPendingBatch    func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
-	reconcileBatchSize   int
+	beforeWindowsDrop    func(context.Context) error
 	markBatchSize        int
 	markAfter            int64
-	metHeldOwner         func()
 	activity             string
 }
 
@@ -152,8 +149,12 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 		if errors.Is(err, duty.ErrHoldLost) {
 			return err
 		}
-		if err != nil && ctx.Err() == nil && !errors.Is(err, errGateChanged) {
+		owed := errors.Is(err, store.ErrOlderUpkeepOwed)
+		if err != nil && ctx.Err() == nil && !errors.Is(err, errGateChanged) && !(owed && r.warnedOwed) {
 			r.Logger.Warn("dispatch upkeep: work did not commit", "error", err)
+		}
+		if periodic {
+			r.warnedOwed = owed
 		}
 		periodic = false
 		select {

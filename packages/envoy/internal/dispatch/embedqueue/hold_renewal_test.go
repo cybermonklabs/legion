@@ -24,8 +24,8 @@ import (
 func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "HELD", "HELD-1", "A title behind a long owner lock")
+	activateTestQueue(t, database)
 	enqueueLegacyFixtures(t, database)
 	rows, _, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, nil, scanStart)
 	if err != nil || len(rows) != 1 || rows[0].id != "HELD-1" {
@@ -110,8 +110,8 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 func TestAWriteBehindALongTableLockKeepsTheQueuesHold(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "TBLK", "TBLK-1", "A title behind a long table lock")
+	activateTestQueue(t, database)
 	enqueueLegacyFixtures(t, database)
 	rows, _, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, nil, scanStart)
 	if err != nil || len(rows) != 1 || rows[0].id != "TBLK-1" {
@@ -194,9 +194,9 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "SKIP", "SKIP-1", "A first title")
 	seedIssue(t, database, "SKIP", "SKIP-2", "A second title")
+	activateTestQueue(t, database)
 	enqueueLegacyFixtures(t, database)
 	model := newPlaceEmbedder(configuredIdentity)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: model})
@@ -285,10 +285,10 @@ func TestAQueueWriteLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "WOWN", "WOWN-1", "An issue whose document a pass windows")
 	seedIssue(t, database, "WOWN", "WOWN-2", "An issue written beside it")
 	document := seedSpec(t, database.Pool, "WOWN", "WOWN-1", "## Summary\n\nThe windowed document.\n")
+	activateTestQueue(t, database)
 	enqueueWindow(t, database.Pool, "document_block", document, "b1", "spec.md\n\nThe windowed document.", "b1")
 	enqueueLegacyFixtures(t, database)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
@@ -368,82 +368,6 @@ func TestAQueueWriteLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	}
 }
 
-// While the earlier release's coverage triggers stand, a queue write whose issue rows hold an issue
-// whose search coverage row another transaction holds, as the coverage counts' refresh holds it
-// while it waits for an issue's writer, leaves that issue queued and commits the other rows at once:
-// the triggers its writes fire would lock that row in key order while the write holds every owner
-// of its page.
-func TestAQueueWriteLeavesAnIssueWhoseCoverageRowIsHeld(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	activateTestQueue(t, database)
-	seedIssue(t, database, "CVRH", "CVRH-1", "An issue whose coverage row the refresh holds")
-	seedIssue(t, database, "CVRH", "CVRH-2", "An issue written beside it")
-	recountCounts(t, database)
-	enqueueLegacyFixtures(t, database)
-	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
-	rows, _, err := scanPending(ctx, deps, nil, scanStart)
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("scanPending = %+v, %v, want both issues' queued rows", rows, err)
-	}
-
-	refresh, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the refresh's transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = refresh.Rollback(context.Background()) })
-	var held string
-	if err := refresh.QueryRow(ctx, `select key from search_coverage_issues where key = 'CVRH-1' for update`).Scan(&held); err != nil {
-		t.Fatalf("hold CVRH-1's coverage row: %v", err)
-	}
-
-	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
-	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
-	writeDeps := deps
-	writeDeps.Store = writing
-	type written struct {
-		succeeded int
-		err       error
-	}
-	committed := make(chan written, 1)
-	go func() {
-		succeeded, _, err := commitEmbeddings(ctx, writeDeps, rows, [][]float32{oneVector(), oneVector()})
-		committed <- written{succeeded, err}
-	}()
-	got, early := storetest.WaitForQueuedBehind(t, refresh, pid, committed)
-	if !early {
-		t.Fatal("the queue write queued behind the held coverage row of CVRH-1; want it to leave that issue and commit the rest")
-	}
-	if got.err != nil || got.succeeded != 1 {
-		t.Fatalf("commitEmbeddings = %d, %v, want CVRH-2 stored and CVRH-1 left queued", got.succeeded, got.err)
-	}
-	stored := func(key string) bool {
-		t.Helper()
-		var ok bool
-		if err := database.Pool.QueryRow(ctx, `select not exists (select from embedding_queue where kind = 'issue' and id = $1)
-			and exists (select from embeddings where kind = 'issue' and id = $1 and embedding is not null)`, key).Scan(&ok); err != nil {
-			t.Fatalf("read %s's rows: %v", key, err)
-		}
-		return ok
-	}
-	if stored(held) || !stored("CVRH-2") {
-		t.Fatalf("CVRH-1 stored %t and CVRH-2 stored %t while CVRH-1's coverage row is held, want CVRH-1 left queued and CVRH-2 stored", stored(held), stored("CVRH-2"))
-	}
-
-	if err := refresh.Rollback(ctx); err != nil {
-		t.Fatalf("end the refresh: %v", err)
-	}
-	if n, _, _, _, err := ProcessBatch(ctx, deps); err != nil || n != 1 || !stored(held) {
-		t.Fatalf("the batch once the refresh ended stored %d rows, %v, CVRH-1 stored %t; want CVRH-1 stored", n, err, stored(held))
-	}
-}
-
 // The recount's repair of window ages tries each window's owner before it takes the windows' upkeep
 // slots, so it never holds one window's slot while it waits for another's behind a block-index pass
 // that holds that window's document. It repairs the windows whose owner it took and leaves the held
@@ -452,11 +376,11 @@ func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "RWIN", "RWIN-1", "An issue whose document the recount repairs")
 	seedIssue(t, database, "RWIN", "RWIN-2", "An issue whose document a pass windows")
 	free := seedSpec(t, database.Pool, "RWIN", "RWIN-1", "## Summary\n\nThe repaired document.\n") + "#b1"
 	held := seedSpec(t, database.Pool, "RWIN", "RWIN-2", "## Summary\n\nThe windowed document.\n") + "#b1"
+	activateTestQueue(t, database)
 	for _, window := range []string{free, held} {
 		mustExec(t, database.Pool, `select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, window, "The text of "+window)
 		embedRowAs(t, database.Pool, "document_block", window, configuredIdentity)
@@ -556,9 +480,9 @@ func TestAScanWalksPastAPageOfHeldIssuesRows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	seedIssue(t, database, "WALK", "WALK-1", "A title due first")
 	seedIssue(t, database, "WALK", "WALK-2", "A title due after")
+	activateTestQueue(t, database)
 	enqueueLegacyFixtures(t, database)
 	mustExec(t, database.Pool, `update embedding_queue set next_attempt_at = now() - interval '1 hour' where kind = 'issue' and id = 'WALK-1'`)
 	model := newPlaceEmbedder(configuredIdentity)

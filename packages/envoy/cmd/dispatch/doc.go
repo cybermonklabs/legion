@@ -575,13 +575,17 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
-//   - 80 s, coverageRecountTimeout: the deadline of embedqueue's coverage counts recount. The
-//     coverage scale test holds four times the longest whole recount at its scale within it.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
 //     shared pool, whose sessions opened after the role-default migration start at the role's
 //     default, and the fill pass on the display tree pool, at TextTreeStatementTimeout.
+//   - 10 s, coverageFoldTimeout: the pre-switch delta fold in the existing upkeep worker.
+//     Its delete and aggregate upsert share one fenced transaction, so a failed fold keeps all
+//     deltas for the next try rather than publishing a partial count.
+//   - 5 s, upkeepRetirementDeadline: each transaction that drops a part of the older search upkeep
+//     (store/retired_upkeep.go, dropUpkeep), from its begin to its commit, with each lock wait in it
+//     at 1 s. A try that is cut leaves what it would have dropped to the next one.
 //
 // The index of a whole version of a document runs under a bound of its own, since its reads and
 // writes grow with the version's blocks: a 150,000-block version's settlement measured its
@@ -707,10 +711,9 @@
 //     upkeep recount's input tables, under the counts transaction's own bound (lockCounts,
 //     lockRecountInputs); the queue's tables, its items' vector and queue rows, which a store, a
 //     retry and a repair take (lockItems, lockVectorRows, lockQueuedRows, lockQueueItemRows). In
-//     upkeep: the input tables a batch takes (lockInputs), the tables and vector
-//     rows a reconcile takes (lockReconcileIssues, lockReconcileEmbeddings, lockReconcileVectors),
-//     and the state row an activation and a gate's turn-off take (lockState). In legion: the
-//     observations' lock
+//     upkeep: the input tables a batch takes (lockInputs), the state row an activation and a
+//     gate's turn-off take (lockState), and the switch fence before a legacy fold
+//     (HoldKeptTriggers). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release

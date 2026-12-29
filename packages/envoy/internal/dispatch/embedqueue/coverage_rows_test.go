@@ -21,37 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func recountCounts(t *testing.T, database *store.Store) {
-	t.Helper()
-	if err := (CountsDeps{Store: database}).recount(context.Background()); err != nil {
-		t.Fatalf("recount the coverage counts: %v", err)
-	}
-}
-
-func foldCounts(t *testing.T, database *store.Store) {
-	t.Helper()
-	if err := (CountsDeps{Store: database}).fold(context.Background()); err != nil {
-		t.Fatalf("fold the coverage counts: %v", err)
-	}
-}
-
-func topUpDeltas(t *testing.T, database *store.Store, total int) {
-	t.Helper()
-	ctx := context.Background()
-	var held int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from search_coverage_deltas`).Scan(&held); err != nil {
-		t.Fatalf("count the delta rows: %v", err)
-	}
-	if held > total {
-		t.Fatalf("the database holds %d delta rows already, more than the %d the test reads", held, total)
-	}
-	mustExec(t, database.Pool, `
-		insert into search_coverage_deltas (kind, model, matched, dead, items)
-		select 'component', '', false, false,
-		       case when g = $1 and $1 % 2 = 1 then 0 when g % 2 = 0 then 1 else -1 end
-		from generate_series(1, $1) g`, total-held)
-}
-
 func topUpMarks(t *testing.T, database *store.Store, total int) {
 	t.Helper()
 	var held int
@@ -117,47 +86,37 @@ func seedRowsCorpus(t *testing.T, database *store.Store, project string, from, t
 
 type coverageRouteState struct {
 	name    string
-	prepare func(t *testing.T, database *store.Store)
-	deltas  int
+	marks   int
 	answers error
-	head    bool
 }
 
 var coverageRouteStates = []coverageRouteState{
-	{"recounted and folded", func(t *testing.T, database *store.Store) { recountCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil, false},
-	{"not recounted", func(*testing.T, *store.Store) {}, coverageDeltaBound, nil, false},
-	{"at the delta bound", recountCounts, coverageDeltaBound, nil, false},
-	{"above the delta bound", recountCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind, false},
-	{name: "head at the mark bound with shadowed foreign windows", deltas: coverageDeltaBound, head: true},
-	{name: "head above the mark bound", deltas: coverageDeltaBound + 1, head: true, answers: ErrCoverageFoldBehind},
+	{"at the mark bound with shadowed foreign windows", coverageDeltaBound, nil},
+	{"above the mark bound", coverageDeltaBound + 1, ErrCoverageFoldBehind},
 }
 
 func seedRouteState(t *testing.T, state coverageRouteState, size int) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
 	seedRowsCorpus(t, database, "ROWS", 1, size)
-	if state.head {
-		stop := headCoverageWorker(t, database, nil)()
-		waitForHeadCoverage(t, database)
-		stop()
-		mustExec(t, database.Pool, kepttriggers.DropSQL)
-		headWindowVector(t, database.Pool, "rows-foreign#alone", foreignIdentity, "still stored", "2025-01-02")
-		mustExec(t, database.Pool, `insert into embeddings
-			(kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
-			select 'document_block','rows-shadowed#'||g,'old','old','old',$2,$3::vector,'2025-01-01'
-			from generate_series(1,$1::int) g`, size, foreignIdentity, embed.Literal(oneVector()))
-		mustExec(t, database.Pool, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
-			select 'document_block','rows-shadowed#'||g,'new','new','2025-01-03'
-			from generate_series(1,$1::int) g`, size)
-		topUpMarks(t, database, state.deltas)
-		return database
-	}
-	state.prepare(t, database)
-	topUpDeltas(t, database, state.deltas)
+	enqueueLegacyFixtures(t, database)
+	stop := headCoverageWorker(t, database, nil)()
+	waitForHeadCoverage(t, database)
+	stop()
+	mustExec(t, database.Pool, kepttriggers.DropSQL)
+	headWindowVector(t, database.Pool, "rows-foreign#alone", foreignIdentity, "still stored", "2025-01-02")
+	mustExec(t, database.Pool, `insert into embeddings
+		(kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
+		select 'document_block','rows-shadowed#'||g,'old','old','old',$2,$3::vector,'2025-01-01'
+		from generate_series(1,$1::int) g`, size, foreignIdentity, embed.Literal(oneVector()))
+	mustExec(t, database.Pool, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
+		select 'document_block','rows-shadowed#'||g,'new','new','2025-01-03'
+		from generate_series(1,$1::int) g`, size)
+	topUpMarks(t, database, state.marks)
 	return database
 }
 
-func beginCoverageRead(t *testing.T, ctx context.Context, database *store.Store, useUpkeep bool) pgx.Tx {
+func beginCoverageRead(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
 	t.Helper()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -168,18 +127,16 @@ func beginCoverageRead(t *testing.T, ctx context.Context, database *store.Store,
 	if err := planCoverage(ctx, tx); err != nil {
 		t.Fatalf("plan the statement as Coverage does: %v", err)
 	}
-	if useUpkeep {
-		if err := planUpkeepCoverage(ctx, tx); err != nil {
-			t.Fatal(err)
-		}
+	if err := planUpkeepCoverage(ctx, tx); err != nil {
+		t.Fatal(err)
 	}
 	return tx
 }
 
-func explainRead(t *testing.T, database *store.Store, statement string, args []any, useUpkeep, analyze bool) []byte {
+func explainRead(t *testing.T, database *store.Store, statement string, args []any, analyze bool) []byte {
 	t.Helper()
 	ctx := testwait.Context(t)
-	tx := beginCoverageRead(t, ctx, database, useUpkeep)
+	tx := beginCoverageRead(t, ctx, database)
 	defer func() { _ = tx.Rollback(ctx) }()
 	options := "format json"
 	if analyze {
@@ -192,7 +149,7 @@ func explainRead(t *testing.T, database *store.Store, statement string, args []a
 	return explaintest.OnePlan(t, raw)
 }
 
-func rowsRead(t *testing.T, plan []byte) (read, deltas float64, scans []string) {
+func rowsRead(t *testing.T, plan []byte) (read, marks float64, scans []string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation == "" && node.Index == "" {
@@ -200,13 +157,13 @@ func rowsRead(t *testing.T, plan []byte) (read, deltas float64, scans []string) 
 		}
 		rows := node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 		read += rows
-		if node.Relation == "search_coverage_deltas" || node.Relation == "search_upkeep_marks" {
-			deltas += rows
+		if node.Relation == "search_upkeep_marks" {
+			marks += rows
 		}
 		scans = append(scans, fmt.Sprintf("%s: %v x (%v answered + %v removed by its Filter + %v by its recheck)",
 			node, node.Loops, node.Rows, node.RowsRemovedByFilter, node.RowsRemovedByIndexRecheck))
 	}
-	return read, deltas, scans
+	return read, marks, scans
 }
 
 func requireAnswers(t *testing.T, database *store.Store, identity string, want error, stage string) {
@@ -217,12 +174,7 @@ func requireAnswers(t *testing.T, database *store.Store, identity string, want e
 	}
 }
 
-func (s coverageRouteState) reportStatement(identity string) (string, []any) {
-	if s.head {
-		return upkeepCoverageReadStatement, []any{identity, upkeep.OwnSources}
-	}
-	return coverageReadStatement, []any{identity}
-}
+func reportArguments(identity string) []any { return []any{identity, upkeep.OwnSources} }
 
 func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 	t.Parallel()
@@ -237,11 +189,9 @@ func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 				for _, identity := range []string{configuredIdentity, ""} {
 					stage := fmt.Sprintf("%d items of every kind, identity %q", size, identity)
 					requireAnswers(t, database, identity, state.answers, stage)
-					statement, args := state.reportStatement(identity)
-					rows, deltas, named := rowsRead(t, explainRead(t, database, statement, args, state.head, true))
-					if deltas > coverageDeltaBound+1 || deltas != float64(min(state.deltas, coverageDeltaBound+1)) {
-						t.Errorf("%s: the report read %v delta rows of the %d it holds, want them all and at most %d",
-							stage, deltas, state.deltas, coverageDeltaBound+1)
+					rows, marks, named := rowsRead(t, explainRead(t, database, upkeepCoverageReadStatement, reportArguments(identity), true))
+					if marks != float64(state.marks) {
+						t.Errorf("%s: the report read %v marks of the %d it holds, want them all", stage, marks, state.marks)
 					}
 					key := identity + "@" + fmt.Sprint(size)
 					read[key], scans[key] = rows, named
@@ -259,7 +209,7 @@ func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 	}
 }
 
-var coverageReadUnkeyedTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_upkeep_counts", "route_roster"}
+var coverageReadUnkeyedTables = []string{"search_upkeep_counts", "route_roster"}
 
 func indexTables(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
@@ -314,40 +264,33 @@ func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 				}
 			}
 			for _, identity := range []string{configuredIdentity, ""} {
-				statement, args := state.reportStatement(identity)
-				check(explainRead(t, database, statement, args, state.head, false),
+				check(explainRead(t, database, upkeepCoverageReadStatement, reportArguments(identity), false),
 					fmt.Sprintf("identity %q, the plan for its values", identity))
 			}
-			tx := beginCoverageRead(t, ctx, database, state.head)
+			tx := beginCoverageRead(t, ctx, database)
 			defer func() { _ = tx.Rollback(ctx) }()
-			statement, args := state.reportStatement(configuredIdentity)
-			parameters, literals := benchtime.PreparedArguments(t, "the report's statement", args...)
-			check(explaintest.GenericPlan(t, ctx, tx, "coverage_read", statement,
+			parameters, literals := benchtime.PreparedArguments(t, "the report's statement", reportArguments(configuredIdentity)...)
+			check(explaintest.GenericPlan(t, ctx, tx, "coverage_read", upkeepCoverageReadStatement,
 				parameters, literals), "the generic plan")
 		})
 	}
 }
 
-type sentStatement struct {
-	sql  string
-	args []any
-}
-
 type sentRecorder struct {
 	mu   sync.Mutex
-	sent []sentStatement
+	sent []string
 }
 
 func (r *sentRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.sent = append(r.sent, sentStatement{data.SQL, data.Args})
+	r.sent = append(r.sent, data.SQL)
 	return ctx
 }
 
 func (r *sentRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (r *sentRecorder) take() []sentStatement {
+func (r *sentRecorder) take() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	sent := r.sent
@@ -355,77 +298,57 @@ func (r *sentRecorder) take() []sentStatement {
 	return sent
 }
 
-func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
+func TestTheCoverageRouteReadsItsOneStatementAlone(t *testing.T) {
 	t.Parallel()
 	for _, state := range coverageRouteStates {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
 			database := seedRouteState(t, state, 10)
-			tables := indexTables(t, database)
 			recorder := &sentRecorder{}
 			traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
 			for _, identity := range []string{configuredIdentity, ""} {
 				requireAnswers(t, traced, identity, state.answers, fmt.Sprintf("identity %q", identity))
 				reads := 0
 				for _, sent := range recorder.take() {
-					text := strings.ToLower(strings.TrimSpace(sent.sql))
+					text := strings.ToLower(strings.TrimSpace(sent))
 					switch {
-					case sent.sql == mainCoverageQuery || sent.sql == mainRouteCoverageStatement:
-						t.Errorf("identity %q: the route sent main's coverage statement", identity)
-					case strings.HasPrefix(text, "begin"), strings.HasPrefix(text, "set local"), text == "rollback":
-					case strings.Contains(text, "from search_upkeep_state where id"), strings.Contains(text, "from server_processes"):
-					case strings.HasPrefix(text, "select"), strings.HasPrefix(text, "with"):
+					case sent == upkeepCoverageReadStatement:
 						reads++
-						plan := explainRead(t, database, sent.sql, sent.args, state.head, false)
-						if growing := unkeyedScansOfGrowingTables(t, plan, tables); len(growing) > 0 {
-							t.Errorf("identity %q: a statement the route sent reads a table that grows with the corpus by a scan with no index condition: %s\n%s",
-								identity, strings.Join(growing, "; "), sent.sql)
-						}
+					case strings.HasPrefix(text, "begin"), strings.HasPrefix(text, "set local"), text == "rollback":
+					case text == "lock table public.search_upkeep_switched in row share mode":
+					case strings.Contains(text, "from search_upkeep_state where id"), strings.Contains(text, "from server_processes"):
 					default:
-						t.Errorf("identity %q: the route sent a statement that is neither a read nor its transaction's: %s", identity, sent.sql)
+						t.Errorf("identity %q: the route sent a statement that is neither its read, its transaction's nor the gate's: %s", identity, sent)
 					}
 				}
 				if reads != 1 {
-					t.Errorf("identity %q: the route sent %d reads, want its one statement", identity, reads)
+					t.Errorf("identity %q: the route sent its read %d times, want once", identity, reads)
 				}
 			}
 		})
 	}
 }
 
-func TestCoverageReadsAtMostTheDeltaBound(t *testing.T) {
+func TestCoverageReadsAtMostTheMarkBound(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	seedEveryCoverageState(t, database)
-	recountCounts(t, database)
-	topUpDeltas(t, database, coverageDeltaBound)
-
-	requireMainsAnswer(t, database, "100,000 delta rows unfolded")
-	for _, identity := range []string{configuredIdentity, "", foreignIdentity} {
-		requireAnswers(t, database, identity, nil, fmt.Sprintf("100,000 delta rows unfolded, identity %q", identity))
-	}
-
-	topUpDeltas(t, database, coverageDeltaBound+1)
-	if _, err := Coverage(context.Background(), database, configuredIdentity); !errors.Is(err, ErrCoverageFoldBehind) {
-		t.Fatalf("with 100,001 delta rows unfolded Coverage answers %v, want ErrCoverageFoldBehind", err)
-	}
 	if coverageDeltaBound != 100000 {
 		t.Errorf("the bound the route names is %d, want 100,000", coverageDeltaBound)
 	}
-	t.Run("after-commit marks", func(t *testing.T) {
-		db := openHeadCoverage(t)
-		seedIssue(t, db, "MRKS", "MRKS-1", "One marked issue")
-		mustExec(t, db.Pool, `insert into search_upkeep_marks (source)
-			select 'keyword' from generate_series(1,$1::int)`, coverageDeltaBound+1)
-		topUpMarks(t, db, coverageDeltaBound)
-		requireHeadAnswer(t, db, "at the mark bound")
-		topUpMarks(t, db, coverageDeltaBound+1)
-		requireAnswers(t, db, configuredIdentity, ErrCoverageFoldBehind, "above the mark bound")
-		_, n, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, []any{configuredIdentity, upkeep.OwnSources}, true, true))
-		if n != coverageDeltaBound+1 {
-			t.Errorf("read %v marks, want the bound plus one: %v", n, scans)
-		}
-	})
+	db := openHeadCoverage(t)
+	seedIssue(t, db, "MRKS", "MRKS-1", "One marked issue")
+	mustExec(t, db.Pool, `insert into search_upkeep_marks (source)
+		select 'keyword' from generate_series(1,$1::int)`, coverageDeltaBound+1)
+	topUpMarks(t, db, coverageDeltaBound)
+	requireHeadAnswer(t, db, "at the mark bound")
+	for _, identity := range []string{configuredIdentity, "", foreignIdentity} {
+		requireAnswers(t, db, identity, nil, fmt.Sprintf("at the mark bound, identity %q", identity))
+	}
+	topUpMarks(t, db, coverageDeltaBound+1)
+	requireAnswers(t, db, configuredIdentity, ErrCoverageFoldBehind, "above the mark bound")
+	_, n, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, reportArguments(configuredIdentity), true))
+	if n != coverageDeltaBound+1 {
+		t.Errorf("read %v marks, want the bound plus one: %v", n, scans)
+	}
 }
 
 func TestOneAppendReadsOneMarkWhateverItsOwnersSize(t *testing.T) {
@@ -452,7 +375,7 @@ func TestOneAppendReadsOneMarkWhateverItsOwnersSize(t *testing.T) {
 			stop()
 			addVersion(t, db.Pool, id, n+1, "One appended version")
 			requireHeadAnswer(t, db, "after one append")
-			read, marks, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, []any{"", upkeep.OwnSources}, true, true))
+			read, marks, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, reportArguments(""), true))
 			if marks != 1 || previous != 0 && read != previous {
 				t.Errorf("%d versions: read %v marks and %v rows, want one and %v rows: %v", n, marks, read, previous, scans)
 			}

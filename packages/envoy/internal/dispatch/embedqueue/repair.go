@@ -224,22 +224,3 @@ func coverMutation(ctx context.Context, deps Deps, step, pick string, args []any
 		}
 	}
 }
-
-func recordKeptSources(ctx context.Context, deps Deps) (int64, error) {
-	gate, err := upkeep.ReadGate(ctx, deps.Store.Pool)
-	if err != nil || !gate.On || !gate.KeptTriggers {
-		return 0, err
-	}
-	return recordSources(ctx, deps.Store)
-}
-
-func recordSources(ctx context.Context, database *store.Store) (int64, error) {
-	var recorded int64
-	for {
-		tag, err := database.Pool.Exec(ctx, recordIssueSources, coverageStatementRows)
-		if err != nil || tag.RowsAffected() == 0 {
-			return recorded, err
-		}
-		recorded += tag.RowsAffected()
-	}
-}

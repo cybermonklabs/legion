@@ -1,0 +1,183 @@
+package embedqueue
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type olderWork struct {
+	name string
+	run  func(context.Context, *store.Store) error
+}
+
+var olderUpkeepWork = []olderWork{
+	{"the fold", func(ctx context.Context, database *store.Store) error {
+		return CountsDeps{Store: database}.fold(ctx)
+	}},
+	{"the coverage report", func(ctx context.Context, database *store.Store) error {
+		_, err := Coverage(ctx, database, configuredIdentity)
+		return err
+	}},
+}
+
+func seedOlderUpkeep(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedIssue(t, database, "OLDR", "OLDR-1", "An issue counted across the retirement fence")
+}
+
+func beginRemoval(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	removal, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the removal: %v", err)
+	}
+	t.Cleanup(func() { _ = removal.Rollback(context.Background()) })
+	mustExec(t, removal, `lock table search_upkeep_switched in exclusive mode`)
+	return removal
+}
+
+func commitRemoval(t *testing.T, removal pgx.Tx) {
+	t.Helper()
+	finishKeptRetirement(t, removal)
+}
+
+func TestOlderUpkeepWorkThatWaitedForARemovalEndsWithoutAnError(t *testing.T) {
+	t.Parallel()
+	for _, work := range olderUpkeepWork {
+		t.Run(work.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedOlderUpkeep(t, database)
+			removal := beginRemoval(t, database)
+			reader := make(chan uint32, 1)
+			traced := storetest.TracedStore(t, database, keptBeforeStatement(func(conn *pgx.Conn, sql string) {
+				if strings.HasPrefix(sql, "begin") {
+					reader <- conn.PgConn().PID()
+				}
+			}))
+			ended := make(chan error, 1)
+			go func() { ended <- work.run(t.Context(), traced) }()
+			pid := testwait.Receive(t, work.name+" to start its transaction", reader)
+			if err, early := storetest.WaitForQueuedBehind(t, removal, pid, ended); early {
+				t.Fatalf("%s ended before the removal released its fence: %v", work.name, err)
+			}
+			commitRemoval(t, removal)
+			if err := testwait.Receive(t, work.name+" to end once the removal committed", ended); err != nil {
+				t.Fatalf("%s after the removal it waited for: %v", work.name, err)
+			}
+		})
+	}
+}
+
+type beforeStatement func(sql string)
+
+func (before beforeStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	before(strings.ToLower(strings.TrimSpace(data.SQL)))
+	return ctx
+}
+
+func (beforeStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func beginsOf(t *testing.T, work olderWork) int {
+	t.Helper()
+	database := storetest.Open(t)
+	seedOlderUpkeep(t, database)
+	begins := 0
+	traced := storetest.TracedStore(t, database, beforeStatement(func(sql string) {
+		if strings.HasPrefix(sql, "begin") {
+			begins++
+		}
+	}))
+	if err := work.run(t.Context(), traced); err != nil {
+		t.Fatalf("%s with no removal: %v", work.name, err)
+	}
+	return begins
+}
+
+func TestARemovalBeforeAnyTransactionOfTheOlderUpkeepEndsItsWorkWithoutAnError(t *testing.T) {
+	t.Parallel()
+	for _, work := range olderUpkeepWork {
+		t.Run(work.name, func(t *testing.T) {
+			t.Parallel()
+			begins := beginsOf(t, work)
+			if begins == 0 {
+				t.Fatalf("%s opened no transaction", work.name)
+			}
+			for at := 1; at <= begins; at++ {
+				t.Run(fmt.Sprintf("transaction %d of %d", at, begins), func(t *testing.T) {
+					t.Parallel()
+					database := storetest.Open(t)
+					seedOlderUpkeep(t, database)
+					begun := 0
+					traced := storetest.TracedStore(t, database, beforeStatement(func(sql string) {
+						if !strings.HasPrefix(sql, "begin") {
+							return
+						}
+						if begun++; begun == at {
+							commitRemoval(t, beginRemoval(t, database))
+						}
+					}))
+					if err := work.run(t.Context(), traced); err != nil {
+						t.Fatalf("%s with the removal committed before its transaction %d: %v", work.name, at, err)
+					}
+					if begun != at {
+						t.Errorf("%s opened %d transactions, want none after transaction %d, which found the older upkeep gone", work.name, begun, at)
+					}
+				})
+			}
+		})
+	}
+}
+
+var olderUpkeepObjects = regexp.MustCompile(`search_coverage_(counts|deltas|issues|issue_refresh|issue_inputs)`)
+
+func requireRemovalHeldOff(t *testing.T, database *store.Store, name string, run func(*store.Store) error) {
+	t.Helper()
+	statements := 0
+	traced := storetest.TracedStore(t, database, beforeStatement(func(sql string) {
+		if !olderUpkeepObjects.MatchString(sql) {
+			return
+		}
+		statements++
+		err := pgx.BeginFunc(t.Context(), database.Pool, func(removal pgx.Tx) error {
+			_, err := removal.Exec(t.Context(), `lock table search_upkeep_switched in exclusive mode nowait`)
+			return err
+		})
+		var refused *pgconn.PgError
+		if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable {
+			t.Errorf("%s: a removal could take the switch (%v) while the transaction of this statement was open:\n%s", name, err, sql)
+		}
+	}))
+	if err := run(traced); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if statements == 0 {
+		t.Fatalf("%s named no object of the older upkeep", name)
+	}
+}
+
+func TestEachStatementOfTheOlderUpkeepHoldsARemovalOff(t *testing.T) {
+	t.Parallel()
+	for _, work := range olderUpkeepWork {
+		t.Run(work.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedOlderUpkeep(t, database)
+			requireRemovalHeldOff(t, database, work.name, func(traced *store.Store) error {
+				return work.run(t.Context(), traced)
+			})
+		})
+	}
+}

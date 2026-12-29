@@ -2179,7 +2179,7 @@ Once that probe is false, queued text takes precedence over the stored vector's 
 It needs no deployed preparation or contraction migration.
 Its removal cases also change identity after runtime retirement and round-trip the remaining data through real `pg_dump` and restore.
 Ledger replay may recreate retired objects; those cases distinguish replay from a later identity change with the objects absent.
-The separate switched-server embedding and coverage proof is described in [The copy run's restore checks](../../../scripts/search-measure/README.md#restore-checks).
+The separate embedding and coverage proof on the real server is described in [The copy run's restore checks](../../../scripts/search-measure/README.md#restore-checks).
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
@@ -2368,7 +2368,8 @@ lets a later reader check a fact.
 ## build-dispatch-build.sh
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
-test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`), which runs it beside this tree
+test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`, or
+`-tags testhooks,twobuild,upkeepbuild` for `twobuild_upkeep*_test.go`), which runs it beside this tree or another build
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
@@ -2405,6 +2406,7 @@ A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `d
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
 the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
+The search-upkeep tests read `DISPATCH_UPKEEP_RELEASE_BEFORE_BUILD` and `DISPATCH_UPKEEP_EXPANDED_BUILD` instead: [Search upkeep](../cmd/dispatch/compatibility-testing.md#search-upkeep) gives their commands.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server rollback-floor check.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
@@ -2502,6 +2504,12 @@ as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
 `PREVIOUS_RELEASE_COMMIT`. A build action fetches that release, before the offline build.
+
+Each `dispatch_upkeep_*_test` target of that package runs one test tagged `upkeepbuild`.
+The separate tag keeps these tests out of the two `twobuild` targets, which declare neither of the earlier builds below.
+Their inner, `dispatch_upkeepbuild_inner`, is compiled with `testhooks`, `twobuild` and `upkeepbuild`, because they use the helpers under `twobuild`.
+`MODULE.bazel` gives `//packages/envoy/scripts:dispatch_upkeep_release_before` and `:dispatch_upkeep_expanded` a `commit` in place of a `pin`, so neither `TWO_BUILDS_PREVIOUS` nor a new previous release changes them.
+`twobuild_upkeep_test.go` names the same two commits, and a test fails on a build of any other commit, so change both files together.
 
 ## capture-stored-formats.sh
 
@@ -3245,78 +3253,6 @@ identity. The script writes 50 comments, 50 asks, 50 messages, 100 document vers
 edits for every run, which is what A9 measures: run it after the statement timings, and re-seed
 before anything reads a row count again. `--requests`, `--body-bytes`, `--artifact` and
 `--large-artifact` are the knobs; `--help` lists them.
-
-## coverage-scale.sh
-
-Times the coverage counts' recount (`CountsDeps.recount`, the statements of the counts that read every row they count) at production's size and a larger scale,
-first over counts that hold nothing and then in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
-and judges it against the bound the counts loop holds it to:
-four times the longest whole recount at the largest scale must stay within `coverageRecountTimeout`.
-The route reads the kept counts and never `main`'s coverage statement, so the test does not time that statement as the route's.
-It runs `TestCoverageStatementScale` (`internal/dispatch/embedqueue`), which builds a synthetic corpus in a database of its own at each scale:
-`testdata/coverage_corpus.sql`, production's counts and proportions of 2026-11-17 times the scale
-(11,151 issues, 216,414 document versions and 984,012 window rows at scale 1),
-with texts cut from this repository's `docs/` and `skills/` and each issue's spec of a size sampled from real specs.
-The load runs with its tables' triggers off, so no count holds anything of the corpus.
-Autovacuum is off on `embeddings`, so nothing but the test sets its visibility map or its statistics.
-Once the corpus is loaded and the record step has run, it drops the two window indexes, `embeddings_window_embedded_since` and `embeddings_window_unembedded_since`, and builds each again with its migration's own statement, read from its file under `internal/dispatch/store/migrations` and run outside a transaction as the migration runner runs it,
-timing each build and reading each index's size:
-the downtime a deploy of those migrations takes, since Dispatch migrates before it serves.
-It then times the initial recount, whose refresh computes every issue's state row, since the counts hold nothing.
-On each corpus it then times the whole recount in six states in turn:
-`fresh`, every table vacuumed and analyzed;
-`third`, one row of every third heap page of `embeddings` updated and the table analyzed, so about a third of its pages are not all-visible;
-`all`, one row of every page updated and the table analyzed, so no page is all-visible;
-`stale`, the table vacuumed, one row of every even page updated and the table analyzed, then one row of every odd page updated with no analyze after it,
-so no page is all-visible while the statistics still record about half of them all-visible;
-`embedder`, the configured embedder changed to another identity, whose identity step (`dropForeignVectors`, over every covered kind) drops every vector the corpus holds, with no analyze after it, so the statistics are the `stale` state's;
-and `embedder-analyzed`, the same table analyzed.
-The test fails the `stale` state unless its statistics record at least 0.3 of the pages all-visible (`laggingVisibleShare`), the share from which an earlier version of `main`'s coverage statement read the windows by index-only scans, which fetched every window row from the heap one at a time in such a state,
-and the `embedder` state unless the identity step dropped a vector; it logs how many it dropped.
-Each recount runs under a bound of 3 hours rather than its own, so it is timed to its end, on a pool whose statements a tracer times, so each group statement's time is read too:
-the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
-After the recount of each state it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
-It drops the database before the next scale.
-`bazel run //packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements` runs the same test from Bazel against the server `DISPATCH_COVERAGE_SCALE_URL` names in the shell; it is no test target, and `embedqueue_test` leaves the test out with `-test.skip` (`go_test_by_hand`, `docs/testing/bazel-test-tools.md`).
-
-It runs as a Job in the cluster's `builds` namespace, never in an issue pod.
-It starts a Postgres of its own on 127.0.0.1:5433 with `legion-testpg ensure`, where an issue pod's own test server already listens,
-and a corpus of production's size is more disk than an issue pod may use;
-the script refuses to start where a server already answers on that port.
-It needs the worker image, which carries Go, the PostgreSQL 18 server with pgvector and `legion-testpg`,
-and a scratch disk of about 10 GB for scales 1 and 2:
-one scale's database at a time, the write-ahead log, the Go caches and the clone.
-The Job runs it from `packages/envoy` of a clone:
-
-```bash
-cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch scripts/coverage-scale.sh
-```
-
-`COVERAGE_SCALE_SCRATCH` (default `/scratch`) names the scratch disk.
-The server's data directory (`LEGION_TESTPG_DIR`), `GOCACHE`, `GOTMPDIR`, `GOMODCACHE` and `coverage-scale.log` go under it.
-`DISPATCH_COVERAGE_SCALES` (default `1 2`) lists the scales, space-separated, and reaches the test as it is.
-The fit needs two scales, so a run names at least two.
-The script sets `LEGION_TEST_PG_DSN` and `DISPATCH_COVERAGE_SCALE_URL` itself,
-both to `postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable`.
-
-It prints the server's version and the settings the times depend on
-(`shared_buffers`, `work_mem`, `maintenance_work_mem`, `jit`, `max_parallel_workers_per_gather`, `effective_cache_size`),
-then the test's output: for each scale the corpus's counts, each window index's build time and size, the initial recount's time, the report kind by kind and the items;
-and for each state how many vectors its embedder change dropped, how many pages of `embeddings` the statistics record as all-visible and that share, the database's size,
-and the whole recount's time with each of its statements'.
-Each scale ends with a line that starts `coverage-scale: scale`, which names its items, the initial recount and each state's whole recount, each with its statements' times.
-Read the result from the last line that starts `coverage-scale:`, which the script prints again, after every scale's line, as its last line.
-It names the scales and S, the largest of them, with its items;
-the longest whole recount at S, its state (`initial` for the initial recount), and four times it against `coverageRecountTimeout`;
-each window index's build time and size at every scale;
-then, for each state, the vectors dropped where the state changes the embedder, the share of pages the statistics record as all-visible and the whole recount, at the two smallest scales,
-and the item count at which the whole recount would reach `coverageRecountTimeout` by a linear fit and by a power law `t = a × s^k` through the two points,
-with the smaller of the two as a multiple of the 1 × corpus's items.
-It ends with the slowest state, the one with the smallest multiple, with the corpus size in items at which its whole recount would reach `coverageRecountTimeout` and that size's multiple,
-or the states where the recount did not grow between the two scales and no fit is defined.
-`pass` means four times the longest whole recount at S is within `coverageRecountTimeout`, and `FAIL` that it is not.
-The script exits with the test's own status, and with 1 when the test printed no `coverage-scale:` line.
-CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
 
 ## going-smoke.sh
 

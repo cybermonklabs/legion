@@ -46,7 +46,7 @@ go_test(
         "legion_outage_test.go",
         "lock_waits_test.go",
         "mixed_test.go",
-        "reconcile_test.go",
+        "older_upkeep_test.go",
         "replay_test.go",
         "testhelpers_test.go",
         "windows_test.go",

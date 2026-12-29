@@ -449,7 +449,7 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	statements := cutBulkInsert(cutBulkStatement{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
 		b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
-		`array(select `+key+series+`)`)
+		`array(select `+key+series+`)`, standingOlderSearchTriggers(t, database))
 	for index, state := range b.states {
 		kind := "issue.updated"
 		if index == 0 {
@@ -522,17 +522,19 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 	}
 }
 
-// cutBulkInsert also turns off search_coverage_embeddings_insert, which refreshes the search
-// coverage row of each issue one at a time (search_coverage_issue_refresh): the tests that write
-// through cutBulk read no search coverage table.
-func cutBulkInsert(insert cutBulkStatement, keys string) []cutBulkStatement {
-	return []cutBulkStatement{
-		{`alter table embeddings disable trigger search_coverage_embeddings_insert`, nil},
-		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
-			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues,
-			disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`, nil},
+// cutBulkInsert also turns off the triggers of the older search upkeep that stand, one of which
+// refreshes the search coverage row of each issue one at a time (search_coverage_issue_refresh): the
+// tests that write through cutBulk read no search coverage table.
+func cutBulkInsert(insert cutBulkStatement, keys string, older []olderSearchTrigger) []cutBulkStatement {
+	statements := make([]cutBulkStatement, 0, 5+2*len(older))
+	for _, trigger := range older {
+		statements = append(statements, trigger.turn("disable"))
+	}
+	statements = append(statements,
+		cutBulkStatement{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
+			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues`, nil},
 		insert,
-		{`with enqueued as (
+		cutBulkStatement{`with enqueued as (
 			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
 			select 'issue', i.key, text.snapshot, encode(sha256(convert_to(text.snapshot, 'UTF8')), 'hex'), i.project_key
 			from issues i
@@ -541,12 +543,40 @@ func cutBulkInsert(insert cutBulkStatement, keys string) []cutBulkStatement {
 			returning 1
 		)
 		select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`, nil},
-		{cutBulkOwnerRepairs(keys), nil},
-		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
-			enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`, nil},
-		{`alter table embeddings enable trigger search_coverage_embeddings_insert`, nil},
+		cutBulkStatement{cutBulkOwnerRepairs(keys), nil},
+		cutBulkStatement{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
+			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues`, nil})
+	for _, trigger := range older {
+		statements = append(statements, trigger.turn("enable"))
 	}
+	return statements
+}
+
+type olderSearchTrigger struct{ Table, Name string }
+
+func (o olderSearchTrigger) turn(state string) cutBulkStatement {
+	return cutBulkStatement{"alter table " + pgx.Identifier{"public", o.Table}.Sanitize() + " " + state + " trigger " +
+		pgx.Identifier{o.Name}.Sanitize(), nil}
+}
+
+// standingOlderSearchTriggers reads the triggers from the catalog because a server drops them once
+// search upkeep is activated.
+func standingOlderSearchTriggers(t *testing.T, database *store.Store) []olderSearchTrigger {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select c.relname, g.tgname
+		from pg_catalog.pg_trigger g join pg_catalog.pg_class c on c.oid = g.tgrelid
+		where c.relnamespace = 'public'::regnamespace
+			and (c.relname, g.tgname) in (('embeddings', 'search_coverage_embeddings_insert'),
+				('issues', 'issues_embeddings_enqueue'), ('issues', 'search_coverage_issues_rows'))
+		order by c.relname, g.tgname`)
+	if err != nil {
+		t.Fatalf("read the older search upkeep's triggers before the bulk write: %v", err)
+	}
+	triggers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[olderSearchTrigger])
+	if err != nil {
+		t.Fatalf("read the older search upkeep's triggers: %v", err)
+	}
+	return triggers
 }
 
 func cutBulkOwnerRepairs(keys string) string {

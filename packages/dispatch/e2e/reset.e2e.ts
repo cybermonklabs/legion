@@ -5,6 +5,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { presentRegclassSql, recordedMigrationRegclassSql } from "./migration-tables";
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
 import { resetDatabase, tablesTheResetMisses } from "./reset";
 import { dateIssueBack, sqlLiteral } from "./seed";
@@ -106,6 +107,7 @@ async function builtIndex(name: string): Promise<string> {
   );
 }
 
+// SLOW(>=2s): Two concurrent index builds each scan the deliberately slow partition.
 test("a reset ends the backend of a reset its row gave up on, then empties the database", async () => {
   const holderName = "dispatch-e2e-reset-row-holder";
   const holder = spawnPsql(holderName);
@@ -122,6 +124,62 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     });
   }
   try {
+    await test.step("the resolver distinguishes absent retired tables from required tables", async () => {
+      const version = BigInt(await sql("select min(version) from public.schema_migrations"));
+      const present = "reset_migration_present";
+      const retired = "reset_migration_retired";
+      const future = "reset_migration_future";
+      const creators = new Map([
+        [present, -1n],
+        [retired, version],
+        [future, -1n],
+      ]);
+      try {
+        await sql(
+          `create temporary table ${present} (id bigint)`,
+          `create temporary table ${retired} (id bigint)`
+        );
+        expect(
+          await sql(
+            `select ${recordedMigrationRegclassSql([present], creators)} = ARRAY['${present}']::regclass[]`
+          ),
+          "an existing table is included even without its creating migration recorded"
+        ).toBe("t");
+        expect(
+          await sql(`select cardinality(${recordedMigrationRegclassSql([future], creators)})`),
+          "a table an older runtime has not created is not required"
+        ).toBe("0");
+        expect(
+          await sql(`select ${presentRegclassSql([retired])} = ARRAY['${retired}']::regclass[]`),
+          "an optional retired table is still included while it exists"
+        ).toBe("t");
+        await sql(`drop table ${retired}`);
+        expect(
+          await sql(`select cardinality(${presentRegclassSql([retired])})`),
+          "a retired table stays optional after its recorded creator has run"
+        ).toBe("0");
+        await expect(
+          sql(`select ${recordedMigrationRegclassSql([retired], creators)}`)
+        ).rejects.toThrow(/reset_migration_retired.*does not exist/s);
+        await expect(
+          sql(`select ${recordedMigrationRegclassSql(["reset_migration_unknown"], creators)}`)
+        ).rejects.toThrow(/reset_migration_unknown.*does not exist/s);
+      } finally {
+        await sql(`drop table if exists ${present}`, `drop table if exists ${retired}`);
+      }
+    });
+    await test.step("the census still refuses missing nonretired reset and kept tables", async () => {
+      for (const table of ["agent_read_tokens", "dashboard_assets"]) {
+        await sql("begin", `alter table public.${table} rename to reset_required_missing`);
+        try {
+          await expect(tablesTheResetMisses()).rejects.toThrow(
+            new RegExp(`${table}.*does not exist`, "s")
+          );
+        } finally {
+          await sql("rollback");
+        }
+      }
+    });
     await sql("insert into people (email) values ('carol')");
     await sql(
       `insert into podview_metric_refreshes (metric, attempted_at, held_until)
@@ -149,9 +207,47 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       `1/2 at 1, stamped 1 ${taskProgressRule}`
     );
     let switchRecord: string | undefined;
+    let activatedBeforeReset = "";
     if ((await sql("select to_regclass('public.search_upkeep_switched') is not null")) === "t") {
       await sql("insert into search_upkeep_switched default values on conflict do nothing");
       switchRecord = await sql("select xmin from search_upkeep_switched");
+      await expect
+        .poll(() => sql("select activated_at is not null from search_upkeep_state where id"), {
+          message: "the real server activates search upkeep before the reset",
+        })
+        .toBe("t");
+      activatedBeforeReset = await sql("select activated_at::text from search_upkeep_state where id");
+      expect(
+        await sql("select not public.search_upkeep_kept_triggers_stand()"),
+        "the permanently switched fixture no longer depends on legacy coverage upkeep"
+      ).toBe("t");
+      for (const table of [
+        "search_coverage_counts",
+        "search_coverage_deltas",
+        "search_coverage_issues",
+        "embedding_issue_sources",
+      ]) {
+        await sql(`drop table if exists public.${table}`);
+      }
+      expect(
+        await sql(`select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = 'public' and c.relname in (
+            'search_coverage_counts', 'search_coverage_deltas',
+            'search_coverage_issues', 'embedding_issue_sources')`),
+        "the reset will run with all four retired relations physically absent"
+      ).toBe("0");
+      await sql(
+        `insert into embedding_queue (kind, id, text_snapshot, content_hash, next_attempt_at)
+          values ('issue', '${pairsIssue}', 'Text the reset removes with its source',
+            'reset-queued-text', 'infinity')
+          on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot,
+            content_hash = excluded.content_hash, next_attempt_at = excluded.next_attempt_at`
+      );
+      expect(
+        await sql(`select exists(select from embedding_queue where kind = 'issue' and id = '${pairsIssue}')
+          and exists(select from issues where key = '${pairsIssue}')`),
+        "the fixture holds queued text and the source that the reset must empty together"
+      ).toBe("t");
     }
     holder.stdin.write(`select pg_advisory_lock(${key});\n`);
     await expect
@@ -241,6 +337,22 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
         await sql("select xmin from search_upkeep_switched"),
         "the reset kept the row that records the switch to search upkeep, not one the server wrote again"
       ).toBe(switchRecord);
+      expect(
+        await sql("select marking from search_upkeep_state where id"),
+        "the reset keeps source marking enabled after physical removal"
+      ).toBe("t");
+      expect(
+        await sql(`select count(*) from embedding_queue where kind = 'issue' and id = '${pairsIssue}'`),
+        "the reset removes queued text together with its deleted source"
+      ).toBe("0");
+      await expect
+        .poll(
+          () =>
+            sql(`select marking and activated_at > ${sqlLiteral(activatedBeforeReset)}::timestamptz
+              from search_upkeep_state where id`),
+          { message: "the real server reactivates search upkeep after the reset" }
+        )
+        .toBe("t");
     }
     expect(
       await tablesTheResetMisses(),

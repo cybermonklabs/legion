@@ -7,13 +7,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
-var (
-	AgeFillBatch     = ageFillBatch
-	ReconcilePending = reconcilePending
-)
+var AgeFillBatch = ageFillBatch
 
 type TestWorker struct{ runner }
 
@@ -38,19 +34,9 @@ func (w *TestWorker) BeforeBatchCommit(fn func(context.Context) error) { w.befor
 func (w *TestWorker) BeforeActivationFill(fn func(context.Context, pgx.Tx) error) {
 	w.beforeActivationFill = fn
 }
-func (w *TestWorker) BeforeReconcileWrite(fn func(context.Context) error) {
-	w.beforeReconcileWrite = fn
-}
-
-func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }
+func (w *TestWorker) BeforeWindowsDrop(fn func(context.Context) error) { w.beforeWindowsDrop = fn }
 
 func (w *TestWorker) MarkBatchSize(n int) { w.markBatchSize = n }
-
-func (w *TestWorker) MetHeldOwner(fn func()) { w.metHeldOwner = fn }
-
-func (w *TestWorker) AfterPendingBatch(fn func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error) {
-	w.afterPendingBatch = fn
-}
 
 func (w *TestWorker) ReadActivityFrom(relation string) { w.activity = relation }
 

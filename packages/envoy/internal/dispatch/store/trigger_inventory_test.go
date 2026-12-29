@@ -70,6 +70,7 @@ var droppedObjects = []string{
 	"relation search_coverage_counts",
 	"relation search_coverage_deltas",
 	"relation search_coverage_issues",
+	"relation embedding_issue_sources",
 	"column embeddings.next_attempt_at",
 	"column embeddings.attempt_count",
 	"column embeddings.confirmed_failures",
@@ -84,7 +85,7 @@ var droppedObjects = []string{
 const contractCatalog = `
 with kept_tables(oid) as (
   select oid from pg_class where relnamespace = 'public'::regnamespace
-    and relname in ('search_coverage_counts', 'search_coverage_deltas', 'search_coverage_issues')
+    and relname in ('search_coverage_counts', 'search_coverage_deltas', 'search_coverage_issues', 'embedding_issue_sources')
 )
 select 'trigger ' || c.relname || '.' || t.tgname
 from pg_trigger t join pg_class c on c.oid = t.tgrelid

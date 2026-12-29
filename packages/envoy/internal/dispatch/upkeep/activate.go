@@ -5,12 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,7 +22,17 @@ func lockInputs(ctx context.Context, tx pgx.Tx) error {
 	return store.ExecLockWait(ctx, tx, lockUpkeepInputs)
 }
 
+// activate starts the upkeep. Where only the older upkeep records some work it leaves marking off, since
+// nothing applies the marks of a database that cannot activate.
 func (r *runner) activate(ctx context.Context) error {
+	err := r.tryActivation(ctx)
+	if errors.Is(err, store.ErrOlderUpkeepOwed) {
+		return errors.Join(err, r.stopMarking(ctx))
+	}
+	return err
+}
+
+func (r *runner) tryActivation(ctx context.Context) error {
 	if err := r.write(ctx, func(tx pgx.Tx) error {
 		if err := lockState(ctx, tx); err != nil {
 			return err
@@ -36,6 +44,9 @@ func (r *runner) activate(ctx context.Context) error {
 		if g.On || !g.canStart {
 			return errGateChanged
 		}
+		if err := requireOlderUpkeepSettled(ctx, tx); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `update search_upkeep_state set marking = true, holder = $1 where id`, r.holder)
 		return err
 	}); err != nil {
@@ -44,8 +55,8 @@ func (r *runner) activate(ctx context.Context) error {
 	if err := r.awaitWriters(ctx); err != nil {
 		return err
 	}
-	if err := r.reconcile(ctx); err != nil {
-		return fmt.Errorf("reconcile the earlier search queue: %w", err)
+	if err := r.dropRemovedWindows(ctx); err != nil {
+		return fmt.Errorf("drop the queued windows whose text is gone: %w", err)
 	}
 	for {
 		done, err := r.fillAges(ctx)
@@ -57,6 +68,34 @@ func (r *runner) activate(ctx context.Context) error {
 		}
 	}
 	return r.fillCounts(ctx)
+}
+
+// requireOlderUpkeepSettled runs in a savepoint of tx, which PlanByKey ends with.
+func requireOlderUpkeepSettled(ctx context.Context, tx pgx.Tx) error {
+	probe, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := probe.Exec(ctx, PlanByKey); err != nil {
+		return err
+	}
+	if err := store.RequireOlderUpkeepSettled(ctx, probe); err != nil {
+		return err
+	}
+	return probe.Rollback(ctx)
+}
+
+func (r *runner) stopMarking(ctx context.Context) error {
+	if err := r.write(ctx, func(tx pgx.Tx) error {
+		if err := lockState(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update search_upkeep_state set marking = false where id and marking and activated_at is null`)
+		return err
+	}); err != nil {
+		return err
+	}
+	return r.gateOff(ctx)
 }
 
 func (r *runner) awaitWriters(ctx context.Context) error {
@@ -117,11 +156,6 @@ func (r *runner) requireActivation(ctx context.Context, tx pgx.Tx, lock bool) er
 
 type item struct{ kind, id string }
 
-type pendingKey struct {
-	at pgtype.Timestamptz
-	item
-}
-
 var windowKindAlternation = func() string {
 	kinds := strings.Split(strings.Trim(refs.WindowKinds, "()"), ",")
 	for i, kind := range kinds {
@@ -130,222 +164,84 @@ var windowKindAlternation = func() string {
 	return strings.Join(kinds, "|")
 }()
 
-var reconcilePending = `select next_attempt_at, kind, id from embeddings
-	where (next_attempt_at, kind, id) > ($1, $2, $3)
-	  and kind ~ '^(issue|` + windowKindAlternation + `)$'
-	  and embedded_hash is distinct from content_hash and not dead
-	order by next_attempt_at, kind, id limit $4`
+// queuedWindows marks as removed a queued window without a row of embeddings. Until the switch each
+// writer of a queued window also writes that row, so its text was removed by a writer that left the
+// queue alone. After the switch the queue alone may hold a window. The lookup is a scalar subquery
+// because PostgreSQL may answer an exists there from a hash of the whole of embeddings.
+var queuedWindows = `select q.kind, q.id, (select true from embeddings e where e.kind = q.kind and e.id = q.id) is null
+	from (select kind, id from embedding_queue
+		where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'
+		order by kind, id limit $3) q
+	order by q.kind, q.id`
 
-var reconcileItems = `with dead_windows as (
-	select kind, id from embeddings
-	where (kind, id) > ($1, $2)
-	  and kind ~ '^(` + windowKindAlternation + `)$'
-	  and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash) and dead
-	order by kind, id limit $3
-), dead_issues as (
-	select 'issue'::text as kind, key as id from search_coverage_issues
-	where ('issue'::text, key) > ($1, $2) and has_text and not matched and dead
-	order by key limit $3
-), queued as (
-	select kind, id from embedding_queue where (kind, id) > ($1, $2) order by kind, id limit $3
-)
-select kind, id from (
-	select * from dead_windows union select * from dead_issues union select * from queued
-) candidates order by kind, id limit $3`
+const deleteRemovedWindows = `delete from embedding_queue q
+	using unnest($1::text[], $2::text[]) k(kind, id)
+	where q.kind = k.kind and q.id = k.id
+	  and not exists (select from embeddings e where e.kind = q.kind and e.id = q.id)`
 
-func (r *runner) reconcile(ctx context.Context) error {
-	pending := pendingKey{at: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
-	waited := false
-	for {
-		var last pendingKey
-		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
-			rows, err := tx.Query(ctx, reconcilePending, pending.at, pending.kind, pending.id, r.reconcileLimit())
-			if err != nil {
-				return nil, err
-			}
-			items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (item, error) {
-				err := row.Scan(&last.at, &last.kind, &last.id)
-				return last.item, err
-			})
-			if err != nil || len(items) == 0 {
-				return nil, err
-			}
-			slices.SortFunc(items, func(a, b item) int {
-				return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
-			})
-			return items, nil
-		})
-		if errors.Is(err, errOwnersHeld) {
-			if err := r.waitForOwners(ctx, &waited); err != nil {
-				return err
-			}
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !found {
-			break
-		}
-		pending, waited = last, false
-		if r.afterPendingBatch != nil {
-			if err := r.afterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
-				return err
-			}
-		}
-	}
+var errWindowOwnerHeld = errors.New("another writer holds the owner lock of a queued window whose text is gone, so the activation starts again at the next poll")
+
+func (r *runner) dropRemovedWindows(ctx context.Context) error {
 	for cursor := (item{}); ; {
-		var last item
-		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
-			rows, err := tx.Query(ctx, reconcileItems, cursor.kind, cursor.id, r.reconcileLimit())
-			if err != nil {
-				return nil, err
-			}
-			items, err := collectItems(rows)
-			if err == nil && len(items) != 0 {
-				last = items[len(items)-1]
-			}
-			return items, err
-		})
-		if errors.Is(err, errOwnersHeld) {
-			if err := r.waitForOwners(ctx, &waited); err != nil {
-				return err
-			}
-			continue
-		}
-		if err != nil || !found {
+		last, err := r.dropRemovedWindowsAfter(ctx, cursor)
+		if err != nil || last == (item{}) {
 			return err
 		}
-		cursor, waited = last, false
+		cursor = last
 	}
 }
 
-func (r *runner) reconcileLimit() int {
-	return cmp.Or(r.reconcileBatchSize, batchSize)
-}
-
-var errOwnersHeld = errors.New("another writer holds an owner lock of the reconcile's page")
-
-func (r *runner) waitForOwners(ctx context.Context, waited *bool) error {
-	if !*waited {
-		*waited = true
-		r.Logger.Info("dispatch upkeep: a reconcile page holds an item whose owner another writer holds; the reconcile takes none of the page's owners and reads the page again each second until it can take them all")
-	}
-	if r.metHeldOwner != nil {
-		r.metHeldOwner()
-	}
-	timer := time.NewTimer(pollInterval)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	case <-timer.C:
-		return nil
-	}
-}
-
-func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (bool, error) {
-	var found bool
-	err := r.write(ctx, func(tx pgx.Tx) error {
+// dropRemovedWindowsAfter returns the last window it read after cursor, or the zero item at the queue's end.
+func (r *runner) dropRemovedWindowsAfter(ctx context.Context, cursor item) (last item, err error) {
+	err = r.write(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
-		if err := lockReconcileIssues(ctx, tx); err != nil {
-			return err
-		}
 		kept, err := KeptTriggers(ctx, tx)
 		if err != nil || !kept {
 			return err
 		}
-		items, err := read(tx)
-		if err != nil || len(items) == 0 {
-			return err
-		}
-		found = true
-		kinds, ids, slots := itemInputs(items)
-		owners, err := reconcileOwners(ctx, tx, kinds, ids)
+		rows, err := tx.Query(ctx, queuedWindows, cursor.kind, cursor.id, batchSize)
 		if err != nil {
 			return err
 		}
-		took, err := store.TryLockOwners(ctx, tx, owners...)
+		var removed []item
+		var gone bool
+		if _, err := pgx.ForEachRow(rows, []any{&last.kind, &last.id, &gone}, func() error {
+			if gone {
+				removed = append(removed, last)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		kinds, ids, slots := itemInputs(removed)
+		taken, err := TakeItemOwners(ctx, tx, kinds, ids)
 		if err != nil {
 			return err
 		}
-		if len(took) != len(owners) {
-			return errOwnersHeld
-		}
-		if err := lockReconcileEmbeddings(ctx, tx); err != nil {
-			return err
+		if len(taken) != len(removed) {
+			return errWindowOwnerHeld
 		}
 		if err := LockSlots(ctx, tx, slots...); err != nil {
 			return err
 		}
-		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
-			return err
-		}
-		if r.beforeReconcileWrite != nil {
-			if err := r.beforeReconcileWrite(ctx); err != nil {
+		if r.beforeWindowsDrop != nil {
+			if err := r.beforeWindowsDrop(ctx); err != nil {
 				return err
 			}
 		}
 		if err := r.requireActivation(ctx, tx, true); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, reconcileQueue, kinds, ids, OwnSources)
+		_, err = tx.Exec(ctx, deleteRemovedWindows, kinds, ids)
 		return err
 	})
-	return found, err
+	return last, err
 }
-
-func lockReconcileIssues(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `lock table issues in access share mode`)
-}
-
-func lockReconcileEmbeddings(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `lock table embeddings in access share mode`)
-}
-
-func lockReconcileVectors(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
-	return store.ExecLockWait(ctx, tx, `select e.kind, e.id from embeddings e
-		join unnest($1::text[], $2::text[]) as k(kind, id) using (kind, id)
-		order by e.kind, e.id for share of e`, kinds, ids)
-}
-
-const reconcileQueue = `with candidates as materialized (
-	select k.kind, k.id from unnest($1::text[], $2::text[]) as k(kind, id)
-	where k.kind <> 'issue' or not exists (
-		select from search_upkeep_marks m
-		where m.source = any($3) and m.source = 'issue_text' and m.key = k.id
-	)
-), pending as materialized (
-	select e.kind, e.id, e.text_snapshot, e.content_hash, e.covers, e.project_key,
-		e.attempt_count, e.confirmed_failures, e.next_attempt_at, e.dead, e.dead_model, e.pending_since
-	from embeddings e join candidates k using (kind, id)
-	where e.embedded_hash is distinct from e.content_hash
-), removed as (
-	delete from embedding_queue q using candidates k where q.kind = k.kind and q.id = k.id
-	and not exists (select from pending p where p.kind = k.kind and p.id = k.id)
-)
-insert into embedding_queue as q (kind, id, text_snapshot, content_hash, covers, project_key,
-	attempt_count, confirmed_failures, next_attempt_at, dead, dead_model, pending_since)
-select kind, id, text_snapshot, content_hash, covers, project_key, attempt_count,
-	confirmed_failures, next_attempt_at, dead, dead_model, coalesce(pending_since, now())
-from pending order by kind, id
-on conflict (kind, id) do update set
-	text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
-	covers = excluded.covers, project_key = excluded.project_key,
-	attempt_count = case when q.content_hash = excluded.content_hash then q.attempt_count else excluded.attempt_count end,
-	confirmed_failures = case when q.content_hash = excluded.content_hash then q.confirmed_failures else excluded.confirmed_failures end,
-	next_attempt_at = case when q.content_hash = excluded.content_hash then greatest(q.next_attempt_at, excluded.next_attempt_at) else excluded.next_attempt_at end,
-	pending_since = case when q.content_hash = excluded.content_hash then q.pending_since else excluded.pending_since end,
-	dead = excluded.dead or (q.content_hash = excluded.content_hash and q.dead),
-	dead_model = case when excluded.dead or q.content_hash <> excluded.content_hash then excluded.dead_model else q.dead_model end
-where q.content_hash <> excluded.content_hash or excluded.next_attempt_at > q.next_attempt_at
-   or (excluded.dead and (not q.dead or q.dead_model is distinct from excluded.dead_model))
-   or (q.covers, q.project_key) is distinct from (excluded.covers, excluded.project_key)`
 
 func collectItems(rows pgx.Rows) ([]item, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (item, error) {
@@ -362,22 +258,6 @@ func itemInputs(items []item) ([]string, []string, []Slot) {
 		kinds[i], ids[i], slots[i] = item.kind, item.id, ItemSlot(item.kind, item.id)
 	}
 	return kinds, ids, slots
-}
-
-func reconcileOwners(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]store.Owner, error) {
-	owners, err := ItemOwners(ctx, tx, kinds, ids)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[store.Owner]bool, len(owners))
-	distinct := owners[:0]
-	for _, owner := range owners {
-		if owner.Key != "" && !seen[owner] {
-			seen[owner] = true
-			distinct = append(distinct, owner)
-		}
-	}
-	return distinct, nil
 }
 
 var ageFillBatch = `select kind, id from embeddings
@@ -488,6 +368,9 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	if err := r.requireActivation(ctx, tx, false); err != nil {
+		return err
+	}
+	if err := requireOlderUpkeepSettled(ctx, tx); err != nil {
 		return err
 	}
 	for _, statement := range []string{

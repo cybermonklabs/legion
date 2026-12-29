@@ -53,7 +53,7 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 // Every write of the mixed run crosses a stop of the work before a batch's commit: the run's writes
 // and an issue no later write touches cross one, then the restarted worker stops after one commit,
 // and the embedder's stored results and dead mark cross another. The embedder runs after a committed
-// drain because, with the kept triggers dropped, only a batch queues the issues it embeds.
+// drain because only a batch queues the issues it embeds.
 func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
@@ -205,11 +205,9 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 	return windows
 }
 
-// storeAndMarkDead has the embedder store a vector for every queued item and mark rejected dead,
-// and returns the embedder's identity.
-func (f *fixture) storeAndMarkDead(t *testing.T, rejected model.Issue) string {
+// embedding takes the embedding queue's hold until the test ends and returns the queue's dependencies.
+func (f *fixture) embedding(t *testing.T, embedder embed.Embedder) embedqueue.Deps {
 	t.Helper()
-	dev := badVectorEmbedder{Embedder: embed.NewDev()}
 	leases := storetest.RawLeases(t, f.Pool)
 	id := uuid.New()
 	hold, err := duty.TryHold(t.Context(), leases, embedqueue.HoldName, id, duty.HoldOptions{
@@ -220,8 +218,17 @@ func (f *fixture) storeAndMarkDead(t *testing.T, rejected model.Issue) string {
 		t.Fatal("the embedding hold was not available")
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	return embedqueue.Deps{Store: f.Store, Embedder: embedder, Holder: id, Leases: leases}
+}
+
+// storeAndMarkDead has the embedder store a vector for every queued item and mark rejected dead,
+// and returns the embedder's identity.
+func (f *fixture) storeAndMarkDead(t *testing.T, rejected model.Issue) string {
+	t.Helper()
+	dev := badVectorEmbedder{Embedder: embed.NewDev()}
+	deps := f.embedding(t, dev)
 	for range retry.DeadLetterAttempts {
-		_, _, _, _, err := embedqueue.ProcessBatch(t.Context(), embedqueue.Deps{Store: f.Store, Embedder: dev, Holder: id, Leases: leases})
+		_, _, _, _, err := embedqueue.ProcessBatch(t.Context(), deps)
 		must(t, err)
 		exec(t, f.Pool, `update embedding_queue set next_attempt_at=now() where not dead`)
 	}

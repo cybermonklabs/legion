@@ -182,3 +182,11 @@ export function recordedMigrationRegclassSql(
     FROM (VALUES ${byMigration.join(", ")}) AS entry(table_name, migration_version)
   ), NULL))`;
 }
+
+export function presentRegclassSql(tables: readonly string[]): string {
+  const names = tables.map((table) => `'${table.replaceAll("'", "''")}'`).join(", ");
+  return `ARRAY(
+    SELECT to_regclass(present.table_name)
+      FROM unnest(ARRAY[${names}]::text[]) AS present(table_name)
+      WHERE to_regclass(present.table_name) IS NOT NULL)`;
+}

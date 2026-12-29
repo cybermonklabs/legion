@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -187,44 +189,89 @@ func TestWindowOnlyReadyPullRequestsHoldConflictingWork(t *testing.T) {
 
 func TestWindowSnapshotReadsEachEffectiveRankAcrossProjects(t *testing.T) {
 	t.Parallel()
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.Issue("OTHER-10", "OTHER", -1, "0010")
-	h.Issue("BETA-95", "BETA", -1, "0095")
-	h.Issue("ACME-90", "ACME", -1, "0090")
-	h.Issue("ACME-50", "ACME", -1, "0050")
-	h.Issue("OTHER-1", "OTHER", -1, "0001")
-	h.Issue("ACME-60", "ACME", -1, "0060")
-	h.Issue("ACME-70", "ACME", -1, "0070")
-	h.BlockedBy("OTHER-10", "BETA-95")
-	h.BlockedBy("BETA-95", "ACME-90")
-	h.BlockedBy("OTHER-1", "ACME-60")
-	h.Done("OTHER-1")
-	h.Dependents("ACME-70", "FAN", deliveryrank.MaxClosure+1)
-	base := h.Origin.SHA("main")
-	for n, issue := range map[int]string{1: "ACME-90", 2: "ACME-50", 3: "ACME-60", 4: "ACME-70"} {
-		head := h.Commit(base, issue, map[string]string{issue + ".txt": issue + "\n"})
-		h.Open(n, issue, head, issue, "main")
-		h.ApproveUnread(n, head)
-	}
-	h.Refresh()
-	snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ranks := map[int]mergewindow.DeliveryRank{}
-	for _, p := range snapshot.PullRequests {
-		ranks[p.Number] = p.Rank
-	}
-	for n, want := range map[int][2]string{1: {"ACME-90", "OTHER-10"}, 2: {"ACME-50", "ACME-50"}, 3: {"ACME-60", "ACME-60"}} {
-		if r := ranks[n]; !r.Known || !r.HasIssue || r.IssueKey != want[0] || r.Ranked.Own.Issue != want[0] || r.Ranked.Effective.Issue != want[1] {
-			t.Fatalf("#%d's rank = %+v; want %s at the effective rank of %s", n, r, want[0], want[1])
-		}
-	}
-	if r := ranks[1]; r.Project != "ACME" || r.Ranked.Effective.Project != "OTHER" || r.Ranked.Effective.Board != "0010" {
-		t.Fatalf("#1's rank = %+v; want ACME's issue at OTHER-10's board rank 0010", r)
-	}
-	if r := ranks[4]; r.Known || r.Unread != "the delivery rank of the Dispatch issue of #4 (the dependency closure exceeds the delivery rank issue limit)" {
-		t.Fatalf("#4's rank = %+v; want it unread, naming #4 and the closure's bound and no issue key", r)
+	for _, schema := range []string{"retained", "removed"} {
+		t.Run(schema, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			if schema == "removed" {
+				if _, err := database.Pool.Exec(t.Context(), `update search_upkeep_state
+					set marking = true, activated_at = now() where id`); err != nil {
+					t.Fatalf("record activation before the removal fixture: %v", err)
+				}
+				if _, err := database.Pool.Exec(t.Context(), kepttriggers.DropSQL); err != nil {
+					t.Fatalf("remove the legacy objects: %v", err)
+				}
+				if standing, err := store.RetiredUpkeepStanding(t.Context(), database.Pool); err != nil || len(standing) != 0 {
+					t.Fatalf("the full removal fixture retains %q (%v)", standing, err)
+				}
+			}
+			var switched bool
+			if err := database.Pool.QueryRow(t.Context(), `select public.search_upkeep_has_switched()`).Scan(&switched); err != nil || switched != (schema == "removed") {
+				t.Fatalf("%s fixture's permanent switch = %t (%v)", schema, switched, err)
+			}
+			const triggerStates = `select coalesce(string_agg(tgname || ':' || tgenabled::text, ',' order by tgname), '')
+				from pg_catalog.pg_trigger where tgrelid = 'public.issues'::regclass
+					and tgname in ('issues_embeddings_enqueue', 'search_coverage_issues_rows')`
+			var before string
+			if err := database.Pool.QueryRow(t.Context(), triggerStates).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			wantTriggers := "issues_embeddings_enqueue:O,search_coverage_issues_rows:O"
+			if schema == "removed" {
+				wantTriggers = ""
+			}
+			if before != wantTriggers {
+				t.Fatalf("%s fixture's legacy issue triggers = %q, want %q", schema, before, wantTriggers)
+			}
+			h := mergewindowtest.NewHarness(t, database)
+			h.Issue("OTHER-10", "OTHER", -1, "0010")
+			h.Issue("BETA-95", "BETA", -1, "0095")
+			h.Issue("ACME-90", "ACME", -1, "0090")
+			h.Issue("ACME-50", "ACME", -1, "0050")
+			h.Issue("OTHER-1", "OTHER", -1, "0001")
+			h.Issue("ACME-60", "ACME", -1, "0060")
+			h.Issue("ACME-70", "ACME", -1, "0070")
+			h.BlockedBy("OTHER-10", "BETA-95")
+			h.BlockedBy("BETA-95", "ACME-90")
+			h.BlockedBy("OTHER-1", "ACME-60")
+			h.Done("OTHER-1")
+			h.Dependents("ACME-70", "FAN", deliveryrank.MaxClosure+1)
+			var after string
+			if err := database.Pool.QueryRow(t.Context(), triggerStates).Scan(&after); err != nil || after != before {
+				t.Fatalf("the bulk fixture changed legacy trigger states from %q to %q (%v)", before, after, err)
+			}
+			var bulkEmbeddings int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from embeddings
+				where kind = 'issue' and id like 'FAN-%'`).Scan(&bulkEmbeddings); err != nil || bulkEmbeddings != 0 {
+				t.Fatalf("the bulk fixture wrote %d legacy issue embeddings, want none (%v)", bulkEmbeddings, err)
+			}
+			base := h.Origin.SHA("main")
+			for n, issue := range map[int]string{1: "ACME-90", 2: "ACME-50", 3: "ACME-60", 4: "ACME-70"} {
+				head := h.Commit(base, issue, map[string]string{issue + ".txt": issue + "\n"})
+				h.Open(n, issue, head, issue, "main")
+				h.ApproveUnread(n, head)
+			}
+			h.Refresh()
+			snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ranks := map[int]mergewindow.DeliveryRank{}
+			for _, p := range snapshot.PullRequests {
+				ranks[p.Number] = p.Rank
+			}
+			for n, want := range map[int][2]string{1: {"ACME-90", "OTHER-10"}, 2: {"ACME-50", "ACME-50"}, 3: {"ACME-60", "ACME-60"}} {
+				if r := ranks[n]; !r.Known || !r.HasIssue || r.IssueKey != want[0] || r.Ranked.Own.Issue != want[0] || r.Ranked.Effective.Issue != want[1] {
+					t.Fatalf("#%d's rank = %+v; want %s at the effective rank of %s", n, r, want[0], want[1])
+				}
+			}
+			if r := ranks[1]; r.Project != "ACME" || r.Ranked.Effective.Project != "OTHER" || r.Ranked.Effective.Board != "0010" {
+				t.Fatalf("#1's rank = %+v; want ACME's issue at OTHER-10's board rank 0010", r)
+			}
+			if r := ranks[4]; r.Known || r.Unread != "the delivery rank of the Dispatch issue of #4 (the dependency closure exceeds the delivery rank issue limit)" {
+				t.Fatalf("#4's rank = %+v; want it unread, naming #4 and the closure's bound and no issue key", r)
+			}
+		})
 	}
 }
 

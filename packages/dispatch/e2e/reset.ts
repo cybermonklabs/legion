@@ -7,7 +7,11 @@ import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
-import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
+import {
+  presentRegclassSql,
+  recordedMigrationRegclassSql,
+  scanMigrationTableCreators,
+} from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -110,11 +114,9 @@ const tables = [
   "search_items",
   "search_items_queue",
   "search_term_queue",
-  "search_coverage_issues",
   "document_search",
   "search_records",
   "embeddings",
-  "embedding_issue_sources",
   "embedding_window_states",
   "embedding_window_membership_owed",
   "embeddings_write_counts",
@@ -218,6 +220,8 @@ const tables = [
 ];
 
 const tablesIfPresent = [
+  "search_coverage_issues",
+  "embedding_issue_sources",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -259,10 +263,7 @@ function recordedTables(names: readonly string[]): string {
 
 function truncated(): string {
   return `WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(${recordedTables(tables)} || ARRAY(
-            SELECT to_regclass(present.table_name)
-              FROM unnest(ARRAY[${tablesIfPresent.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
-              WHERE to_regclass(present.table_name) IS NOT NULL))
+          SELECT unnest(${recordedTables(tables)} || ${presentRegclassSql(tablesIfPresent)})
           UNION
           SELECT c.conrelid::regclass
             FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
@@ -306,7 +307,7 @@ const keptBuildAssets =
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
 const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
+  "the search coverage counts (migration 20261124011834): until the database first switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
 const keptWordCounts =
   "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
@@ -370,8 +371,6 @@ const kept: Readonly<Record<string, string>> = {
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
   release_pass_receipts:
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
-  search_coverage_counts: keptCoverageCounts,
-  search_coverage_deltas: keptCoverageCounts,
   search_word_counts: keptWordCounts,
   search_word_projects: keptWordCounts,
   text_trees:
@@ -400,9 +399,14 @@ const kept: Readonly<Record<string, string>> = {
   refs_one_source_seed_cursor:
     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
   qualified_need_legacy_instances:
-    "runtime identities below block schema 25, recorded by the trigger on server_processes registration (migration 20261228190652_qualified_need_activation) and intentionally retained after that registry row ends: the deployer's fence compares its inventory with this list, and no row is a scenario's",
+    "each process below block schema 25 recorded by the trigger on server_processes registration (migration 20261228190652_qualified_need_activation), intentionally retained even after stale server_processes rows are pruned until the deployment owner certifies their departure: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
   qualified_need_activation:
     "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
+};
+
+const keptIfPresent: Readonly<Record<string, string>> = {
+  search_coverage_counts: keptCoverageCounts,
+  search_coverage_deltas: keptCoverageCounts,
 };
 
 const slowStatementMs = 1000;
@@ -679,7 +683,7 @@ export async function resetDatabase(): Promise<void> {
 
 export async function tablesTheResetMisses(): Promise<string[]> {
   const emptiedParents = recordedTables(rowLocked);
-  const keptTables = recordedTables(Object.keys(kept));
+  const keptTables = `(${recordedTables(Object.keys(kept))} || ${presentRegclassSql(Object.keys(keptIfPresent))})`;
   const missed = await sql(
     `${truncated()}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

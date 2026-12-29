@@ -415,6 +415,23 @@ Queue `refs.ClearExcerpts` after the index gives its bound back, because it wait
 The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
 
+## Retiring the older search upkeep
+
+Search-upkeep retirement is store-owned and runs after the server serves, outside schema migrations.
+It requires both the permanent switch and current activation; clearing temporary activation never removes the permanent record.
+An unswitched database with work recorded only by the older upkeep must finish activation on the conditional-function release before the retiring release can activate it.
+
+Every live build and permitted rollback target must already hold the conditional-function release's removal fence.
+The worker cannot establish that deployment condition from the database.
+Older-work transactions hold `search_upkeep_switched` in row-share mode; retirement takes it exclusively before any other table lock and rechecks activation under it.
+Read-committed rechecks let a waiting transaction observe a retirement that committed before it acquired the fence.
+
+The four old indexes are dropped concurrently before the table changes.
+Each later transaction touches one request-written table, with a one-second lock timeout and five-second client and server transaction deadlines.
+The worker retries deferred steps without undoing completed steps.
+It drops `embedding_issue_sources` after the old retry columns so a coherent exporter can distinguish complete removal from an unsupported partial shape.
+The permanent record, marking, queue, slots, ages and new counts remain.
+
 ## Retired indexes
 
 Once no statement of a release reads an index, a later release can retire it, unless it is unique, backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.

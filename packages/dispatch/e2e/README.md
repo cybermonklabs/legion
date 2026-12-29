@@ -166,10 +166,13 @@ beside its name (`kept`). A migration that adds a table puts it in one of them: 
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included, and counts a partition of a table the reset empties as covered.
 The required root, `rowLocked` and kept lists also cover older server builds.
-A missing listed table is skipped only when one checked-out migration creates it and `public.schema_migrations` does not record that version.
+A missing required table is skipped only when one checked-out migration creates it and `public.schema_migrations` does not record that version.
 A later recorded version does not prove that an earlier one ran, since migrations can merge out of order.
 An existing listed table is always included, even when its creating version is not recorded.
-A missing table whose version is recorded, or whose creator is not unique, still fails with its name.
+A missing required table whose version is recorded, or whose creator is not unique, still fails with its name.
+The explicit optional lists also cover relations that runtime retirement can remove after their creating migration ran.
+For search upkeep, these are `search_coverage_issues`, `embedding_issue_sources`, `search_coverage_counts` and `search_coverage_deltas`; their absence changes no required-table check.
+The reset preserves the permanent `search_upkeep_switched` row while emptying queued text with its source rows and invalidating temporary activation for the next fill.
 
 Search reads `search_items`, which the server's search items worker fills from the live tables when the write's commit notifies it, at most one pass a second, so a write becomes searchable shortly after its commit, not at once.
 A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item up to five seconds.

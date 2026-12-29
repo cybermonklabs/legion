@@ -81,7 +81,6 @@ const (
 	jobPushSender
 	jobDeliveryIntakes
 	jobLegionIntake
-	jobSearchCoverageCounts
 	jobSearchUpkeep
 	jobSearchUpkeepRecount
 	jobSuggestionOutcomeSweep
@@ -167,7 +166,6 @@ var jobs = [...]struct {
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
-	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
 	jobSearchUpkeep:                   {"search upkeep", workerRole, upkeep.LeaseCallers(), []string{upkeep.HoldName}},
 	jobSearchUpkeepRecount:            {"search upkeep recount", workerRole, nil, nil},
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},

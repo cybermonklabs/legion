@@ -639,22 +639,37 @@ Bazel supplies `dispatch-migrate`, PostgreSQL 18 with pgvector and pg_textsearch
 A missing migration binary fails under Bazel and CI rather than skipping.
 The ordinary `copy` tests separately cover the copy runner.
 
-The real-server proof is separate from that standalone target and from `--list`.
-It requires a switched server binary and its matching source tree with the real migrations; synthetic restore migrations cannot substitute for either.
-With those binaries already built, run from the repository root:
+The real-server proofs are separate targets, and `--list` does not name them:
+
+```bash
+bazel test //scripts/search-measure:unittest_corpus_server_test --test_output=all
+```
+
+They use no schema fixture: each restores with this tree's own migrations and starts this tree's production `envoy-dispatch` with the local dev embedder.
+With the binaries already built, run them from the repository root:
 
 ```bash
 PGBIN=/absolute/path/to/postgresql18/bin \
 SEARCH_MEASURE_TEST_DISPATCH_MIGRATE=/absolute/path/to/dispatch-migrate \
 SEARCH_MEASURE_TEST_DISPATCH=/absolute/path/to/envoy-dispatch \
-SEARCH_MEASURE_TEST_SERVER_TREE=/absolute/path/to/source \
   bash scripts/search-measure/unittest.test.sh corpus-server
 ```
 
-The proof restores a combined dump with an old issue vector and newer waiting issue text, preserves the queue through an identity reset, and starts the actual switched server with the local dev embedder.
-It calls the real `CopyJob.coverage` stage, checks the newly stored vector's text/hash/model and the emptied queue, and requires current coverage.
-On the same live server its legacy-log-only control must time out without making a coverage request; the fixed stage must succeed again.
-This test exercises the server after contraction; it is not evidence that the producer's exported snapshot is coherent.
+Each proof restores a combined dump with an old issue vector and newer waiting issue text, preserves the queue through the real identity reset, and then starts the server.
+It runs the real `CopyJob.coverage` stage and requires the exact coverage counts, the stored text, hash, model and vector, and an empty queue.
+
+- `switched` also waits for the old recount log line alone on the live server.
+  That wait must time out without making a coverage request, and the real stage must then succeed again.
+- `removed_live` first lets the server itself remove the older upkeep, and requires the catalog to hold none of it before the identity reset and after the coverage stage.
+- `removed_dump` takes the real `pg_dump` of such a database and restores it.
+  The restore replays the migrations, so the copy holds the older upkeep again.
+  The first server started on the copy activates and is covered; the second removes the older upkeep, and coverage must still be exact.
+
+A server removes the older upkeep only after activation: it tries once it serves, and then each minute.
+So the removal proofs mark the restored source as activated before they start its first server, and start a second server on the restored copy.
+They do not test the one-minute retry.
+The tests shorten only the copy Job's own pause between coverage reads.
+They are not evidence that the producer's exported snapshot is coherent.
 Producer and restore integration must separately exercise the actual exporter output: every allowlisted table shares one snapshot, `embeddings.sql.gz` groups the queue and permanent record only when that snapshot has the record table, and `schema_migrations.sql.gz` is uploaded last.
 
 ### Refusals before Kubernetes

@@ -132,26 +132,20 @@ Block windows give a passage late in a long document its own vector rather than 
 Before the active identity's repair drops another identity's vectors of text that is not blank, or retries its dead rows of such text that has not changed, the configured embedder must answer successfully, through the queue or a canary.
 Otherwise a bad deployment name or credential could remove the only available vectors.
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
-It also keeps recording issues' inputs, because until a run records an issue's new ones, later changes of its embeddings row can build and hash its text.
-Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
-A migration that changes `issue_embedding_text` or `issue_embedding_spec` must empty `embedding_issue_sources` in that migration, and then refresh every row of `search_coverage_issues` in the same release.
-Both record the inputs of that text, not the functions that make it, so a refresh before the emptying counts old vectors as current.
-An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process with an embedder starts, and again after a failed one.
-Coverage repair runs separately from queue draining so a large repair does not stop the queue embedding rows already added.
+An issue written with its embedding triggers disabled is queued from its current title and primary spec by the coverage repair.
+The repair and queue drain run separately so a large repair does not stop rows already queued from embedding.
 The queue's two loops each take a connection mark of their own (`poolguard.ForConcurrentRead`), because the pool refuses a second connection to a caller whose mark says that it holds one, and loops that shared a mark would refuse each other while either had a cursor open.
 
 Counts run even without an embedder because counted writes do not depend on embedding being configured.
-Coverage deltas avoid making every write contend on the same counter row.
-The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
-After such writes, the report can count too many or too few items until the next recount ends.
-A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
-A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings`, which repeats both.
-Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
+Before the permanent switch, coverage combines the older base counts with committed deltas; the existing upkeep worker folds those deltas every ten seconds plus less than one second of jitter.
+That fold stops permanently once the worker observes the switch and is fenced against physical removal.
+The pre-switch worker performs no whole-source recount or source-record repair.
+After activation, coverage combines the new counts with committed unapplied marks and reads oldest-wait ages through their indexes.
+The daily new-upkeep recount includes writes made with triggers disabled or under `session_replication_role = replica`.
+After such writes, counts can remain inaccurate until that recount finishes.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
-Keep the window-kind regex without a common fixed prefix so a btree on kind cannot select the recount's rows.
-Do not choose that plan from table statistics: hash equality within a row and stale visibility estimates can select far slower scans.
-The coverage report and the window recount disable sort, parallel workers and JIT so estimates do not introduce a sorted aggregate, a slower parallel plan or compilation work absent from their measurements.
-Index scans remain enabled because oldest-wait probes need the first matching index entry.
+The coverage read keeps sort, parallel workers and JIT off so estimates do not introduce work absent from its measurements.
+The pre-switch read retains its bitmap budget and indexed age predicates; the active read disables bitmap scans.
 
 A queue must start after its process registers so processes starting with different embedders agree on one active identity rather than dropping each other's vectors.
 A process with a different identity can return keyword-only results without a degradation mark because search compares only vectors of its own identity.
@@ -169,11 +163,10 @@ The fill rereads a held event horizon because a transaction that rolls back send
 A missed hold-release notification costs a process that waits for the fill's hold the time until its next try; a holder that died is replaced only when its hold expires.
 The keyword-history fill's lease-pool reservations keep a batch from waiting behind requests and its hold renewal from waiting behind a batch.
 
-Coverage fold and recount take one transaction-scoped lock, so a fold cannot add deltas to a base that the recount is replacing, and two processes take turns without a lease.
-Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
-Coverage repair takes no pass lease because the two configurations in a rolling release must each run their own repair rather than let the older process stand in for the newer one.
+Before the switch, the bounded delta fold holds the existing counts transaction lock so it cannot race an older build's fold.
+Keep the pre-switch bitmap budget large enough to avoid lossy rechecks of blank-text predicates rather than relying on estimates of the embedded share.
 
-### Preparing the permanent search-upkeep switch
+### The switch to search upkeep
 
 Deploy the queue-aware block reader and the repairs that restore current issue and window text before preparing the schema.
 Every serving process and the oldest permitted rollback release must hold those changes.
@@ -185,8 +178,12 @@ After preparation, restore one complete night from that prepared schema before t
 
 `20261229073000_embedding_window_restore` restores current text, hash and incoming block IDs before deleting satisfied window work.
 It preserves retry state when only block membership changes and leaves unchanged rows untouched.
-While legacy rows are authoritative, waiting windows with unchanged text receive incoming block IDs there too, so activation cannot restore stale membership.
-The function replacement repairs later writes; it does not revisit windows whose ordinary debt and version stamp already agree with their source.
+While `search_upkeep_kept_triggers_stand()` is true, a waiting window with unchanged text receives its incoming block IDs in its `embeddings` row too.
+Block states read them there and the conditional-function release's activation copies them into `embedding_queue`, so neither brings back block IDs that an edit replaced.
+`20261229073104_search_upkeep_switched` then records completed activation in the activation's own transaction and backfills an already active database.
+Neither changes the older trigger functions or the compatibility probe, `search_upkeep_kept_triggers_stand()`, so the permanent record alone does not stop their work.
+
+`20261229073000_embedding_window_restore` repairs later writes only; it does not revisit windows whose ordinary debt and version stamp already agree with their source.
 `20261229174720_embedding_window_membership_repair` creates separate database-local repair progress and owner debt without scanning source rows in the migration.
 After earlier transactions drain, the block-index worker seeds every document, comment, message and ask in committed primary-key pages.
 It rebuilds each owner's membership from source blocks under the owner lock, then clears that owner's repair debt in the same transaction.
@@ -198,30 +195,68 @@ Reconstruction errors never become empty windows without that explicit terminal 
 The pass runs after ordinary indexing and windows, so new edits continue while inherited rows are repaired.
 Repair completion requires the writer drain, all four seeded ranges and no remaining owner debt; a cleared ordinary marker alone proves none of these.
 The pass preserves retry, dead and age fields when text is unchanged, and a vector already current for the reconstructed text needs no embedding call.
-`20261229073104_search_upkeep_switched` records completed activation in the activation's own transaction and backfills an already active database.
-The older trigger functions and compatibility probe keep their preceding behavior.
-The permanent record alone does not stop their work.
 
-Do not delete the record during a reset or image rollback.
-Its presence says that an older embedding or coverage shape can have missed later writes.
-The switch-record and window-writer down files refuse once it exists; rolling back an application image needs no schema downgrade.
-Before the switch, undo the record migration before the writer repair.
-Remove membership-repair schema only after every consumer of that schema has stopped.
-
-Before a later deployment changes the compatibility probe, record the applied writer-repair version and database time after its commit.
-From a fresh authorized connection, confirm that no serving transaction started before that time remains, no prepared transaction remains, and no non-idle virtual-transaction holder has an unobservable start.
-An invocation already open can retain the earlier window-writer body, so migration ancestry alone does not prove that every writer uses the repair.
 The inherited-data pass captures virtual transaction IDs after migration and commits its drain before seeding.
 It treats activity it cannot inspect as a possible writer and waits for current-database prepared transactions too.
 A restart before that drain commits captures the possible writers again.
 An older application image normally invokes the replaced SQL function on its next call; an invocation already running can still finish its earlier body.
-Do not replace the separate deployment writer-drain proof with a migration timestamp or a completed ordinary window marker.
 
 Confirm `completed_at is not null`, `writers_drained_at is not null` and `seed_kind = 4` in `embedding_window_membership_repair`, with no row in `embedding_window_membership_owed`, before qualifying inherited membership.
 The repair does not reset search-upkeep activation or change project labels.
 Compatible corpus restore omits both repair tables from copied data and replays the migration to create fresh unfinished progress before loading owners.
 Start the worker only after that load, so an empty pre-load database cannot complete the pass on behalf of the restored owners.
 Browser reset preserves the singleton but deletes all source owners and their repair debt together; later scenarios use the repaired writer and ordinary indexing.
+
+Before the deployment that changes the compatibility probe, record the applied writer-repair version and a database time after its commit on each serving database.
+From a fresh connection that can see every session, confirm that no serving transaction started before that time remains, no prepared transaction remains, and no non-idle virtual-transaction holder has an unobservable start.
+An invocation already open can retain the earlier window-writer body, so migration ancestry alone does not prove that every writer uses the repair.
+Do not replace the separate deployment writer-drain proof with a migration timestamp or a completed ordinary window marker.
+
+In that later deployment, `20261229181518_search_upkeep_switch_functions` makes the older trigger functions return before their work once the permanent record exists, and the compatibility probe then answers false.
+It does not replace the window writer.
+Until a database has switched, the older triggers copy changed issue text into `embeddings` and maintain `search_coverage_counts` inside each write's transaction.
+Afterward, changed text waits for its vector in `embedding_queue` alone, and servers stop folding, recounting and reading the older counts.
+To see whether a database has switched, run `select public.search_upkeep_has_switched();`.
+A look in `pg_trigger` cannot tell, because it finds the older triggers before and after the switch.
+A migration that replaces the function of an older trigger must keep its test of the switch ahead of its work.
+
+Do not delete the record during a reset or image rollback.
+Its presence says that an older embedding or coverage shape can have missed later writes.
+`dispatch-seed` and the identity reset of a restored corpus clear the activation for a refill, and keep waiting text, marking and the record; the end-to-end suite's reset empties the queue with its source texts and keeps the record.
+Until that refill finishes, the coverage routes of a switched database answer `503 SEARCH_COVERAGE_NOT_FILLED`.
+No serving process clears the activation of a switched database.
+
+**Rolling back a switched database.**
+An image rollback needs no schema change, but go back only to a release that holds search upkeep and both of these fixes:
+
+- The embedding state of a block counts text that waits in `embedding_queue`.
+  A release without this fix reports a block as embedded while its newer text still waits.
+
+- An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
+  A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
+
+A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
+The down files of the conditional functions, the record and the writer repair refuse before they change anything once the record exists.
+Before the switch, undo the conditional functions first, then the record, then the writer repair.
+The membership-repair down file has no such refusal: remove that schema only after every consumer of it has stopped.
+
+**Removing the older triggers.**
+Deploy the conditional-function release before the release that retires its objects.
+Every serving build, controller template and permitted rollback target must contain that release's removal fence before retirement can ship.
+The retirement worker does not inspect the fleet or establish that rollback floor.
+Transactions using the older objects take `search_upkeep_switched` in `row share` mode before locking or reading a table that retirement locks.
+Each retirement step takes that table in `exclusive` mode first and keeps it until commit.
+
+After serving starts, the store retires the old upkeep outside migrations, and only while the permanent switch and current activation are both present.
+It drops the four old indexes concurrently, then removes the remaining objects in bounded transactions that each touch one request-written table.
+Each transaction takes the exclusive switch fence before other locks, rechecks activation and has a one-second lock timeout plus five-second client and server transaction deadlines.
+A deferred step leaves its objects for the next try; completed steps stay complete.
+The worker preserves the permanent record, marking triggers, queue, slots, ages and new counts.
+
+An unswitched database with text or failures recorded only in the older embeddings shape must run the conditional-function release until activation completes.
+The retiring release refuses that activation rather than lose the work.
+It retains exact pre-switch coverage reads and the bounded delta fold while the older triggers still work; a new, filled-but-unswitched or API-only database gains no activation-only refusal.
+After removal, the exporter and restore accept missing issue-source data only with the permanent record and all five legacy retry columns absent.
 
 ### Ranking and paging
 

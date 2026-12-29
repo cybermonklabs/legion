@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Search upkeep retires its superseded embedding and coverage objects after serving starts, outside schema migrations. Each table step rechecks activation under the rolling-release fence and defers on held locks or its transaction deadline, preserving completed steps and the permanent switch record. Unswitched databases keep their exact coverage reads and bounded delta fold; activation refuses work recorded only by the older upkeep rather than discard it. Supported removal requires the fenced predecessor as the serving and rollback floor. Corpus-copy, reset, warmup and merge-window fixtures accept the retired shape without relaxing required-object checks.
+time: 2026-12-29T13:53:00Z
+custom:
+  Issue: INFRA-7301

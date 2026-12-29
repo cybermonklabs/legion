@@ -1,12 +1,10 @@
 kind: Changed
 body: |-
   The Dispatch measurements that read a seeded database or a server of their own are `bazel run` entries, not test
-  targets: `//packages/envoy/internal/dispatch/refs:refs_measurements`,
-  `//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements` and
-  `//packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements` replace the `manual` test targets
-  `refs_measurements_test`, `sessionanswers_measurements_test` and `embedqueue_measurements_test` and take their
-  database or server from the shell's environment, while `refs_test`, `sessionanswers_test` and `embedqueue_test`
-  leave those tests out.
+  targets: `//packages/envoy/internal/dispatch/refs:refs_measurements` and
+  `//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements` replace the `manual` test targets
+  `refs_measurements_test` and `sessionanswers_measurements_test` and take their
+  database or server from the shell's environment, while `refs_test` and `sessionanswers_test` leave those tests out.
   The statement timing and event insert cost measurements of `internal/dispatch/legion/metrics`
   (`TestStatementTimings` and `TestEventInsertCost`), their target `metrics_measurements_test` and the test of their
   buffer gate are removed, with what only they read in `benchtime`: `Runner.ReadBuffers`, and the top node's row count

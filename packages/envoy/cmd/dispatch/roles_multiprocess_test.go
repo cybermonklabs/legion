@@ -2068,7 +2068,6 @@ var workerAloneWork = []workerAloneRow{
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
-	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
 	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
@@ -2832,30 +2831,16 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 	}
 }
 
-func (r *workerAloneRig) seedCoverage() {
-	for _, stmt := range []string{
-		`delete from search_coverage_counts`,
-		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
-		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-			values ('ACME', 'acme/coverage', 'main', false, 1, ` + workerAloneActor + `)`,
-		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
-		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
-			select 'ACME', 'coverage', 'Coverage', 'The coverage component prose.', snapshot.id, source.id
-			from architecture_snapshots snapshot, architecture_sources source
-			where snapshot.project_key = 'ACME' and source.repo = 'acme/coverage'`,
-	} {
-		r.exec(stmt)
-	}
-}
-
-func (r *workerAloneRig) checkCoverage() {
-	r.waitSQL(`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)
-	r.waitFor(coverageRecountedLine, func() bool { return r.p.logged(coverageRecountedLine) })
-}
-
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{
+		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
+			values ('ACME', 'acme/display-tree', 'main', false, 1, ` + workerAloneActor + `)`,
+		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
+		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
+			select 'ACME', 'display-tree', 'Display tree', 'Display tree component prose.', snapshot.id, source.id
+			from architecture_snapshots snapshot, architecture_sources source
+			where snapshot.project_key = 'ACME' and source.repo = 'acme/display-tree'`,
 		`insert into messages (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.')`,
 		`insert into broadcasts (author, body, delivery) values (` + workerAloneActor + `, 'Display tree broadcast.', 'all')`,
 		`insert into asks (issue_key, author, question, options, state, answer) values ('ACME-1', ` + workerAloneActor + `,
@@ -2887,7 +2872,7 @@ func (r *workerAloneRig) checkDisplayTrees() {
 		{pmdoc.DisplayLatest, []string{
 			"Display tree question?", "Display tree option", "Display tree option detail.", "Display tree answer.",
 			"Display tree withdrawn question?", "Display tree resolution.",
-			"Display tree review.", "Display tree result.", "The coverage component prose.",
+			"Display tree review.", "Display tree result.", "Display tree component prose.",
 		}},
 	} {
 		for _, text := range group.texts {

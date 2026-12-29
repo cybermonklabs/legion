@@ -100,6 +100,13 @@ func saveHeadIssueVector(t *testing.T, q querier, key, identity string) {
 	mustExec(t, q, `delete from embedding_queue where kind = 'issue' and id = $1`, key)
 }
 
+func saveIssueVectorAt(t *testing.T, q querier, key, title, spec string) {
+	t.Helper()
+	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		select 'issue', $1, input.text, `+contentHash("input.text")+`, `+contentHash("input.text")+`, $4::vector, $5, now()
+		from (select issue_embedding_text($2, $3) as text) input`, key, title, spec, embed.Literal(oneVector()), configuredIdentity)
+}
+
 func requireHeadAnswer(t *testing.T, db *store.Store, stage string) {
 	t.Helper()
 	ctx := t.Context()
