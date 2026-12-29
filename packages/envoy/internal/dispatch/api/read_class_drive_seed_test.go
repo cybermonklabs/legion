@@ -88,7 +88,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	world.seedWorkflowReads(t)
 	world.seedOutsideGrantRead(t)
 	awaitSettledDocuments(t, world.raw)
-	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
+	quiesceDocumentRooms(t, world.rig.handler)
 	awaitSettledDocuments(t, world.raw)
 	drainSearchItems(t, t.Context(), world.raw)
 	world.tracer.checked = world.tracer.count()

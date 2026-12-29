@@ -7,11 +7,8 @@ type postsTestOptions struct {
 
 func postsTestInput(options postsTestOptions) PostsDepsInput {
 	agentPublisher := options.agentPublisher
-	switch {
-	case options.noAgentPublisher:
+	if options.noAgentPublisher {
 		agentPublisher = nil
-	case agentPublisher == nil:
-		agentPublisher = NewAgentPublishRecorder()
 	}
 	return PostsDepsInput{AgentPublisher: agentPublisher}
 }

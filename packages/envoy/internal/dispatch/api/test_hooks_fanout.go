@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -81,6 +82,18 @@ type testHookWait struct {
 	arrived chan struct{}
 }
 
+func (s *server) startTestHooks(lifetime context.Context) {
+	if s.deps.TestHooks.Enabled && s.deps.Store != nil {
+		s.hooks.fanout = startTestHookFanout(s, lifetime)
+	}
+}
+
+func (s *server) waitTestHooks() {
+	if s.hooks.fanout != nil {
+		s.hooks.fanout.wait()
+	}
+}
+
 func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
 	fanout := &testHookFanout{
 		server:   s,
@@ -106,7 +119,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	f.key = 0
 	clear(f.partial)
 	f.mu.Unlock()
-	conn, err := f.server.deps.Store.Pool.Dedicated(ctx, store.TestHooksListenerApplicationName)
+	conn, err := f.server.deps.Store.Pool.TestHooksListener(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -365,10 +378,10 @@ type testHookOK struct {
 func (s *server) runTestHookEverywhere(w http.ResponseWriter, r *http.Request, call testHookCall) {
 	var status int
 	var body []byte
-	if s.testHooks == nil {
+	if s.hooks.fanout == nil {
 		status, body = s.runTestHook(r.Context(), call)
 	} else {
-		status, body = s.testHooks.call(r.Context(), call)
+		status, body = s.hooks.fanout.call(r.Context(), call)
 	}
 	if status == http.StatusOK {
 		WriteJSON(w, http.StatusOK, testHookOK{OK: true})

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -398,7 +397,7 @@ func testRoundTripDeletedPosts(t *testing.T, rig readWireRig, corpus threadCorpu
 	requireSeedCount(t, "deleted posts of the comment thread", int(deleted.RowsAffected()), n+1)
 	for _, row := range []roundTripRoute{roundTripRowOf(t, v1CommentRoute, ""), roundTripRowOf(t, v2CommentRoute, "")} {
 		t.Run(row.label(), func(t *testing.T) {
-			pmdoc.ForgetDisplayTreesForTest()
+			forgetDisplayTrees(t)
 			stages, status, code := row.expected("present")
 			response, read := rig.request(t, row.target(corpus), true)
 			measurement := measureRead(t, names, descriptions, read)
