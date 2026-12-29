@@ -24,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.putTaskLaunchExecution, Resource: "launch-execution", Kind: kindSingleton,
 		Body: requestBody{Kind: bodyJSON, Type: report.LaunchExecution{}}, Shape: routeShape{Status: http.StatusOK, Response: report.LaunchExecutionReceipt{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:launch-execution",
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+		Refusals: []apicode.Refusal{ownerBusyRefusal, undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportMissingRefusal, runReportConflictRefusal},
 	}
 })
