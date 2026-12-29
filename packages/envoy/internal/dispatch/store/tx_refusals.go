@@ -1,14 +1,15 @@
 package store
 
-import (
-	"slices"
-
-	"github.com/jackc/pgx/v5"
-)
+import "github.com/jackc/pgx/v5"
 
 type classedRows struct{ pgx.Rows }
 
-func refusingRows(rows pgx.Rows) pgx.Rows { return classedRows{rows} }
+func refusingRows(rows pgx.Rows) pgx.Rows {
+	if rows == nil {
+		return nil
+	}
+	return classedRows{rows}
+}
 
 func (classedRows) Conn() *pgx.Conn { panic(&RefusedMethodError{Method: "Rows.Conn"}) }
 
@@ -45,21 +46,19 @@ func (b classedResults) Query() (pgx.Rows, error) {
 
 func (b classedResults) QueryRow() pgx.Row { return classedRow{b.BatchResults.QueryRow()} }
 
-// batchOver is batch with each callback given its results through wrap: Close calls a callback with
-// results of the sender's own, which a wrapper around what the sender returns never sees.
+// batchOver is a batch of its own with batch's statements and with each callback given its results
+// through wrap: Close calls a callback with results of the sender's own, which a wrapper around what
+// the sender returns never sees. A callback that the caller sets once the batch is sent is on an item
+// that nobody sends, so it is never called.
 func batchOver(batch *pgx.Batch, wrap func(pgx.BatchResults) pgx.BatchResults) *pgx.Batch {
-	reads := func(item *pgx.QueuedQuery) bool { return item.Fn != nil }
-	if !slices.ContainsFunc(batch.QueuedQueries, reads) {
-		return batch
-	}
-	over := &pgx.Batch{QueuedQueries: slices.Clone(batch.QueuedQueries)}
+	items := make([]pgx.QueuedQuery, len(batch.QueuedQueries))
+	over := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, len(items))}
 	for i, item := range batch.QueuedQueries {
-		if !reads(item) {
-			continue
+		items[i] = pgx.QueuedQuery{SQL: item.SQL, Arguments: item.Arguments}
+		if read := item.Fn; read != nil {
+			items[i].Fn = func(results pgx.BatchResults) error { return read(wrap(results)) }
 		}
-		copied, read := *item, item.Fn
-		copied.Fn = func(results pgx.BatchResults) error { return read(wrap(results)) }
-		over.QueuedQueries[i] = &copied
+		over.QueuedQueries[i] = &items[i]
 	}
 	return over
 }

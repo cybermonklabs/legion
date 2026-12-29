@@ -61,3 +61,8 @@ func (c *ClassCacheForTest) Bytes() int { return c.cache.bytes }
 // InnerTxForTest is the transaction of pgx under tx. Its Rollback gives back the connection of a tx
 // that lost it, without which the pool of the failed test never closes.
 func InnerTxForTest(tx pgx.Tx) pgx.Tx { return tx.(*classedTx).inner }
+
+// FailedTxResultsForTest is what a transaction answers for a batch that it could not send for err.
+func FailedTxResultsForTest(err error) pgx.BatchResults {
+	return refusingResults(errBatchResults{err: err})
+}

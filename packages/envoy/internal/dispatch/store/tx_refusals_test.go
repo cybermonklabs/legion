@@ -239,6 +239,39 @@ func TestTheRowsOfATransactionReadAsPgxReadsThem(t *testing.T) {
 	})
 }
 
+func TestABatchWhoseSendFailedGivesNoRows(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the send failed")
+	results := store.FailedTxResultsForTest(refused)
+	if rows, err := results.Query(); rows != nil || err != refused {
+		t.Errorf("Query = %T, %v; want no rows and the send's error", rows, err)
+	}
+	if err := results.QueryRow().Scan(new(int)); err != refused {
+		t.Errorf("the row's Scan = %v, want the send's error", err)
+	}
+}
+
+func TestACallbackSetAfterTheSendIsNeverCalled(t *testing.T) {
+	t.Parallel()
+	pool := underTheCutDecorator(t, store.OpenTestStore(t).Pool)
+	eachTransaction(t, pool, func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+		for sender, send := range txBatchSenders(pool) {
+			t.Run(sender, func(t *testing.T) {
+				var batch pgx.Batch
+				item := batch.Queue(threeRows)
+				results := send(ctx, tx, &batch)
+				item.Query(func(rows pgx.Rows) error {
+					t.Errorf("a callback set after the send was called; its rows refuse their connection: %t", refusedByPanic(func() { rows.Conn() }))
+					return nil
+				})
+				if err := results.Close(); err != nil {
+					t.Errorf("close the batch: %v", err)
+				}
+			})
+		}
+	})
+}
+
 func TestABatchThatBeginsATransactionIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -283,7 +316,7 @@ func TestABatchThatBeginsATransactionIsRefused(t *testing.T) {
 	}
 }
 
-func TestABeginQueryThatDoesNotStartWithAPlainBeginIsRefused(t *testing.T) {
+func TestABeginThatIsNotPlainIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	sent := new(storetest.SentStatements)
@@ -291,23 +324,29 @@ func TestABeginQueryThatDoesNotStartWithAPlainBeginIsRefused(t *testing.T) {
 	if _, err := pool.Exec(ctx, `create table tx_items (id bigint generated always as identity, note text not null)`); err != nil {
 		t.Fatal(err)
 	}
-	for name, begin := range map[string]string{
-		"a comment hides a commit": `begin /* ; select 1 -- */; ` + recordedWrite + `; commit; begin`,
-		"a quote hides a commit":   `select '; --'; ` + recordedWrite + `; commit; begin`,
-		"begin in capitals":        `BEGIN`,
-		"a blank before the begin": ` begin`,
-		"a start transaction":      `start transaction; select 1`,
+	const hidden = `; ` + recordedWrite + `; commit; begin`
+	for name, options := range map[string]pgx.TxOptions{
+		"a comment hides a commit":           {BeginQuery: `begin /* ; select 1 -- */` + hidden},
+		"a quote hides a commit":             {BeginQuery: `select '; --'` + hidden},
+		"begin in capitals":                  {BeginQuery: `BEGIN`},
+		"a blank before the begin":           {BeginQuery: ` begin`},
+		"a start transaction":                {BeginQuery: `start transaction; select 1`},
+		"an isolation level with a commit":   {IsoLevel: pgx.ReadCommitted + hidden},
+		"an access mode with a comment":      {AccessMode: pgx.ReadWrite + ` /* ; select 1 -- */` + hidden},
+		"a deferrable mode with a statement": {DeferrableMode: pgx.NotDeferrable + hidden},
 	} {
 		t.Run(name, func(t *testing.T) {
-			tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
+			before := len(sent.Statements())
+			tx, err := pool.BeginTx(ctx, options)
 			if err == nil {
 				_ = tx.Rollback(ctx)
 			}
-			if !refusedMethod(err) {
-				t.Errorf("BeginTx with %q: %v, want a *store.RefusedMethodError", begin, err)
+			var control *store.TransactionControlError
+			if !refusedMethod(err) && !errors.As(err, &control) {
+				t.Errorf("BeginTx with %+v: %v, want it refused", options, err)
 			}
-			if slices.ContainsFunc(sent.Statements(), func(statement storetest.SentStatement) bool { return statement.SQL == begin }) {
-				t.Errorf("the refused begin query %q was sent", begin)
+			if after := sent.Statements()[before:]; len(after) != 0 {
+				t.Errorf("the refused begin sent %v, want nothing", after)
 			}
 			var stored int
 			if err := pool.QueryRow(ctx, `select count(*) from tx_items`).Scan(&stored); err != nil || stored != 0 {

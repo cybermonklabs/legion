@@ -420,6 +420,7 @@ The release of a savepoint hands its record to the level outside, and a rollback
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
 A begin query of a caller's own (`pgx.TxOptions.BeginQuery`) counts by the statements after its first one.
 That first one is `begin` and words in lower case, and any other is refused, since a comment or a quote can hide where it ends.
+The same holds for the begin that `pgx` writes from `IsoLevel`, `AccessMode` and `DeferrableMode`, since it sends their texts as they stand.
 The transaction of a `ReadSnapshot` is not the type: it is read-only, so Postgres refuses a write in it, and its commit takes no step.
 
 At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
@@ -431,6 +432,7 @@ The mark itself also asks whether Postgres gave the transaction an id, so an upd
 
 A statement that the type does not see would leave the record wrong, so the type refuses what goes past it: `Conn`, `LargeObjects`, `Prepare` and the `Conn` of its rows, an argument that rewrites the statement (`pgx.QueryRewriter`), a `COMMIT` of a caller's own, and a statement that begins or ends a transaction or a savepoint, in a begin query too.
 A batch that begins a transaction (`pgx.Batch.BeginTx`) is refused as well, on the pool and in a transaction.
+A transaction sends a batch as copies of its items, so set each callback before the send: one set later is never called.
 Use `BackendPID`, `TxStatus` and `ConnClosed` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
 A statement on the pool itself, or on a connection that `Acquire` or a separate pool gives, reaches no record and marks no key.
 

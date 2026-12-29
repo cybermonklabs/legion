@@ -137,13 +137,15 @@ func newClassedTx(ctx context.Context, inner pgx.Tx, wrote bool, releaseConn fun
 	return &state.root
 }
 
-func beginWrites(query string) (bool, error) {
-	if query == "" {
+func beginWrites(options pgx.TxOptions) (bool, error) {
+	if options == (pgx.TxOptions{}) {
 		return false, nil
 	}
-	begin, rest, _ := strings.Cut(query, ";")
+	var sent pgx.Batch
+	sent.BeginTx(options)
+	begin, rest, _ := strings.Cut(sent.QueuedQueries[0].SQL, ";")
 	if !plainBegin.MatchString(begin) {
-		return false, &RefusedMethodError{Method: "a BeginQuery that does not start with a plain begin"}
+		return false, &RefusedMethodError{Method: "a transaction whose begin is not plain"}
 	}
 	after := statementClasses.of(rest)
 	if after.control != "" {

@@ -181,7 +181,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	if options.CommitQuery != "" {
 		return nil, &RefusedMethodError{Method: "BeginTx with a CommitQuery"}
 	}
-	wrote, err := beginWrites(options.BeginQuery)
+	wrote, err := beginWrites(options)
 	if err != nil {
 		return nil, err
 	}

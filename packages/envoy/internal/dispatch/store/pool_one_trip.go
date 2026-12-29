@@ -13,9 +13,10 @@ import (
 
 // SendBatchInOneTrip sends the batch in one exchange once its connection has prepared the batch's
 // texts, and in one exchange under a cut too. A batch that begins a transaction (pgx.Batch.BeginTx) is
-// refused, and so is a statement whose arguments lead with an option of pgx's. Close the results to finish the batch and release its connection. An error that
-// a callback makes itself, such as a missing row, ends the callbacks and is Close's answer; pgx never
-// sees it, because pgx drops each prepared statement of a batch whose callback fails.
+// refused, and so is a statement whose arguments lead with an option of pgx's. Close the results to
+// finish the batch and release its connection. An error that a callback makes itself, such as a missing
+// row, ends the callbacks and is Close's answer; pgx never sees it, because pgx drops each prepared
+// statement of a batch whose callback fails.
 func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
