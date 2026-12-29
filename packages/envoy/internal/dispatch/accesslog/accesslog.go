@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // The caller kinds the line names, one per way Dispatch authenticates a request.
@@ -49,9 +51,37 @@ const (
 	KindAnonymous = "anonymous"
 )
 
-// Message is the line every served request writes. Match it whole (msg="dispatch: request"):
-// the previous-shared-token warning's message starts with the same words.
+// Message is the message of the line every served request writes. Match it whole
+// (`"message":"dispatch: request"`): the previous-shared-token warning's message starts with the
+// same words.
 const Message = "dispatch: request"
+
+var stderrLogger = slog.New(logging.NewCloudHandler(os.Stderr))
+
+var installed atomic.Pointer[slog.Logger]
+
+func lineLogger() *slog.Logger {
+	if logger := installed.Load(); logger != nil {
+		return logger
+	}
+	return stderrLogger
+}
+
+func writeLine(logger *slog.Logger, attrs []slog.Attr) {
+	if logger == nil {
+		logger = lineLogger()
+	}
+	logger.LogAttrs(context.Background(), slog.LevelInfo, Message, attrs...)
+}
+
+// SetOutput makes w the line's output: each line is one Write of one JSON object that ends in a
+// newline, from the request's goroutine. It returns the function that puts back the output that
+// was in effect. The output is process-wide, so a test that sets it runs beside no other that
+// reads or sets it.
+func SetOutput(w io.Writer) (restore func()) {
+	previous := installed.Swap(slog.New(logging.NewCloudHandler(w)))
+	return func() { installed.Store(previous) }
+}
 
 // RefusedRoute is the route the line of a request refused before any route read it names
 // (Refused), as an unmatched path's line names the router's own "unmatched".
@@ -505,22 +535,21 @@ func RecordRequestStart(next http.Handler) http.Handler {
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
 // passes on to net/http, unless the request was marked closed by its client (MarkClosedByClient):
 // that line reads 499 and carries no aborted, whether the handler ended its body by panicking or
-// not. The time the line records is read on the real clock, and the line goes to the default logger
-// as it is when the line is written (HandlerOn). The line's address is the caller's as Dispatch
-// keys it (auth.ForwardedAddress). The line's db_ms is charged to the request's caller on shares
-// (Shares), nil charging nothing.
+// not. The time the line records is read on the real clock, and the line goes to the line's output
+// as it is when the line is written (SetOutput, else stderr). Its address is the caller's as
+// Dispatch keys it (auth.ForwardedAddress), and its db_ms is charged on shares.
 func Handler(route string, next http.Handler, shares *Shares) http.Handler {
 	return HandlerOn(route, next, nil, nil, shares)
 }
 
-// HandlerOn is Handler timing each request on clk, nil being clock.Real(), and writing its line,
-// and the one debug line of a request its client closed (ClosedByClient), to logger, nil being
-// the default logger as it is when each line is written, charging the line's db_ms on shares. A
-// server that times work of its own inside the request on a clock a test drives (api's
-// Deps.Clock, which the answers read's sessionanswers.Latency shares in a test) times the
-// request's line on that clock too, so the line and that work read one clock; a server that
-// writes its own lines to a logger of its own (api's Deps.Logger) writes its requests' lines
-// there too.
+// HandlerOn is Handler timing each request on clk, nil being clock.Real(), and writing its line to
+// logger, nil being the line's output (SetOutput, else stderr), and the one debug line of a request
+// its client closed (ClosedByClient) to logger too, nil being the default logger, charging the
+// line's db_ms on shares. A server that times work of its own inside the request on a clock a test
+// drives (api's Deps.Clock, which the answers read's sessionanswers.Latency shares in a test) times
+// the request's line on that clock too, so the line and that work read one clock; a server that
+// writes its own lines to a logger of its own (api's Deps.Logger) writes its requests' lines there
+// too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1263,14 +1292,14 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 // The member's store time and its requests to GitHub stay on the request's line, which counted
 // them, so this line carries none.
 // A member that answered below 500 writes no line, and nor does a member of a request its client
-// closed, whose own line reads StatusClientClosed for them all. The line goes to the logger the
-// request's line goes to (HandlerOn).
+// closed, whose own line reads StatusClientClosed for them all. The line is written as the
+// request's own line is and goes where it goes (writeLine).
 func Member(r *http.Request, route, path string, status int, elapsed time.Duration, written int) {
 	if status < http.StatusInternalServerError {
 		return
 	}
 	kind, id, credential, enclosing, commit := KindAnonymous, "", "", "", ""
-	logger := slog.Default()
+	var logger *slog.Logger
 	if rec, _ := r.Context().Value(callerKey{}).(*recorder); rec != nil {
 		if errors.Is(rec.request.Err(), context.Canceled) {
 			return
@@ -1279,28 +1308,29 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		kind, id, credential = rec.caller.lineFields()
 		rec.mu.Unlock()
 		enclosing, commit = rec.route, rec.commit
-		logger = rec.log()
+		logger = rec.logger
 	}
-	attrs := []any{
-		fieldMethod, http.MethodGet,
-		fieldRoute, route,
-		fieldPath, Clip(path),
-		fieldCallerKind, kind,
-		fieldCaller, Clip(id),
-		fieldHost, Clip(r.Host),
-		fieldAddress, Clip(auth.ForwardedAddress(r)),
-		fieldPeer, peerAddress(r),
-		fieldUserAgent, Clip(r.UserAgent()),
-		fieldStatus, status,
-		fieldElapsedMS, elapsed.Milliseconds(),
-		fieldBytesWritten, written,
-		fieldCommit, commit,
-		fieldMemberOf, enclosing,
-	}
+	attrs := make([]slog.Attr, 0, 15)
+	attrs = append(attrs,
+		slog.String(fieldMethod, http.MethodGet),
+		slog.String(fieldRoute, route),
+		slog.String(fieldPath, Clip(path)),
+		slog.String(fieldCallerKind, kind),
+		slog.String(fieldCaller, Clip(id)),
+		slog.String(fieldHost, Clip(r.Host)),
+		slog.String(fieldAddress, Clip(auth.ForwardedAddress(r))),
+		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.Int(fieldStatus, status),
+		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
+		slog.Int(fieldBytesWritten, written),
+		slog.String(fieldCommit, commit),
+		slog.String(fieldMemberOf, enclosing),
+	)
 	if credential != "" {
-		attrs = append(attrs, fieldCredential, credential)
+		attrs = append(attrs, slog.String(fieldCredential, credential))
 	}
-	logger.Info(Message, attrs...)
+	writeLine(logger, attrs)
 }
 
 const (
@@ -1377,6 +1407,8 @@ const (
 
 	fieldRequestID = "request_id"
 
+	fieldLogID = "log_id"
+
 	fieldUploadSource = "upload_source"
 
 	fieldArtifactID = "artifact_id"
@@ -1452,120 +1484,121 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	lineKind, lineID, lineCredential := caller.lineFields()
-	attrs := []any{
-		fieldMethod, Clip(r.Method),
-		fieldRoute, rec.route,
-		fieldPath, Clip(r.URL.EscapedPath()),
-		fieldCallerKind, lineKind,
-		fieldCaller, Clip(lineID),
-		fieldHost, Clip(r.Host),
-		fieldAddress, Clip(address),
-		fieldPeer, peerAddress(r),
-		fieldUserAgent, Clip(r.UserAgent()),
-		fieldStatus, status,
-		fieldElapsedMS, elapsed.Milliseconds(),
-		fieldBytesWritten, rec.written,
-		fieldDatabaseMS, database,
-		fieldDatabaseCalls, rec.timing.statements.Load(),
-		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
-		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
-		fieldGitHubCalls, rec.timing.githubCalls.Load(),
-		fieldCommit, rec.commit,
-	}
+	attrs := make([]slog.Attr, 0, 25)
+	attrs = append(attrs,
+		slog.String(fieldMethod, Clip(r.Method)),
+		slog.String(fieldRoute, rec.route),
+		slog.String(fieldPath, Clip(r.URL.EscapedPath())),
+		slog.String(fieldCallerKind, lineKind),
+		slog.String(fieldCaller, Clip(lineID)),
+		slog.String(fieldHost, Clip(r.Host)),
+		slog.String(fieldAddress, Clip(address)),
+		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.Int(fieldStatus, status),
+		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
+		slog.Int64(fieldBytesWritten, rec.written),
+		slog.Int64(fieldDatabaseMS, database),
+		slog.Int64(fieldDatabaseCalls, rec.timing.statements.Load()),
+		slog.Int64(fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds()),
+		slog.Int64(fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds()),
+		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
+		slog.String(fieldCommit, rec.commit),
+	)
 	if readShape != "" {
-		attrs = append(attrs, fieldReadShape, readShape)
+		attrs = append(attrs, slog.String(fieldReadShape, readShape))
 	}
 	if lineCredential != "" {
-		attrs = append(attrs, fieldCredential, lineCredential)
+		attrs = append(attrs, slog.String(fieldCredential, lineCredential))
 	}
 	if messageID != "" {
-		attrs = append(attrs, fieldMessageID, messageID)
+		attrs = append(attrs, slog.String(fieldMessageID, messageID))
 	}
 	if envelopeID != "" {
-		attrs = append(attrs, fieldEnvoyEnvelopeID, envelopeID)
+		attrs = append(attrs, slog.String(fieldEnvoyEnvelopeID, envelopeID))
 	}
 	if !storedAt.IsZero() {
-		attrs = append(attrs, fieldEnvoyStoredAt, storedAt.Format(time.RFC3339Nano), fieldPluginReceiptToAcceptMS, elapsedMs)
+		attrs = append(attrs, slog.String(fieldEnvoyStoredAt, storedAt.Format(time.RFC3339Nano)), slog.Float64(fieldPluginReceiptToAcceptMS, elapsedMs))
 	}
 	if searchKey != "" {
-		attrs = append(attrs, fieldSearchKey, searchKey)
+		attrs = append(attrs, slog.String(fieldSearchKey, searchKey))
 	}
 	if searchShape != "" {
-		attrs = append(attrs, fieldSearchShape, searchShape)
+		attrs = append(attrs, slog.String(fieldSearchShape, searchShape))
 	}
 	if searchFallback != "" {
-		attrs = append(attrs, fieldSearchFallback, searchFallback)
+		attrs = append(attrs, slog.String(fieldSearchFallback, searchFallback))
 	}
 	if ciHeadsSet {
-		attrs = append(attrs, fieldCIHeadsWhole, ciHeads.Whole, fieldCIHeadsNotWhole, ciHeads.NotWhole,
-			fieldCIHeadsUnknown, ciHeads.Unknown, fieldCIHeadsFailed, ciHeads.Failed)
+		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
+			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
 	}
 	if word := cut.word(); word != "" {
-		attrs = append(attrs, fieldCut, word)
+		attrs = append(attrs, slog.String(fieldCut, word))
 	}
 	if build := pageBuild(rec.route, r); build != "" {
-		attrs = append(attrs, fieldWebBuild, Clip(build))
+		attrs = append(attrs, slog.String(fieldWebBuild, Clip(build)))
 	}
 	if keys := queryKeys(rec.route, r); keys != "" {
-		attrs = append(attrs, fieldQueryKeys, keys)
+		attrs = append(attrs, slog.String(fieldQueryKeys, keys))
 	}
 	if advancesForm != "" {
-		attrs = append(attrs, fieldAdvancesForm, advancesForm)
+		attrs = append(attrs, slog.String(fieldAdvancesForm, advancesForm))
 	}
 	if rec.stream.streamed {
 		attrs = rec.streamAttrs(attrs, returned, aborted)
 	} else if rec.stream.end != "" {
-		attrs = append(attrs, fieldStreamEnd, rec.stream.end)
+		attrs = append(attrs, slog.String(fieldStreamEnd, rec.stream.end))
 	}
 	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
-		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
+		attrs = append(attrs, slog.String(fieldRequestID, rec.browserTimingID))
 	}
 	if logID != "" {
-		attrs = append(attrs, "log_id", logID)
+		attrs = append(attrs, slog.String(fieldLogID, logID))
 	}
 	if caller.kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {
-			attrs = append(attrs, fieldUploadSource, contracts.DispatchFilePickerUploadSource, fieldArtifactID, uploadArtifactID, fieldArtifactVersion, uploadArtifactVersion)
+			attrs = append(attrs, slog.String(fieldUploadSource, contracts.DispatchFilePickerUploadSource), slog.String(fieldArtifactID, uploadArtifactID), slog.Int(fieldArtifactVersion, uploadArtifactVersion))
 		}
 		if directMessageID != "" {
-			attrs = append(attrs, fieldDispatchMessageID, directMessageID)
+			attrs = append(attrs, slog.String(fieldDispatchMessageID, directMessageID))
 			if liveViewMessage {
-				attrs = append(attrs, fieldMessageSource, contracts.DispatchLiveViewMessageSource)
+				attrs = append(attrs, slog.String(fieldMessageSource, contracts.DispatchLiveViewMessageSource))
 			}
 		}
 	}
 	if caller.kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
-			attrs = append(attrs, fieldInboxDismissed, inboxDismissed)
+			attrs = append(attrs, slog.Int(fieldInboxDismissed, inboxDismissed))
 		}
 		if word := inboxState.word(); word != "" {
-			attrs = append(attrs, fieldInboxState, word)
+			attrs = append(attrs, slog.String(fieldInboxState, word))
 		}
 		if word := inboxPage.word(); word != "" {
-			attrs = append(attrs, fieldInboxPage, word)
+			attrs = append(attrs, slog.String(fieldInboxPage, word))
 		}
 		if inboxGatedSet {
-			attrs = append(attrs, fieldInboxGated, inboxGated)
+			attrs = append(attrs, slog.Int(fieldInboxGated, inboxGated))
 		}
 		if inboxQuotedSet {
-			attrs = append(attrs, fieldInboxQuoted, inboxQuoted)
+			attrs = append(attrs, slog.Int(fieldInboxQuoted, inboxQuoted))
 		}
 	}
 	if aborted && !rec.closedByClient {
-		attrs = append(attrs, fieldAborted, true)
+		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
 	kind, key := caller.chargeKey(address)
 	shares.charge(kind, key, database)
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
-		attrs = append(attrs, fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano))
+		attrs = append(attrs, slog.String(fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano)))
 	}
 	if rec.stream.stopWatch != nil {
 		rec.stream.stopWatch()
 	}
-	rec.log().Info(Message, attrs...)
+	writeLine(rec.logger, attrs)
 }
 
-func (rec *recorder) streamAttrs(attrs []any, end time.Time, aborted bool) []any {
+func (rec *recorder) streamAttrs(attrs []slog.Attr, end time.Time, aborted bool) []slog.Attr {
 	stream := &rec.stream
 	if !stream.holdStart.IsZero() {
 		released := stream.holdEnd
@@ -1573,19 +1606,19 @@ func (rec *recorder) streamAttrs(attrs []any, end time.Time, aborted bool) []any
 			released = end
 		}
 		attrs = append(attrs,
-			fieldStreamHoldStartMS, stream.holdStart.Sub(rec.start).Milliseconds(),
-			fieldStreamHoldMS, released.Sub(stream.holdStart).Milliseconds())
+			slog.Int64(fieldStreamHoldStartMS, stream.holdStart.Sub(rec.start).Milliseconds()),
+			slog.Int64(fieldStreamHoldMS, released.Sub(stream.holdStart).Milliseconds()))
 	}
-	attrs = append(attrs, fieldStreamFetches, stream.fetches)
+	attrs = append(attrs, slog.Int64(fieldStreamFetches, stream.fetches))
 	if stream.rowsAfterFirstByte {
-		attrs = append(attrs, fieldFirstByteMS, stream.firstByte.Sub(rec.start).Milliseconds())
+		attrs = append(attrs, slog.Int64(fieldFirstByteMS, stream.firstByte.Sub(rec.start).Milliseconds()))
 	}
 	cause := stream.end
 	if (aborted || cause != "") && rec.timedOut() {
 		cause = StreamEndTimeout
 	}
 	if cause != "" {
-		attrs = append(attrs, fieldStreamEnd, cause)
+		attrs = append(attrs, slog.String(fieldStreamEnd, cause))
 	}
 	return attrs
 }

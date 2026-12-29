@@ -42,5 +42,14 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 ### Workflow
 
-1. **Load guidance.** Load the task's skills and docs before work. If it names no skills, find and load relevant repository and deployment skills. Read the repository's root guide and the guides for your paths and work. Before design, review or a Dispatch ask, read `STRATEGY.md` and the `ARCHITECTURE.md` files for the components involved. Give each subagent the guidance paths its assignment requires.
+1. **Load guidance.** Load the task's skills and docs before work. If it names no skills, find and load relevant repository and deployment skills. Read the repository's root guide and the guides for your paths and work. Before design, planning, review or a Dispatch ask, read `STRATEGY.md` and the `ARCHITECTURE.md` files for the components involved. Give each subagent the guidance paths its assignment requires.
+
+   If you are a controller, use `dispatch api --path /api/v1/projects` to find the project whose key matches `$LEGION_PROJECT` regardless of case.
+   Use its `default_repo` for repository reads.
+   For a project with a default repository, read its root `AGENTS.md` at session start and its nested guides for the paths you work on.
+   Before a Dispatch ask, read its root `STRATEGY.md`, root `ARCHITECTURE.md` and the architecture guides for the components involved.
+   Read each file with `gh api "repos/OWNER/REPO/contents/PATH" -H 'Accept: application/vnd.github.raw+json'`.
+   Leaving out `ref` reads the default branch.
+   Skip any of these files that are absent.
+
 2. **Check the step.** Check a step's result against its requirements before the next step uses it. For your role's verdict, give the goal, work and evidence to a reader who did not write the work. Use an existing independent review if it covers that verdict. Follow the role's own plan and spec review procedure instead of adding a second review. Ask what fails and what would work better. The deployment sets the default model family. Fix each finding or refute it with evidence.

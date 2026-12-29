@@ -24,8 +24,6 @@ import (
 
 const issueListCaptureDirEnv = "ISSUE_LIST_CAPTURE_DIR"
 
-const filtersBaseServerEnv = "DISPATCH_BASE_SERVER"
-
 const changedAfterPadding = 999 + 1000 + 99
 
 type builtChangedAfterRows struct {
@@ -176,19 +174,11 @@ func builtPage(t *testing.T, what string, answer httpAnswer) builtIssuePage {
 // answers the member under each; g2 and e5, whose parents PB holds, answer the outsider as roots
 // and not the member; and an issue of PA that the member's mark reads and the outsider's does not
 // answers the outsider alone under unread=true. Where ISSUE_LIST_CAPTURE_DIR names a directory it
-// writes each changed_after page it reads there, the load client's fixtures. Beside a base build,
-// which DISPATCH_BASE_SERVER names, it reads the base's refusal of each filter as an unknown query
-// key and writes the one of changed_after as base-refused.json.
-//
-// Base verdict: fails at the base commit (each filter is 400 QUERY_KEY_UNKNOWN).
+// writes each changed_after page it reads there, the load client's fixtures.
 func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	captureDir := os.Getenv(issueListCaptureDirEnv)
-	baseServer := os.Getenv(filtersBaseServerEnv)
-	if baseServer != "" {
-		dispatchSlots.reserve(t, 2)
-	}
 	capture := func(t *testing.T, name string, body []byte) {
 		t.Helper()
 		if captureDir == "" {
@@ -667,32 +657,5 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				t.Errorf("unread=true answers %v of %s to %s, whose mark reads it %t", unread, markedApart, reader.login, reader.member)
 			}
 		}
-	})
-
-	t.Run("the base refuses each filter as an unknown query key", func(t *testing.T) {
-		if baseServer == "" {
-			t.Skipf("%s is unset: build envoy-dispatch at the base commit and name it there to read the base's refusals", filtersBaseServerEnv)
-		}
-		base := startDispatchProcessWith(t, storetest.Empty(t), dispatchOptions{Binary: baseServer})
-		base.waitHealthy(t)
-		for _, row := range []struct{ key, query string }{
-			{"changed_after", "changed_after=0"},
-			{"ancestor", "ancestor=" + corpus.Root},
-			{"key", "key=" + corpus.Root},
-		} {
-			answer := base.send(t, http.MethodGet, "/api/v2/issues?"+row.query, "", asUser(corpus.Owner))
-			var refusal struct {
-				Code string `json:"code"`
-				Key  string `json:"key"`
-			}
-			_ = json.Unmarshal(answer.body, &refusal)
-			if answer.status != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" || refusal.Key != row.key {
-				t.Fatalf("the base build answered %s with %s, want 400 QUERY_KEY_UNKNOWN naming %s", row.query, answer, row.key)
-			}
-			if row.key == "changed_after" {
-				capture(t, "base-refused.json", answer.body)
-			}
-		}
-		t.Logf("the base build at %s refuses changed_after, ancestor and key as unknown query keys", baseServer)
 	})
 }

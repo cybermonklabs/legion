@@ -663,6 +663,26 @@ lock_root() {
   die "$held. One run at a time per root ($file): wait for that run to end, or use another LOADTEST_ROOT"
 }
 
+in_tree_go_module() {
+  local root=$1 commit=$2 mod=$1/go.mod sum resolved_root resolved_mod resolved_sum
+  if [ -e "$root/packages/envoy/go.mod" ] || [ -L "$root/packages/envoy/go.mod" ]; then
+    mod=$root/packages/envoy/go.mod
+  fi
+  if ! resolved_root=$(readlink -f -- "$root") || ! resolved_mod=$(readlink -f -- "$mod") ||
+    [ ! -f "$resolved_mod" ] || [[ $resolved_mod != "$resolved_root/"* ]]; then
+    printf 'selected commit %s has no in-tree Go module for packages/envoy\n' "$commit" >&2
+    return 1
+  fi
+  sum=${mod%.mod}.sum
+  if [ -e "$sum" ] || [ -L "$sum" ]; then
+    if ! resolved_sum=$(readlink -f -- "$sum") || [ ! -f "$resolved_sum" ] || [[ $resolved_sum != "$resolved_root/"* ]]; then
+      printf 'selected commit %s has no in-tree Go module for packages/envoy: its %s is no regular file inside the export\n' \
+        "$commit" "${sum#"$root"/}" >&2
+      return 1
+    fi
+  fi
+}
+
 build_migration_versions() {
   local file
   for file in "$1"/[0-9]*.up.sql; do
@@ -947,7 +967,7 @@ seed_writes() {
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
     seed_step stop-dispatch
-    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, docs/site/src/content/docs/dispatch/server/large-test-database.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
     seed_step start-dispatch
