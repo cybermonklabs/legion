@@ -8,6 +8,8 @@ import { parseArgs } from "node:util";
 import { titleSeparator } from "../configurations";
 import { median, type ShardWeights } from "../shard-split";
 
+const cacheFormat = 2;
+
 const usage =
   "usage: bun e2e/tools/shard-weights.ts --main <count> [--run <id>]... [--cache <dir>]\n" +
   "  --main   how many of Main cache's newest runs on main whose Bazel results hold a browser\n" +
@@ -15,14 +17,20 @@ const usage =
   "  --run    the id of a run whose Bazel results to read as well, repeatable: one on a pull\n" +
   "           request's branch, so the rows it adds are placed by their measured time\n" +
   "           before main's runs hold them; a run on another branch is read only when named\n" +
-  "  --cache  a directory that keeps each artifact's rows as <artifact id>.json between runs\n" +
+  "  --cache  a directory that keeps what each artifact's reports and record say, as\n" +
+  `           <artifact id>.v${cacheFormat}.json, between runs\n` +
   "A project's file that no report read holds keeps its rows from the table this one replaces,\n" +
-  "and so does a row a report holds with no time, one Playwright skipped, stopped or did not run.";
+  "and so does a row a report holds with no time, one Playwright skipped, stopped or did not run.\n" +
+  "A row no report holds goes only when a run holds its file whose record says Bazel judged\n" +
+  "every browser shard target it ran and each left Playwright's own report; otherwise it keeps\n" +
+  "its earlier time too.";
 
 const ciArtifact = "bazel-bep";
 const mainCacheArtifact = "bazel-bep-web";
 const shardReport =
-  /^(?:test-reports|failed-tests)\/packages\/dispatch\/e2e_(?:full|layout)_shard_\d+\/test\.xml$/;
+  /^(?:test-reports|failed-tests)\/packages\/dispatch\/(e2e_(?:full|layout)_shard_\d+)\/test\.xml$/;
+const shardLabel = /^\/\/packages\/dispatch:(e2e_(?:full|layout)_shard_\d+)$/;
+const record = "ci-failed-targets.json";
 
 const entities: Readonly<Record<string, string>> = {
   amp: "&",
@@ -64,10 +72,54 @@ export function junitRows(xml: string): Map<string, number | null> {
   return rows;
 }
 
+type Labels = readonly { readonly label?: unknown }[] | undefined;
+
+type FailedTargets = {
+  readonly version?: unknown;
+  readonly command?: unknown;
+  readonly termination?: unknown;
+  readonly event_file?: unknown;
+  readonly test_summaries?: Labels;
+  readonly unjudged_targets?: Labels;
+};
+
+function incomplete(
+  text: string | undefined,
+  playwright: ReadonlyMap<string, boolean>
+): string | null {
+  if (text === undefined) return `the artifact holds no ${record}`;
+  let found: FailedTargets;
+  try {
+    found = JSON.parse(text) as FailedTargets;
+  } catch {
+    return `${record} is not JSON`;
+  }
+  if (found.version !== 1 || found.command !== "test") {
+    return `${record} is not a version 1 record of a bazel test command`;
+  }
+  if (found.termination !== "exited") return `bazel test ended ${String(found.termination)}`;
+  if (found.event_file !== "complete") return `its event file is ${String(found.event_file)}`;
+  const targets = (labels: Labels) =>
+    new Set(
+      (labels ?? []).flatMap(({ label }) => {
+        const target = typeof label === "string" ? shardLabel.exec(label)?.[1] : undefined;
+        return target === undefined ? [] : [target];
+      })
+    );
+  const unjudged = targets(found.unjudged_targets);
+  if (unjudged.size > 0) return `${unjudged.size} browser shard targets have no verdict`;
+  const judged = [...targets(found.test_summaries)];
+  if (judged.length === 0) return "it judged no browser shard target";
+  const without = judged.filter((target) => playwright.get(target) !== true).sort();
+  if (without.length > 0) return `${without.join(", ")} left no Playwright report`;
+  return null;
+}
+
 type Report = {
   readonly run: number;
   readonly commit: string;
   readonly rows: Map<string, number | null>;
+  readonly whole: ReadonlySet<string>;
 };
 
 export function weightsOf(
@@ -84,27 +136,34 @@ export function weightsOf(
       if (seconds !== null) times.push(seconds);
     }
   }
+  const settled = new Set(reports.flatMap(({ whole }) => [...whole]));
   let carried = false;
   const medians = new Map<string, Map<string, Map<string, number>>>();
-  for (const [row, times] of byRow) {
-    const [project = "", file = "", ...titles] = JSON.parse(row) as string[];
-    const title = titles.join(titleSeparator);
-    const seconds = times.length > 0 ? median(times) : previous.rows[project]?.[file]?.[title];
-    if (seconds === undefined) continue;
-    if (times.length === 0) carried = true;
+  const rowsOf = (project: string, file: string) => {
     const files = medians.get(project) ?? new Map<string, Map<string, number>>();
     medians.set(project, files);
     const ofFile = files.get(file) ?? new Map<string, number>();
     files.set(file, ofFile);
+    return ofFile;
+  };
+  for (const [row, times] of byRow) {
+    const [project = "", file = "", ...titles] = JSON.parse(row) as string[];
+    const title = titles.join(titleSeparator);
+    const ofFile = rowsOf(project, file);
+    const seconds = times.length > 0 ? median(times) : previous.rows[project]?.[file]?.[title];
+    if (seconds === undefined) continue;
+    if (times.length === 0) carried = true;
     ofFile.set(title, seconds);
   }
   for (const [project, fileRows] of Object.entries(previous.rows)) {
-    const files = medians.get(project) ?? new Map<string, Map<string, number>>();
-    medians.set(project, files);
     for (const [file, titles] of Object.entries(fileRows)) {
-      if (files.has(file)) continue;
-      files.set(file, new Map(Object.entries(titles)));
-      carried = true;
+      if (settled.has(JSON.stringify([project, file]))) continue;
+      const ofFile = rowsOf(project, file);
+      for (const [title, seconds] of Object.entries(titles)) {
+        if (ofFile.has(title)) continue;
+        ofFile.set(title, seconds);
+        carried = true;
+      }
     }
   }
   const hundredths = (seconds: number) => Math.round(seconds * 100) / 100;
@@ -114,10 +173,12 @@ export function weightsOf(
   const files: Record<string, Record<string, number>> = {};
   const rows: Record<string, Record<string, Record<string, number>>> = {};
   for (const [project, fileRows] of sortedEntries(medians)) {
-    projects[project] = hundredths(median([...fileRows.values()].flatMap((r) => [...r.values()])));
+    const kept = sortedEntries(fileRows).filter(([, ofFile]) => ofFile.size > 0);
+    if (kept.length === 0) continue;
+    projects[project] = hundredths(median(kept.flatMap(([, ofFile]) => [...ofFile.values()])));
     const perFile: Record<string, number> = {};
     const perRow: Record<string, Record<string, number>> = {};
-    for (const [file, ofFile] of sortedEntries(fileRows)) {
+    for (const [file, ofFile] of kept) {
       const seconds = [...ofFile.values()];
       perFile[file] = hundredths(seconds.reduce((sum, s) => sum + s, 0) / seconds.length);
       perRow[file] = Object.fromEntries(
@@ -231,6 +292,8 @@ function namedArtifact(run: number, reach: Reach): RunArtifact {
 
 type ShardRows = { readonly digest: string; readonly rows: [string, number | null][] };
 
+type ArtifactRows = { readonly incomplete: string | null; readonly shards: ShardRows[] };
+
 function unzip(args: readonly string[]): string {
   const result = spawnSync("unzip", args, { maxBuffer: 1 << 30 });
   if (result.status !== 0) {
@@ -239,28 +302,37 @@ function unzip(args: readonly string[]): string {
   return result.stdout.toString();
 }
 
-function shardRowsOf({ id }: RunArtifact, cache: string, reach: Reach): ShardRows[] {
-  const file = join(cache, `${id}.json`);
+function artifactRowsOf({ id }: RunArtifact, cache: string, reach: Reach): ArtifactRows {
+  const file = join(cache, `${id}.v${cacheFormat}.json`);
   if (!existsSync(file)) {
     const zip = join(cache, `${id}.zip`);
     try {
       writeFileSync(zip, gh(reach, ["api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`]));
-      const shards = unzip(["-Z1", zip])
-        .split("\n")
-        .filter((name) => shardReport.test(name))
-        .map((name) => {
-          const xml = unzip(["-p", zip, name]);
-          return {
-            digest: createHash("sha256").update(xml).digest("hex"),
-            rows: [...junitRows(xml)],
-          };
-        });
-      writeFileSync(file, `${JSON.stringify(shards)}\n`);
+      const names = unzip(["-Z1", zip]).split("\n");
+      const playwright = new Map<string, boolean>();
+      const shards = names.flatMap((name) => {
+        const target = shardReport.exec(name)?.[1];
+        if (target === undefined) return [];
+        const xml = unzip(["-p", zip, name]);
+        const tags = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
+        playwright.set(
+          target,
+          playwright.get(target) === true || /<testsuite\s[^>]*\bhostname="/.test(tags)
+        );
+        return [
+          { digest: createHash("sha256").update(xml).digest("hex"), rows: [...junitRows(xml)] },
+        ];
+      });
+      const verdict = incomplete(
+        names.includes(record) ? unzip(["-p", zip, record]) : undefined,
+        playwright
+      );
+      writeFileSync(file, `${JSON.stringify({ incomplete: verdict, shards })}\n`);
     } finally {
       rmSync(zip, { force: true });
     }
   }
-  return JSON.parse(readFileSync(file, "utf8")) as ShardRows[];
+  return JSON.parse(readFileSync(file, "utf8")) as ArtifactRows;
 }
 
 function reportOf(
@@ -269,18 +341,31 @@ function reportOf(
   reach: Reach,
   read: Set<string>
 ): Report | undefined {
-  const fresh = shardRowsOf(artifact, cache, reach).filter(({ digest }) => !read.has(digest));
+  const { incomplete: why, shards } = artifactRowsOf(artifact, cache, reach);
+  const fresh = shards.filter(({ digest }) => !read.has(digest));
   if (fresh.length === 0) return undefined;
   const rows = new Map<string, number | null>();
   for (const { digest, rows: shardRows } of fresh) {
     read.add(digest);
     for (const [row, seconds] of shardRows) rows.set(row, seconds);
   }
+  const whole = new Set<string>();
+  if (why === null) {
+    for (const { rows: shardRows } of shards) {
+      for (const [row] of shardRows) {
+        const [project, file] = JSON.parse(row) as string[];
+        whole.add(JSON.stringify([project, file]));
+      }
+    }
+  }
   console.error(
     `run ${artifact.run} at ${artifact.commit.slice(0, 10)}: ${rows.size} rows from ` +
-      `${fresh.length} shard reports`
+      `${fresh.length} shard reports; ` +
+      (why === null
+        ? "every browser shard target it judged left Playwright's report"
+        : `${why}, so a row it does not hold keeps its earlier time`)
   );
-  return { commit: artifact.commit, rows, run: artifact.run };
+  return { commit: artifact.commit, rows, run: artifact.run, whole };
 }
 
 function parseArguments(args: readonly string[]): {

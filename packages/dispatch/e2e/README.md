@@ -2192,7 +2192,7 @@ their axis is the file, not a behaviour. Every row of a clock-read file runs her
 asserts, because what puts it here is that its claim is a wall-clock time, and
 `heavy-bodies.e2e.ts` carries no engine tag at all - the two tagged projects ignore it.
 Each also sets `retries: 0`, which Playwright takes per project as it takes `workers`,
-against the one retry the run takes on CI. The reason is these rows' own, and holds whatever
+as every browser project does, CI included (`retries`). The reason is these rows' own, and holds whatever
 the reporting around them does: a row whose claim is a wall-clock time has nothing to gain
 from a second attempt, because a threshold that a regression misses half the time would fail
 the first attempt, pass the retry, be reported `flaky`, and leave the run green where it
@@ -2211,7 +2211,7 @@ that would otherwise see its files ignores them (`busSpecPattern`).
 names it; Desktop Chrome, the configuration `chromium` runs the rest of the suite in. `workers:
 1`, which is one stack and one bus: each row reads the frames of one fake listener, and two
 rows on one stack would empty each other's frames as they empty each other's database.
-`retries: 0`, against the one retry the run takes on CI: a delivery these rows read missing
+`retries: 0`, as every browser project sets it, CI included: a delivery these rows read missing
 once and present on a second attempt is a copy the outbox lost or sent late, which is the
 defect they exist to find, and a retry would report it `flaky` and leave the run green.
 
@@ -2251,7 +2251,7 @@ projects, because `parallelProjects` in `e2e/playwright.config.ts` is the projec
 workers and each of these caps its own workers at one, for the reason below.
 `workers: 1`, which Playwright takes per project: these rows compare images, and two of them
 drawing at once on one machine is the contention that makes a comparison read a half-drawn
-frame. `retries: 0`, against the one retry the run takes on CI, for a reason of their own: a
+frame. `retries: 0`, as every browser project sets it, CI included, for a reason of their own: a
 screenshot comparison that fails and then passes is a tolerance that is too tight or a page
 that is not settled, and either one is the thing this layer exists to find, so it is reported
 as a failure rather than as a flake.
