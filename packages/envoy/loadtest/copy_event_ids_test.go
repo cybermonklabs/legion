@@ -137,6 +137,64 @@ func TestEveryEventIDColumnIsKeyedAgainByTheCopy(t *testing.T) {
 	}
 }
 
+func int8ColumnFailure(table, col, serial, refs string, rule copyTableRule) string {
+	event := slices.Contains(rule.EventIDCols, col)
+	_, stated := rule.NoEventIDCols[col]
+	var derived []string
+	if serial != "" && serial != "public.events_id_seq" {
+		derived = append(derived, "its own serial "+serial)
+	}
+	refsEvents := false
+	for _, ref := range strings.Split(refs, ",") {
+		switch ref {
+		case "":
+		case "events":
+			refsEvents = true
+		default:
+			derived = append(derived, "a foreign key to "+ref)
+		}
+	}
+	switch {
+	case refsEvents && !event:
+		return fmt.Sprintf("%s.%s names events by a foreign key, and its copy rule does not name it among EventIDCols", table, col)
+	case event && (stated || len(derived) > 0):
+		return fmt.Sprintf("%s.%s is in EventIDCols, and holds no event's id by NoEventIDCols or %v", table, col, derived)
+	case stated && len(derived) > 0:
+		return fmt.Sprintf("%s.%s is in NoEventIDCols, and %s already says it holds no event's id: drop the entry", table, col, strings.Join(derived, " and "))
+	case !event && !stated && len(derived) == 0:
+		return fmt.Sprintf("%s.%s is an int8 column of a replicate table that nothing classifies: name it in its copy rule's EventIDCols, which the copy maps through its event map, or in NoEventIDCols with what it holds", table, col)
+	}
+	return ""
+}
+
+// TestAnOrderBoundaryIsAClassOfItsOwn holds int8ColumnFailure to one class for each column: an order
+// boundary (EventBoundaryCols) is classified, and one that a rule or the schema also calls an
+// event's id, or a number that is none, is named.
+func TestAnOrderBoundaryIsAClassOfItsOwn(t *testing.T) {
+	t.Parallel()
+	bound := []string{"bound"}
+	for _, c := range []struct {
+		name, serial, refs string
+		rule               copyTableRule
+		want               string
+	}{
+		{"a boundary alone", "", "", copyTableRule{EventBoundaryCols: bound}, ""},
+		{"no class", "", "", copyTableRule{}, "nothing classifies"},
+		{"an event id too", "", "", copyTableRule{EventBoundaryCols: bound, EventIDCols: bound}, "is in EventBoundaryCols"},
+		{"a number that is no event id too", "", "", copyTableRule{EventBoundaryCols: bound, NoEventIDCols: map[string]string{"bound": "a count"}}, "is in EventBoundaryCols"},
+		{"its table's serial too", "public.t_bound_seq", "", copyTableRule{EventBoundaryCols: bound}, "is in EventBoundaryCols"},
+		{"a foreign key to another table", "", "issues", copyTableRule{EventBoundaryCols: bound}, "is in EventBoundaryCols"},
+		{"a foreign key to events", "", "events", copyTableRule{EventBoundaryCols: bound}, "names events by a foreign key"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := int8ColumnFailure("t", "bound", c.serial, c.refs, c.rule)
+			if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+				t.Errorf("the column's failure is %q, want one that says %q", got, c.want)
+			}
+		})
+	}
+}
+
 // TestEveryInt8ColumnOfAReplicateTableIsAnEventIDOrNot classifies each int8 column of each
 // replicate table, read from the schema, as an event's id or not: an event id is in its rule's
 // EventIDCols, which the copy maps through its event map; a column holds none where it is its
@@ -177,32 +235,9 @@ func TestEveryInt8ColumnOfAReplicateTableIsAnEventIDOrNot(t *testing.T) {
 		if !ok || rule.Table != copyRuleReplicate {
 			return nil
 		}
-		event := slices.Contains(rule.EventIDCols, col)
-		_, stated := rule.NoEventIDCols[col]
-		var derived []string
-		if serial != "" && serial != "public.events_id_seq" {
-			derived = append(derived, "its own serial "+serial)
-		}
-		refsEvents := false
-		for _, ref := range strings.Split(refs, ",") {
-			switch ref {
-			case "":
-			case "events":
-				refsEvents = true
-			default:
-				derived = append(derived, "a foreign key to "+ref)
-			}
-		}
-		switch {
-		case refsEvents && !event:
-			t.Errorf("%s.%s names events by a foreign key, and its copy rule does not name it among EventIDCols", table, col)
-		case event && (stated || len(derived) > 0):
-			t.Errorf("%s.%s is in EventIDCols, and holds no event's id by NoEventIDCols or %v", table, col, derived)
-		case stated && len(derived) > 0:
-			t.Errorf("%s.%s is in NoEventIDCols, and %s already says it holds no event's id: drop the entry", table, col, strings.Join(derived, " and "))
-		case !event && !stated && len(derived) == 0:
-			t.Errorf("%s.%s is an int8 column of a replicate table that nothing classifies: name it in its copy rule's EventIDCols, which the copy maps through its event map, or in NoEventIDCols with what it holds", table, col)
-		default:
+		if failure := int8ColumnFailure(table, col, serial, refs, rule); failure != "" {
+			t.Error(failure)
+		} else {
 			classified++
 		}
 		return nil

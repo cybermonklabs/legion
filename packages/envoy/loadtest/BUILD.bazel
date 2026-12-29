@@ -647,6 +647,32 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_launch_boundary_test.go
+# keep
+go_test(
+    name = "loadtest_copy_launch_boundary_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "copy_launch_boundary_test.go",
+        "testmain_test.go",
+    ],
+    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
 # gazelle:exclude copy_fill_rate_test.go
 # keep
 go_test(
