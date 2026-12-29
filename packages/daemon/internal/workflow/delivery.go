@@ -150,6 +150,11 @@ func (e *Engine) mergeOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil || link != nil && (link.Issue != issue.Key || link.Refused.OutOfSet()) {
 		return false, err
 	}
+	var cleared bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from cleared_pull_requests where repo = $1 and number = $2)`,
+		pr.Repo, pr.Number).Scan(&cleared); err != nil || cleared {
+		return false, err
+	}
 	row, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.Repo, pr.Number)
 	return err == nil && (row == nil || row.Issue == issue.Key), err
 }
