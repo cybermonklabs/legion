@@ -636,9 +636,10 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			env.EventID = claimID
 		}
 	}
-	err = env.Validate()
-	if err == nil && retrying {
+	if retrying {
 		err = publication.validateFor(state, requested)
+	} else {
+		err = env.Validate()
 	}
 	if err != nil {
 		logger.Error("checks invalid envelope", slog.String("error", err.Error()))
@@ -766,6 +767,12 @@ func settlementAddress(head contracts.CIHead, generation uint64) (topic, dedupe 
 }
 
 func (p settlementPublication) validateFor(state State, requested uint64) error {
+	if err := p.validateClaim(state.Claim.ID); err != nil {
+		return err
+	}
+	if err := p.Envelope.Validate(); err != nil {
+		return err
+	}
 	head := state.head()
 	topic, dedupe := settlementAddress(head, state.Generation)
 	if p.Requested != requested || p.Envelope.Source != "github" || p.Envelope.Topic != topic || p.Envelope.DedupeKey != dedupe {

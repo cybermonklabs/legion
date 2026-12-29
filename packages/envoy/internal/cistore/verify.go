@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -129,6 +130,7 @@ type settlementPublication struct {
 	MergeWindowHash string             `json:"merge_window_hash,omitempty"`
 	Envelope        contracts.Envelope `json:"envelope"`
 	revision        uint64
+	decodeErr       error
 }
 
 func (s *Store) preparedPublication(ctx context.Context, claimID string) (settlementPublication, error) {
@@ -140,14 +142,19 @@ func (s *Store) preparedPublication(ctx context.Context, claimID string) (settle
 		return settlementPublication{}, err
 	}
 	var publication settlementPublication
-	if err := json.Unmarshal(entry.Value(), &publication); err != nil {
-		return settlementPublication{}, err
-	}
-	if publication.Requested == 0 || publication.Envelope.EventID != claimID {
-		return settlementPublication{}, errors.New("cistore: prepared settlement does not match the claim")
-	}
+	publication.decodeErr = json.Unmarshal(entry.Value(), &publication)
 	publication.revision = entry.Revision()
 	return publication, nil
+}
+
+func (p settlementPublication) validateClaim(claimID string) error {
+	if p.decodeErr != nil {
+		return fmt.Errorf("cistore: decode prepared settlement: %w", p.decodeErr)
+	}
+	if p.Requested == 0 || p.Envelope.EventID != claimID {
+		return errors.New("cistore: prepared settlement does not match the claim")
+	}
+	return nil
 }
 
 func (s *Store) preparePublication(ctx context.Context, state State, requested uint64, env contracts.Envelope) (settlementPublication, error) {
@@ -484,6 +491,14 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 		}
 		wait.recovering = false
 		if publication.revision != 0 {
+			if err := publication.validateClaim(wait.claimID); err != nil {
+				logger.Error("checks invalid envelope", slog.String("error", err.Error()), slog.String("sha", head.SHA))
+				z.dropWait(ctx, key, wait)
+				if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
+					logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", head.SHA))
+				}
+				return
+			}
 			wait.requested, wait.retryAt, wait.prepared = publication.Requested, now, true
 			z.keepWait(key, wait)
 			return
@@ -626,11 +641,6 @@ func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *loggi
 		wait.retryAt = now + authorizationRetry.Milliseconds()
 		z.keepWait(key, wait)
 	default:
-		if wait.prepared {
-			wait.retryAt = now + authorizationRetry.Milliseconds()
-			z.keepWait(key, wait)
-			return true
-		}
 		return false
 	}
 	return true
