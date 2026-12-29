@@ -350,6 +350,7 @@ func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.targetedMessage(t, issue)
+	settledMessageDelivery(t, tour.database, id, 1)
 	if replied := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/messages/"+id+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": "Green.",
 	}); replied.Code != http.StatusCreated {
