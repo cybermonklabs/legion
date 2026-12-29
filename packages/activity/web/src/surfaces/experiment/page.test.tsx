@@ -1515,8 +1515,8 @@ test("paging after a rolling first page keeps the exact window that the first an
   }
 });
 
-test("the chooser restarts an expired generation at the first page and pins the replacement", async () => {
-  const window = { from: "2026-12-26T09:00:00.000Z", to: "2026-12-27T09:00:00.000Z" };
+test("the chooser restarts an expired generation and opens the item with the displayed bounds", async () => {
+  const window = { from: "2026-12-26T09:09:00.456Z", to: "2026-12-27T09:09:00.456Z" };
   const items = Array.from({ length: 51 }, (_, index) => ({
     id: `exp-${String(index + 1).padStart(3, "0")}`,
     sessions: 90 - index,
@@ -1550,9 +1550,7 @@ test("the chooser restarts an expired generation at the first page and pins the 
     await waitFor(() => expect(labelsOf(view.container)).toEqual(["exp-050", "exp-051"]));
     expect([...first, ...labelsOf(view.container)]).toEqual(updated.map(({ id }) => id));
     fireEvent.click(within(view.container).getByRole("button", { name: "exp-051" }));
-    expect(chosen).toEqual([
-      { scope: { kind: "experiments", ids: ["exp-051"] }, window: { hours: 24 } },
-    ]);
+    expect(chosen).toEqual([{ scope: { kind: "experiments", ids: ["exp-051"] }, window }]);
     expect(
       asked.map(({ searchParams }) => ({
         hours: searchParams.get("hours"),

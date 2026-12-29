@@ -696,9 +696,8 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
 
 function ExperimentChooser({
   listWindow,
-  selection,
   setSelection,
-}: Pick<SurfaceProps, "selection" | "setSelection"> & { listWindow: Selection["window"] }) {
+}: Pick<SurfaceProps, "setSelection"> & { listWindow: Selection["window"] }) {
   const [page, setPage] = useState<{
     offset: number;
     window: Selection["window"];
@@ -763,7 +762,7 @@ function ExperimentChooser({
                 onClick={() =>
                   setSelection({
                     scope: { kind: "experiments", ids: [experiment.id] },
-                    window: selection.window,
+                    window: answered,
                   })
                 }
               >
@@ -828,7 +827,6 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
       <ExperimentChooser
         key={JSON.stringify(selection.window)}
         listWindow={selection.window}
-        selection={selection}
         setSelection={setSelection}
       />
     );
