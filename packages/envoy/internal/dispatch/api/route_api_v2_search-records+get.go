@@ -47,12 +47,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
 			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
-			"pg_textsearch or a recorded move from built-in ranking is waiting for every search index to be built; " +
-			"an always-BM25 database keeps its BM25 path during a build; absent where the read failed before it " +
-			"chose one, and in a record an older build stored); the embed step holds calls besides (each HTTP " +
-			"call its query embedding sent to the model service, in the order they began, as deployment, us, " +
-			"outcome, taken, idle_us, and headers and other_headers where an answer came; absent for an " +
-			"embedder other than Azure's and in a record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
+			"pg_textsearch; absent where the read failed before it chose one, and in a record an older build " +
+			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
+			"model service, in the order they began, as deployment, us, outcome, taken, idle_us, and headers " +
+			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
+			"record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
 			strconv.Itoa(searchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
 			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +

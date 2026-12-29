@@ -1,10 +1,6 @@
 package census
 
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/natsversion"
-)
+import "strings"
 
 // GateSourceLive and GateSourceOutput are a CensusGate's two sources: its own census through Start,
 // or the envelope an earlier `envoy-infra census read` printed.
@@ -154,10 +150,6 @@ func fullCommit(value string) bool {
 // for this run's reading that passes for dropKinds and dropUsers, and otherwise the reason the gate
 // refuses it.
 func JudgeOutput(output string, provenance Provenance, dropKinds, dropUsers []string) *Reason {
-	return judgeOutput(output, provenance, dropKinds, dropUsers, natsversion.CurrentHubRule())
-}
-
-func judgeOutput(output string, provenance Provenance, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
 	refuse := func(message string) *Reason { return &Reason{Code: ReasonCensusOutput, Message: message} }
 	if output == "" {
 		return refuse("censusOutput is required for source=output")
@@ -173,19 +165,19 @@ func judgeOutput(output string, provenance Provenance, dropKinds, dropUsers []st
 			return refuse("censusOutput " + field.name + " does not match this update")
 		}
 	}
-	return judgeResult(result, dropKinds, dropUsers, rule)
+	return JudgeResult(result, dropKinds, dropUsers)
 }
 
+// JudgeResult is a CensusGate's judgement of a census's result: nil only for a reading that passes for
+// dropKinds and dropUsers. It takes a reading from any hub build: fix-closed-client-teardown repairs a
+// fault that hides a program that was ended and still writes, and only a hold ends programs, so only a
+// census in a hold asks for a build that carries it (Start).
 func JudgeResult(result Result, dropKinds, dropUsers []string) *Reason {
-	return judgeResult(result, dropKinds, dropUsers, natsversion.CurrentHubRule())
-}
-
-func judgeResult(result Result, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
 	if err := result.Validate(); err != nil {
 		return &Reason{Code: ReasonCensusOutput, Message: "census returned an invalid result: " + err.Error()}
 	}
 	if result.NoReading != nil {
 		return result.NoReading
 	}
-	return evaluate(*result.Reading, dropKinds, dropUsers, rule)
+	return evaluate(*result.Reading, dropKinds, dropUsers, nil)
 }
