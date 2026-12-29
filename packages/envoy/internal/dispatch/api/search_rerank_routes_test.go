@@ -547,6 +547,39 @@ func TestSearchRerankerReadsOnlyTheFusedPayload(t *testing.T) {
 	}
 }
 
+// The statement gives the step each hit's whole text as the item holds it now, so a word past the
+// first passage reaches the reranker, also where the issue's indexed row is older than the issue.
+func TestSearchRerankerReadsAMatchPastTheFirstPassage(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	body := "Tide survey.\n\n" + strings.Repeat("The team met and the notes were kept for the record.\n\n", 60) + "Nine pelicans landed."
+	createInteractionIssue(t, handler, "FARPAGE", "Harbour ledger", body)
+	awaitBackgroundWrites(t, served)
+	drainSearchItems(t, t.Context(), database)
+	stale, err := database.Pool.Exec(t.Context(), `update search_items set text = 'Tide survey of pelicans.' where kind = 'issue' and id = 'FARPAGE-1'`)
+	if err != nil || stale.RowsAffected() != 1 {
+		t.Fatalf("leave the issue an older indexed row: %v, %d rows", err, stale.RowsAffected())
+	}
+	var sent []rerank.Input
+	served.deps.SearchReranking = SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, query string, inputs []rerank.Input) ([]int, error) {
+		sent = slices.Clone(inputs)
+		return reverseRerank(ctx, query, inputs)
+	})}
+	searchResponse(t, handler, "q=pelicans")
+	served.detached.Wait()
+	kinds := make([]string, 0, len(sent))
+	for _, input := range sent {
+		kinds = append(kinds, input.Kind)
+		if strings.Contains(input.Text, "pelicans") || !strings.Contains(input.Passage, "Nine pelicans landed.") {
+			t.Errorf("the %s is sent with the opening %q and the passage %q, want the match in the passage alone", input.Kind, input.Text, input.Passage)
+		}
+	}
+	slices.Sort(kinds)
+	if want := []string{"document", "issue"}; !slices.Equal(kinds, want) {
+		t.Fatalf("the reranker got %v, want %v", kinds, want)
+	}
+}
+
 func TestASearchWhosePageStartsAfterItsLastHitReranksNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
