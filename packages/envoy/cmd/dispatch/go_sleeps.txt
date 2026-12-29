@@ -2,7 +2,6 @@
 connection_budget_test.go 1 pending
 decision_census_test.go 3 pending
 defect_causes_test.go 1 pending
-document_gone_test.go 1 pending
 graph_cost_test.go 1 pending
 main_test.go 3 pending
 multiprocess_test.go 21 pending

@@ -7341,6 +7341,10 @@
                       "cpu": "1",
                       "memory": "5Gi"
                     }
+                  },
+                  "startupProbe": {
+                    "failureThreshold": 540,
+                    "periodSeconds": 10
                   }
                 },
                 "fullnameOverride": "example-nats",
@@ -8839,6 +8843,10 @@
                       "cpu": "1",
                       "memory": "5Gi"
                     }
+                  },
+                  "startupProbe": {
+                    "failureThreshold": 540,
+                    "periodSeconds": 10
                   }
                 },
                 "fullnameOverride": "example-nats",
@@ -9316,7 +9324,7 @@
                 "namespace": "envoy"
               },
               "spec": {
-                "maxUnavailable": 1,
+                "maxUnavailable": 0,
                 "selector": {
                   "matchLabels": {
                     "app.kubernetes.io/component": "listener",
@@ -11207,6 +11215,10 @@
                       "cpu": "1",
                       "memory": "5Gi"
                     }
+                  },
+                  "startupProbe": {
+                    "failureThreshold": 540,
+                    "periodSeconds": 10
                   }
                 },
                 "fullnameOverride": "example-nats",
@@ -11684,7 +11696,7 @@
                 "namespace": "envoy"
               },
               "spec": {
-                "maxUnavailable": 1,
+                "maxUnavailable": 0,
                 "selector": {
                   "matchLabels": {
                     "app.kubernetes.io/component": "listener",
