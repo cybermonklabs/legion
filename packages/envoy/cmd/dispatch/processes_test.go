@@ -41,6 +41,13 @@ func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 		t.Fatalf("provision CI evidence streams: %v", err)
 	}
 	durable := bus.ClickHouseDurableConfig()
+	var kept []string // PLANT durable-without-rate
+	for _, subject := range durable.FilterSubjects {
+		if subject != contracts.GithubRateTopicPrefix+">" {
+			kept = append(kept, subject)
+		}
+	}
+	durable.FilterSubjects = kept
 	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
