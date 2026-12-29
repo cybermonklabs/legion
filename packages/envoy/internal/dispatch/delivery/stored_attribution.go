@@ -21,8 +21,6 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	err := pool.InBackground(ctx, store.BackgroundStep{
 		Name:    "stored-attribution",
 		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
-		// The whole step is its opening: the owners of a finalized pull request are known, and locked,
-		// only once the rows are written.
 		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
 			batch := limit
 			if most > 0 {
