@@ -11,13 +11,13 @@ manifest="$pkg_dir/package.json"
 url=$(.github/scripts/repo-paths.sh repository_url)
 jq --arg v "$version" --arg u "$url" \
   '.version = $v | .repository.url = $u' \
-  "$manifest" > tmp.json
-mv tmp.json "$manifest"
+  "$manifest" > "$manifest.tmp"
+mv "$manifest.tmp" "$manifest"
 
 for host in "$pkg_dir/.codex-plugin/plugin.json" \
             "$pkg_dir/.claude-plugin/plugin.json" \
             "$pkg_dir/.omp-plugin/plugin.json"; do
   [ -f "$host" ] || continue
-  jq --arg v "$version" '.version = $v' "$host" > tmp.json
-  mv tmp.json "$host"
+  jq --arg v "$version" '.version = $v' "$host" > "$host.tmp"
+  mv "$host.tmp" "$host"
 done

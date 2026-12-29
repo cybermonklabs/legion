@@ -523,15 +523,15 @@ jobs:
 
       - *plugin_install
 
-      - name: Build dist
-        run: bun scripts/build.ts
-        working-directory: packages/claude-code-dispatch
-
       - name: Write the release into the manifest
         env:
           PACKAGE: packages/claude-code-dispatch
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_dispatch.version }}
         run: .github/scripts/release-dispatch-host-manifest.sh
+
+      - name: Build dist
+        run: bun scripts/build.ts
+        working-directory: packages/claude-code-dispatch
 
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack
@@ -572,15 +572,15 @@ jobs:
 
       - *plugin_install
 
-      - name: Build dist
-        run: bun run build
-        working-directory: plugins/codex-dispatch
-
       - name: Write the release into the manifest
         env:
           PACKAGE: plugins/codex-dispatch
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_dispatch.version }}
         run: .github/scripts/release-dispatch-host-manifest.sh
+
+      - name: Build dist
+        run: bun run build
+        working-directory: plugins/codex-dispatch
 
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack

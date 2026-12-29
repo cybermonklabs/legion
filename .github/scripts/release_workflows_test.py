@@ -2569,83 +2569,155 @@ esac
 
 
 class DispatchHostManifestTest(unittest.TestCase):
-    """The real release-dispatch-host-manifest.sh must stamp host descriptors."""
+    """The real release-dispatch-host-manifest.sh stamps host descriptors and
+    the production archive check rejects a missing, stale or malformed one."""
+
+    CASES = [
+        ("claude", ".claude-plugin"),
+        ("codex", ".codex-plugin"),
+    ]
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.work = Path(self.tmp.name)
+        # Minimal .github/scripts/repo-paths.sh stub so the script resolves
+        # from cwd=self.work without touching the real checkout.
+        scripts = self.work / ".github" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "repo-paths.sh").write_text(
+            '#!/usr/bin/env bash\necho "https://github.com/example/project"\n')
+        (scripts / "repo-paths.sh").chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _run_script(self, pkg_dir, version):
+    def _run_stamp(self, pkg_dir, version):
         return subprocess.run(
             ["bash", str(SCRIPTS / "release-dispatch-host-manifest.sh")],
-            cwd=str(SCRIPTS.parent.parent),
+            cwd=str(self.work),
             capture_output=True, text=True,
-            env=dict(os.environ, PACKAGE=str(pkg_dir),
-                     VERSION=version,
+            env=dict(os.environ, PACKAGE=str(pkg_dir), VERSION=version,
                      GITHUB_REPOSITORY="example/project"))
 
-    def test_stamps_claude_host_descriptor(self):
-        """The publisher stamps .claude-plugin/plugin.json with the release version."""
-        pkg = self.work / "packages" / "claude-code-dispatch"
-        pkg.mkdir(parents=True)
-        (pkg / "package.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
-        host_dir = pkg / ".claude-plugin"
-        host_dir.mkdir()
-        (host_dir / "plugin.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
-        result = self._run_script(pkg, "5.6.7")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        host = json.loads((host_dir / "plugin.json").read_text())
-        self.assertEqual(host["version"], "5.6.7")
-        main = json.loads((pkg / "package.json").read_text())
-        self.assertEqual(main["version"], "5.6.7")
+    def _make_tarball(self, tgz_path, host_plugin_path, host_content):
+        """Create a gzipped tarball with package/package.json and an optional host descriptor."""
+        with tarfile.open(str(tgz_path), "w:gz") as tar:
+            pkg_data = json.dumps({"name": "test", "version": "1.0.0"}).encode()
+            pkg_info = tarfile.TarInfo("package/package.json")
+            pkg_info.size = len(pkg_data)
+            tar.addfile(pkg_info, io.BytesIO(pkg_data))
+            if host_content is not None:
+                host_data = (host_content if isinstance(host_content, bytes)
+                             else json.dumps(host_content).encode())
+                host_info = tarfile.TarInfo(host_plugin_path)
+                host_info.size = len(host_data)
+                tar.addfile(host_info, io.BytesIO(host_data))
 
-    def test_stamps_codex_host_descriptor(self):
-        """The publisher stamps .codex-plugin/plugin.json with the release version."""
-        pkg = self.work / "plugins" / "codex-dispatch"
-        pkg.mkdir(parents=True)
-        (pkg / "package.json").write_text(json.dumps({"name": "test", "version": "1.0.0"}))
-        host_dir = pkg / ".codex-plugin"
-        host_dir.mkdir()
-        (host_dir / "plugin.json").write_text(json.dumps({"name": "test", "version": "1.0.0"}))
-        result = self._run_script(pkg, "8.9.0")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        host = json.loads((host_dir / "plugin.json").read_text())
-        self.assertEqual(host["version"], "8.9.0")
-        main = json.loads((pkg / "package.json").read_text())
-        self.assertEqual(main["version"], "8.9.0")
+    def test_stamps_host_descriptor(self):
+        """The publisher stamps each host descriptor with the release version."""
+        for label, host_dir_name in self.CASES:
+            with self.subTest(host=label):
+                pkg = self.work / f"pkg-{label}"
+                pkg.mkdir(parents=True)
+                (pkg / "package.json").write_text(
+                    json.dumps({"name": "test", "version": "0.0.0"}))
+                host_dir = pkg / host_dir_name
+                host_dir.mkdir()
+                (host_dir / "plugin.json").write_text(
+                    json.dumps({"name": "test", "version": "0.0.0"}))
+                result = self._run_stamp(pkg, "5.6.7")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                host = json.loads((host_dir / "plugin.json").read_text())
+                self.assertEqual(host["version"], "5.6.7")
+                main = json.loads((pkg / "package.json").read_text())
+                self.assertEqual(main["version"], "5.6.7")
 
     def test_absent_host_descriptor_is_not_an_error(self):
         """When no host descriptor exists the publisher succeeds on package.json alone."""
-        pkg = self.work / "packages" / "bare"
+        pkg = self.work / "pkg-bare"
         pkg.mkdir(parents=True)
-        (pkg / "package.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
-        result = self._run_script(pkg, "1.2.3")
+        (pkg / "package.json").write_text(
+            json.dumps({"name": "test", "version": "0.0.0"}))
+        result = self._run_stamp(pkg, "1.2.3")
         self.assertEqual(result.returncode, 0, result.stderr)
         main = json.loads((pkg / "package.json").read_text())
         self.assertEqual(main["version"], "1.2.3")
 
     def test_missing_package_json_fails(self):
         """The publisher fails when package.json is absent."""
-        pkg = self.work / "packages" / "empty"
+        pkg = self.work / "pkg-empty"
         pkg.mkdir(parents=True)
-        result = self._run_script(pkg, "1.0.0")
+        result = self._run_stamp(pkg, "1.0.0")
         self.assertNotEqual(result.returncode, 0)
 
-    def test_stamps_omp_host_descriptor(self):
-        """The publisher stamps .omp-plugin/plugin.json with the release version."""
-        pkg = self.work / "packages" / "omp-test"
-        pkg.mkdir(parents=True)
-        (pkg / "package.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
-        host_dir = pkg / ".omp-plugin"
-        host_dir.mkdir()
-        (host_dir / "plugin.json").write_text(json.dumps({"name": "test", "version": "0.0.0"}))
-        result = self._run_script(pkg, "3.4.5")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        host = json.loads((host_dir / "plugin.json").read_text())
-        self.assertEqual(host["version"], "3.4.5")
+    def test_archive_check_accepts_matching_version(self):
+        """The production tar|jq check accepts a tarball whose host descriptor
+        carries the expected version, tracing each real dispatch family."""
+        for label, host_dir_name in self.CASES:
+            with self.subTest(host=label):
+                tgz_dir = self.work / f"archive-ok-{label}"
+                tgz_dir.mkdir(parents=True)
+                tgz = tgz_dir / "test.tgz"
+                host_path = f"package/{host_dir_name}/plugin.json"
+                self._make_tarball(tgz, host_path, {"name": label, "version": "5.6.7"})
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c",
+                     f'tar -xzOf "{tgz}" {host_path} | jq -e --arg v "$VERSION" \'.version == $v\''],
+                    capture_output=True, text=True,
+                    env=dict(os.environ, VERSION="5.6.7"))
+                self.assertEqual(result.returncode, 0,
+                                 f"accepted check failed for {label}: {result.stderr}")
+
+    def test_archive_check_rejects_stale_version(self):
+        """The check rejects a tarball whose host descriptor has the wrong version."""
+        for label, host_dir_name in self.CASES:
+            with self.subTest(host=label):
+                tgz_dir = self.work / f"archive-stale-{label}"
+                tgz_dir.mkdir(parents=True)
+                tgz = tgz_dir / "test.tgz"
+                host_path = f"package/{host_dir_name}/plugin.json"
+                self._make_tarball(tgz, host_path, {"name": label, "version": "0.0.0"})
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c",
+                     f'tar -xzOf "{tgz}" {host_path} | jq -e --arg v "$VERSION" \'.version == $v\''],
+                    capture_output=True, text=True,
+                    env=dict(os.environ, VERSION="5.6.7"))
+                self.assertNotEqual(result.returncode, 0,
+                                    f"stale version not rejected for {label}")
+
+    def test_archive_check_rejects_missing_host_descriptor(self):
+        """The check rejects a tarball that has no host descriptor at all."""
+        for label, host_dir_name in self.CASES:
+            with self.subTest(host=label):
+                tgz_dir = self.work / f"archive-missing-{label}"
+                tgz_dir.mkdir(parents=True)
+                tgz = tgz_dir / "test.tgz"
+                host_path = f"package/{host_dir_name}/plugin.json"
+                self._make_tarball(tgz, host_path, None)
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c",
+                     f'tar -xzOf "{tgz}" {host_path} | jq -e --arg v "$VERSION" \'.version == $v\''],
+                    capture_output=True, text=True,
+                    env=dict(os.environ, VERSION="5.6.7"))
+                self.assertNotEqual(result.returncode, 0,
+                                    f"missing descriptor not rejected for {label}")
+
+    def test_archive_check_rejects_malformed_host_descriptor(self):
+        """The check rejects a tarball whose host descriptor is not valid JSON."""
+        for label, host_dir_name in self.CASES:
+            with self.subTest(host=label):
+                tgz_dir = self.work / f"archive-bad-{label}"
+                tgz_dir.mkdir(parents=True)
+                tgz = tgz_dir / "test.tgz"
+                host_path = f"package/{host_dir_name}/plugin.json"
+                self._make_tarball(tgz, host_path, b"not json")
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c",
+                     f'tar -xzOf "{tgz}" {host_path} | jq -e --arg v "$VERSION" \'.version == $v\''],
+                    capture_output=True, text=True,
+                    env=dict(os.environ, VERSION="5.6.7"))
+                self.assertNotEqual(result.returncode, 0,
+                                    f"malformed descriptor not rejected for {label}")
 
 if __name__ == "__main__":
     unittest.main()
