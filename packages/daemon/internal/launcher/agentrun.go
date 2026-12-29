@@ -37,8 +37,9 @@ const (
 	agentConfigDir  = "claude"
 )
 
-// agentEndBound is how long the launcher waits, after the program has ended, for the runner to send
-// its last ends and to return. The runner itself keeps to ten seconds.
+// agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
+// its last ends and to return. The runner itself keeps to ten seconds. A run whose program ended by
+// itself has no such limit: its runner returns when each saved report has its final answer.
 const agentEndBound = 15 * time.Second
 
 var errNoAgentRuns = errors.New("the daemon of this connection does not take the lines of an agent run")
@@ -635,7 +636,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	life, endRun := context.WithCancel(ctx)
 	m.mu.Lock()
-	active.endRun = endRun
+	active.endRun, active.runOrdered = endRun, life.Done()
 	m.mu.Unlock()
 	go func() {
 		select {
@@ -678,6 +679,11 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 func (m *manager) agentProgramEnded(active *child) (bool, error) {
 	if active.runEnded == nil {
 		return false, nil
+	}
+	select {
+	case <-active.runEnded:
+		return true, nil
+	case <-active.runOrdered:
 	}
 	select {
 	case <-active.runEnded:
