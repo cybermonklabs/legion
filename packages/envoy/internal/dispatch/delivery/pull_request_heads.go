@@ -317,7 +317,9 @@ func markHeadNotStored(err error) error {
 // lock, the issue the keys a whole read stored at its head and base after its own read name, where
 // there are such keys, so it never replaces the issue a whole read gave the row. It takes them only
 // after the check of its own read against Dispatch (below) finds the issue that read chose
-// unchanged: a link change since the read leaves the row unread, whatever the keys name.
+// unchanged: a link change since the read leaves the row unread, whatever the keys name. A
+// parent's pull request read under the fork's row is not judged so: keys stored under the fork
+// are the fork's own pull request's of the number.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
@@ -2983,7 +2985,7 @@ func (a *Attributor) readPullRequestHead(
 	facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 	head := headRow(repoFull, "", payload, attributed, checkedAt)
 	headRepo := heldHeadRepository(payload, heldTo, repoFull)
-	if attributed.historyCut && attributed.complete && head.State == "merged" {
+	if attributed.historyCut && !attributed.historyElsewhere && attributed.complete && head.State == "merged" {
 		head.cutList = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
 	}
 	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
@@ -3154,9 +3156,10 @@ type CommitPulls struct {
 // and the read-through keys the answer under repoFull as before, but pages the pull request's
 // commits from the parent with the parent's installation token (readThroughRowKey): the fork's pull
 // request of the same number is another one, so where the parent's pull request is merged its row
-// takes no whole-history keys stored under repoFull and files none (attributeHead). Each such
-// answer costs one installation lookup (installedForEvents), which nothing caches. A rate limit on
-// that lookup, on the parent's token, or
+// takes no whole-history keys stored under repoFull, files none, and is not judged again from them
+// under the lock (attributeHead, PullRequestHead.cutList). Each such answer costs one installation
+// lookup (installedForEvents), which nothing caches. A rate limit on that lookup, on the parent's
+// token, or
 // on the read of repoFull's parent, answers the rows attributed before it with the limit, as a
 // failed attribution does. Other lookup errors leave that pull request unstored and make the
 // discovery incomplete, while the read goes on. A pull request of that shape whose base is any
@@ -3232,7 +3235,7 @@ func (a *Attributor) ReadCommitPulls(
 			head.CheckedAt = &now
 			head.readInputs = readInputsOf(attributed, &now, true)
 			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: heldHeadRepository(payload, repoFull, key)}
-			if attributed.historyCut && head.State == "merged" {
+			if attributed.historyCut && !attributed.historyElsewhere && head.State == "merged" {
 				head.cutList = head.attributionCheck
 			}
 		}

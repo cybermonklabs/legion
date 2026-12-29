@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -232,6 +234,83 @@ func TestAParentsMergedPullRequestFilesNoWholeKeysUnderTheFork(t *testing.T) {
 	}
 	if keys := historyKeysOf(t, ctx, pool, forkRepo, number); keys.head != nil {
 		t.Errorf("(%s, %d) holds the keys %v, read from the parent's #%d; want none under the fork", forkRepo, number, keys, number)
+	}
+}
+
+// TestAParentsCutListIsNotJudgedByTheForksWholeKeys: the fork's own #N merged at a head and base
+// name, and its whole history's keys, which name the fork's issue, stand on the row keyed under
+// the fork. The parent's #N, merged at the same head and base name with 300 commits, is read under
+// that row, from GitHub's list of the parent's 250, whose first commit names the parent's issue:
+// by the read-through of a result's commit, and by a results writer's refresh of the row, whose
+// url names the parent's pull request. Each credits the row from the parent's list, and neither
+// judges that credit again from the fork's keys, which are another pull request's history.
+func TestAParentsCutListIsNotJudgedByTheForksWholeKeys(t *testing.T) {
+	t.Parallel()
+	const number = 22419
+	const head = "2241922419224192241922419224192241922419"
+	for _, write := range []string{"the read-through of a result's commit", "a results writer's refresh"} {
+		t.Run(write, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			forkIssue, parentIssue := seedHeadIssue(t, ctx, pool, 14), seedHeadIssue(t, ctx, pool, 15)
+			url := fmt.Sprintf("https://github.com/%s/pull/%d", forkRepo, number)
+			if write == "a results writer's refresh" {
+				url = parentURL(number)
+			}
+			forkHistory := []string{"Draw the popup here\n\nDispatch: " + forkIssue}
+			at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: forkRepo, Number: number, HeadSHA: head, HeadRef: "popup-fix", BaseRef: "main", State: "merged",
+				IssueKey: &forkIssue, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
+				Title: "Fix the popup", URL: url, EventAt: &at, CheckedAt: &at, MergedAt: &at,
+				commitKeys: &headCommitKeys{head: head, base: "main", commitKeys: commitKeys{
+					keys: attributiontext.Keys(forkHistory...), trailerKeys: commitTrailerKeys(forkHistory)}},
+			}); err != nil {
+				t.Fatalf("store the fork's own #%d with its whole history's keys: %v", number, err)
+			}
+			if keys := historyKeysOf(t, ctx, pool, forkRepo, number); !keys.filedAt(head, []string{forkIssue}) {
+				t.Fatalf("premise: (%s, %d) holds the keys %v; want the fork's whole history's [%s] at the head and main", forkRepo, number, keys, forkIssue)
+			}
+			fake := newFakeGitHub(t)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			pull := parentPullJSON(number, "Fix the popup", "popup-fix", head, "closed")
+			pull["merged"], pull["merged_at"], pull["merge_commit_sha"] = true, "2026-12-10T05:13:17Z", "2241922419224192241922419224192241900000"
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{pull})
+			})
+			full := maps.Clone(pull)
+			full["commits"], full["base"] = 300, map[string]any{"ref": "main", "sha": mergedBase, "repo": map[string]any{"full_name": parentRepo}}
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, full)
+			})
+			listed := historyOfLength(number, pullRequestCommitListCap, func(i int) string {
+				if i == 0 {
+					return "Draw the popup\n\nDispatch: " + parentIssue
+				}
+				return fmt.Sprintf("step %d", i+1)
+			})
+			lists := serveCommitList(t, fake, parentRepo, number, func(int32) []historyCommit { return listed })
+			client := fake.newTestClient()
+
+			switch write {
+			case "the read-through of a result's commit":
+				if written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, events.NewBroker(), forkRepo, head, time.Now()); err != nil || written != 1 {
+					t.Fatalf("the read-through wrote %d rows, %v; want 1 and no error", written, err)
+				}
+			case "a results writer's refresh":
+				if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, events.NewBroker(), &CommitMessageReads{}, forkRepo, number, time.Now()); err != nil {
+					t.Fatalf("refresh (%s, %d): %v", forkRepo, number, err)
+				}
+			}
+			if reads := lists.Load(); reads != 1 {
+				t.Fatalf("%s listed the parent's commits of #%d %d times, want once", write, number, reads)
+			}
+			row, _ := readParentRow(t, ctx, pool, forkRepo, number)
+			if creditedTo(row.issueKey) != parentIssue || !row.complete {
+				t.Errorf("after %s (%s, %d) is credited to %q, complete %t; want %s from the parent's list, not %s from the fork's own keys",
+					write, forkRepo, number, creditedTo(row.issueKey), row.complete, parentIssue, forkIssue)
+			}
+		})
 	}
 }
 
