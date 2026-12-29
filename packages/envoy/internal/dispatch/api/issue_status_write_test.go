@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -518,7 +519,7 @@ func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRe
 	if err != nil {
 		t.Fatalf("read %s: %v", eventWriteIDsDown, err)
 	}
-	_, err = database.Pool.Exec(ctx, string(down))
+	err = storetest.RunScript(ctx, database.Pool, string(down))
 	refusal := store.ReadSQLState(err)
 	if !refusal.Is(pgerrcode.ObjectNotInPrerequisiteState) ||
 		!strings.Contains(refusal.PgError().Message, "the events that carry them stay") || !strings.Contains(refusal.PgError().Message, "a second event") {
