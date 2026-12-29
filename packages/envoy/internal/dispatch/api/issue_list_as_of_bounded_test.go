@@ -204,8 +204,8 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 					}
 					head := atCutListingRows(t, database, boundAtCut(t, headText, cut), withListingCut(args, cut))
 					main := atCutListingRows(t, database, boundAtCut(t, mainListingAtCut(texts.projectFilter, texts.order, paged), cut), args)
-					if pastTheEnd := page[1] > len(keys); pastTheEnd {
-						head, main = listingTotals(head), listingTotals(main)
+					if paged {
+						head, main = listingPage(head), listingPage(main)
 					}
 					requireSameAnswers(t, fmt.Sprintf("%s, %s, page %v, at cut %d", texts.name, filter.name, page, index+1), head, main)
 					reached[filter.name] = reached[filter.name] || len(main) > 0
@@ -220,14 +220,16 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	}
 }
 
-// listingTotals keeps of each row of a page the total and whether the row is of the page. The one row
-// of a page past the last issue holds an issue only to carry the total, whichever comes first.
-func listingTotals(rows []string) []string {
-	totals := make([]string, len(rows))
+// listingPage is the rows of a page as the API shows them. A page past the last issue has one row,
+// which is not of the page and holds an issue only to carry the total, whichever comes first.
+func listingPage(rows []string) []string {
+	shown := slices.Clone(rows)
 	for index, row := range rows {
-		totals[index] = strings.Join(strings.Fields(row)[:2], " ")
+		if fields := strings.Fields(row); fields[1] == "false" {
+			shown[index] = fields[0] + " and no issue"
+		}
 	}
-	return totals
+	return shown
 }
 
 func listFieldsIn(alone bool, fields map[string]any) map[string]any {
