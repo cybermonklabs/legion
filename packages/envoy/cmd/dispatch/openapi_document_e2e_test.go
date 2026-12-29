@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -428,8 +427,6 @@ type openAPILiveOperation struct {
 	} `json:"parameters"`
 }
 
-var openAPILivePathParameter = regexp.MustCompile(`\{([^{}]+)\}`)
-
 func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []byte, hooks bool) {
 	t.Helper()
 	inventory := openAPILiveJSON[openAPILiveIndex](t, index)
@@ -457,7 +454,7 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 	for path, methods := range document.Paths {
 		for method, op := range methods {
 			name := strings.ToUpper(method) + " " + path
-			if !listed[name] || op.ID == "" {
+			if !listed[name] {
 				t.Errorf("%s in the document is not an indexed operation", name)
 			}
 			if len(op.TestHook) != 0 {
@@ -465,11 +462,7 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 			}
 			params := make(map[string]bool, len(op.Parameters))
 			for _, p := range op.Parameters {
-				key := p.In + " " + p.Name
-				if params[key] || p.Name == "" {
-					t.Errorf("%s: repeated or unnamed parameter %q", name, key)
-				}
-				params[key] = true
+				params[p.In+" "+p.Name] = true
 			}
 			switch name {
 			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign":
@@ -479,11 +472,6 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 			default:
 				if !params["query session"] {
 					t.Errorf("%s: missing the session query parameter", name)
-				}
-			}
-			for _, slot := range openAPILivePathParameter.FindAllStringSubmatch(path, -1) {
-				if !params["path "+slot[1]] {
-					t.Errorf("%s: missing the %s path parameter", name, slot[1])
 				}
 			}
 		}

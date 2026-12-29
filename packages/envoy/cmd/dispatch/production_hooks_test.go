@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -46,36 +45,13 @@ func documentedHooks(t *testing.T) []hookOperation {
 	return hooks
 }
 
-func answerWithoutRedirect(t *testing.T, process *dispatchProcess, method, path string) httpAnswer {
-	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), method, process.url(path), strings.NewReader("{}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header = asUser(dispatchTestLogin)
-	request.Header.Set("Content-Type", "application/json")
-	client := &http.Client{
-		Transport:     dispatchTestClient.Transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read the answer of %s %s: %v", method, path, err)
-	}
-	return httpAnswer{status: response.StatusCode, header: response.Header, body: body}
-}
-
 func TestTheProductionServerServesNoHook(t *testing.T) {
 	t.Parallel()
 	process := startProductionServer(t, nil)
 	process.createProject(t, "HOOK", "Hook probe")
 	issueKey, artifactID := process.createIssueIn(t, "HOOK", "Hook seed issue", "# Seed\n\nHook probe document.\n")
 	placed := strings.NewReplacer("{id}", artifactID, "{key}", issueKey, "{session_id}", "11111111-1111-4111-8111-111111111111", "{point}", "after-commit")
+	client := openAPILiveClient(t, "127.0.0.1")
 	for _, hook := range documentedHooks(t) {
 		path, want := placed.Replace(hook.path), "NOT_FOUND"
 		if strings.ContainsAny(path, "{}") {
@@ -85,9 +61,7 @@ func TestTheProductionServerServesNoHook(t *testing.T) {
 		if strings.HasPrefix(path, "/api/v2/") {
 			want = "NO_ROUTE"
 		}
-		if answer := answerWithoutRedirect(t, process, hook.method, path); answer.status != http.StatusNotFound || answer.code() != want {
-			t.Errorf("%s %s answered %s, want 404 %s, the answer of a path no route serves", hook.method, path, answer, want)
-		}
+		readOpenAPILive(t, client, hook.method, process.url(path), "", asUser(dispatchTestLogin), "{}").require(t, http.StatusNotFound, want)
 	}
 }
 
