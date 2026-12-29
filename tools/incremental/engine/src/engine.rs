@@ -487,13 +487,31 @@ impl<'a> Engine<'a> {
     /// directory makes it lead somewhere: the answer "nothing" rests on all that is below that directory. A unit of this pass
     /// can have done that after the answer was found, also the unit itself, or the engine where it put an output back. Each
     /// such unit is decided once more in another pass: the directory is there then ([`crate::drive`]). Only a pass in which
-    /// something was written can have made it, so nothing is looked at where none was.
+    /// something was written can have made it, so nothing is looked at where none was, nor where no question has such a path.
     pub fn went_up_early<'u>(&mut self, wrote: bool, units: impl Iterator<Item = &'u str>) -> Option<(String, String)> {
         if !wrote {
             return None;
         }
-        self.world.moved();
         let facts = &self.store.facts;
+        let goes_up = |question: &Question| {
+            let (Question::File(path)
+            | Question::Link(path)
+            | Question::Dir(path)
+            | Question::DirWithout(path, _)
+            | Question::OthersIn(path, _)
+            | Question::Tree(path)) = question
+            else {
+                return None;
+            };
+            let is_up = |part| part == std::path::Component::ParentDir;
+            (path.contains("..") && std::path::Path::new(path).components().any(is_up)).then(|| path.clone())
+        };
+        let up = (0u32..).zip(facts.questions.all());
+        let up: Map<QuestionNo, String> = up.filter_map(|(number, one)| Some((number, goes_up(one)?))).collect();
+        if up.is_empty() {
+            return None;
+        }
+        self.world.moved();
         for unit in units {
             let Some(record) = self.used(unit).or_else(|| self.store.records(unit).first().cloned()) else { continue };
             let held = self.held.get(unit);
@@ -508,19 +526,8 @@ impl<'a> Engine<'a> {
                 (note, Some(&note.answer))
             });
             for (note, seen) in asked.chain(in_part) {
+                let Some(path) = up.get(&note.question) else { continue };
                 let question = facts.questions.get(note.question);
-                let (Question::File(path)
-                | Question::Link(path)
-                | Question::Dir(path)
-                | Question::DirWithout(path, _)
-                | Question::OthersIn(path, _)
-                | Question::Tree(path)) = question
-                else {
-                    continue;
-                };
-                if !std::path::Path::new(path).components().any(|part| part == std::path::Component::ParentDir) {
-                    continue;
-                }
                 let now = self.world.answer(question);
                 let ran_unseen = held.is_some_and(|held| {
                     held.ended && seen.is_none() && self.world.since(question, held.at, false) != Since::Same

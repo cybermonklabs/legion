@@ -535,7 +535,7 @@ fn a_file_that_it_sees_in_part_and_that_has_no_content() {
     let scratch = Scratch::new();
     scratch.write("between", "a file");
     scratch.write("shut", "1");
-    fs::set_permissions(scratch.path("shut"), fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(scratch.path("shut"), fs::Permissions::from_mode(0o000)).unwrap();
     // Rights do not bind root.
     let paths = ["between/x", "shut"].map(file);
     let mut sees = unit("u");
