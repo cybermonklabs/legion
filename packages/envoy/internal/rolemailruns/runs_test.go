@@ -138,7 +138,7 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 		{
 			rolemailruns.Run{Stuck: "read b", Script: rolemailruns.Script{Name: "a role is given up behind a look", Steps: []rolemailruns.Step{begins, {At: 100, Do: "host_release", Role: "b"}}}},
 			[]string{"", quick, slow, beside},
-			[]string{"release b"},
+			[]string{"release b epoch"},
 			"lets its release wait behind a read", "the end: role * is still held * after the host gave it up, and no release has gone out",
 		},
 		{
@@ -150,13 +150,55 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 		{
 			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 1", "answer_lost")}, Script: rolemailruns.Script{Name: "the program ends behind a claim", Steps: []rolemailruns.Step{begins, {At: 1, Do: "host_release", Role: "b"}, {At: 2, Do: "stop"}}}},
 			[]string{beside},
-			[]string{"read b", "release b"},
+			[]string{"read b", "release b epoch"},
 			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_lost")}, Script: rolemailruns.Script{Name: "the program ends behind the claim of a held role", Steps: []rolemailruns.Step{begins, {At: 10, Do: "host_claim", Role: "b"}, {At: 11, Do: "host_release", Role: "b"}, {At: 12, Do: "stop"}}}},
+			[]string{beside},
+			[]string{"release b epoch"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 1", "request_lost")}, Script: rolemailruns.Script{Name: "the program ends in one second", Steps: []rolemailruns.Step{begins, {At: 1, Do: "host_release", Role: "b"}, {At: 2, Do: "stop", Within: 1}, {At: 5, Do: "start"}}}},
+			[]string{beside},
+			[]string{"read b"},
+			"asks without a pause at the end", "no spin: the same read of * goes again after *, and nothing had moved",
+		},
+		{
+			rolemailruns.Run{Stuck: "release b", Script: rolemailruns.Script{Name: "a release has no answer", Steps: []rolemailruns.Step{begins, {At: 80, Do: "host_release", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"release b epoch"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Stuck: "release b", Script: rolemailruns.Script{Name: "the host asks again behind a release", Steps: []rolemailruns.Step{begins, {At: 10, Do: "host_release", Role: "b"}, {At: 17, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"release b epoch"},
+			"claims while its release is open", "one at a time: a claim of * goes out while a release has no answer",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("read b 1", "request_lost")}, Script: rolemailruns.Script{Name: "a role is lost behind a look", Steps: []rolemailruns.Step{begins, {At: 90.2, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 90.26, Do: "take", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"catchup b: superseded", "read b"},
+			"asks twice after a loss", "one at a time: a read of * goes out while a read has no answer",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_lost")}, Script: rolemailruns.Script{Name: "a role is lost behind a claim by force", Steps: []rolemailruns.Step{begins, {At: 20, Do: "host_claim", Role: "b", ByForce: true}, {At: 20.2, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 20.26, Do: "take", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b hard", "catchup b: superseded", "read b"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup b 3", "request_lost")}, Script: rolemailruns.Script{Name: "the host asks again beside an open read", Steps: []rolemailruns.Step{begins, {At: 5, Do: "store", Role: "b", Messages: []string{"long"}}, {At: 10, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 12, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			nil,
+			"reads the mail anew at each word of the host", "one at a time: a second read of *'s mail goes out while one has no answer",
 		},
 		{
 			rolemailruns.Run{Stuck: "release b", Script: rolemailruns.Script{Name: "the rights no longer reach a role", Steps: []rolemailruns.Step{begins, {At: 10, Do: "rights", Rights: "narrow"}}}},
 			[]string{"", quick, slow, beside},
-			[]string{"read b", "release b"},
+			[]string{"read b", "release b epoch"},
 			"", "",
 		},
 		{
