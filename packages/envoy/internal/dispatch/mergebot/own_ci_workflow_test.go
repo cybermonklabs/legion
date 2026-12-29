@@ -124,6 +124,9 @@ const (
 	tolerate        = "        continue-on-error: true\n"
 	reportFreeSpace = "      - name: Report free space before build\n        run: df -h /\n"
 	namelessUpload  = "        if: always()\n        with:\n"
+	cacheStep       = "      - if: github.event_name == 'push'\n        uses: actions/cache@v4\n"
+	warmStep        = "      - name: ${{ 'Warm the cache' }}\n        if: github.event_name == 'push'\n        run: warm-cache.sh\n"
+	loopStep        = "      - name: Warm the cache\n        if: github.event_name == 'push'\n        uses: actions/cache@v4\n        with:\n          loop: &loop [*loop]\n"
 )
 
 const ownCIFork = "0f7e3c9a5b1d2e4f6a8c0b2d4e6f8a1c3e5b7d9f"
@@ -140,8 +143,10 @@ func ownCIWorkflowWorld(w *ownCIWorld) {
 // default branch's or the one at the head's merge base with it, names the steps that may fail and
 // the steps that must run: a pass counts only where job ci's listing shows each step that must run
 // as often as that copy holds it, each a success, and the head's copy lets no job or step fail
-// that that copy does not. A head whose copy is the merge base's copy left the file alone, so only
-// the steps that must run are judged.
+// that that copy does not. A step that may fail, or whose if: is other than always(), keeps its
+// run, uses, with and shell, whether it has a name or not. A head whose copy is the merge base's
+// copy left the file alone, so only the steps that must run are judged. A read that fails is
+// unread, and the next read reads again.
 func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 	t.Parallel()
 	const run, check = 1001, 1008
@@ -208,6 +213,13 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 			head: edit(buildStep, buildStep+"        with:\n          loop: &loop [*loop]\n")},
 		{name: "aliases_that_double_at_each_of_forty_levels", want: passed, wantFileReads: 2,
 			head: edit(buildStep, buildStep+aliasBomb(40))},
+		{name: "a_conditional_steps_with_that_holds_itself_matches_nothing", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, loopStep+"      - name: Print the toolchain\n        run: go version\n"+buildStep),
+			trusted: edit(buildStep, loopStep+buildStep),
+			fork:    edit(buildStep, loopStep+buildStep),
+			steps:   append([][2]string{{"Warm the cache", "skipped"}, {"Print the toolchain", "success"}}, ownCIWorkflowSteps...)},
+		{name: "a_tolerated_step_scanned_before_an_alias_revisits_its_node", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(buildStep, buildStep+tolerate+"        env: &shared\n          MODE: ci\n", oomStep, oomStep+"        env: *shared\n")},
 		{name: "a_conditional_step_shares_a_name_that_must_run", want: passed, wantFileReads: 2,
 			head:    edit(buildStep, sharedName+buildStep),
 			trusted: edit(buildStep, sharedName+buildStep),
@@ -326,6 +338,21 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 			head: edit(buildStep, "      - name: Run the slow tests\n"+tolerate+"        run: bazel test //slow/...\n"+buildStep)},
 		{name: "tolerated_nameless_step", want: refused("tolerated_step"), wantFileReads: 3,
 			head: edit(namelessUpload, "        if: always()\n"+tolerate+"        with:\n")},
+		{name: "tolerated_step_with_another_shell", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(reporterBlock, reporterBlock+"        shell: sh\n")},
+		{name: "a_nameless_conditional_step_kept", want: passed, wantFileReads: 2,
+			head: edit(buildStep, cacheStep+buildStep), trusted: edit(buildStep, cacheStep+buildStep),
+			steps: slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run actions/cache@v4", "skipped"})},
+		{name: "a_nameless_conditional_steps_place_taken_by_the_build", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildBlock, "      - name: Build and test\n        uses: actions/cache@v4\n      - if: github.event_name == 'push'\n        timeout-minutes: 60\n        run: bazel test --config=ci //...\n"),
+			trusted: edit(buildStep, cacheStep+buildStep),
+			fork:    edit(buildStep, cacheStep+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 4, [2]string{"Run bazel test --config=ci //...", "skipped"})},
+		{name: "an_expression_named_conditional_steps_place_taken_by_the_build", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildBlock, "      - name: Build and test\n        run: warm-cache.sh\n      - name: ${{ 'Warm the cache' }}\n        if: github.event_name == 'push'\n        timeout-minutes: 60\n        run: bazel test --config=ci //...\n"),
+			trusted: edit(buildStep, warmStep+buildStep),
+			fork:    edit(buildStep, warmStep+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 4, [2]string{"Warm the cache", "skipped"})},
 		{name: "job_continue_on_error", want: refused("tolerated_job"), wantFileReads: 3,
 			head: edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    continue-on-error: true\n")},
 		{name: "ci_job_moved_under_another_expression_name", want: refused("tolerated_step"), wantFileReads: 3,
@@ -355,6 +382,12 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 		{name: "head_workflow_not_yaml", want: unread, wantFileReads: 1, head: func(*testing.T) string { return "jobs: [\n" }},
 		{name: "trusted_workflow_without_ci_job", want: unread, wantFileReads: 2, trusted: edit("  ci:\n", "  build:\n")},
 		{name: "fork_workflow_unread", want: unread, forkStatus: 404, wantFileReads: 3, head: edit(buildStep, buildStep+tolerate)},
+		{name: "head_workflow_of_two_documents", want: unread, wantFileReads: 1,
+			head: func(t *testing.T) string {
+				return ownCIWorkflow + "---\n" + editedWorkflow(t, buildStep, buildStep+tolerate)
+			}},
+		{name: "trusted_workflow_of_two_documents", want: unread, wantFileReads: 2,
+			trusted: func(*testing.T) string { return ownCIWorkflow + "---\n" + ownCIWorkflow }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -392,6 +425,9 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 				t.Errorf("a passed ci read %d annotation pages, want none", got)
 			}
 			if row.want.State == mergebot.OwnCIUnread {
+				if got := reads.OwnCI(t.Context(), ownCIRepo, ownCINumber, ownCIHead, "main"); got != row.want || w.count("contents") != 2*row.wantFileReads {
+					t.Fatalf("a second read answered %+v after %d workflow file reads in all; want %+v again after %d, as a failed read is not kept", got, w.count("contents"), row.want, 2*row.wantFileReads)
+				}
 				return
 			}
 			reads0 := w.count("contents") + w.count("jobs") + w.count("compare")
@@ -560,11 +596,77 @@ func probeStepsWith(name, conclusion string) [][2]string {
 	panic("the listing has no step " + name)
 }
 
+func probeStep(t *testing.T, text, first string) string {
+	t.Helper()
+	if strings.Count(text, first) != 1 {
+		t.Fatalf("%q is not one place of the probe base", first)
+	}
+	at := strings.Index(text, first)
+	end := strings.Index(text[at+len(first):], "\n      - ")
+	if end < 0 {
+		return text[at:]
+	}
+	return text[at : at+len(first)+end+1]
+}
+
+func probeSwap(t *testing.T, text, a, b string) string {
+	t.Helper()
+	if strings.Count(text, a) != 1 || strings.Count(text, b) != 1 {
+		t.Fatalf("%q and %q are not one place each of the probe base", a, b)
+	}
+	i, j := strings.Index(text, a), strings.Index(text, b)
+	if i > j {
+		i, j, a, b = j, i, b, a
+	}
+	if i+len(a) > j {
+		t.Fatalf("%q and %q overlap", a, b)
+	}
+	return text[:i] + b + text[i+len(a):j] + a + text[j+len(b):]
+}
+
+func probeMove(t *testing.T, text, step, before string) string {
+	t.Helper()
+	block := probeStep(t, text, step)
+	text = strings.Replace(text, block, "", 1)
+	if strings.Count(text, before) != 1 {
+		t.Fatalf("%q is not one place of the probe base", before)
+	}
+	return strings.Replace(text, before, block+before, 1)
+}
+
+func probeStepsRenamed(renames map[string][2]string) [][2]string {
+	steps := slices.Clone(ownCIProbeSteps)
+	for name, now := range renames {
+		at := slices.IndexFunc(ownCIProbeSteps, func(step [2]string) bool { return step[0] == name })
+		if at < 0 {
+			panic("the listing has no step " + name)
+		}
+		steps[at] = now
+	}
+	return steps
+}
+
+func probeStepsMoved(name, before string) [][2]string {
+	at := slices.IndexFunc(ownCIProbeSteps, func(step [2]string) bool { return step[0] == name })
+	if at < 0 {
+		panic("the listing has no step " + name)
+	}
+	steps := slices.Delete(slices.Clone(ownCIProbeSteps), at, at+1)
+	to := slices.IndexFunc(steps, func(step [2]string) bool { return step[0] == before })
+	if to < 0 {
+		panic("the listing has no step " + before)
+	}
+	return slices.Insert(steps, to, ownCIProbeSteps[at])
+}
+
 // TestOwnCIPassJudgesWorkflowProbes judges four recorded workflow probes of a replay that tried to
 // hide a failed step, each its exact bytes, checked by blob, with ci.yaml at 5f173f5f on the
 // default branch and at the merge base. The probes that skip a step that must run are refused. A
 // new step the default branch's copy lacks is not required, so it refuses nothing by itself, and
-// it cannot stand for a step that must run: under that step's name, it lists the name twice.
+// it cannot stand for a step that must run: under that step's name, it lists the name twice. Two
+// copies from a review move only name:, if: and continue-on-error: lines between steps, so that
+// Build and test's script runs skipped, or tolerated: each step that keeps its content and its
+// condition passes, and a step whose condition or tolerance comes with another content does not.
 func TestOwnCIPassJudgesWorkflowProbes(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(ownCIProbeBase)
@@ -578,7 +680,23 @@ func TestOwnCIPassJudgesWorkflowProbes(t *testing.T) {
 	const run, check = 1001, 1008
 	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: run}
 	refused := mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "required_step"}
+	tolerated := mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "tolerated_step"}
 	const build, inventory, selection = "      - name: Build and test", "      - name: Check test inventory against the comparison base", "      - name: Select affected targets with bazel-diff"
+	const (
+		buildHead   = build + "\n"
+		installHead = "      - name: Install the proposed Go release for the build\n        if: >-\n          github.event_name == 'pull_request'\n          && env.LEGION_BUILD_GO_VERSION != ''\n"
+		reportHead  = "      - name: Record failed targets and how Bazel ended\n        if: always()\n        continue-on-error: true\n"
+		install     = "Install the proposed Go release for the build"
+		report      = "Record failed targets and how Bazel ended"
+	)
+	replaced := func(old, now string) func(*testing.T) string {
+		return func(t *testing.T) string {
+			if strings.Count(base, old) != 1 {
+				t.Fatalf("%q is not one place of the probe base", old)
+			}
+			return strings.Replace(base, old, now, 1)
+		}
+	}
 	newStep := []string{"      - name: Check something new", "        run: 'true'"}
 	for _, row := range []struct {
 		name           string
@@ -606,7 +724,7 @@ func TestOwnCIPassJudgesWorkflowProbes(t *testing.T) {
 		}, steps: slices.Insert(probeStepsWith("Build and test", "skipped"), 1, [2]string{"Build and test", "success"}), want: refused},
 		{name: "helper_paths_check_continue_on_error", head: func(t *testing.T) string {
 			return probeEdit(t, base, "      - name: Verify CI helper paths", true, "        continue-on-error: true")
-		}, steps: ownCIProbeSteps, failAnnotation: true, want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "tolerated_step"}},
+		}, steps: ownCIProbeSteps, failAnnotation: true, want: tolerated},
 		{name: "helper_paths_check_if_false", head: func(t *testing.T) string {
 			const helper = "      - name: Verify CI helper paths\n        if: "
 			if !strings.Contains(base, helper+"github.event_name == 'pull_request'\n") {
@@ -615,7 +733,30 @@ func TestOwnCIPassJudgesWorkflowProbes(t *testing.T) {
 			return strings.Replace(base, helper+"github.event_name == 'pull_request'\n", helper+"false\n", 1)
 		}, steps: probeStepsWith("Verify CI helper paths", "skipped"), want: refused},
 		{name: "build_continue_on_error", head: func(t *testing.T) string { return probeEdit(t, base, build, true, "        continue-on-error: true") },
-			steps: ownCIProbeSteps, failAnnotation: true, want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "tolerated_step"}},
+			steps: ownCIProbeSteps, failAnnotation: true, want: tolerated},
+		{name: "build_takes_the_go_install_steps_name_and_if", head: func(t *testing.T) string { return probeSwap(t, base, installHead, buildHead) },
+			blob: "66307ff222ee3aeda9e53c62b1036ecd7b971456", steps: probeStepsRenamed(map[string][2]string{install: {"Build and test", "success"}, "Build and test": {install, "skipped"}}),
+			want: refused},
+		{name: "build_takes_the_reports_name_if_and_continue_on_error", head: func(t *testing.T) string { return probeSwap(t, base, reportHead, buildHead) },
+			blob: "8432f79da222c2a86a8f86b67e93c101f4febdb0", steps: probeStepsRenamed(map[string][2]string{"Build and test": {report, "success"}, report: {"Build and test", "success"}}),
+			failAnnotation: true, want: tolerated},
+		{name: "build_script_changed", head: replaced("          exit \"$result\"\n", "          exit \"${result:-1}\"\n"), steps: ownCIProbeSteps, want: passed},
+		{name: "go_install_moved_with_its_content", head: func(t *testing.T) string {
+			return probeMove(t, base, installHead, "      - name: Locate Bazel test reports\n")
+		}, steps: probeStepsMoved(install, "Locate Bazel test reports"), want: passed},
+		{name: "report_moved_with_its_content", head: func(t *testing.T) string {
+			return probeMove(t, base, reportHead, "      - name: Check for runner out-of-memory kills\n")
+		}, steps: probeStepsMoved(report, "Check for runner out-of-memory kills"), failAnnotation: true, want: passed},
+		{name: "report_env_changed", head: replaced("          CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}\n", "          CI_TEST_HEAD: ${{ github.event.pull_request.head.sha }}\n"),
+			steps: ownCIProbeSteps, failAnnotation: true, want: passed},
+		{name: "report_script_changed", head: replaced("            mv -- \"$RUNNER_TEMP/bazel-bep/build.json\"", "            cp -- \"$RUNNER_TEMP/bazel-bep/build.json\""),
+			steps: ownCIProbeSteps, failAnnotation: true, want: tolerated},
+		{name: "go_install_with_changed", head: replaced("          go-version: ${{ env.LEGION_BUILD_GO_VERSION }}\n          cache: false\n", "          go-version: ${{ env.LEGION_BUILD_GO_VERSION }}\n          cache: true\n"),
+			steps: ownCIProbeSteps, want: refused},
+		{name: "go_install_action_changed", head: replaced("        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0\n", "        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v7.2.0\n"),
+			steps: ownCIProbeSteps, want: refused},
+		{name: "helper_paths_script_changed", head: replaced("'::error::The inventory comparison revision is outside the history of the pull request target.'", "'::error::The comparison revision is outside the target branch.'"),
+			steps: ownCIProbeSteps, want: refused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

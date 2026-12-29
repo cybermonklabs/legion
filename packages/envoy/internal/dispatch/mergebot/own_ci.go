@@ -12,7 +12,9 @@ const (
 	// default branch's copy of the run's workflow, or the copy at the head's merge base with the
 	// default branch, names the steps of job ci that may fail and the steps that must run: the job
 	// lists each step that must run as often as that copy holds it, each a success, and the head's
-	// copy lets no job or step fail that that copy does not.
+	// copy lets no job or step fail that that copy does not. The head's steps are matched to that
+	// copy's by name (by id, action or script for a step with no name) and if: text, and a step
+	// that may fail, or whose if: is other than always(), also by its run, uses, with and shell.
 	OwnCIPassed OwnCIState = "passed"
 	// OwnCIStoppedAtLimit is that run's job ci, of one attempt, failed only because its step Build
 	// and test reached its limit, as the run's own records show, with the record of the event that
@@ -25,7 +27,7 @@ const (
 	// tolerated_job or workflow_job).
 	OwnCINotPassed OwnCIState = "not_passed"
 	// OwnCIUnread is a result that could not be read, or a timeout that could not be tied to this
-	// pull request.
+	// pull request. It never passes.
 	OwnCIUnread OwnCIState = "unread"
 )
 

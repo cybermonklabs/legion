@@ -8,13 +8,18 @@ body: |-
   `continue-on-error` may fail, and a step with a literal name and no `if:` other than `always()`
   must run, the steps of parallel groups included. The run must list each step that must run,
   each a success. The head's copy may let no job or step fail through `continue-on-error` that the
-  default branch's copy does not, and must keep each named step of job `ci` with the same `if:`;
-  otherwise the fact is `not_passed` with the reason `required_step`, `tolerated_step`,
+  default branch's copy does not, and must keep each named step of job `ci` with the same `if:`.
+  Steps are matched by name (a step with no name by its `id`, action or script) and `if:` text, and
+  a step that may fail, or whose `if:` is other than `always()`, also by its `run`, `uses`, `with`
+  and `shell`, so moving `name:`, `if:` or `continue-on-error:` lines between steps cannot skip or
+  tolerate another step's script. A step's `env`, `id`, `timeout-minutes` and other keys are not
+  compared. Otherwise the fact is `not_passed` with the reason `required_step`, `tolerated_step`,
   `tolerated_job` or `workflow_job`. A run that breaks these rules is judged again against the copy
   at the head's merge base with the default branch, so a branch that forked before the default
   branch's copy changed, such as a layer of a stack on an older base, still passes. Where the
   head's copy is the merge base's copy, the branch left the file alone, and only the run's listing
-  is judged.
+  is judged. A copy that cannot be read, is not YAML or holds more than one YAML document leaves the
+  fact unread, which never passes; the bot does not keep such a failed read and reads again.
   This costs two GitHub reads for each run attempt, and two more only where the first judgment
   fails.
 time: 2026-12-28T21:40:14Z

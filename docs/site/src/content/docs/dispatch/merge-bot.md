@@ -144,34 +144,48 @@ In its job `ci`, a step with `continue-on-error` may fail, and a step with a lit
 `if:` other than `always()` must run. The run must list each step that must run as often as the
 rules copy holds it, each a success (GitHub lists a step that ran under `continue-on-error` as a
 success). The head's copy must let no job or step fail that the rules copy does not, and must keep
-each step of job `ci` that has a literal name, with the same `if:`. A step whose `if:` holds on
-every pull request is skipped as easily as any other by a changed `if:`, so the head's copy may not
-rename, remove or recondition a named step at all. So a removed or skipped reporting step that runs
-`always()` breaks the rules, even where it may fail. Where a name is held both by a step that must
-run and by a step with another `if:`, the run must list the name as often, in that order, and only
-a conditional place may be skipped. The steps of a parallel group count as steps of the job. A
+each step of job `ci` that has a literal name, with the same `if:`. The bot matches a step of the
+head's copy to a step of the rules copy by its name (a step with no name by its `id`, the action it
+uses or its script) and by its `if:` text. A name alone does not carry a step's script: a pull
+request could move `name:`, `if:` and `continue-on-error:` lines between steps, change no script,
+and run the build skipped or tolerated. So a step of the rules copy that sets `continue-on-error`,
+or whose `if:` is other than `always()`, is also matched by its content: its `run`, `uses`, `with`
+and `shell`, compared as YAML nodes in the same order, aliases resolved, quoting, tags and comments
+aside. A head step that sets `continue-on-error` must have the content of a rules step that it
+matches and that sets it, and each conditional step of the rules copy, also one with no name or a
+name expression, must be held with the same `if:` and content. A step's `env`, `id`,
+`timeout-minutes` and other keys are not compared, and the script of a step that may not fail and
+has no `if:` other than `always()` may change. A step whose `if:` holds on every pull request is
+skipped as easily as any other by a changed `if:`, so the head's copy may not rename, remove or
+recondition a named step at all. So a removed or skipped reporting step that runs `always()` breaks
+the rules, even where it may fail. Where a name is held both by a step that must run and by a step
+with another `if:`, the run must list the name as often, in that order, and only a conditional
+place may be skipped. The steps of a parallel group count as steps of the job. A
 `continue-on-error` anywhere under the head's steps counts, also where an alias or a merge key
-gives it. A step with no name is matched by its `id`, the action it uses or its script. A head job
-that GitHub could name `ci` is judged as job `ci`; a job whose name is an expression counts unless
-the text around the expression rules `ci` out, and a literal name counts as `ci` with spaces around
-it. So a new job whose name expression could form `ci` must hold the named steps of job `ci`. Such
-a job, where the rules copy holds the same job with the same name, is compared with that job
-instead, and may also keep that job's tolerances, except for the names of steps that must run.
-Otherwise the fact does not pass, with the reason `required_step`, `tolerated_job`, `tolerated_step`
-or `workflow_job`. A stop at the limit may show the failed step that reached its limit, and, after
-it, skipped steps that have no `if:`. The bot judges the workflow before it reads the stop's
-annotations and artifact.
+gives it. A head job that GitHub could name `ci` is judged as job `ci`; a job whose name is an
+expression counts unless the text around the expression rules `ci` out, and a literal name counts
+as `ci` with spaces around it. So a new job whose name expression could form `ci` must hold the
+named steps of job `ci`. Such a job, where the rules copy holds the same job with the same name, is
+compared with that job instead, and may also keep that job's tolerances, except for the names of
+steps that must run. Otherwise the fact does not pass, with the reason `required_step`,
+`tolerated_job`, `tolerated_step` or `workflow_job`. A stop at the limit may show the failed step
+that reached its limit, and, after it, skipped steps that have no `if:`. The bot judges the
+workflow before it reads the stop's annotations and artifact.
 
 A run that breaks the default branch's rules is judged again against the copy at the head's merge
 base with the default branch, and passes where it keeps that copy's rules. This serves a branch
 that forked before the default branch's copy changed, such as a layer of a stack on an older base:
 its run lacks a step added since. Where the head's copy is the merge base's copy, the branch left
 the file alone, so GitHub ran the copy it merged in, and only the run's listing is judged. So a pull
-request that renames or removes a named step of `ci`, changes its `if:`, or lets a step fail through
-a `continue-on-error` that the default branch's copy does not hold, does not pass on its own `ci`,
-and it reaches the default branch only by another route. The bot reads the head's and the default
-branch's copies with two calls, and the comparison and the merge base's copy with two more only
-where the first judgment fails, once for each run attempt.
+request that renames or removes a named step of `ci`, changes its `if:`, changes the content of a
+conditional step or of a step it lets fail, or lets a step fail through a `continue-on-error` that
+the default branch's copy does not hold, does not pass on its own `ci`, and it reaches the default
+branch only by another route. The bot reads the head's and the default branch's copies with two
+calls, and the comparison and the merge base's copy with two more only where the first judgment
+fails, once for each run attempt. A copy that cannot be read, is not YAML or holds more than one
+YAML document, or a default branch's copy without exactly one job named `ci`, leaves the fact
+unread, which never passes. The bot logs such a failed read, does not keep it, and reads again at
+its next poll.
 
 The rules see the workflow file only. A pull request that changes what a step that must run does,
 in its script or in a file the step calls (a `|| true`, say), still passes. Composite actions and
