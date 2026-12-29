@@ -313,10 +313,11 @@ func rowOf(t *testing.T, c storedNoticeCase) int64 {
 // the same ask stays.
 //
 // Once the tree was admitted again, the clear has deleted the gates that could tell what was
-// replaced: the answer and the request for changes come back, whatever followed them, and the
-// approval does not, since the admission keeps the one that stands. A next change is no new
-// admission, and the approval comes back. Where no design step is gated, no approval replaces a
-// request, and none is owed.
+// replaced: the answer, the request for changes and an approval kept as a decision come back,
+// whatever followed them, and the approval kept for the tree does not, since the admission keeps the
+// one that stands. A next change is no new admission, and that approval comes back. A spec registered
+// again in the new admission tells what it replaced, so that request or approval stays away. Where no
+// design step is gated, no approval replaces a request, and none is owed.
 func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 	t.Parallel()
 	t.Run("a notice that names no decision", func(t *testing.T) {
@@ -359,7 +360,7 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 				}[order] {
 					step()
 				}
-				c.owes(reason, c.approval, c.answer, c.changes)
+				c.owes(reason, c.approval, c.answer, c.review)
 			})
 		}
 		t.Run("a catch-up, "+reason+" once newer records replaced what it named", func(t *testing.T) {
@@ -377,18 +378,22 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 			c.owes(reason, record.KeptApproval{}, newer)
 		})
 		for _, row := range []struct {
-			name                        string
-			gated, replaced, readmitted bool
+			name                                    string
+			review                                  record.DecisionKind
+			gated, replaced, readmitted, registered bool
 		}{
-			{"once its tree was admitted again", true, false, true},
-			{"once its tree was admitted again, after a newer approval", true, true, true},
-			{"with no gated design step, after a newer approval", false, true, false},
-			{"with no gated design step, once its tree was admitted again", false, false, true},
-			{"with no gated design step, once its tree was admitted again, after a newer approval", false, true, true},
+			{"once its tree was admitted again", record.DecisionDesignChangesRequested, true, false, true, false},
+			{"once its tree was admitted again, after a newer approval", record.DecisionDesignChangesRequested, true, true, true, false},
+			{"once its tree was admitted again and its spec registered again, after a newer approval", record.DecisionDesignChangesRequested, true, true, true, true},
+			{"naming an approval, once its tree was admitted again, after a newer approval", record.DecisionDesignApproved, true, true, true, false},
+			{"naming an approval, once its tree was admitted again and its spec registered again, after a newer approval", record.DecisionDesignApproved, true, true, true, true},
+			{"with no gated design step, after a newer approval", record.DecisionDesignChangesRequested, false, true, false, false},
+			{"with no gated design step, once its tree was admitted again", record.DecisionDesignChangesRequested, false, false, true, false},
+			{"with no gated design step, once its tree was admitted again, after a newer approval", record.DecisionDesignChangesRequested, false, true, true, false},
 		} {
 			t.Run("a catch-up, "+reason+" "+row.name, func(t *testing.T) {
 				t.Parallel()
-				c := newPublishedCatchUp(t)
+				c := publishCatchUp(t, row.review)
 				c.told()
 				c.settled()
 				if !row.gated {
@@ -398,13 +403,15 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 					c.approve(9)
 				}
 				if row.readmitted {
-					c.generation()
-					c.write("clear the tree for its new admission", func(ctx context.Context, tx pgx.Tx) error {
-						return c.runner.engine.ClearTreeGeneration(ctx, tx, "INFRA-12", 1, c.clock)
-					})
+					c.readmit()
+				}
+				owed := []record.ParkedDecision{c.answer, c.review}
+				if row.registered {
+					c.approve(9)
+					owed = owed[:1]
 				}
 				c.ends(reason)
-				c.owes(reason, record.KeptApproval{}, c.answer, c.changes)
+				c.owes(reason, record.KeptApproval{}, owed...)
 			})
 		}
 		t.Run("a catch-up, "+reason+" once the answer to its send ended it and nobody was told since", func(t *testing.T) {
@@ -412,7 +419,7 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 			c := newPublishedCatchUp(t)
 			c.unread()
 			c.ends(reason)
-			c.owes(reason, c.approval, c.answer, c.changes)
+			c.owes(reason, c.approval, c.answer, c.review)
 		})
 		t.Run("a catch-up, "+reason+" once the answer to its send ended it and a later one told what it named", func(t *testing.T) {
 			t.Parallel()
@@ -444,8 +451,63 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 			c.settled()
 			c.generation()
 			c.ends(reason)
-			c.owes(reason, c.approval, c.answer, c.changes)
+			c.owes(reason, c.approval, c.answer, c.review)
 		})
+	}
+}
+
+// The catch-up of a root names a decision on a child issue too. Read by nobody, that decision is owed
+// again on the tree that the child is in when the notice comes: the root's, admitted again or not, or
+// one of its own. After expired that tree gets the one new catch-up, and after recipient_refused none.
+func TestTheDaemonOwesAChildsDecisionAgainWhereTheChildStands(t *testing.T) {
+	t.Parallel()
+	const child = "INFRA-13"
+	for _, row := range []struct {
+		name, tree string
+		move       func(*publishedCatchUp)
+	}{
+		{"in the root's tree", "INFRA-12", func(*publishedCatchUp) {}},
+		{"in the root's tree, admitted again", "INFRA-12", (*publishedCatchUp).readmit},
+		{"in a tree of its own", child, func(c *publishedCatchUp) {
+			c.write("move the child to a tree of its own", func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, "update issues set tree = key, parent = null where key = $1", child)
+				return err
+			})
+		}},
+	} {
+		for reason, catchUps := range map[string]int{listenerwire.ReasonExpired: 1, listenerwire.ReasonRecipientRefused: 0} {
+			t.Run(row.name+", "+reason, func(t *testing.T) {
+				t.Parallel()
+				parent := "INFRA-12"
+				c := &publishedCatchUp{storedNoticeRig: newStoredNoticeRig(t), answer: record.ParkedDecision{Issue: child, Ref: "dispatch://INFRA-13/ask/ask-2",
+					Decision: record.DecisionAskAnswered, Actor: "user:alice", At: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)}}
+				c.root(phase.Implementing, "in_progress")
+				putOutboxIssue(t, c.pool, c.runner.records, record.Issue{Key: child, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: storedNoticeProject, Tree: parent, Title: "Child", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+				c.gates(record.DesignStepSpec)
+				c.write("keep the child's decision and queue the catch-up that names it", func(ctx context.Context, tx pgx.Tx) error {
+					if err := c.runner.records.AddParkedDecision(ctx, tx, c.answer); err != nil {
+						return err
+					}
+					return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{parent}, c.clock)
+				})
+				c.queuedOne()
+				c.run(c.connect(), c.handler())
+				c.told()
+				c.settled()
+				row.move(c)
+				if owed := keptDecisions(t, c.pool, c.runner.records, row.tree); len(owed) != 0 {
+					t.Fatalf("%s owes %+v before the notice, want nothing", row.tree, owed)
+				}
+				c.ends(reason)
+				if owed := keptDecisions(t, c.pool, c.runner.records, row.tree); len(owed) != 1 || owed[0].Ref != c.answer.Ref {
+					t.Errorf("%s owes %+v, want the decision %s alone", row.tree, owed, c.answer.Ref)
+				}
+				if queued := catchUpRows(t, c.pool, row.tree); len(queued) != catchUps {
+					t.Errorf("%s has %d catch-ups queued, want %d", row.tree, len(queued), catchUps)
+				}
+			})
+		}
 	}
 }
 
@@ -476,40 +538,51 @@ func (r *storedNoticeRig) endedOnce(c storedNoticeCase) {
 
 type publishedCatchUp struct {
 	*storedNoticeRig
-	answer, changes record.ParkedDecision
-	approval        record.KeptApproval
-	row             record.OutboxRow
-	notice          record.Notice
+	answer, review record.ParkedDecision
+	approval       record.KeptApproval
+	row            record.OutboxRow
+	notice         record.Notice
 }
 
 func newPublishedCatchUp(t *testing.T) *publishedCatchUp {
 	t.Helper()
+	return publishCatchUp(t, record.DecisionDesignChangesRequested)
+}
+
+func publishCatchUp(t *testing.T, review record.DecisionKind) *publishedCatchUp {
+	t.Helper()
 	kept := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	c := &publishedCatchUp{storedNoticeRig: newStoredNoticeRig(t),
 		answer: record.ParkedDecision{Issue: "INFRA-12", Ref: "dispatch://INFRA-12/ask/ask-1", Decision: record.DecisionAskAnswered, Actor: "user:alice", At: kept},
-		changes: record.ParkedDecision{Issue: "INFRA-12", Ref: "dispatch://INFRA-12/spec", Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", At: kept,
-			Seq: 8, Artifact: "artifact-spec", Version: 8},
-		approval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8}}
+		review: record.ParkedDecision{Issue: "INFRA-12", Ref: "dispatch://INFRA-12/spec", Decision: review, Actor: "user:alice", At: kept,
+			Seq: 8, Artifact: "artifact-spec", Version: 8}}
+	approved := c.review.Version
+	if review == record.DecisionDesignChangesRequested {
+		approved = 7
+		c.approval = record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: approved, Latest: 8}
+	}
 	c.root(phase.Implementing, "in_progress")
 	c.gates(record.DesignStepSpec)
-	c.approve(c.approval.Approved)
+	c.approve(approved)
 	c.write("keep the decisions and the approval, and queue the catch-up that names them", func(ctx context.Context, tx pgx.Tx) error {
-		for _, decision := range []record.ParkedDecision{c.answer, c.changes} {
+		for _, decision := range []record.ParkedDecision{c.answer, c.review} {
 			if err := c.runner.records.AddParkedDecision(ctx, tx, decision); err != nil {
 				return err
 			}
 		}
-		if err := c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", c.approval); err != nil {
-			return err
+		if c.approval.Approved > 0 {
+			if err := c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", c.approval); err != nil {
+				return err
+			}
 		}
 		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
 	})
-	c.queued()
+	c.queuedNamingAll()
 	c.run(c.connect(), c.handler())
 	return c
 }
 
-func (c *publishedCatchUp) queued() {
+func (c *publishedCatchUp) queuedOne() {
 	c.t.Helper()
 	rows := catchUpRows(c.t, c.pool, "INFRA-12")
 	if len(rows) != 1 {
@@ -521,8 +594,13 @@ func (c *publishedCatchUp) queued() {
 		c.t.Fatalf("decode the queued catch-up: %v", err)
 	}
 	c.notice = payload.(record.Notice)
+}
+
+func (c *publishedCatchUp) queuedNamingAll() {
+	c.t.Helper()
+	c.queuedOne()
 	if named := c.notice.CatchUp.Kept; named == nil || len(named.Decisions) != 2 || named.KeptApproval != c.approval {
-		c.t.Fatalf("the queued catch-up names %+v, want the decisions %+v and %+v and the approval %+v", named, c.answer, c.changes, c.approval)
+		c.t.Fatalf("the queued catch-up names %+v, want the decisions %+v and %+v and the approval %+v", named, c.answer, c.review, c.approval)
 	}
 }
 
@@ -532,8 +610,16 @@ func (c *publishedCatchUp) next() *publishedCatchUp {
 		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
 	})
 	next := *c
-	next.queued()
+	next.queuedNamingAll()
 	return &next
+}
+
+func (c *publishedCatchUp) readmit() {
+	c.t.Helper()
+	c.generation()
+	c.write("clear the tree for its new admission", func(ctx context.Context, tx pgx.Tx) error {
+		return c.runner.engine.ClearTreeGeneration(ctx, tx, "INFRA-12", 1, c.clock)
+	})
 }
 
 func (c *publishedCatchUp) gates(steps ...record.DesignStep) {
@@ -552,7 +638,7 @@ func (c *publishedCatchUp) generation() {
 func (c *publishedCatchUp) approve(version int) {
 	c.t.Helper()
 	c.write("record the spec's approval", func(ctx context.Context, tx pgx.Tx) error {
-		return c.runner.records.PutGate(ctx, tx, record.DesignGate{Issue: "INFRA-12", Step: record.DesignStepSpec, ArtifactID: c.approval.Artifact,
+		return c.runner.records.PutGate(ctx, tx, record.DesignGate{Issue: "INFRA-12", Step: record.DesignStepSpec, ArtifactID: c.review.Artifact,
 			LatestVersion: version + 1, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: int64(version)}})
 	})
 }
@@ -710,6 +796,46 @@ func TestTheDaemonsOwnHandlersApplyAStoredNotice(t *testing.T) {
 	}
 	if got, want := read.outcome(), "not delivered: its stored notice ended it (expired)"; got != want {
 		t.Errorf("the record's end for the architect is %q, want %q", got, want)
+	}
+}
+
+// A stored notice ends the notice of a workspace that no reader could read, and then the listener
+// reports a failed delivery of the same attempt. The late report queues nothing, and the record
+// keeps the end that the stored notice gave it. Without a stored notice the same report queues one
+// copy.
+func TestALateReportAfterAStoredNoticeQueuesNoCopyOfANoReaderNotice(t *testing.T) {
+	t.Parallel()
+	const alone = "no stored notice"
+	for _, reason := range []string{alone, listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			r := newStoredNoticeRig(t)
+			read := r.noReaderRead()
+			key := record.OutboxKey(read.row)
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(read.payload), &notice); err != nil {
+				t.Fatalf("read the architect's notice: %v", err)
+			}
+			want, outcome := 1, ""
+			r.run(r.connect(), r.handler())
+			if reason != alone {
+				want, outcome = 0, "not delivered: its stored notice ended it ("+reason+")"
+				r.acknowledged(r.publish(read.ends(t, reason, key)))
+				if got := read.outcome(); got != outcome {
+					t.Fatalf("before the late report the record says %q, want %q", got, outcome)
+				}
+			}
+			before := r.copiesOf(read.row)
+			late := laneReport{"evt-late", "delivery_failed", storedArchitectTopic(t, "INFRA-12"),
+				string(record.WorkspaceNoReaderNotice) + " on INFRA-12", notice, key, "ses_infra_architect"}
+			if err := r.runner.rehold(t.Context(), late.envelope(t)); err != nil {
+				t.Fatalf("apply the late report: %v", err)
+			}
+			if after, says := r.copiesOf(read.row), read.outcome(); before != 0 || after != want || says != outcome {
+				t.Errorf("%d copies before the late report and %d after it, the record says %q; want none, then %d, and %q",
+					before, after, says, want, outcome)
+			}
+		})
 	}
 }
 

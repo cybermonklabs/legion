@@ -51,7 +51,7 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 			return
 		}
 		t.Logf("the consumer's log:\n%s", logs.String())
-		for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project), keptConsumerName(spec.Project)} {
+		for _, name := range fixedNames(spec.Project) {
 			consumer, err := stream.Consumer(context.Background(), name)
 			if err != nil {
 				t.Logf("look up consumer %s: %v", name, err)
