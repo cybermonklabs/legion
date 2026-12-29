@@ -307,9 +307,13 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 
 func (s *Server) awaitListed(t testing.TB, sessionID string, want bool) {
 	t.Helper()
+	path := "/v1/sessions"
+	if !want {
+		path += "?include=" + string(session.Unresponsive)
+	}
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("the listener's GET /v1/sessions to list the %d-byte session %.16s: %t", len(sessionID), sessionID, want), func() (string, bool) {
-		status, answer, err := s.call(reading, http.MethodGet, "/v1/sessions?include="+string(session.Unresponsive), nil)
+		status, answer, err := s.call(reading, http.MethodGet, path, nil)
 		if err != nil {
 			return err.Error(), false
 		}
