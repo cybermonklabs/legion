@@ -60,6 +60,17 @@ import {
   TranscriptRows,
   type UncountedRows,
 } from "./agent-stream-history";
+import {
+  type ImagePlace,
+  imageCursor,
+  imageData,
+  imageDigest,
+  imagePiece,
+  isImageCursor,
+  listImages,
+  type MintImageCursor,
+  readImageCursor,
+} from "./agent-stream-images";
 import { toolCallTitle } from "./agent-stream-tool-title";
 import { contentText } from "./card-content";
 import { LoopSlice } from "./loop-slice";
@@ -150,6 +161,7 @@ interface AttachedHistory {
   readonly framesSubject: string;
   readonly sessionID: string;
   readonly readPage: (boundary: HistoryBoundary) => Promise<AgentStreamHistoryPage | undefined>;
+  readonly readImage: (place: ImagePlace) => Promise<string | undefined>;
   readonly hasEarlier: () => boolean;
   readonly secret: Uint8Array;
   unwatchedThrough: number;
@@ -606,6 +618,7 @@ interface FramePresentation {
   readonly after?: number;
   readonly publishedAt?: number | undefined;
   readonly page?: "replay" | "earlier" | undefined;
+  readonly images?: MintImageCursor | undefined;
 }
 
 function frameFor(
@@ -618,23 +631,23 @@ function frameFor(
     after = 0,
     publishedAt,
     page,
+    images,
   }: FramePresentation = {}
 ): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | null | undefined {
   const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
   const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
+    const content = message.host.content;
     return {
       kind: "tool-result",
       result: {
         at: entry.at,
         isError: message.isError,
-        output: capAgentStreamText(
-          contentText(message.host.content),
-          AGENT_STREAM_LIMITS.toolChars
-        ),
+        output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
         toolCallId: message.toolCallId,
         toolName: message.toolName ?? "tool",
+        ...listImages(content, historyTie(entry), images),
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
@@ -769,19 +782,21 @@ function frameFor(
     if (!fillEventParts(parts, texts, room)) return undefined;
     return frame;
   }
+  const content = message.host.content;
   return {
     kind: "message",
     message: {
       at: entry.at,
       id: entry.key.slice(2),
       ...(hasHistory && { historyTie: historyTie(entry) }),
-      parts: conversationParts(message.host.content),
+      parts: conversationParts(content),
       role: message.role === "assistant" ? "assistant" : "user",
       streaming: entry.streaming,
       ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
       ...(message.role === "assistant" && message.model !== undefined
         ? { model: message.model }
         : {}),
+      ...listImages(content, historyTie(entry), images),
     },
     ...(conversationSeq !== undefined && { conversationSeq }),
     ...superseding,
@@ -945,6 +960,13 @@ export class AgentStreamPublisher {
           return undefined;
         }
         return this.#transcriptPage(history, boundary, transcript);
+      },
+      readImage: async (place) => {
+        const transcript = await source.read();
+        if (transcript === undefined || this.#attachedHistory() !== history || !this.watched) {
+          return undefined;
+        }
+        return this.#transcriptImage(history, place, transcript);
       },
       secret,
       sessionID,
@@ -1329,8 +1351,10 @@ export class AgentStreamPublisher {
       entry.message.role === "event" && entry.message.host.readBackgroundJobs !== undefined
         ? this.#deps.now()
         : undefined;
+    const history = this.#attachedHistory(subject);
     const frame = frameFor(entry, this.#cleared, {
-      hasHistory: this.#attachedHistory(subject) !== undefined,
+      hasHistory: history !== undefined,
+      images: this.#images(history),
       publishedAt,
     });
     if (frame === undefined || frame === null) return;
@@ -1757,6 +1781,7 @@ export class AgentStreamPublisher {
         after: after ?? 0,
         byteLimit: replayFrameBytes,
         hasHistory: history !== undefined,
+        images: this.#images(history),
         page: history !== undefined && after === undefined ? "replay" : undefined,
         remainingBytes:
           first === undefined ? undefined : AGENT_STREAM_LIMITS.historyBytes - used - separator,
@@ -1805,6 +1830,7 @@ export class AgentStreamPublisher {
     if (before === AGENT_STREAM_HISTORY_PROBE) {
       return { kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL, frames: [] };
     }
+    if (isImageCursor(before)) return this.#imagePiece(history, before);
     const boundary = readHistoryCursor(history.secret, before);
     if (boundary === undefined) return undefined;
 
@@ -1821,7 +1847,12 @@ export class AgentStreamPublisher {
     const selection = selectHistoryPage(this.#history.values(), boundary);
     if (selection === undefined) return undefined;
     return buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) =>
-      frameFor(entry, this.#cleared, { hasHistory: true, page: "earlier", remainingBytes })
+      frameFor(entry, this.#cleared, {
+        hasHistory: true,
+        images: this.#images(history),
+        page: "earlier",
+        remainingBytes,
+      })
     );
   }
 
@@ -1875,7 +1906,12 @@ export class AgentStreamPublisher {
     if (selection === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
-        const presentation = { hasHistory: true, page: "earlier" as const, remainingBytes };
+        const presentation = {
+          hasHistory: true,
+          images: this.#images(history),
+          page: "earlier" as const,
+          remainingBytes,
+        };
         if (!("position" in entry)) {
           return frameFor(entry, this.#cleared, presentation);
         }
@@ -1902,5 +1938,54 @@ export class AgentStreamPublisher {
         });
       })
     );
+  }
+
+  #images(history: AttachedHistory | undefined): MintImageCursor | undefined {
+    if (history === undefined) return undefined;
+    return (tie, part, data) =>
+      imageCursor(history.secret, { digest: imageDigest(data), offset: 0, part, tie });
+  }
+
+  #heldByTie(tie: string): RingEntry | undefined {
+    for (const entry of this.#history.values()) {
+      if (historyTie(entry) === tie) return entry;
+    }
+    return undefined;
+  }
+
+  async #imagePiece(
+    history: AttachedHistory,
+    before: string
+  ): Promise<AgentStreamHistoryPage | undefined> {
+    const place = readImageCursor(history.secret, before);
+    if (place === undefined) return undefined;
+    const held = this.#heldByTie(place.tie);
+    const data =
+      held === undefined
+        ? await history.readImage(place)
+        : imageData(held.message.host.content, place);
+    if (data === undefined || this.#attachedHistory() !== history || !this.watched) {
+      return undefined;
+    }
+    return imagePiece(history.sessionID, data, place, (offset) =>
+      imageCursor(history.secret, { ...place, offset } satisfies ImagePlace)
+    );
+  }
+
+  async #transcriptImage<M, Body>(
+    history: AttachedHistory,
+    place: ImagePlace,
+    transcript: AgentStreamHistoryRead<M, Body>
+  ): Promise<string | undefined> {
+    const index = await this.#indexed(history, transcript.messages, transcript.positionOf);
+    const position = index?.rows.positionOfTie(place.tie);
+    const raw = position === undefined ? undefined : transcript.messages[position];
+    if (raw === undefined) return undefined;
+    return transcript.withMessageBodies(async (materialize) => {
+      const body: unknown = await materialize(raw);
+      return typeof body === "object" && body !== null && "content" in body
+        ? imageData(body.content, place)
+        : undefined;
+    });
   }
 }

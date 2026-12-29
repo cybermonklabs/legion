@@ -38,7 +38,7 @@ export function fields(value: unknown): Record<string, unknown> | undefined {
 
 type ConversationPart =
   | { readonly type: "text"; readonly text: string }
-  | { readonly type: "image" };
+  | { readonly type: "image"; readonly data?: string; readonly mimeType?: string };
 type ConversationContent = string | ConversationPart[] | undefined;
 
 function text(value: unknown): string | undefined {
@@ -52,8 +52,15 @@ function addText(parts: ConversationPart[], value: unknown): void {
 
 function addImages(parts: ConversationPart[], value: unknown): void {
   if (!Array.isArray(value)) return;
-  for (const part of value) {
-    if (fields(part)?.type === "image") parts.push({ type: "image" });
+  for (const raw of value) {
+    const part = fields(raw);
+    if (part?.type !== "image") continue;
+    const { data, mimeType } = part;
+    parts.push({
+      type: "image",
+      ...(typeof data === "string" && { data }),
+      ...(typeof mimeType === "string" && { mimeType }),
+    });
   }
 }
 
