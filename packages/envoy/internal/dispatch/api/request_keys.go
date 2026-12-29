@@ -63,8 +63,8 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay                 keyedReplay
-	resumes                bool
+	replay  keyedReplay
+	resumes bool
 	// A mode with its own replay must reach its handler to check current authority.
 	unkeyed                bool
 	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
