@@ -101,6 +101,7 @@ test.each([
       port: 0,
       async fetch(request) {
         const query = String((await request.formData()).get("query"));
+        if (query.startsWith("/* experiment:host-loads */")) return storeAnswer("");
         if (query.startsWith("/* experiment:tools */"))
           return storeAnswer(JSON.stringify(refuseCost ? { ...tool, ms: 4800 } : tool));
         if (!query.startsWith("/* experiment:cost */")) return new Response(null, { status: 400 });

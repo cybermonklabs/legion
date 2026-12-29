@@ -267,7 +267,8 @@ function callCoverage(costed: Extract<CostedHours, { state: "partial" }>, read?:
 
 function callsReadReason(
   costed: Exclude<CostedHours, { state: "costed" }>,
-  read?: ExperimentRead
+  read?: ExperimentRead,
+  held?: ReadonlySet<string>
 ): string {
   if (costed.state === "partial") {
     const { from, through } = callCoverage(costed, read);
@@ -277,6 +278,12 @@ function callsReadReason(
   }
   if (costed.needsTimes)
     return "The saved calls read has only whole-hour totals. It needs a refresh to give tool time and model cost for this window.";
+  const heldHosts = costed.hosts.filter((host) => held?.has(host));
+  if (heldHosts.length > 0) {
+    const other = costed.hosts.filter((host) => !held?.has(host));
+    const missed = other.length > 0 ? ` The read also misses ${missingHosts(other)}.` : "";
+    return `Tool time and model cost are not shown because a transcript load was open or started during the read on ${hostList.format(heldHosts)}.${missed}`;
+  }
   return costed.hosts.length > 0
     ? `Tool time and model cost are not shown: they miss ${missingHosts(costed.hosts)}.`
     : "Tool time and model cost are not read yet for this window.";
@@ -468,6 +475,12 @@ export function readExperiment(
   const preparation = surfacePreparation(db, experimentSurface);
   const unreadByRole = new Map<string, string[]>();
   const unread = new Set<string>();
+  const held = new Set(
+    db
+      .query<{ host: string }, []>("SELECT host FROM experiment_held_call_hosts")
+      .all()
+      .map(({ host }) => host)
+  );
   for (const { role, host } of db
     .query<{ role: string; host: string }, Bindings>(
       `${ids} SELECT DISTINCT role, host FROM ids
@@ -550,7 +563,7 @@ export function readExperiment(
     const reason =
       globalRefusal ??
       (unread.has(host)
-        ? callsReadReason({ state: "notRead", hosts: [host] })
+        ? callsReadReason({ state: "notRead", hosts: [host] }, read, held)
         : gap === undefined
           ? null
           : costGap(gap, "session"));
@@ -562,7 +575,7 @@ export function readExperiment(
     const reason =
       globalRefusal ??
       (hosts !== undefined
-        ? callsReadReason({ state: "notRead", hosts })
+        ? callsReadReason({ state: "notRead", hosts }, read, held)
         : gap === undefined
           ? null
           : costGap(gap, "role"));
@@ -695,7 +708,7 @@ export function readExperiment(
             ...callCoverage(costed, read),
             reason: callsReadReason(costed, read),
           }
-        : { state: "notRead", hosts: [...costed.hosts], reason: callsReadReason(costed) };
+        : { state: "notRead", hosts: [...costed.hosts], reason: callsReadReason(costed, read, held) };
   const costReason = tools.state === "costed" ? costGap(totalGap, "window") : tools.reason;
   const costTotal: Total =
     costReason === null

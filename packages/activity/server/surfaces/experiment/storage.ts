@@ -55,6 +55,10 @@ export const migrations: readonly Migration[] = [
       ) WITHOUT ROWID, STRICT;
     `,
   },
+  {
+    id: "experiment.014",
+    sql: "CREATE TABLE experiment_held_call_hosts (host TEXT PRIMARY KEY) WITHOUT ROWID, STRICT;",
+  },
 ];
 
 export const hourMs = 3_600_000;
@@ -148,6 +152,45 @@ interface Part {
   to: number;
   tools: ToolRow[];
   costs: CostRow[];
+}
+
+const hostLoadsSql = `/* experiment:host-loads */
+  SELECT toString(s.host) AS host, toString(count()) AS starts,
+    toString(max(s.batch)) AS latest, toUInt8(countIf((s.host, s.batch) NOT IN (
+      SELECT host, batch FROM transcripts.loads WHERE host IN {hosts:Array(String)}
+    )) > 0) AS open
+  FROM transcripts.load_starts AS s
+  WHERE s.host IN {hosts:Array(String)}
+  GROUP BY s.host`;
+const hostLoad = z.object({
+  host: z.string().min(1),
+  starts: z.string().regex(/^[1-9]\d*$/),
+  latest: z.string().regex(/^\d+$/),
+  open: z.union([z.literal(0), z.literal(1)]),
+});
+type HostLoad = z.output<typeof hostLoad>;
+
+async function hostLoads(store: StoreReader, hosts: readonly string[], signal: AbortSignal) {
+  const loads = new Map<string, HostLoad>();
+  if (hosts.length === 0) return loads;
+  for await (const row of store(
+    hostLoadsSql,
+    { hosts },
+    decoder("host load", hostLoad),
+    signal,
+    executionSeconds
+  ))
+    loads.set(row.host, row);
+  return loads;
+}
+
+function loadOverlaps(before: HostLoad | undefined, after: HostLoad | undefined) {
+  return (
+    before?.open === 1 ||
+    after?.open === 1 ||
+    before?.starts !== after?.starts ||
+    before?.latest !== after?.latest
+  );
 }
 
 async function readPart(
@@ -259,16 +302,26 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
         // host is read from the newest days again.
         const hosts = readHosts(db, "experiment_memberships");
         const kept = readHosts(db, "experiment_read_hosts");
+        const before = await hostLoads(store, hosts, signal);
+        const settled = hosts.filter((host) => before.get(host)?.open !== 1);
         const hasCallTimes = timedCallsThrough(db, last?.generation) !== null;
-        const plan = planRead(cut, last, hasCallTimes && hosts.join("\n") === kept.join("\n"));
-        const part = await readPart(store, hosts, plan.from, cut.to, signal);
+        const plan = planRead(cut, last, hasCallTimes && settled.join("\n") === kept.join("\n"));
+        const part = await readPart(store, settled, plan.from, cut.to, signal);
+        const after = await hostLoads(store, settled, signal);
+        const held = new Set(
+          hosts.filter((host) => loadOverlaps(before.get(host), after.get(host)))
+        );
+        const read = new Set(hosts.filter((host) => !held.has(host)));
+        part.tools = part.tools.filter((row) => read.has(row.host));
+        part.costs = part.costs.filter((row) => read.has(row.host));
         const write: WriteGeneration = (writer, generation) => {
-          if (plan.fresh) {
-            for (const table of callTables) writer.run(`DELETE FROM ${table}`);
-            writer.run("DELETE FROM experiment_read_hosts");
-            const host = writer.query("INSERT INTO experiment_read_hosts (host) VALUES (?)");
-            for (const name of hosts) host.run(name);
-          }
+          if (plan.fresh) for (const table of callTables) writer.run(`DELETE FROM ${table}`);
+          writer.run("DELETE FROM experiment_read_hosts");
+          writer.run("DELETE FROM experiment_held_call_hosts");
+          const readHost = writer.query("INSERT INTO experiment_read_hosts (host) VALUES (?)");
+          const heldHost = writer.query("INSERT INTO experiment_held_call_hosts (host) VALUES (?)");
+          for (const host of read) readHost.run(host);
+          for (const host of held) heldHost.run(host);
           const windowStart = floorHour(cut.from);
           for (const table of callTables)
             writer.run(`DELETE FROM ${table} WHERE hour < ?`, [windowStart]);
@@ -285,13 +338,12 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
         if (to === null || timedCallsThrough(db, last?.generation) === null) return null;
         const from = Math.max(floorHour(cut.from), floorDay(to - 1));
         if (from >= to) return null;
-        const part = await readPart(
-          store,
-          readHosts(db, "experiment_read_hosts"),
-          from,
-          to,
-          signal
-        );
+        const hosts = readHosts(db, "experiment_read_hosts");
+        const before = await hostLoads(store, hosts, signal);
+        if (hosts.some((host) => before.get(host)?.open === 1)) return null;
+        const part = await readPart(store, hosts, from, to, signal);
+        const after = await hostLoads(store, hosts, signal);
+        if (hosts.some((host) => loadOverlaps(before.get(host), after.get(host)))) return null;
         const write: WriteGeneration = (writer) => {
           writePart(writer, part);
           return undefined;

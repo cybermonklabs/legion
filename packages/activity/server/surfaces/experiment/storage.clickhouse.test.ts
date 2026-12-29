@@ -23,7 +23,9 @@ const database = `activity_calls_${crypto.randomUUID().replaceAll("-", "")}`;
 const local = (sql: string) =>
   sql
     .replace(/\bevents\.tool_call_days_scoped\b/g, `${database}.tool_days`)
-    .replace(/\bFROM usage\b/g, `FROM ${database}.usage`);
+    .replace(/\bFROM usage\b/g, `FROM ${database}.usage`)
+    .replace(/\btranscripts\.load_starts\b/g, `${database}.load_starts`)
+    .replace(/\btranscripts\.loads\b/g, `${database}.loads`);
 const reader = createReader({ TRANSCRIPT_STORE_URL: clickhouse ?? "http://127.0.0.1:1/" });
 const store: StoreReader = (sql, params, decode, signal, seconds, id) =>
   reader(local(sql), params, decode, signal, seconds, id);
@@ -86,6 +88,10 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     await statement(`CREATE TABLE ${database}.usage (
       host String, session_id String, ts DateTime64(3, 'UTC'), cost_usd Nullable(Float64)
     ) ENGINE = Memory`);
+    for (const table of ["load_starts", "loads"])
+      await statement(
+        `CREATE TABLE ${database}.${table} (host String, batch UInt64) ENGINE = Memory`
+      );
     await statement(`INSERT INTO ${database}.usage VALUES
       ('box-1', 'measured', '2026-12-26 19:05:00.000', 37),
       ('box-1', 'measured', '2026-12-26 19:09:00.123', 2),
@@ -107,6 +113,34 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
   afterAll(async () => {
     if (created) await statement(`DROP DATABASE ${database}`);
   }, 20_000);
+
+  test("an open load on a selected host withholds the item cost and tool time", async () => {
+    using model = experimentModel(span);
+    model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    await statement(`INSERT INTO ${database}.load_starts VALUES ('box-2', 1)`);
+    await publish(model);
+    const before = await item(model, window);
+    model.db.run("DELETE FROM experiment_read_hosts WHERE host = 'box-1'");
+    const unread = await item(model, window);
+    model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
+    await statement(`INSERT INTO ${database}.load_starts VALUES ('box-1', 1)`);
+    await publish(model);
+    const during = await item(model, window);
+    await statement(`INSERT INTO ${database}.loads VALUES ('box-1', 1)`);
+    await publish(model);
+    const after = await item(model, window);
+    expect(before.cost?.usd).toBe(17);
+    expect(before.tools.state).toBe("costed");
+    expect(during.cost).toBeNull();
+    expect(during.tools).toMatchObject({ state: "notRead", hosts: ["box-1"] });
+    expect(unread.tools).toMatchObject({ state: "notRead", hosts: ["box-1"] });
+    const duringReason = during.tools.state === "notRead" ? during.tools.reason : null;
+    const unreadReason = unread.tools.state === "notRead" ? unread.tools.reason : null;
+    expect(typeof duringReason).toBe("string");
+    expect(duringReason).not.toBe(unreadReason);
+    expect(after.cost).toEqual(before.cost);
+    expect(after.tools).toEqual(before.tools);
+  }, 30_000);
 
   test("the store writer clips both edges and counts a start only within the window", async () => {
     const rows = await Array.fromAsync(
