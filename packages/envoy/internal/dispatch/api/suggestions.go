@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +32,7 @@ import (
 const (
 	relatedCheckAllowance       = 5 * time.Second
 	relatedMeaningAllowance     = 3 * time.Second
+	relatedWriteSearchBudget    = 200 * time.Millisecond
 	relatedRecordTimeout        = time.Second
 	relatedRecordRetryTimeout   = 30 * time.Second
 	relatedRecordRetryLimit     = 4
@@ -108,7 +111,7 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *displaymodel
 }
 
 func (s *server) decisionBlockChecks(
-	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
+	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, committed time.Time,
 	viewer func(context.Context) (model.Viewer, error),
 ) []decisionBlockCheck {
 	if len(blocks) == 0 {
@@ -136,7 +139,8 @@ func (s *server) decisionBlockChecks(
 		input := relatedInput{
 			project: artifact.Project, text: block.Question, title: block.Question,
 			source: source, question: true, record: true,
-			viewer: func(context.Context) (model.Viewer, error) { return resolveViewer() },
+			meaningBy: s.writeMeaningDeadline(committed, 0),
+			viewer:    func(context.Context) (model.Viewer, error) { return resolveViewer() },
 		}
 		checks[index] = decisionBlockCheck{BlockID: block.ID, Question: block.Question}
 		if index >= decisionBlockCheckLimit {
@@ -184,6 +188,8 @@ type relatedInput struct {
 	keywordsOnly  bool
 	question      bool
 	record        bool
+	meaningBy     time.Time
+	embedding     *relatedEmbedding
 	trees         bool
 	viewer        func(context.Context) (model.Viewer, error)
 }
@@ -192,45 +198,138 @@ func fixedRelatedViewer(viewer model.Viewer) func(context.Context) (model.Viewer
 	return func(context.Context) (model.Viewer, error) { return viewer, nil }
 }
 
-func (s *server) relatedCheckOf(r *http.Request, input relatedInput) *displaymodel.Suggestions {
+func (s *server) relatedWriteBudget() time.Duration {
+	return cmp.Or(s.writeSearchBudget, relatedWriteSearchBudget)
+}
+
+func (s *server) writeMeaningDeadline(committed time.Time, spent time.Duration) time.Time {
+	return committed.Add(s.relatedWriteBudget() - spent)
+}
+
+type relatedEmbedding struct {
+	done     chan struct{}
+	vector   []float32
+	err      error
+	stop     context.CancelFunc
+	mu       sync.Mutex
+	called   time.Time
+	answered time.Time
+}
+
+func (s *server) startRelatedEmbedding(ctx context.Context, text string) *relatedEmbedding {
+	if s.deps.Embedder == nil || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	clk := s.clock()
+	embedCtx, stop := context.WithCancel(ctx)
+	embedding := &relatedEmbedding{done: make(chan struct{}), stop: stop}
+	s.goReadWorker(func() {
+		defer close(embedding.done)
+		slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
+		defer slot.release()
+		if embedding.err = slot.take(embedCtx); embedding.err != nil {
+			return
+		}
+		embedding.mark(&embedding.called, clk.Now())
+		embedding.vector, embedding.err = s.embedQuery(embedCtx, text)
+		embedding.mark(&embedding.answered, clk.Now())
+	})
+	return embedding
+}
+
+func (e *relatedEmbedding) mark(at *time.Time, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	*at = now
+}
+
+func (e *relatedEmbedding) end() {
+	if e != nil {
+		e.stop()
+	}
+}
+
+func (e *relatedEmbedding) took(now time.Time) *int {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case e.called.IsZero():
+		return nil
+	case e.answered.IsZero():
+		return milliseconds(now.Sub(e.called))
+	default:
+		return milliseconds(e.answered.Sub(e.called))
+	}
+}
+
+func (s *server) relatedCheckOf(r *http.Request, input relatedInput) (*displaymodel.Suggestions, *int) {
 	input.viewer = func(ctx context.Context) (model.Viewer, error) {
 		return s.callerViewer(r.WithContext(ctx))
 	}
-	return s.relatedCheck(r.Context(), input)
+	return s.relatedCheckTimed(r.Context(), input)
 }
 
 type relatedRecord struct {
-	project   string
-	reason    string
-	terms     []string
-	keywordMS *int
-	meaningMS *int
-	totalMS   int
+	project      string
+	reason       string
+	terms        []string
+	keywordMS    *int
+	meaningMS    *int
+	totalMS      int
+	answerMS     *int
+	crossProject crossProjectOutcome
 }
 
 type relatedStage struct {
-	response      displaymodel.SearchResponse
-	err           error
-	reason        string
-	cross         <-chan []displaymodel.SearchResult
-	otherProjects []displaymodel.SearchResult
-	took          time.Duration
+	response       displaymodel.SearchResponse
+	err            error
+	reason         string
+	cross          <-chan []displaymodel.SearchResult
+	leg            *crossProjectLeg
+	otherProjects  []displaymodel.SearchResult
+	took           time.Duration
+	keywordsFailed bool
+	viewer         model.Viewer
 }
 
 type relatedPick struct {
-	ready chan struct{}
-	terms relatedTerms
-	err   error
+	ready    chan struct{}
+	terms    relatedTerms
+	err      error
+	matched  chan struct{}
+	matches  relatedMatches
+	matchErr error
+}
+
+func (pick *relatedPick) chose(terms relatedTerms, err error) {
+	pick.terms, pick.err = terms, err
+	close(pick.ready)
+	if err != nil || len(terms.Terms) == 0 {
+		pick.found(relatedMatches{}, nil)
+	}
+}
+
+func (pick *relatedPick) found(matches relatedMatches, err error) {
+	pick.matches, pick.matchErr = matches, err
+	close(pick.matched)
 }
 
 func (s *server) relatedCheck(ctx context.Context, input relatedInput) *displaymodel.Suggestions {
+	suggestions, _ := s.relatedCheckTimed(ctx, input)
+	return suggestions
+}
+
+func (s *server) relatedCheckTimed(ctx context.Context, input relatedInput) (*displaymodel.Suggestions, *int) {
 	started := s.clock().Now()
 	suggestions, record := s.runRelatedCheck(ctx, input, started)
 	record.totalMS = int(s.clock().Now().Sub(started).Milliseconds())
 	if input.record {
 		s.recordRelatedChecks(ctx, relatedCheckRecord{source: input.source, suggestions: suggestions, record: record})
 	}
-	return suggestions
+	return suggestions, record.answerMS
 }
 
 func (s *server) runRelatedCheck(
@@ -311,31 +410,26 @@ func (s *server) runRelatedCheck(
 	excluded := input.excluded()
 	clk := s.clock()
 	stagesStarted := clk.Now()
-	pick := &relatedPick{ready: make(chan struct{})}
+	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
-		pick.err = s.readIssueWritePreflight(keywordCtx, func(q queryer) (err error) {
-			pick.terms, err = s.pickRelatedTerms(keywordCtx, q, project, input.text, input.title, exclusion, probeUnknownTerms)
-			return err
-		})
-		close(pick.ready)
-		stage := relatedStage{err: pick.err}
-		switch {
-		case pick.err != nil || pick.terms.NoLexemes:
-		case len(pick.terms.Terms) == 0:
-			stage.response = displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}
-		default:
-			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, pick.terms, excluded, input.trees)
+		var stage relatedStage
+		if stage.err = s.drainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
+			pick.chose(relatedTerms{}, stage.err)
+		} else {
+			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, input.text, input.title, exclusion, excluded, input.trees, pick)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
 	})
 
 	meaningAllowance := min(cmp.Or(s.meaningBound, relatedMeaningAllowance), allowance)
+	defer input.embedding.end()
 	var meaning chan relatedStage
-	var meaningCtx context.Context
+	var meaningCtx, meaningWait context.Context
 	endMeaning := context.CancelFunc(func() {})
 	reason := ""
+	var crossRefused bool
 	switch {
 	case input.keywordsOnly:
 		reason = relatedReasonKeywordsRequested
@@ -344,6 +438,12 @@ func (s *server) runRelatedCheck(
 	default:
 		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
 		defer endMeaning()
+		meaningWait = meaningCtx
+		if !input.meaningBy.IsZero() {
+			var endWait context.CancelFunc
+			meaningWait, endWait = clk.WithDeadline(meaningCtx, input.meaningBy)
+			defer endWait()
+		}
 		meaningRead, err := poolguard.ForConcurrentRead(meaningCtx)
 		if err != nil {
 			reason = relatedReasonMeaningFailed
@@ -356,11 +456,12 @@ func (s *server) runRelatedCheck(
 				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", "the store refused a connection for the leg", "error", crossErr)
 			}
+			crossRefused = crossErr != nil
 			crossRead = read
 		}
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
-			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, viewer, pick, excluded, input.trees)
+			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, input.embedding, viewer, pick, excluded, input.trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
@@ -384,21 +485,11 @@ func (s *server) runRelatedCheck(
 
 	var answer relatedStage
 	answered := false
+	var early *relatedStage
 	if meaning != nil {
 		var stage relatedStage
-		got := false
-		select {
-		case stage = <-meaning:
-			got = true
-		case <-meaningCtx.Done():
-			select {
-			case stage = <-meaning:
-				got = true
-			default:
-				record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
-				reason = relatedReasonMeaningTimeout
-			}
-		}
+		var got bool
+		stage, got, early = awaitRelatedMeaning(meaningCtx, meaningWait, !input.meaningBy.IsZero(), meaning, keyword)
 		if got {
 			record.meaningMS = milliseconds(stage.took)
 			if stage.reason == "" {
@@ -406,50 +497,80 @@ func (s *server) runRelatedCheck(
 			} else {
 				reason = stage.reason
 			}
+		} else {
+			record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
+			reason = relatedReasonMeaningTimeout
 		}
 	}
 	if answered && answer.cross != nil {
-		answer.otherProjects = s.awaitCrossProject(meaningCtx, answer.cross)
+		results, leg := s.awaitCrossProject(meaningWait, answer.cross, answer.leg)
+		answer.otherProjects = slices.DeleteFunc(results, func(result displaymodel.SearchResult) bool {
+			return !viewerReads(answer.viewer, result.Owner.Project)
+		})
+		record.crossProject = leg
 		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
+	} else if answered && crossRefused {
+		record.crossProject = crossProjectOutcome{reason: crossProjectNoConnection}
 	}
 	endMeaning()
+	input.embedding.end()
 	if callerGone(bounded) {
 		return notMade(relatedReasonCancelled, relatedCancelledMissing)
 	}
+	var chosen time.Time
 	if answered {
+		chosen = clk.Now()
 		suggestions.Search = relatedMeaningAndKeywords
+		if answer.keywordsFailed {
+			record.reason = relatedReasonSearchFailed
+		}
 		fillOtherProjectItems(input, answer.otherProjects, suggestions)
-		select {
-		case stage := <-keyword:
-			record.keywordMS = milliseconds(stage.took)
-		default:
+		if early == nil {
+			select {
+			case stage := <-keyword:
+				early = &stage
+			default:
+			}
+		}
+		if early != nil {
+			record.keywordMS = milliseconds(early.took)
 		}
 	} else {
-		select {
-		case stage := <-keyword:
-			record.keywordMS = milliseconds(stage.took)
-			if stage.err != nil {
-				return searchFailed(stage.err)
+		if early == nil {
+			select {
+			case stage := <-keyword:
+				early = &stage
+			case <-bounded.Done():
+				return ended(timedOut)
 			}
-			answer = stage
-		case <-bounded.Done():
-			return ended(timedOut)
 		}
+		record.keywordMS = milliseconds(early.took)
+		if early.err != nil {
+			return searchFailed(early.err)
+		}
+		answer = *early
+		chosen = clk.Now()
 		suggestions.Search = relatedKeywordsOnly
-		suggestions.SearchNote = relatedKeywordsOnlyNote(reason, meaningAllowance)
+		waited := meaningAllowance.String()
+		if !input.meaningBy.IsZero() {
+			waited = "the write's " + s.relatedWriteBudget().String() + " search budget"
+		}
+		suggestions.SearchNote = relatedKeywordsOnlyNote(reason, waited)
 		record.reason = reason
 	}
 
-	s.fillRelatedItems(bounded, input, answer.response.Results, suggestions)
+	fillRelatedItems(input, answer.response.Results, suggestions)
 	suggestions.Outcome = relatedNone
 	if len(suggestions.Related) > 0 {
 		suggestions.Outcome = relatedFound
 	}
+	record.answerMS = milliseconds(clk.Now().Sub(chosen))
 	return suggestions, record
 }
 
 func (s *server) relatedMeaningStage(
-	ctx, crossRead context.Context, project, text string, viewer model.Viewer, pick *relatedPick, excluded []string, trees bool,
+	ctx, crossRead context.Context, project, text string, embedding *relatedEmbedding, viewer model.Viewer,
+	pick *relatedPick, excluded []string, trees bool,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
 		if ctx.Err() != nil || searchStatementEnded(err) {
@@ -462,31 +583,51 @@ func (s *server) relatedMeaningStage(
 	}
 	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
 	defer slot.release()
-	if err := slot.take(ctx); err != nil {
-		return failed(relatedReasonMeaningTimeout, err)
-	}
-	vector, err := s.embedQuery(ctx, text)
-	if err != nil {
-		return failed(relatedReasonEmbedFailed, err)
+	var vector []float32
+	if embedding != nil {
+		select {
+		case <-embedding.done:
+		case <-ctx.Done():
+			return failed(relatedReasonMeaningTimeout, nil)
+		}
+		if err := embedding.err; err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return failed(relatedReasonMeaningTimeout, err)
+			}
+			return failed(relatedReasonEmbedFailed, err)
+		}
+		vector = embedding.vector
+	} else {
+		if err := slot.take(ctx); err != nil {
+			return failed(relatedReasonMeaningTimeout, err)
+		}
+		var err error
+		if vector, err = s.embedQuery(ctx, text); err != nil {
+			return failed(relatedReasonEmbedFailed, err)
+		}
 	}
 	var cross chan []displaymodel.SearchResult
+	var leg *crossProjectLeg
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
+		leg = &crossProjectLeg{started: s.clock().Now()}
 		s.goReadWorker(func() {
-			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
+			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer, leg)
+			leg.took = s.clock().Now().Sub(leg.started)
 			if err != nil {
+				leg.reason = crossProjectDropReason(crossRead, err)
 				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
-					"reason", crossProjectDropReason(crossRead, err), "error", err)
+					"reason", crossProjectDropWords[leg.reason], "error", err)
 			}
 			cross <- results
 		})
 	}
 	select {
-	case <-pick.ready:
+	case <-pick.matched:
 	default:
 		slot.release()
 		select {
-		case <-pick.ready:
+		case <-pick.matched:
 		case <-ctx.Done():
 			return failed(relatedReasonMeaningTimeout, nil)
 		}
@@ -494,84 +635,237 @@ func (s *server) relatedMeaningStage(
 	if pick.err != nil || pick.terms.NoLexemes {
 		return failed(relatedReasonMeaningFailed, nil)
 	}
+	if pick.matchErr != nil {
+		s.log().Warn("dispatch: related-item check searches by meaning alone", "reason", relatedReasonSearchFailed, "error", pick.matchErr)
+	}
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded, trees)
+	response, granted, err := s.relatedMeaningSearch(ctx, project, pick.terms, pick.matches, vector, excluded, trees)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
-	return relatedStage{response: response, cross: cross}
+	return relatedStage{response: response, cross: cross, leg: leg, keywordsFailed: pick.matchErr != nil, viewer: granted}
 }
+
+const (
+	crossProjectGraceEnded   = "grace_ended"
+	crossProjectSlotWait     = "slot_wait"
+	crossProjectReadFailed   = "read_failed"
+	crossProjectNoConnection = "no_connection"
+)
+
+var RelatedCrossProjectDropReasons = []string{crossProjectGraceEnded, crossProjectSlotWait, crossProjectReadFailed, crossProjectNoConnection}
 
 func crossProjectDropReason(ctx context.Context, err error) string {
 	switch {
 	case errors.Is(err, errMeaningSlotWait):
-		return "waited for a meaning-search slot"
+		return crossProjectSlotWait
 	case ctx.Err() != nil:
-		return "the check stopped waiting before the read answered"
+		return crossProjectGraceEnded
 	default:
-		return "the read failed"
+		return crossProjectReadFailed
 	}
 }
 
-func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []displaymodel.SearchResult) []displaymodel.SearchResult {
-	grace, endGrace := s.clock().WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
+var crossProjectDropWords = map[string]string{
+	crossProjectSlotWait:   "waited for a meaning-search slot",
+	crossProjectGraceEnded: "the check stopped waiting before the read answered",
+	crossProjectReadFailed: "the read failed",
+}
+
+type crossProjectLeg struct {
+	started time.Time
+	reading atomic.Bool
+	took    time.Duration
+	reason  string
+}
+
+type crossProjectOutcome struct {
+	took   *int
+	reason string
+}
+
+func (o crossProjectOutcome) columns() (took *int, dropped, reason any) {
+	if o == (crossProjectOutcome{}) {
+		return nil, nil, nil
+	}
+	return o.took, o.reason != "", nullableText(o.reason)
+}
+
+func (s *server) awaitCrossProject(
+	meaningCtx context.Context, cross <-chan []displaymodel.SearchResult, leg *crossProjectLeg,
+) ([]displaymodel.SearchResult, crossProjectOutcome) {
+	clk := s.clock()
+	grace, endGrace := clk.WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
 	defer endGrace()
 	select {
 	case results := <-cross:
-		return results
+		return results, leg.answered()
 	case <-grace.Done():
 	}
 	select {
 	case results := <-cross:
-		return results
+		return results, leg.answered()
 	default:
-		return nil
+	}
+	reason := crossProjectSlotWait
+	if leg.reading.Load() {
+		reason = crossProjectGraceEnded
+	}
+	return nil, crossProjectOutcome{took: milliseconds(clk.Now().Sub(leg.started)), reason: reason}
+}
+
+func (leg *crossProjectLeg) answered() crossProjectOutcome {
+	return crossProjectOutcome{took: milliseconds(leg.took), reason: leg.reason}
+}
+
+func awaitRelatedMeaning(
+	meaningCtx, wait context.Context, untilKeyword bool, meaning, keyword <-chan relatedStage,
+) (stage relatedStage, got bool, early *relatedStage) {
+	ready := func() (relatedStage, bool) {
+		select {
+		case stage := <-meaning:
+			return stage, true
+		default:
+			return relatedStage{}, false
+		}
+	}
+	select {
+	case stage := <-meaning:
+		return stage, true, nil
+	case <-wait.Done():
+	}
+	if stage, got := ready(); got || !untilKeyword {
+		return stage, got, nil
+	}
+	select {
+	case answer := <-keyword:
+		stage, got := ready()
+		return stage, got, &answer
+	case stage := <-meaning:
+		return stage, true, nil
+	case <-meaningCtx.Done():
+		stage, got := ready()
+		return stage, got, nil
 	}
 }
 
 func (s *server) relatedKeywordSearch(
-	ctx context.Context, project string, picked relatedTerms, excluded []string, trees bool,
+	ctx context.Context, project, text, title string, exclusion relatedExclusion, excluded []string, trees bool,
+	pick *relatedPick,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, relatedTermReadOptions)
 	if err != nil {
+		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
+		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
-	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded, trees)
+	picked, err := s.pickRelatedTerms(ctx, tx, project, text, title, exclusion, model.Actor{}, viewer, dropUnheldTerms)
+	pick.chose(picked, err)
+	switch {
+	case err != nil:
+		return displaymodel.SearchResponse{}, err
+	case len(picked.Terms) == 0:
+		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}, nil
+	}
+	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
+	pick.found(matches, err)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees)
+}
+
+type relatedMatches struct {
+	viewer    []byte
+	kinds     []string
+	ids       []string
+	writtenAt []time.Time
+	ranks     []float64
+}
+
+func (m relatedMatches) arguments() []any {
+	return []any{m.kinds, m.ids, m.writtenAt, m.ranks}
+}
+
+func relatedMatchKeywords(
+	ctx context.Context, q queryer, project string, viewer model.Viewer, picked relatedTerms,
+) (relatedMatches, error) {
+	if err := requireSearchViewer(viewer); err != nil {
+		return relatedMatches{}, err
+	}
+	rows, err := q.Query(ctx, relatedKeywordMatchesQuery,
+		append([]any{pgx.QueryExecModeCacheDescribe}, relatedMatchArguments(project, viewer, picked)...)...)
+	if err != nil {
+		return relatedMatches{}, err
+	}
+	defer rows.Close()
+	matches := relatedMatches{viewer: access.VisibilityArgument(viewer)}
+	for rows.Next() {
+		var (
+			kind, id string
+			written  time.Time
+			rank     float64
+		)
+		if err := rows.Scan(&kind, &id, &written, &rank); err != nil {
+			return relatedMatches{}, err
+		}
+		matches.kinds, matches.ids = append(matches.kinds, kind), append(matches.ids, id)
+		matches.writtenAt, matches.ranks = append(matches.writtenAt, written), append(matches.ranks, rank)
+	}
+	if err := rows.Err(); err != nil {
+		return relatedMatches{}, err
+	}
+	return matches, nil
+}
+
+func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTerms) []any {
+	lexemes := make([]string, len(picked.Terms))
+	weights := make([]float64, len(picked.Terms))
+	for index, term := range picked.Terms {
+		lexemes[index], weights[index] = term.Lexeme, term.IDF
+	}
+	return []any{picked.TSQuery, project, lexemes, weights, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
 }
 
 func (s *server) relatedMeaningSearch(
-	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string, trees bool,
-) (displaymodel.SearchResponse, error) {
+	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
+	vector []float32, excluded []string, trees bool,
+) (displaymodel.SearchResponse, model.Viewer, error) {
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project), project, viewer, picked, excluded, trees,
-		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
-}
-
-func relatedMeaningStatementFor(project string) relatedStatement {
-	if project == "" {
-		return relatedMeaningStatement
+	switch {
+	case !viewerReads(viewer, project):
+		matches = relatedMatches{}
+	case len(matches.ids) > 0 && !bytes.Equal(matches.viewer, access.VisibilityArgument(viewer)):
+		// A status comment matches by the lines its reader sees, so a match made for another view of
+		// the projects can rest on a line that is hidden now.
+		if matches, err = relatedMatchKeywords(ctx, tx, project, viewer, picked); err != nil {
+			return displaymodel.SearchResponse{}, model.Viewer{}, err
+		}
 	}
-	return relatedMeaningScopedStatement
+	identity := s.deps.Embedder.Identity()
+	meaning := []any{embed.Literal(vector), searchMeaningFloor, identity}
+	response, err := s.relatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, meaning...)
+	return response, viewer, err
 }
 
 func (s *server) relatedSearch(
 	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	excluded []string, trees bool, meaning ...any,
+	matches relatedMatches, excluded []string, trees bool, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -580,14 +874,9 @@ func (s *server) relatedSearch(
 	if len(picked.Terms) > 0 {
 		snippetTerm = cmp.Or(picked.Terms[0].Surface, picked.Terms[0].Lexeme)
 	}
-	lexemes := make([]string, len(picked.Terms))
-	weights := make([]float64, len(picked.Terms))
-	for index, term := range picked.Terms {
-		lexemes[index], weights[index] = term.Lexeme, term.IDF
-	}
 	args := []any{picked.TSQuery, project, suggestionSearchDepth, snippetTerm, headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
-	args = append(append(args, meaning...), lexemes, weights)
+	args = append(append(args, meaning...), matches.arguments()...)
 	query := statement.plain
 	if len(excluded) > 0 {
 		query, args = statement.excluding, append(args, excluded)
@@ -599,9 +888,25 @@ func (s *server) relatedSearch(
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	parameters := searchParameters{text: relatedSearchQuery(picked.Terms), limit: suggestionSearchDepth, trees: trees}
-	return s.scanVisibleSearchRows(ctx, tx, rows, parameters, s.relatedAllowance(),
+	parameters := searchParameters{
+		text: relatedSearchQuery(picked.Terms), limit: suggestionSearchDepth, trees: trees,
+		clock: s.clock(), deadline: s.clock().Now().Add(s.relatedAllowance()),
+	}
+	response, err := s.scanVisibleSearchRows(ctx, tx, rows, parameters,
 		searchSnippetQuery{term: snippetTerm, tsquery: &picked.TSQuery})
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	states, err := relatedAskStates(ctx, tx, response.Results)
+	if err != nil && ctx.Err() == nil {
+		s.log().Warn("dispatch: related items carry no ask state", "error", err)
+	}
+	for index := range response.Results {
+		if state, held := states[response.Results[index].ID]; held {
+			response.Results[index].Ask = &displaymodel.SearchAsk{State: state}
+		}
+	}
+	return response, nil
 }
 
 func relatedSearchQuery(terms []relatedTerm) string {
@@ -612,12 +917,12 @@ func relatedSearchQuery(terms []relatedTerm) string {
 	return strings.Join(words, " ")
 }
 
-func relatedKeywordsOnlyNote(reason string, meaningAllowance time.Duration) string {
+func relatedKeywordsOnlyNote(reason, waited string) string {
 	switch reason {
 	case relatedReasonNoEmbedder:
 		return "meaning search is off on this server"
 	case relatedReasonMeaningTimeout:
-		return "meaning search did not answer within " + meaningAllowance.String()
+		return "meaning search did not answer within " + waited
 	case relatedReasonEmbedFailed:
 		return "the text could not be embedded for meaning search"
 	case relatedReasonMeaningFailed:
@@ -633,9 +938,7 @@ func milliseconds(d time.Duration) *int {
 	return &ms
 }
 
-func (s *server) fillRelatedItems(
-	ctx context.Context, input relatedInput, results []displaymodel.SearchResult, suggestions *displaymodel.Suggestions,
-) {
+func fillRelatedItems(input relatedInput, results []displaymodel.SearchResult, suggestions *displaymodel.Suggestions) {
 	candidates := make([]displaymodel.SearchResult, 0, len(results))
 	for _, result := range results {
 		if !input.excludes(result) {
@@ -660,13 +963,12 @@ func (s *server) fillRelatedItems(
 	slices.SortStableFunc(related, func(a, b displaymodel.SearchResult) int {
 		return cmp.Compare(relatedItemRank(a), relatedItemRank(b))
 	})
-	picked := related[:min(len(related), suggestionRelatedCount)]
-	states, err := relatedAskStates(ctx, s.deps.Store.Pool, picked)
-	if err != nil {
-		s.log().Warn("dispatch: related items carry no ask state", "error", err)
-	}
-	for _, result := range picked {
-		suggestions.Related = append(suggestions.Related, suggestionFromResult(result, states[result.ID]))
+	for _, result := range related[:min(len(related), suggestionRelatedCount)] {
+		state := ""
+		if result.Ask != nil {
+			state = result.Ask.State
+		}
+		suggestions.Related = append(suggestions.Related, suggestionFromResult(result, state))
 	}
 }
 
@@ -786,8 +1088,9 @@ type relatedCheckRecord struct {
 const relatedCheckInsert = `
 	insert into related_checks
 		(id, project_key, source_kind, source_issue_key, source_artifact_id, source_ask_id, source_block_id,
-		 actor_kind, actor_id, outcome, search, reason, terms, keyword_ms, meaning_ms, total_ms, related_count)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		 actor_kind, actor_id, outcome, search, reason, terms, keyword_ms, meaning_ms, total_ms, related_count,
+		 cross_project_ms, cross_project_dropped, cross_project_drop_reason)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 	on conflict (id) do nothing
 `
 
@@ -807,11 +1110,13 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 		if source.issueKey != "" {
 			artifactID = ""
 		}
+		crossMS, crossDropped, crossReason := record.crossProject.columns()
 		inserts = append(inserts, []any{
 			uuid.New(), record.project, source.kind, nullableText(source.issueKey), nullableText(artifactID),
 			nullableText(source.askID), nullableText(source.blockID), source.actor.Kind, source.actor.ID,
 			suggestions.Outcome, nullableText(suggestions.Search), nullableText(record.reason), record.terms,
 			record.keywordMS, record.meaningMS, record.totalMS, len(suggestions.Related),
+			crossMS, crossDropped, crossReason,
 		})
 	}
 	if len(inserts) == 0 {

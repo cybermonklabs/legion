@@ -668,6 +668,7 @@ func directServer(deps Deps) *server {
 	deps.System = cmp.Or(deps.System, deps.Store)
 	served := &server{deps: deps, lifetime: store.WithSystemWork(context.Background()), telemetry: deps.Telemetry}
 	served.brokerTokenCheck = served.brokerTokenStillLive
+	served.embedBudget, served.writeSearchBudget = pastTheRun, pastTheRun
 	return served
 }
 
@@ -776,7 +777,7 @@ func newDispatchRequest(t testing.TB, method, target string, body any, login str
 	return request
 }
 
-func multipartRequest(t *testing.T, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
+func multipartRequest(t testing.TB, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, bodyType, err := apitest.MultipartUpload(fields, filename, contentType, content)
 	if err != nil {
@@ -913,19 +914,8 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 	}
 }
 
-func awaitBackgroundWrites(t *testing.T, srv *server) {
+func awaitBackgroundWrites(t testing.TB, srv *server) {
 	t.Helper()
-	rows, err := srv.deps.System.Pool.Query(context.Background(), `select key from projects`)
-	if err != nil {
-		t.Fatalf("list projects: %v", err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read project keys: %v", err)
-	}
-	for _, project := range projects {
-		awaitTermStatsRefresh(t, srv, project)
-	}
 	idle := make(chan struct{})
 	go func() {
 		srv.detached.Wait()
@@ -2746,21 +2736,9 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			return at + ": a read worker is running"
 		}
 	}
-	projects := quietProjects(t, database)
 	joined := map[*docs.Service]bool{}
 	for index, quiet := range servers {
-		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
-		for _, project := range projects {
-			refresh := fmt.Sprintf("%s: the refresh of project %s's statistics", at, project)
-			select {
-			case result := <-served.termStats.DoChan(project, func() (any, error) { return nil, nil }):
-				if result.Shared {
-					return refresh + " was running"
-				}
-			case <-ctx.Done():
-				return refresh + " is running: " + ctx.Err().Error()
-			}
-		}
+		at := fmt.Sprintf("server %d", index+1)
 		if quiet.documents == nil || joined[quiet.documents] {
 			continue
 		}
@@ -2789,15 +2767,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		return "a delivery intent is due to the relay beside a server"
 	}
 	return ""
-}
-
-func quietProjects(t testing.TB, database *store.Store) []string {
-	t.Helper()
-	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
-	}
-	return projects
 }
 
 func workRunning(work *duty.Work) bool {

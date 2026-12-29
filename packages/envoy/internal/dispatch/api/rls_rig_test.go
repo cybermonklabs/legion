@@ -1,14 +1,11 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -88,14 +85,6 @@ func (s *rlsServer) serve(t *testing.T, request *http.Request) *httptest.Respons
 
 func (s *rlsServer) awaitWork(t *testing.T) {
 	t.Helper()
-	rows, err := s.database.Pool.Query(context.Background(), `select key from projects`)
-	if err != nil {
-		t.Fatalf("list the projects whose statistics may be refreshing: %v", err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the project keys: %v", err)
-	}
 	idle := make(chan struct{})
 	go func() {
 		defer close(idle)
@@ -103,9 +92,6 @@ func (s *rlsServer) awaitWork(t *testing.T) {
 			<-mark
 		}
 		s.served.readWorkers.Wait()
-		for _, project := range projects {
-			<-s.served.termStats.DoChan(project, func() (any, error) { return nil, nil })
-		}
 		s.served.detached.Wait()
 	}()
 	testwait.Receive(t, "the server's background work to end", idle)

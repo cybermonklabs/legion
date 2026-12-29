@@ -62,6 +62,14 @@ type displayTreeReader struct {
 	at     map[texttrees.Key]int
 	read   map[texttrees.Key]json.RawMessage
 	primed bool
+	reads  store.Queryer
+}
+
+func (r *displayTreeReader) readingOn(q store.Queryer) *displayTreeReader {
+	if r != nil {
+		r.reads = q
+	}
+	return r
 }
 
 func (r *displayTreeReader) primeDisplayTrees(stored map[texttrees.Key]json.RawMessage) {
@@ -253,7 +261,13 @@ func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]
 	if r.server == nil || len(keys) == 0 || poolguard.HoldsPooledConnection(r.ctx) {
 		return nil
 	}
-	stored, err := texttrees.For(r.server.deps.Store).ReadKeys(r.ctx, keys)
+	read := texttrees.For(r.server.deps.Store).ReadKeys
+	if r.reads != nil {
+		read = func(ctx context.Context, keys []texttrees.Key) (map[texttrees.Key]json.RawMessage, error) {
+			return texttrees.ReadKeysOn(ctx, r.reads, keys)
+		}
+	}
+	stored, err := read(r.ctx, keys)
 	if err != nil {
 		slog.Warn("dispatch: read display trees failed", "texts", len(keys), "error", err)
 		return nil

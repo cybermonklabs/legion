@@ -462,7 +462,7 @@ Without the inner `select`, the planner also runs the function while it plans, a
 
 PostgreSQL tests a condition ahead of a policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index: a leakproof operator, as `=` on text is, between the column and another column, a parameter or a value that is already computed.
 `issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
-A text match (`search @@ query`) is not leakproof in any form, so a statement of a request pool finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only the keys of issues that the viewer can read.
+A text match (`search @@ query`) is not leakproof in any form, so no statement of a request pool can search `issues_search`: a search finds issues by text in `search_items`, which has no policy, and then reads their rows by key.
 A request asks `dispatch_issue_has_unmet_blocker()` whether a blocker that the viewer cannot read holds an issue: it takes the waiting issue alone, decides as the owner on all of its blockers at once, and returns null for an issue that the viewer cannot read, so that no caller learns which blocker holds it or whether a link to a key exists.
 Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
 

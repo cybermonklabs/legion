@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -76,7 +77,9 @@ func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRea
 
 func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *events.Broker, project string) {
 	t.Helper()
-	makeProjectPrivateTo(t, database, broker, project, brokerTestPerson)
+	if err := takeProject(database, broker, project); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func giveProjectBackToTheReader(t *testing.T, database *store.Store, broker *events.Broker, project string) {
@@ -89,22 +92,33 @@ func giveProjectBackToTheReader(t *testing.T, database *store.Store, broker *eve
 
 func makeProjectPrivateTo(t *testing.T, database *store.Store, broker *events.Broker, project, owner string) {
 	t.Helper()
+	if err := makePrivateTo(database, broker, project, owner); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func takeProject(database *store.Store, broker *events.Broker, project string) error {
+	return makePrivateTo(database, broker, project, brokerTestPerson)
+}
+
+func makePrivateTo(database *store.Store, broker *events.Broker, project, owner string) error {
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
+		return fmt.Errorf("begin the visibility write: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: owner}
 	if _, _, err := access.SetOwner(ctx, tx, broker, project, owner, by); err != nil {
-		t.Fatalf("give %s to %s: %v", project, owner, err)
+		return fmt.Errorf("give %s to %s: %w", project, owner, err)
 	}
 	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", project, err)
+		return fmt.Errorf("make %s private: %w", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
+		return fmt.Errorf("commit the visibility write: %w", err)
 	}
+	return nil
 }
 
 func seedSnapshotReader(t *testing.T, database *store.Store) {

@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func searchComment(t *testing.T, handler http.Handler, issueKey, login, body string) string {
+func searchComment(t testing.TB, handler http.Handler, issueKey, login, body string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments",
 		map[string]any{"body": body}, login)
@@ -538,8 +538,8 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
 		}
 	}
-	ctx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice"))
-	if err := served.stampSearchPostMarks(ctx, commentPage.Results); err != nil {
+	marks := searchParameters{viewer: everyProjectViewer}
+	if err := served.readAfterPage(withHeldViewer(served.requestContext(t.Context()), everyProjectViewer), served.searchReads(marks).afterPage(), marks, commentPage.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 

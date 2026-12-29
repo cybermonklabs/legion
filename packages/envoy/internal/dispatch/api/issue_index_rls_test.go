@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -42,17 +43,22 @@ func TestRequestStatementsSearchIssuesByIndexUnderRLS(t *testing.T) {
 
 	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"SRCH"}}
 	words := []string{"astrolabe"}
-	related := append([]any{
-		"'astrolabe'", "SRCH", suggestionSearchDepth, "astrolabe", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
-		words, []float64{2.5},
-	}, documentSearchSeen()...)
+	seen, sees := refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)
+	picked := relatedTerms{TSQuery: "'astrolabe'", Terms: []relatedTerm{{Lexeme: "astrolabe", Surface: "astrolabe", IDF: 2.5}}}
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	matches := relatedMatches{kinds: []string{"issue"}, ids: []string{"SRCH-1"}, writtenAt: []time.Time{day}, ranks: []float64{1}}
+	related := append(append([]any{
+		picked.TSQuery, "SRCH", suggestionSearchDepth, "astrolabe", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
+	}, matches.arguments()...), documentSearchSeen()...)
 	for _, read := range []struct {
 		name, statement string
 		arguments       []any
 	}{
-		{"the duplicate check of an issue create", duplicateScoreQuery, []any{"SRCH", words, []string{"2.5"}, []string{}, "0.5", "Astrolabe"}},
-		{"the probe of a related term", relatedProbeSQL, []any{"SRCH", words, "SRCH-1", (*string)(nil)}},
+		{"the near-copy score of an issue create", duplicateScoreQuery, []any{"SRCH", words, []string{"2.5"}, []string{}, "0.5", "Astrolabe", seen, sees}},
+		{"the near-copy comparison of a short text", duplicateEqualLexemesQuery, []any{"SRCH", "Astrolabe", "", []string{}, seen, sees}},
+		{"the counts of a text's words by the kept totals", relatedTermSetSQL, []any{words, "SRCH", "SRCH-1", (*string)(nil)}},
+		{"the counts of a text's words over readable rows", relatedTermCountsSQL, []any{words, "SRCH", "SRCH-1", (*string)(nil), seen, sees}},
+		{"the related-item check's keyword matches", relatedKeywordMatchesQuery, relatedMatchArguments("SRCH", viewer, picked)},
 		{"the related-item check's keyword search", relatedKeywordQuery, related},
 		{"the workflow changes of a day", workflowChangesStatement, []any{day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer)}},
 		{"the project of a workflow record", workflowRecordVisibilitySQL("$2") + `select ` + workflowRecordVisibleSQL + ` from events e where e.id = $1`, []any{int64(1), access.VisibilityArgument(viewer)}},

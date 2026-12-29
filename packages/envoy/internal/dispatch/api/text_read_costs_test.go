@@ -189,8 +189,10 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 // exchange of the startup kind is no round trip of the read's. The counted server's document
 // service runs no compaction queue (testServerOptions' noCompactionQueue), whose check of a
 // document would come minutes after the load that noted it, on the counted store's compaction
-// pool, in whichever pass runs then. The seed's server is another server on the same database,
-// whose rooms are closed before the first count.
+// pool, in whichever pass runs then. It is marked as running a search items worker
+// (searchItemsWorkerRuns), as every server that people reach is, so no search takes the worker's
+// queue inside its request; the queue is empty before the first count. The seed's server is
+// another server on the same database, whose rooms are closed before the first count.
 //
 // Each route group's reads are dealt to scopedCostPartsPerGroup parts by FNV-1a of the read's name
 // (scopedCostPartOf), so a read keeps its part while others come and go, and each part is a test of
@@ -364,6 +366,7 @@ func runScopedReadCostsPart(t *testing.T) {
 	if err := documents.Quiesce(context.Background()); err != nil {
 		t.Fatalf("close the seed's document rooms: %v", err)
 	}
+	drainSearchItems(t, context.Background(), database)
 	rig := newScopedCostRig(t, database)
 	costs := map[string]map[string]scopedReadCount{}
 	var report strings.Builder
@@ -440,10 +443,11 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 		config.ConnConfig.Tracer = multitracer.New(tracers...)
 	})
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store:             recorded,
-		identity:          identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(recorded.Pool)},
-		settle:            time.Hour,
-		noCompactionQueue: true,
+		store:                 recorded,
+		identity:              identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(recorded.Pool)},
+		settle:                time.Hour,
+		noCompactionQueue:     true,
+		searchItemsWorkerRuns: true,
 	})
 	testwait.Receive(t, "the counted server's boot mark", served.bootMark)
 	generation, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(context.Background(), "alice")

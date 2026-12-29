@@ -1106,6 +1106,9 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	}
 	deps.System = cmp.Or(deps.System, deps.Store)
 	lifetime = store.WithSystemWork(lifetime)
+	if splitting := indexesSplittingReaders(searchRowNodeKinds, graphstore.Visibilities(), rowVisibilityAdmitted); len(splitting) > 0 {
+		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
+	}
 	set := deps.ProcessRoles
 	if set == 0 {
 		set = roles.All

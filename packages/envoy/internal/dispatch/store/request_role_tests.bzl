@@ -29,7 +29,6 @@ REQUEST_ROLE_TESTS = [
     "TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement",
     "TestThePrivacyConditionSeesAPrivateProjectAPolicyHides",
     "TestInheritedValuesReadTheSameInAParallelWorker",
-    "TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone",
     "TestTheReadRoleReadsEveryIssueAndEveryViewBesideThePolicy",
     "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
     "TestTheRolesHoldWhatTheMigrationGives",
