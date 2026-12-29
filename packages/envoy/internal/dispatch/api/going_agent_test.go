@@ -351,7 +351,7 @@ func TestADecisionThatBringsNoAnswerLogsWhy(t *testing.T) {
 	logged, logger := serverLog()
 	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "the decision service is down", http.StatusBadRequest)
+		http.Error(w, "the decision service is down; it read the private spec", http.StatusBadRequest)
 	}))
 	testcleanup.Add(t, provider.Close)
 	served.deps.Decider = &Decider{timeout: 5 * time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
@@ -378,8 +378,13 @@ func TestADecisionThatBringsNoAnswerLogsWhy(t *testing.T) {
 	if err != nil || answer.Decision == nil || answer.Decision.Fault != agentloop.FaultProviderError {
 		t.Fatalf("call = %+v, %v; want a provider fault", answer, err)
 	}
-	if text := logged.String(); !strings.Contains(text, "dispatch: a decision brought no answer") || !strings.Contains(text, "the decision service is down") {
+	text := logged.String()
+	if !strings.Contains(text, "dispatch: a decision brought no answer") || !strings.Contains(text, "status=400") ||
+		!strings.Contains(text, `class="refused the request"`) {
 		t.Fatalf("the log does not say why the decision brought no answer: %s", text)
+	}
+	if strings.Contains(text, "private spec") {
+		t.Fatalf("the log holds words of the model's answer: %s", text)
 	}
 }
 

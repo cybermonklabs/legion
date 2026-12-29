@@ -24,6 +24,7 @@ type goingRouteMutation struct {
 	beforeIssue   func(context.Context, pgx.Tx) error
 	keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error
 	document      *goingDocumentBase
+	documentAfter *goingDocumentBase
 	documentIssue string
 	reject        *goingplan.Effect
 	keptRejection func(reason string)

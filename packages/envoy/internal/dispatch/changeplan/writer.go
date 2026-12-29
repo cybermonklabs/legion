@@ -3,6 +3,7 @@ package changeplan
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -30,6 +31,27 @@ type ModelFault struct {
 
 func (f ModelFault) Error() string { return "the model: " + string(f.Fault) + ": " + f.Detail }
 
+// FaultClass names in a few words what the status of a call to a model's endpoint means, so a
+// log line or an error says why the call brought nothing without the words the endpoint answered,
+// which can quote the request.
+func FaultClass(status int, fault agentloop.Fault) string {
+	switch {
+	case status == http.StatusTooManyRequests:
+		return "rate limited"
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return "refused the credential"
+	case status >= 400 && status < 500:
+		return "refused the request"
+	case status >= 500:
+		return "failed on its side"
+	case status == 0 && fault == agentloop.FaultTime:
+		return "took too long"
+	case status == 0:
+		return "gave no answer"
+	}
+	return "answered in a form the server cannot read"
+}
+
 // Write answers the model's reply to input under system, and the tokens the call spent.
 func (w *Writer) Write(ctx context.Context, system, input string) (string, int, error) {
 	messages := []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input}}}}
@@ -51,7 +73,7 @@ func (w *Writer) Write(ctx context.Context, system, input string) (string, int, 
 		held.Settle(spent)
 	}
 	if result.Fault != "" {
-		return "", spent, ModelFault{Fault: result.Fault, Detail: fmt.Sprintf("status %d: %s", result.Status, result.Detail)}
+		return "", spent, ModelFault{Fault: result.Fault, Detail: fmt.Sprintf("status %d: %s", result.Status, FaultClass(result.Status, result.Fault))}
 	}
 	var text strings.Builder
 	for _, block := range result.Step.Blocks {

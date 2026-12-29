@@ -117,7 +117,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	mutation := goingMutation(ctx)
 	if mutation != nil {
-		if s.keepGoingDocument(w, r, tx, mutation, artifact, open) {
+		if s.keepGoingDocument(w, r, tx, mutation, artifact, open, model.CanonicalLogin(actor.ID)) {
 			return
 		}
 	} else {

@@ -36,10 +36,31 @@ func SameBefore(a, b Observation) bool {
 		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(a.Before, b.Before)
 }
 
+// DocumentBaseSince is the document a row of class DocumentEdit must find when it runs: the
+// document its person approved, moved on by each write of an earlier row of plan to the same
+// document that started from it. An earlier write records the document it found in its effect's
+// Before and the document it left in its After, both under "document".
+func DocumentBaseSince(row Row, plan Plan, landings []Landing) json.RawMessage {
+	base := row.Before
+	for _, landing := range landings {
+		effect := landing.Effect
+		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || effect.Artifact != row.Item {
+			continue
+		}
+		if found, left := effect.Before["document"], effect.After["document"]; found != nil && left != nil && SameValue(found, base) {
+			base = left
+		}
+	}
+	return base
+}
+
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
 // own earlier rows wrote is no change to it.
 func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
 	shown := row.Observation
+	if row.Class == goingtools.DocumentEdit {
+		shown.Before = DocumentBaseSince(row, plan, landings)
+	}
 	if SameBefore(shown, now) {
 		return true
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -106,7 +107,7 @@ func (f blocksFixture) approveAndApply(t *testing.T) (string, goingplan.Plan) {
 
 func requireBlocksAfter(t *testing.T, row goingplan.Row, before string) {
 	t.Helper()
-	requireBlocksAfterOn(t, row, before, "Suggest a change to the spec", "")
+	requireBlocksAfterOn(t, row, before, "Suggest a change to the spec", commandWitnessProject)
 }
 
 func requireBlocksAfterOn(t *testing.T, row goingplan.Row, before, title, project string) {
@@ -235,6 +236,68 @@ func TestCommandBarRefusesBlockEditsThatDoNotMatchTheDocument(t *testing.T) {
 	}
 	if posted := f.suggestions(t); len(posted) != 0 || f.text(t) != blocksDocument {
 		t.Fatalf("a refused plan wrote: %+v", posted)
+	}
+}
+
+func TestCommandBarMakesEverySuggestionOfOnePlanOnOneDocument(t *testing.T) {
+	t.Parallel()
+	const limitBefore, limitAfter = "A file holds at most 10,000 rows.", "A file holds at most 5,000 rows."
+	for _, test := range []struct {
+		name    string
+		between func(t *testing.T, f blocksFixture)
+		posted  int
+	}{
+		{"nobody_else_writes", func(*testing.T, blocksFixture) {}, 2},
+		{"Bob_writes_between_them", func(t *testing.T, f blocksFixture) {
+			requireCommandStatus(t, "Bob edits another block", dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/artifacts/"+f.artifact+"/edits",
+				map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Keep the tide notice here.", "with": "Keep the tide notice there."}}}, ""),
+				http.StatusOK)
+		}, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			f := seedBlocks(t)
+			second := agentwire.PlanChange{Tool: commandSuggestTool, Arguments: commandJSON(t, map[string]any{
+				"issue": f.issue, "artifact": f.artifact, "body": "I suggest files of at most 5,000 rows.",
+				"edits": []map[string]string{{"block": f.blocks[3], "before": limitBefore, "after": limitAfter}},
+			})}
+			path, client := f.propose(t, "keep exports 30 days and limit files to 5,000 rows", f.suggest(t, blocksBefore), second)
+			plan := f.readPlan(t, path)
+			requireCommandStatus(t, "Alice approves both rows", f.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}),
+				http.StatusOK)
+			run, step := claimCommandRows(t, client, plan.Run, []int{0, 1})
+			call := func(at int) error {
+				row := run.Rows[at]
+				result, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+					Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+				if err != nil {
+					return err
+				}
+				body := commandJSON(t, map[string]any{
+					"call":   map[string]any{"tool": row.Tool, "arguments": row.Arguments},
+					"result": fmt.Sprintf("step %d, call 1: status %d\n%s", step, result.Status, result.Body),
+				})
+				if _, err := client.Step(t.Context(), agentwire.StepRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Kind: agentwire.StepTool, Body: body}); err != nil {
+					t.Fatalf("save the result of row %d: %v", at, err)
+				}
+				step++
+				return nil
+			}
+			if err := call(0); err != nil {
+				t.Fatalf("the first suggestion: %v", err)
+			}
+			test.between(t, f)
+			err := call(1)
+			switch {
+			case test.posted == 2 && err != nil:
+				t.Fatalf("the second suggestion stopped after the first one of the same plan: %v", err)
+			case test.posted == 1:
+				requireAgentCode(t, err, agentwire.CodeRowWaits)
+			}
+			if got := len(f.suggestions(t)); got != test.posted {
+				t.Fatalf("the document holds %d suggestions, want %d", got, test.posted)
+			}
+		})
 	}
 }
 

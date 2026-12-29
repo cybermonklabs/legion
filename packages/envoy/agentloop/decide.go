@@ -52,6 +52,7 @@ type DecideResult struct {
 	Usage   Usage
 	Fault   Fault
 	Detail  string
+	Status  int
 }
 
 type systemOneRequest struct {
@@ -106,6 +107,9 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 		err = transport.failure(err)
 	}
 	var result DecideResult
+	if resp != nil {
+		result.Status = resp.StatusCode
+	}
 	switch {
 	case ctx.Err() != nil:
 		return result, fmt.Errorf("agentloop: %w", ctx.Err())

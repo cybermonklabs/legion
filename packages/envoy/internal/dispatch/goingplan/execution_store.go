@@ -36,11 +36,16 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 	return err
 }
 
+// OwnerProject is the Owner of an Effect whose Item is a project's key, not an issue's.
+const OwnerProject = "project"
+
 // Effect is written by the ordinary route under its target lock, not inferred
-// from what a worker says happened or from a later read.
+// from what a worker says happened or from a later read. Owner is OwnerProject when
+// Item is a project's key, and empty when it is an issue's.
 type Effect struct {
 	Kind     string                     `json:"kind"`
 	Item     string                     `json:"item"`
+	Owner    string                     `json:"owner,omitempty"`
 	Fields   []string                   `json:"fields"`
 	Before   map[string]json.RawMessage `json:"before"`
 	After    map[string]json.RawMessage `json:"after"`

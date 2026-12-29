@@ -122,6 +122,20 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	return anchored, nil
 }
 
+// WrittenToken is the token of artifactID as the write joined to ctx has left it, so a caller can
+// record the document its write made. It refuses a document that write has not written.
+func (s *Service) WrittenToken(ctx context.Context, artifactID string) (string, error) {
+	tree := ledgerFrom(ctx).writtenRendering(artifactID).tree
+	if tree == nil {
+		return "", fmt.Errorf("%w: no write of %s in this transaction", ErrDocSchema, artifactID)
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "WrittenToken")
+	if err != nil {
+		return "", err
+	}
+	return validToken(valid)
+}
+
 func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) {
 	r, quote, found := pmdoc.FindMark(tree, string(kind), id)
 	if !found {

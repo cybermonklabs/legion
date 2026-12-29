@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -103,6 +105,8 @@ func TestCommandBarWritesANewDocumentThatOnlyItsPersonUndoes(t *testing.T) {
 	if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; !held {
 		t.Fatal("another person's Undo deleted the document")
 	}
+	requireCommandStatus(t, "Alice reads what the run wrote", dispatchRequest(t, f.alice, http.MethodPut,
+		"/api/v1/me/documents/"+url.PathEscape(made.ID)+"/read", map[string]int{"version": 1}, ""), http.StatusOK)
 	res := reverseCommand(f.alice, path)
 	requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
 	requireUndoLine(t, res.Body.String(), true, "reversed")
@@ -138,6 +142,10 @@ func TestCommandBarKeepsANewDocumentThatSomeoneChangedAndSaysWhy(t *testing.T) {
 		{"the issue closed", func(t *testing.T, f newDocumentFixture, _ string) {
 			closeIssue(t, f.alice, f.issue)
 		}, goingDocumentClosed},
+		{"another person's read", func(t *testing.T, f newDocumentFixture, id string) {
+			requireCommandStatus(t, "Bob reads the document", dispatchRequest(t, f.bob, http.MethodPut, "/api/v1/me/documents/"+url.PathEscape(id)+"/read",
+				map[string]int{"version": 1}, ""), http.StatusOK)
+		}, goingDocumentRead},
 		{"a new name", func(t *testing.T, f newDocumentFixture, id string) {
 			requireCommandStatus(t, "Bob renames the document", dispatchRequest(t, f.bob, http.MethodPatch, "/api/v2/artifacts/"+url.PathEscape(id),
 				map[string]string{"name": "csv-paging-plan.md"}, ""), http.StatusOK)
@@ -175,6 +183,124 @@ func TestCommandBarKeepsANewDocumentThatSomeoneChangedAndSaysWhy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (f newDocumentFixture) writeNamed(t *testing.T, name, content string) (string, goingplan.Plan, agentwire.Client) {
+	t.Helper()
+	change := newDocumentChange(t, "issue", f.issue)
+	change.Arguments = commandJSON(t, map[string]string{"issue": f.issue, "name": name, "content": content})
+	return f.write(t, change)
+}
+
+func TestCommandBarUndoesANewDocumentThatPlaysARole(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"plan.md", "verification.md"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := seedNewDocument(t)
+			path, plan, client := f.writeNamed(t, name, newDocumentContent)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			if made, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[name]; !held || made.Role == "" {
+				t.Fatalf("want the run to make %s with its role, got %+v", name, made)
+			}
+			res := reverseCommand(f.alice, path)
+			requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+			requireUndoLine(t, res.Body.String(), true, "reversed")
+			if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[name]; held {
+				t.Fatalf("Undo kept the %s that nobody changed", name)
+			}
+		})
+	}
+}
+
+func TestCommandBarKeepsANewRoleDocumentThatTheIssuesWorkUses(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		use  func(t *testing.T, f newDocumentFixture, id string)
+		says string
+	}{
+		{"plan.md", func(t *testing.T, f newDocumentFixture, id string) {
+			tx, err := f.db.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(t.Context()) }()
+			generation, source := int64(1), workflowstore.PlanSourceOwner
+			if _, _, err := workflowstore.PutPlan(t.Context(), tx, workflowstore.PlanWrite{ID: "8d7c2f3e-5b1a-4c6d-9e0f-1a2b3c4d5e6f", Issue: f.issue,
+				Generation: &generation, Source: &source, Document: workflowstore.PlanDocument{ArtifactID: id, Version: 1},
+				Tasks: []workflowstore.PlanTask{{ID: "build", Steps: []string{"implementer"}}}},
+				model.Actor{Kind: "session", ID: "legion-daemon:" + commandWitnessProject}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}, goingDocumentPlanTaken},
+		{"verification.md", func(t *testing.T, f newDocumentFixture, id string) {
+			if _, err := f.db.Pool.Exec(t.Context(), `insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, event_seq)
+				values ($1, 'acme/ferry', repeat('a', 40), $2, 1)`, f.issue, id); err != nil {
+				t.Fatal(err)
+			}
+		}, goingDocumentChecks},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			f := seedNewDocument(t)
+			path, plan, client := f.writeNamed(t, test.name, newDocumentContent)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			made := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[test.name]
+			test.use(t, f, made.ID)
+			res := reverseCommand(f.alice, path)
+			requireCommandStatus(t, "Undo after the issue's work used the document", res, http.StatusOK)
+			requireUndoLine(t, res.Body.String(), false, test.says)
+			if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[test.name]; !held {
+				t.Fatalf("Undo deleted the %s that the issue's work uses", test.name)
+			}
+		})
+	}
+}
+
+func TestCommandBarPlansANewDocumentOnlyInMarkdownDispatchKeeps(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, content, says string }{
+		{"block HTML", "# Plan\n\n<div>words</div>\n", "block HTML is not accepted"},
+		{"a link definition", "# Plan\n\n[Docs][d]\n\n[d]: https://example.com/docs\n", "LinkReferenceDefinition"},
+	} {
+		t.Run(strings.ReplaceAll(test.name, " ", "_"), func(t *testing.T) {
+			t.Parallel()
+			f := seedNewDocument(t)
+			created := dispatchRequest(t, f.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: newDocumentWords}, "")
+			requireCommandStatus(t, "start a run", created, http.StatusCreated)
+			client, request := e4Lease(t, f.server, decodeBody[struct{ ID string }](t, created).ID)
+			change := newDocumentChange(t, "issue", f.issue)
+			change.Arguments = commandJSON(t, map[string]string{"issue": f.issue, "name": newDocumentName, "content": test.content})
+			request.Proposal = &agentwire.PlanProposal{Summary: newDocumentWords, Changes: []agentwire.PlanChange{change}}
+			_, err := client.Call(t.Context(), request)
+			requireAgentCode(t, err, agentwire.CodeCallRefused)
+			if !strings.Contains(err.Error(), test.says) {
+				t.Fatalf("the refusal does not say what Dispatch does not keep: %v", err)
+			}
+		})
+	}
+	t.Run("loose_Markdown", func(t *testing.T) {
+		t.Parallel()
+		const loose = "# Plan\n\n* One.\n* Two.\n"
+		want, err := docs.SeedRendering(loose)
+		if err != nil || want == loose {
+			t.Fatalf("the test needs Markdown that Dispatch writes another way: %q, %v", want, err)
+		}
+		f := seedNewDocument(t)
+		_, plan, client := f.writeNamed(t, newDocumentName, loose)
+		var after struct{ Body string }
+		if err := json.Unmarshal(plan.Rows[0].After, &after); err != nil || after.Body != want {
+			t.Fatalf("the row shows %q, want the text Dispatch will keep %q (%v)", after.Body, want, err)
+		}
+		applyCommandRows(t, client, plan.Run, []int{0})
+		if got := f.markdown(t, f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName].ID); got != want {
+			t.Fatalf("the run kept %q, want the text the row showed %q", got, want)
+		}
+	})
 }
 
 func TestCommandBarWritesNoNewDocumentOnAClosedIssue(t *testing.T) {

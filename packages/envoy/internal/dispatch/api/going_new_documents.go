@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -31,6 +32,10 @@ const (
 	goingDocumentOfProject = "kept; Dispatch deletes no document of a project"
 	goingDocumentRenamed   = "kept; someone renamed the document"
 	goingDocumentRetired   = "kept; the document was retired"
+	goingDocumentRead      = "kept; someone else has read the document"
+	goingDocumentPlanTaken = "kept; Legion took the document as the issue's plan"
+	goingDocumentChecks    = "kept; Dispatch read the issue's checks from the document"
+	goingDocumentRole      = "kept; the document's role in the issue changed"
 )
 
 func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArguments) (goingplan.Words, error) {
@@ -44,6 +49,11 @@ func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArgume
 	if itemblocks.CheckDecisionBlocks("content", content) != nil {
 		return goingplan.Words{}, goingplan.Refusal{Reason: "the command bar writes no ask block into a new document, because an ask block there opens an ask to people"}
 	}
+	kept, err := docs.SeedRendering(content)
+	if err != nil {
+		return goingplan.Words{}, goingplan.Refusal{Reason: "Dispatch does not keep the new document's text: " + err.Error()}
+	}
+	content = kept
 	var words goingplan.Words
 	switch {
 	case args.text("issue") != "" && args.text("project") == "":
@@ -116,24 +126,23 @@ func goingMadeDocument(ctx context.Context, created bool, kind string, target ar
 		return nil, errGoingMutation
 	}
 	return func(ctx context.Context, tx pgx.Tx, artifact model.Artifact, markdown string) error {
-		after := map[string]json.RawMessage{"name": goingValue(artifact.Name)}
+		effect := &goingplan.Effect{Kind: "document", Item: owner, Artifact: artifact.ID, Fields: []string{"document"},
+			After: map[string]json.RawMessage{"name": goingValue(artifact.Name)}}
 		if project {
-			after["project"] = goingValue(owner)
+			effect.Owner = goingplan.OwnerProject
+		}
+		if artifact.Role != "" {
+			effect.After["role"] = goingValue(artifact.Role)
 		}
 		m.answerBody = goingValue(struct {
 			ID string `json:"id"`
 		}{artifact.ID})
-		return m.keep(ctx, tx, &goingplan.Effect{Kind: "document", Item: owner, Artifact: artifact.ID, Fields: []string{"document"}, After: after},
-			http.StatusCreated)
+		return m.keep(ctx, tx, effect, http.StatusCreated)
 	}, nil
 }
 
-func goingProjectAfter(project string) map[string]json.RawMessage {
-	return map[string]json.RawMessage{"project": goingValue(project)}
-}
-
 func goingOnProject(effect *goingplan.Effect) bool {
-	return effect.After["project"] != nil
+	return effect.Owner == goingplan.OwnerProject
 }
 
 func (b *planBackend) projectDocument(ctx context.Context, artifact model.Artifact) error {
@@ -188,17 +197,22 @@ func (s *server) prepareGoingDocumentUndo(ctx context.Context, reader *planBacke
 	return goingplan.Call{Method: http.MethodDelete, Path: "/api/v2/artifacts/" + url.PathEscape(effect.Artifact)}, m, nil
 }
 
-func (s *server) goingDocumentRemoval(ctx context.Context, tx pgx.Tx, m *goingRouteMutation, artifact model.Artifact, open bool) (string, error) {
+func (s *server) goingDocumentRemoval(ctx context.Context, tx pgx.Tx, m *goingRouteMutation, artifact model.Artifact, open bool,
+	login string,
+) (string, error) {
 	effect := m.madeDocument
 	if effect == nil || effect.Artifact != artifact.ID || artifact.IssueKey == nil || *artifact.IssueKey != effect.Item ||
-		artifact.Kind != "doc" || artifact.Role != "" || artifact.Primary || artifact.SessionID != nil {
+		artifact.Kind != "doc" || artifact.Primary || artifact.SessionID != nil {
 		return "", errGoingMutation
 	}
 	if err := m.prepareIssueWrite(ctx, tx); err != nil {
 		return "", err
 	}
-	var name string
+	var name, role string
 	if err := json.Unmarshal(effect.After["name"], &name); err != nil {
+		return "", errGoingMutation
+	}
+	if made := effect.After["role"]; made != nil && json.Unmarshal(made, &role) != nil {
 		return "", errGoingMutation
 	}
 	switch {
@@ -210,11 +224,13 @@ func (s *server) goingDocumentRemoval(ctx context.Context, tx pgx.Tx, m *goingRo
 		return goingDocumentRetired, nil
 	case artifact.Name != name:
 		return goingDocumentRenamed, nil
+	case artifact.Role != role:
+		return goingDocumentRole, nil
 	}
-	return s.goingDocumentUntouched(ctx, tx, artifact)
+	return s.goingDocumentUntouched(ctx, tx, artifact, login)
 }
 
-func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) (string, error) {
+func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact, login string) (string, error) {
 	var versions int
 	var settled int64
 	if err := tx.QueryRow(ctx, `
@@ -228,14 +244,23 @@ func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact
 	if versions != 1 {
 		return goingDocumentChanged, nil
 	}
-	var comment, ask, reviewed bool
+	var comment, ask, reviewed, read, planned, checked bool
 	if err := tx.QueryRow(ctx, `
 		select exists(select 1 from comments c where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
 		       exists(select 1 from asks k where k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2
 		              or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text)),
 		       exists(select 1 from artifact_reviews w where w.artifact_id = $1)
-		       or exists(select 1 from check_results c where c.check_artifact_id = $1)
-	`, artifact.ID, artifact.ID).Scan(&comment, &ask, &reviewed); err != nil {
+		       or exists(select 1 from check_results c where c.check_artifact_id = $1),
+		       exists(select 1 from user_document_reads u where u.artifact_id = $1 and u.login <> $3),
+		       exists(select 1 from workflow_tuples part
+		              join workflow_tuples named on named.from_kind = part.from_kind and named.from_id = part.from_id
+		                and named.kind = $5 and named.to_kind = $6 and named.to_id = $2
+		              where part.to_kind = $7 and part.to_id = $4 and part.kind = $8 and part.from_kind = $9),
+		       exists(select 1 from check_states c where c.issue_key = $4 and c.check_artifact_id = $1)
+		       or exists(select 1 from check_state_sets c where c.issue_key = $4 and c.check_artifact_id = $1)
+	`, artifact.ID, artifact.ID, login, *artifact.IssueKey, workflowstore.AttributeArtifactID, workflowstore.KindValue,
+		workflowstore.KindIssue, workflowstore.RelationPartOf, workflowstore.KindPlan,
+	).Scan(&comment, &ask, &reviewed, &read, &planned, &checked); err != nil {
 		return "", fmt.Errorf("read what points at %s: %w", artifact.ID, err)
 	}
 	switch {
@@ -245,6 +270,12 @@ func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact
 		return goingDocumentAsked, nil
 	case reviewed:
 		return goingDocumentReviewed, nil
+	case read:
+		return goingDocumentRead, nil
+	case planned:
+		return goingDocumentPlanTaken, nil
+	case checked:
+		return goingDocumentChecks, nil
 	}
 	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
 	if err != nil {
@@ -264,7 +295,9 @@ func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact
 	return "", nil
 }
 
-func (s *server) keepGoingDocument(w http.ResponseWriter, r *http.Request, tx pgx.Tx, m *goingRouteMutation, artifact model.Artifact, open bool) bool {
+func (s *server) keepGoingDocument(w http.ResponseWriter, r *http.Request, tx pgx.Tx, m *goingRouteMutation, artifact model.Artifact, open bool,
+	login string,
+) bool {
 	ctx := r.Context()
 	if m.madeDocument == nil {
 		s.writeHandlerError(w, r, errGoingMutation)
@@ -276,7 +309,7 @@ func (s *server) keepGoingDocument(w http.ResponseWriter, r *http.Request, tx pg
 			return true
 		}
 	}
-	reason, err := s.goingDocumentRemoval(ctx, tx, m, artifact, open)
+	reason, err := s.goingDocumentRemoval(ctx, tx, m, artifact, open, login)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true

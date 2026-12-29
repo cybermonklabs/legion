@@ -83,6 +83,13 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 		return &anchor, artifact.Name, nil, err
 	}
 	anchor.Version = snapshot.Version.Number
+	if mutation != nil && kind == docs.MarkSuggestion {
+		token, err := s.deps.Docs.WrittenToken(ctx, artifact.ID)
+		if err != nil {
+			return &anchor, artifact.Name, nil, err
+		}
+		mutation.documentAfter = &goingDocumentBase{Token: token, Version: anchor.Version}
+	}
 	if snapshot.Wrote {
 		return &anchor, artifact.Name, &snapshot, nil
 	}

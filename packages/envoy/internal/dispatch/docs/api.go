@@ -41,6 +41,7 @@ type API interface {
 	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
 	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
 	SuggestBlocks(ctx context.Context, artifactID string, edits []BlockEdit) (BlockSuggestion, error)
+	WrittenToken(ctx context.Context, artifactID string) (string, error)
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor model.Actor) error

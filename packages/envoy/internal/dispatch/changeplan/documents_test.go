@@ -220,6 +220,28 @@ func TestANewDocumentOfTheProjectGoesOnTheProject(t *testing.T) {
 	}
 }
 
+type twoProjects struct{ papers }
+
+func (twoProjects) Projects(context.Context) ([]string, error) {
+	return []string{"DEMO Demo", "OTHER Other work", "QUIET Quiet things"}, nil
+}
+
+func TestANewDocumentGoesOnAnotherProjectThePersonNames(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.owners = new(string)
+	source.yes = map[string]bool{"op:new_document": true}
+	source.choices = map[string]string{"owner": "OTHER"}
+	source.written = `{"name":"Release checklist","summary":"The steps of a release.","body":"# Release checklist\n\nTag the build."}`
+	rows := suggested(t, twoProjects{source}, Request{Words: "write a release checklist on project OTHER", Project: "DEMO"})
+	if len(rows) != 1 || rows[0]["project"] != "OTHER" || rows[0]["issue"] != nil {
+		t.Fatalf("want one new document on project OTHER, got %+v", rows)
+	}
+	if !strings.Contains(*source.owners, "OTHER") || strings.Contains(*source.owners, "QUIET") {
+		t.Fatalf("want the project the request names offered, and no project it does not name, got %s", *source.owners)
+	}
+}
+
 func TestANewDocumentGoesOnNoClosedIssue(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()

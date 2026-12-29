@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -907,7 +908,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			effect := &goingplan.Effect{Kind: "suggestion", Item: owner, Artifact: comment.Anchor.ArtifactID,
 				Comment: comment.ID, Fields: []string{"suggestion"}}
 			if project {
-				effect.After = goingProjectAfter(owner)
+				effect.Owner = goingplan.OwnerProject
+			}
+			if mutation.documentAfter != nil {
+				effect.Before = map[string]json.RawMessage{"document": goingValue(mutation.document)}
+				effect.After = map[string]json.RawMessage{"document": goingValue(mutation.documentAfter)}
 			}
 			mutation.answerBody = goingValue(struct {
 				ID string `json:"id"`

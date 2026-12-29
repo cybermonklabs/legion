@@ -232,7 +232,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		mutation.following = &shown.Following
 	} else if row.Class == goingtools.DocumentEdit {
 		var base goingDocumentBase
-		if err := json.Unmarshal(row.Before, &base); err != nil {
+		if err := json.Unmarshal(goingplan.DocumentBaseSince(row, *plan, landings), &base); err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		if base.Token == "" || base.Version <= 0 {
