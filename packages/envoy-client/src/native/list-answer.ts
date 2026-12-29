@@ -73,7 +73,8 @@ function askWhole(state: Follows, { base, topics }: ListCall): Follows {
 }
 
 function isListLost(state: Follows, { base, whole, start }: ListCall, list: SessionList): boolean {
-  if (base === null) return false;
+  const { base: own } = state;
+  if (base === null || (own?.log_id === list.log_id && list.list_seq >= own.list_seq)) return false;
   if (list.log_id === base.log_id) return list.list_seq < base.list_seq;
   return whole || (start && isAskMarked(state));
 }

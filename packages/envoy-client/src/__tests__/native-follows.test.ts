@@ -1284,6 +1284,31 @@ test("rule 13: a known-base whole changed in another log asks the host anew with
   expect(nextList(state, 0)?.add).toEqual(["T", "U", "V"]);
 });
 
+test.each([
+  { what: "under another log", listSeq: 10n, log: "l2" },
+  { what: "under a base that was too high", listSeq: 9_000_000n, log: "l1" },
+])(
+  "rule 13: the second answer to a whole list that is stored already is no loss, $what",
+  ({ listSeq, log }) => {
+    const savedList = { at: { logId: "l1", listSeq }, topics: ["T"] };
+    const lost = forgotten(newFollows({ changes: [], isNew: false, savedList }));
+    const first = send(lost);
+    const again = send(retryList(first.state));
+    const own = list(12, ["T"], log);
+    const standing = saved(takeAnswer(again.state, first.call, stored(own), 0, () => 0));
+    let state = takeAnswer(standing, again.call, { status: "changed", list: own }, 0, () => 0);
+    expect(state.whole).toBe("none");
+    expect(state.news).toEqual([]);
+    expect(nextList(state, 0)).toBeUndefined();
+    const newer = list(13, ["T", "U"], log);
+    state = takeAnswer(standing, again.call, { status: "changed", list: newer }, 0, () => 0);
+    expect(state.whole).toBe("none");
+    expect(state.news.map(({ news }) => news.takenOn)).toEqual([
+      [{ topic: "U", reason: "changed_elsewhere" }],
+    ]);
+  }
+);
+
 test("RI1: new-rights sign-in repeats on changed without a host change until stored", () => {
   let state = signIn(signed(), "rights");
   state = saved(answer(state, { status: "changed", list: list(20, ["remote"]) }));
