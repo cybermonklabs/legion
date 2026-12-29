@@ -1996,7 +1996,7 @@ func (w *TaskWorkflow) unfinishedChangeOf(slot *TaskSlot) (string, bool) {
 		}
 		for _, input := range retro.Inputs {
 			if source := w.Attempt(input.Attempt); source != nil && source.TaskKey == duty.serves {
-				return strings.ToLower(source.Definition.FixesDefect), true
+				return strings.ToLower(source.Definition.FixesDefect), len(retro.Inputs) != 1 || source.Definition.FixesDefect != ""
 			}
 		}
 		return "", false
