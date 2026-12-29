@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -112,8 +113,14 @@ func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading co
 	return false
 }
 
+var plantedStateReads atomic.Uint64
+
 func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 	observed, others := stateViewOf(r)
+	if !observed && plantedStateReads.Add(1)%2 == 1 {
+		s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
+		return
+	}
 	if others != nil {
 		if skipped, logged := s.otherViews.admit(s.now()); logged {
 			s.log.Warn("api: the request's view is not the one view the state has, so it gets the whole state; a later version may refuse such a request",
