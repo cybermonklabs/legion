@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 
@@ -142,6 +144,39 @@ func TestTheSameWordsToSeveralAgentsAreOneBroadcastRow(t *testing.T) {
 	}
 	if broadcasts != 1 || messages != len(sessions) {
 		t.Fatalf("the approved row left %d broadcasts and %d messages; want 1 and %d", broadcasts, messages, len(sessions))
+	}
+	// The row's landing names the broadcast, and the attempts belong to the messages the broadcast
+	// sent, so the row says what became of them and never waits for a delivery of its own.
+	ids, err := w.db.Pool.Query(t.Context(), `select id::text from messages where broadcast_id is not null order by broadcast_position`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := pgx.CollectRows(ids, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		states                    []string
+		delivered, result, reason string
+	}{
+		{[]string{"", ""}, "waiting", "", ""},
+		{[]string{"sent", ""}, "waiting", "", ""},
+		{[]string{"sent", "queued"}, "queued", "sent_not_undone", ""},
+		{[]string{"sent", "sent"}, "sent", "sent_not_undone", ""},
+		{[]string{"sent", "failed"}, "refused", "", "no live session"},
+	} {
+		seedExec(t, w.db, "clear the attempts", `delete from message_deliveries where message_id = any($1::uuid[])`, sent)
+		for at, state := range tc.states {
+			if state == "" {
+				continue
+			}
+			seedExec(t, w.db, "an attempt", `insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
+				values ($1::uuid, 1, 'aside', $2, $3, case when $3 = 'failed' then 'no live session' end)`, sent[at], sessions[at], state)
+		}
+		if done := w.readPlan(t, path).Rows[0]; done.Delivered != tc.delivered || done.Result != tc.result || done.Reason != tc.reason {
+			t.Fatalf("with the attempts %q the broadcast row reads delivered %q, result %q, reason %q; want %q, %q, %q",
+				tc.states, done.Delivered, done.Result, done.Reason, tc.delivered, tc.result, tc.reason)
+		}
 	}
 }
 

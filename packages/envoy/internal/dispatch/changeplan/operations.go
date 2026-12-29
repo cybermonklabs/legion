@@ -389,6 +389,7 @@ func (p *planner) words(asked intent) error {
 			together[key] = append(together[key], c)
 		}
 	}
+	needs = p.rowsOfTexts(kept, together, found, bodies, needs)
 	sent := map[string]bool{}
 	for _, c := range kept {
 		key, may := broadcastKey(c, found, bodies)
@@ -409,36 +410,68 @@ func (p *planner) words(asked intent) error {
 	return nil
 }
 
-// broadcastKey names the messages one broadcast can carry: the same words to agents that work on
-// no issue. A message on an issue is posted on that issue, so it stays a row of its own.
-func broadcastKey(c chosen, _ answers, bodies map[string]string) (string, bool) {
+// rowsOfTexts reads the dependency indexes that settle gave the items back to the rows the plan
+// really gets. Several items that go out as one broadcast share one row, so every row after a
+// merged group moves up, and an item of the group can no longer wait for another of the same
+// group: they are sent together.
+func (p *planner) rowsOfTexts(kept []chosen, together map[string][]chosen, found answers,
+	bodies map[string]string, needs map[string][]int) map[string][]int {
+	was := map[int]string{}
+	for at, c := range kept {
+		was[len(p.changes)+at] = c.id()
+	}
+	row, given := map[string]int{}, map[string]int{}
+	next := len(p.changes)
+	for _, c := range kept {
+		key, may := broadcastKey(c, found, bodies)
+		if may && len(together[key]) > 1 {
+			if at, posted := given[key]; posted {
+				row[c.id()] = at
+				continue
+			}
+			given[key] = next
+		}
+		row[c.id()] = next
+		next++
+	}
+	moved := map[string][]int{}
+	for _, c := range kept {
+		for _, at := range needs[c.id()] {
+			id, text := was[at]
+			if !text {
+				// A change planned before these texts keeps the row it already has.
+				moved[c.id()] = append(moved[c.id()], at)
+				continue
+			}
+			if row[id] != row[c.id()] {
+				moved[c.id()] = append(moved[c.id()], row[id])
+			}
+		}
+		slices.Sort(moved[c.id()])
+		moved[c.id()] = slices.Compact(moved[c.id()])
+	}
+	return moved
+}
+
+// broadcastKey names the messages one broadcast can carry: the same words, sent the same way, to
+// agents that work on no issue. A message on an issue is posted on that issue, so it stays a row
+// of its own, and a message the person asked to send another way stays one too: one send carries
+// one delivery, and a BTW must never reach an agent as a steer.
+func broadcastKey(c chosen, found answers, bodies map[string]string) (string, bool) {
 	if c.action.id != "send" || c.target.issue != "" {
 		return "", false
 	}
-	return bodies[c.id()], true
+	return found.pick("val:send:"+c.target.id+":delivery") + "\x00" + bodies[c.id()], true
 }
-
-// deliveryOrder reads how far a delivery breaks into the agent's work: a steer stops it, an aside
-// waits for a break in it, and a BTW is answered apart from it.
-var deliveryOrder = map[string]int{"btw": 0, "aside": 1, "steer": 2}
 
 // broadcast plans one row for the same words to several agents at once. Dispatch sends a copy to
 // each of them and keeps the send in the deployment's list of broadcasts.
-//
-// One send carries one delivery. The words are the same for every agent of the group, so the way
-// they reach each agent comes from the request, not from the agent: where the judgments differ,
-// the row takes the one that breaks furthest into the work, since words that must stop one agent
-// must stop the others too.
 func (p *planner) broadcast(group []chosen, found answers, bodies map[string]string, needs map[string][]int) error {
 	sessions := make([]string, 0, len(group))
 	var waits []int
-	delivery := ""
 	for _, c := range group {
 		sessions = append(sessions, c.target.id)
 		waits = append(waits, needs[c.id()]...)
-		if way := found.pick("val:send:" + c.target.id + ":delivery"); deliveryOrder[way] >= deliveryOrder[delivery] {
-			delivery = way
-		}
 	}
 	slices.Sort(waits)
 	waits = slices.Compact(waits)
@@ -449,7 +482,7 @@ func (p *planner) broadcast(group []chosen, found answers, bodies map[string]str
 		return err
 	}
 	return p.change("dispatch_send_to_agent", map[string]any{"sessions": sessions,
-		"delivery": delivery, "body": bodies[group[0].id()]}, waits...)
+		"delivery": found.pick("val:send:" + group[0].target.id + ":delivery"), "body": bodies[group[0].id()]}, waits...)
 }
 
 // picks asks whether the request asks for each offered comment and message, one decision batch at a
@@ -572,7 +605,8 @@ func (p *planner) lookups(picked []chosen, bodies map[string]string) ([]chosen, 
 	}
 	kept := make([]chosen, 0, len(picked))
 	for _, c := range picked {
-		if found["lookup:"+c.id()].Noul < likely {
+		// An even judgment keeps the words: words the person gave are worse lost than sent.
+		if found["lookup:"+c.id()].Noul <= likely {
 			kept = append(kept, c)
 			continue
 		}
@@ -616,12 +650,13 @@ func (p *planner) place(picked []chosen, found answers) ([]chosen, error) {
 		}
 	}
 	// A restricted member sends a message to an agent only on an issue, so a message to an agent
-	// that works on none cannot be planned at all. This is read before the questions, since an
-	// agent with no issue raises no question of its own.
+	// that works on none cannot be planned at all. A comment is already on its issue, so this
+	// never touches one. This is read before the questions, since an agent with no issue raises no
+	// question of its own.
 	var placeless []int
 	if p.request.Restricted {
 		for at, c := range picked {
-			if len(c.target.on) == 0 {
+			if c.action.id == "send" && len(c.target.on) == 0 {
 				placeless = append(placeless, at)
 			}
 		}
@@ -783,7 +818,14 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 	weighed := map[string]pair{}
 	questions := map[string]agentloop.Question{}
 	needs := map[string][]int{}
+	// Each item is weighed against every other, so the questions grow with the square of the
+	// items: 600 messages make 359,400 of them, hundreds of megabytes that are thrown away again.
+	// The count is read first, and past the limit none of them is built.
+	tooMany := len(picked)*(len(picked)-1) > maxNeedQuestions
 	for _, c := range picked {
+		if tooMany {
+			break
+		}
 		for _, key := range subjects {
 			switch {
 			case key == c.target.issue:
@@ -814,7 +856,7 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 	waits := map[string][]string{}
 	why := map[string]string{}
 	state := map[string]any{"items": items, "changes": shown, "left_out": left}
-	if len(questions) > maxNeedQuestions {
+	if tooMany || len(questions) > maxNeedQuestions {
 		questions = map[string]agentloop.Question{}
 		for at, c := range picked {
 			for _, key := range subjects {

@@ -14,12 +14,15 @@ func TestARowTakesTheRouteItsArgumentsChoose(t *testing.T) {
 	for name, tc := range map[string]struct {
 		tool, args, refused, method string
 	}{
-		"a message on an issue":          {"dispatch_send_to_agent", `{"issue":"DSP-2","session":"s1","delivery":"aside","body":"Hi."}`, "", http.MethodPost},
-		"a message straight to an agent": {"dispatch_send_to_agent", `{"session":"s1","delivery":"aside","body":"Hi."}`, "", http.MethodPost},
-		"a message to no agent":          {"dispatch_send_to_agent", `{"issue":"DSP-2","delivery":"aside","body":"Hi."}`, `"session"`, ""},
-		"a claim":                        {"dispatch_claim", `{"issue":"DSP-2"}`, "", http.MethodPut},
-		"a release":                      {"dispatch_claim", `{"issue":"DSP-2","release":true}`, "", http.MethodDelete},
-		"a claim of nothing":             {"dispatch_claim", `{}`, `"issue"`, ""},
+		"a message on an issue":            {"dispatch_send_to_agent", `{"issue":"DSP-2","session":"s1","delivery":"aside","body":"Hi."}`, "", http.MethodPost},
+		"a message straight to an agent":   {"dispatch_send_to_agent", `{"session":"s1","delivery":"aside","body":"Hi."}`, "", http.MethodPost},
+		"a message to no agent":            {"dispatch_send_to_agent", `{"issue":"DSP-2","delivery":"aside","body":"Hi."}`, `"session"`, ""},
+		"a message to several agents":      {"dispatch_send_to_agent", `{"sessions":["s1","s2"],"delivery":"aside","body":"Hi."}`, "", http.MethodPost},
+		"a message to one and several":     {"dispatch_send_to_agent", `{"session":"s1","sessions":["s2"],"delivery":"aside","body":"Hi."}`, `"sessions"`, ""},
+		"a message to several on an issue": {"dispatch_send_to_agent", `{"issue":"DSP-2","sessions":["s1","s2"],"delivery":"aside","body":"Hi."}`, `"issue"`, ""},
+		"a claim":                          {"dispatch_claim", `{"issue":"DSP-2"}`, "", http.MethodPut},
+		"a release":                        {"dispatch_claim", `{"issue":"DSP-2","release":true}`, "", http.MethodDelete},
+		"a claim of nothing":               {"dispatch_claim", `{}`, `"issue"`, ""},
 	} {
 		tool := registeredWrites[tc.tool]
 		args, err := decodeArguments(json.RawMessage(tc.args))

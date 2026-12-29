@@ -117,46 +117,88 @@ func (b *planBackend) tellSent(ctx context.Context, plan *goingplan.Plan, landin
 	if len(rowOf) == 0 {
 		return nil
 	}
-	rows, err := b.q.Query(ctx, `select message_id::text, state, coalesce(error, '') from message_deliveries
-		where message_id = any($1::uuid[]) order by message_id, attempt`, slices.Collect(maps.Keys(rowOf)))
+	// A row that sent the same words to several agents at once kept the broadcast's id, and the
+	// attempts belong to the message each agent got, so the broadcast's id stands for all of them.
+	rows, err := b.q.Query(ctx, `select coalesce(m.broadcast_id::text, d.message_id::text), d.message_id::text, d.state, coalesce(d.error, '')
+		from message_deliveries d join messages m on m.id = d.message_id
+		where d.message_id = any($1::uuid[]) or m.broadcast_id = any($1::uuid[])
+		order by 1, 2, d.attempt`, slices.Collect(maps.Keys(rowOf)))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	type attempt struct{ state, error string }
-	of := map[string][]attempt{}
+	of := map[string]map[string][]sendAttempt{}
 	for rows.Next() {
-		var id string
-		var one attempt
-		if err := rows.Scan(&id, &one.state, &one.error); err != nil {
+		var id, message string
+		var one sendAttempt
+		if err := rows.Scan(&id, &message, &one.state, &one.error); err != nil {
 			return err
 		}
-		of[id] = append(of[id], one)
+		if of[id] == nil {
+			of[id] = map[string][]sendAttempt{}
+		}
+		of[id][message] = append(of[id][message], one)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	for id, index := range rowOf {
 		row := &plan.Rows[index]
-		row.Delivered = "waiting"
-		tried := of[id]
-		switch {
-		case slices.ContainsFunc(tried, func(one attempt) bool { return one.state == model.DeliveryStateSent }):
-			row.Delivered = "sent"
-		case slices.ContainsFunc(tried, func(one attempt) bool { return one.state == model.DeliveryStateQueued }):
-			row.Delivered = "queued"
-		case len(tried) != 0 && tried[len(tried)-1].state == model.DeliveryStateFailed:
-			row.Delivered = "refused"
-			row.Reason = cmp.Or(tried[len(tried)-1].error, "the listener refused the message")
-			if deliveryMayHaveArrived(row.Reason) {
-				row.Delivered = "unknown"
+		row.Delivered, row.Reason = "waiting", ""
+		// A broadcast row says the least of what became of its messages: refused or unknown when
+		// any of them was, waiting while any is still on its way, queued while any is kept for a
+		// session that is not running, and sent once every one of them reached its agent.
+		worst := -1
+		for _, message := range slices.Sorted(maps.Keys(of[id])) {
+			state, reason := deliveredState(of[id][message])
+			if rank := deliveredRank[state]; rank > worst {
+				worst, row.Delivered, row.Reason = rank, state, reason
 			}
+		}
+		if expected := deliveryCount(plan.Rows[index]); len(of[id]) < expected && deliveredRank["waiting"] > worst {
+			row.Delivered, row.Reason = "waiting", ""
 		}
 		if row.Delivered != "sent" && row.Delivered != "queued" {
 			row.Result = ""
 		}
 	}
 	return nil
+}
+
+// deliveredRank orders the states a message row can say, from the best to the worst.
+var deliveredRank = map[string]int{"sent": 0, "queued": 1, "waiting": 2, "unknown": 3, "refused": 4}
+
+// deliveredState says what became of one message from its delivery attempts: sent once an attempt
+// reached the running session, queued once the listener keeps it for a session that is not
+// running, refused with the listener's words when the latest attempt failed, and waiting before
+// any of these.
+func deliveredState(tried []sendAttempt) (string, string) {
+	switch {
+	case slices.ContainsFunc(tried, func(a sendAttempt) bool { return a.state == model.DeliveryStateSent }):
+		return "sent", ""
+	case slices.ContainsFunc(tried, func(a sendAttempt) bool { return a.state == model.DeliveryStateQueued }):
+		return "queued", ""
+	case len(tried) != 0 && tried[len(tried)-1].state == model.DeliveryStateFailed:
+		reason := cmp.Or(tried[len(tried)-1].error, "the listener refused the message")
+		if deliveryMayHaveArrived(reason) {
+			return "unknown", reason
+		}
+		return "refused", reason
+	}
+	return "waiting", ""
+}
+
+// sendAttempt is one delivery attempt of one message: its state and, when it failed, its words.
+type sendAttempt struct{ state, error string }
+
+// deliveryCount is how many messages a done message row sent: one for each agent of a broadcast,
+// and one otherwise.
+func deliveryCount(row goingplan.Row) int {
+	var to struct{ Sessions []string }
+	if json.Unmarshal(row.Arguments, &to) == nil && len(to.Sessions) != 0 {
+		return len(to.Sessions)
+	}
+	return 1
 }
 
 func (b *planBackend) visibleTitles(ctx context.Context, keys []string) (map[string]string, error) {

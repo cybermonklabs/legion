@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command bar row that sends the same words to several agents says what became of them, keeps the delivery the person asked for, and waits only for rows before it."
+time: 2026-12-29T18:36:02Z
+custom:
+  Issue: INFRA-1588

@@ -698,6 +698,22 @@ func TestARequestForTwoAgentsGetsBothPastOneBatch(t *testing.T) {
 	}
 }
 
+// A restricted member's comment is a comment on an issue, so the rule that a message reaches an
+// agent only on an issue never touches it.
+func TestARestrictedMembersCommentIsPlanned(t *testing.T) {
+	t.Parallel()
+	triage := Agent{ID: "session-triage-01", Title: "Triage agent", Role: "triage", State: "live"}
+	var notes []string
+	source := scripted{issues: board(demo("DEMO-6", nil)), agents: map[string][]Agent{"": {triage}}, notes: &notes,
+		yes:    yesTo("op:comment", "only:comment", "pick:comment:DEMO-6"),
+		bodies: `{"items":[{"id":"comment:DEMO-6","body":"The schedule slipped."}]}`}
+	want := []string{`dispatch_comment {"body":"The schedule slipped.","issue":"DEMO-6"}`}
+	got := calls(t, source, Request{Words: "comment on DEMO-6 that the schedule slipped", Project: "DEMO", Restricted: true})
+	if !slices.Equal(got, want) {
+		t.Errorf("plan = %q; want %q; notes = %q", got, want, notes)
+	}
+}
+
 // A restricted member sends a message to an agent only on an issue. When the bar can find no issue
 // for the message, it leaves out that message alone, with a line, and keeps the rest of the plan;
 // for everyone else the message is planned with no issue.
@@ -743,8 +759,11 @@ func TestTheSameWordsToSeveralAgentsAreOneBroadcastRow(t *testing.T) {
 	}{
 		"agents on no issue": {nil, nil, nil, []string{
 			`dispatch_send_to_agent {"body":"` + body + `","delivery":"aside","sessions":["ses-ops-a","ses-ops-b"]}`}},
-		"one agent is steered": {nil, nil, map[string]string{"val:send:ses-ops-b:delivery": "steer"}, []string{
-			`dispatch_send_to_agent {"body":"` + body + `","delivery":"steer","sessions":["ses-ops-a","ses-ops-b"]}`}},
+		// One send carries one delivery, so words the person asked to reach one agent as a BTW and
+		// another as a steer stay two rows: a BTW never reaches an agent as a steer.
+		"one agent is steered": {nil, nil, map[string]string{"val:send:ses-ops-a:delivery": "btw", "val:send:ses-ops-b:delivery": "steer"}, []string{
+			`dispatch_send_to_agent {"body":"` + body + `","delivery":"btw","session":"ses-ops-a"}`,
+			`dispatch_send_to_agent {"body":"` + body + `","delivery":"steer","session":"ses-ops-b"}`}},
 		"agents on an issue": {[]string{"DEMO-6"}, []string{"on:send:ses-ops-a:DEMO-6", "on:send:ses-ops-b:DEMO-6"}, nil, []string{
 			`dispatch_send_to_agent {"body":"` + body + `","delivery":"aside","issue":"DEMO-6","session":"ses-ops-a"}`,
 			`dispatch_send_to_agent {"body":"` + body + `","delivery":"aside","issue":"DEMO-6","session":"ses-ops-b"}`}},
@@ -768,6 +787,74 @@ func TestTheSameWordsToSeveralAgentsAreOneBroadcastRow(t *testing.T) {
 		if slices.Contains(notes, line) != (len(tc.want) == 1) {
 			t.Errorf("%s: notes = %q; want the line %q: %t", name, notes, line, len(tc.want) == 1)
 		}
+	}
+}
+
+// Several messages that go out as one broadcast share one row, so a message of the group can no
+// longer wait for another of the same group, and the rows after the group move up with it.
+func TestABroadcastRowWaitsForNoMemberOfItself(t *testing.T) {
+	t.Parallel()
+	const body = "The deploy is frozen until monday."
+	agents := []Agent{
+		{ID: "ses-ops-a", Title: "Deploy watcher", Role: "deploy", State: "live"},
+		{ID: "ses-ops-b", Title: "Release runner", Role: "release", State: "live"},
+	}
+	source := scripted{issues: board(demo("DEMO-6", nil)), agents: map[string][]Agent{"": agents},
+		yes: yesTo("op:priority", "only:priority", "op:send", "pick:send:ses-ops-a", "pick:send:ses-ops-b",
+			"after:send:ses-ops-b:send:ses-ops-a", "needs:send:ses-ops-a:DEMO-6", "needs:send:ses-ops-b:DEMO-6"),
+		choices: map[string]string{"priority:DEMO-6": "1",
+			"val:send:ses-ops-a:delivery": "aside", "val:send:ses-ops-b:delivery": "aside"},
+		bodies: `{"items":[{"id":"send:ses-ops-a","body":"` + body + `"},{"id":"send:ses-ops-b","body":"` + body + `"}]}`}
+	outcome, err := Plan(t.Context(), source, Request{
+		Words: "make DEMO-6 P1 and tell the deploy watcher and the release runner that the deploy is frozen", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Proposal == nil {
+		t.Fatalf("the bar asked %q; want a plan", outcome.Question)
+	}
+	for at, change := range outcome.Proposal.Changes {
+		if slices.Contains(change.Needs, at) {
+			t.Errorf("row %d waits for itself: %v", at, change.Needs)
+		}
+		for _, need := range change.Needs {
+			if need < 0 || need >= len(outcome.Proposal.Changes) {
+				t.Errorf("row %d waits for row %d, which the plan does not have", at, need)
+			}
+		}
+	}
+}
+
+// Past the limit on the questions that weigh the items against each other, each item waits for
+// every item before it. Those items still go out as one broadcast, which waits for none of them.
+func TestManyAgentsPastTheQuestionLimitAreStillOneBroadcastRow(t *testing.T) {
+	t.Parallel()
+	const body = "The deploy is frozen until monday."
+	var agents []Agent
+	var items []string
+	picks := []string{"op:send"}
+	ways := map[string]string{}
+	for n := 1; n <= 12; n++ {
+		id := fmt.Sprintf("ses-ops-%02d", n)
+		agents = append(agents, Agent{ID: id, Title: fmt.Sprintf("Deploy watcher %d", n), Role: "deploy", State: "live"})
+		items = append(items, fmt.Sprintf(`{"id":"send:%s","body":"%s"}`, id, body))
+		picks = append(picks, "pick:send:"+id)
+		ways["val:send:"+id+":delivery"] = "aside"
+	}
+	source := scripted{issues: board(demo("DEMO-6", nil)), agents: map[string][]Agent{"": agents},
+		yes: yesTo(picks...), choices: ways, bodies: `{"items":[` + strings.Join(items, ",") + `]}`}
+	outcome, err := Plan(t.Context(), source, Request{Words: "tell every deploy watcher that the deploy is frozen", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Proposal == nil {
+		t.Fatalf("the bar asked %q; want a plan", outcome.Question)
+	}
+	if len(outcome.Proposal.Changes) != 1 {
+		t.Fatalf("the plan has %d rows; want one broadcast row", len(outcome.Proposal.Changes))
+	}
+	if needs := outcome.Proposal.Changes[0].Needs; len(needs) != 0 {
+		t.Errorf("the only row waits for %v; there is nothing before it", needs)
 	}
 }
 

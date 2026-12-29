@@ -70,6 +70,14 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 		}
 	case issueUpdate:
 		return issueUpdateProblem(args)
+	case "dispatch_send_to_agent":
+		several, _ := args["sessions"].([]any)
+		if hasText(args["session"]) == (len(several) != 0) {
+			return refusal("a message names one agent in %q or several in %q, never neither and never both", "session", "sessions")
+		}
+		if len(several) != 0 && hasText(args["issue"]) {
+			return refusal("a message to several agents at once goes on no issue, so it names no %q", "issue")
+		}
 	case "dispatch_follow", "dispatch_unfollow":
 		if _, named := args["comment"]; named {
 			return refusal("argument %q has no registered thread operation", "comment")
