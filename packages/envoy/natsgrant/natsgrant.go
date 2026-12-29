@@ -720,6 +720,14 @@ func configuresStream(entry string) bool {
 	return strings.HasPrefix(entry, jsAPI+"STREAM.CREATE.") || strings.HasPrefix(entry, jsAPI+"STREAM.UPDATE.")
 }
 
+// BrokerWake publishes only the brokers' wake lane and subscribes only the inbox that they share.
+func BrokerWake() Permissions {
+	return built(Permissions{
+		Publish:   []string{native.BrokerWakePrefix + "*"},
+		Subscribe: []string{bus.BrokerWakeInbox + ".>"},
+	})
+}
+
 func Measure() Permissions {
 	return built(Permissions{
 		Publish: []string{
@@ -970,6 +978,11 @@ const (
 	OperatorPhasePrepare  OperatorPhase = "prepare"
 	OperatorPhaseHeld     OperatorPhase = "held"
 )
+
+// OperatorPhases are the phases of the writer hold in their order.
+func OperatorPhases() []OperatorPhase {
+	return []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld}
+}
 
 const OperatorInbox = ReplyRoot + "._operator"
 
