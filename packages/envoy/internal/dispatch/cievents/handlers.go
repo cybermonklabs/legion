@@ -80,7 +80,9 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 			byKind[d.msg.Kind] = append(byKind[d.msg.Kind], d.msg)
 		}
 	}
-	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+	// Stamps and landing pass keys from workflow runs to checks, suites, statuses and jobs.
+	// A batch must take the whole set in that order before its first write.
+	for _, kind := range batchLockKinds(byKind) {
 		for _, handler := range registry.Handlers(kind) {
 			if handler.Lock == nil {
 				continue
@@ -91,6 +93,31 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 		}
 	}
 	return nil
+}
+
+func batchLockKinds(byKind map[string][]Message) []string {
+	place := func(kind string) int {
+		switch kind {
+		case contracts.GithubWorkflowRun:
+			return 0
+		case contracts.GithubCheckRun:
+			return 1
+		case contracts.GithubCheckSuite:
+			return 2
+		case contracts.GithubStatusKind:
+			return 3
+		case contracts.GithubWorkflowJob:
+			return 4
+		default:
+			return 5
+		}
+	}
+	return slices.SortedFunc(maps.Keys(byKind), func(a, b string) int {
+		if difference := place(a) - place(b); difference != 0 {
+			return difference
+		}
+		return strings.Compare(a, b)
+	})
 }
 
 // ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison

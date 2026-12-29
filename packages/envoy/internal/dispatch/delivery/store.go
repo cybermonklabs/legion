@@ -255,44 +255,6 @@ func withPullRequestHeadLock(ctx context.Context, pool *store.Pool, repo string,
 	return tx.Commit(ctx)
 }
 
-// rowsAheadOfDeliveries locks, in their one order, the rows that a write of the moved delivery rows stamps. A spelling
-// that is not the name of its item leaves the heads of the other spellings to the settlement, which locks them before it
-// waits for a head that this transaction may already hold.
-const rowsAheadOfDeliveries = `, heads as materialized (
-		select h.number from pull_request_heads h
-		join moved on regexp_replace(lower(h.repo), '\.git$', '') = regexp_replace(lower(moved.repo), '\.git$', '') and h.number = moved.number
-			and (lower(h.repo) = lower(moved.repo) or lower(moved.repo) = regexp_replace(lower(moved.repo), '\.git$', ''))
-		order by h.repo, h.number for update of h
-	), items as materialized (
-		select i.number from pull_request_items i
-		join moved on i.repo = regexp_replace(lower(moved.repo), '\.git$', '') and i.number = moved.number
-		where (select count(*) from heads) is not null
-		order by i.repo, i.number for update of i
-	), runs as materialized (
-		select r.run_id from delivery_runs r
-		where (select count(*) from items) is not null and (r.repo, r.run_id) in (
-			select named.repo, named.run_id from moved
-			join delivery_runs named on lower(named.repo) = lower(moved.repo) and named.pr_number = moved.number
-			union all
-			select built.repo, built.run_id from moved
-			join pull_request_item_heads head on head.repo = regexp_replace(lower(moved.repo), '\.git$', '') and head.number = moved.number
-			join delivery_runs built on built.head_sha = head.head_sha and built.pr_number is null and lower(built.repo) in (head.repo, head.read_via)
-		)
-		order by r.repo, r.run_id for update of r
-	)`
-
-func lockRowsAheadOfDeliveries(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	if err := store.ExecLockWait(ctx, tx, `
-	with moved as materialized (
-		select d.repo, d.number from unnest($1::text[], $2::int[]) given(repo, number)
-		join delivery_pull_requests d on lower(d.repo) = lower(given.repo) and d.number = given.number
-	)`+rowsAheadOfDeliveries+`
-	select count(*) from runs`, repos, numbers); err != nil {
-		return fmt.Errorf("lock the head, item and run rows of the stored pull requests: %w", err)
-	}
-	return nil
-}
-
 func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
 	return withPullRequestHeadLock(ctx, pool, pr.Repo, pr.Number, func(tx pgx.Tx) error {
 		if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {

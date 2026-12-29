@@ -257,20 +257,8 @@ func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args 
 	return tx.Commit(ctx)
 }
 
-func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
-	var held bool
-	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from commit_pull_reads where sha = $2 and lower(repo) = lower($1))
-	`, repoFull, sha).Scan(&held); err != nil {
-		return fmt.Errorf("read the holds of %s at %s: %w", repoFull, sha, err)
-	}
-	if !held {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, repoFull, sha); err != nil {
-		return fmt.Errorf("end the holds of %s at %s: %w", repoFull, sha, err)
-	}
-	return nil
+func queueEndOfCommitPullReads(batch *pgx.Batch, repoFull, sha string) {
+	store.QueueExec(batch, "end the read holds of the commit", `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, repoFull, sha)
 }
 
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {

@@ -282,6 +282,8 @@ The three share one module, which pins their dependency versions, and one image;
   Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
   A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
   Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work holds no keys: `pull_request_link_reads` (`RowSecurityBeside`).
+  Every writer about a pull request takes its locks in one order, or two of them deadlock: the lock on its head, the owners of the issues that it credits or notifies, its head rows, the lock on its number, those on its commits by key, its item, the commits that the item retains, the merge groups from the front of the queue, the stagings, the runs of all these with their deploys, the locks on the issues and links that it names and nobody has stored, the CI rows (workflow runs, check runs, suites, statuses, jobs), and last the change log (`delivery/item_locks.go`, `store/pull_request_item_locks.go`, `cievents/handlers.go`).
+  A writer of several rows of CI or several deploys takes the locks on all their commits, groups and runs before the first of them.
   A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
 
 - A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
@@ -408,11 +410,15 @@ The three share one module, which pins their dependency versions, and one image;
   It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
   Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
 
-- Every write of a pull request's head, delivery row or item first takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
+- Every write of a pull request's head, delivery row or item first takes the shared delivery-evidence lock, then the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
-  A transaction that locks head rows and their item takes the heads first, in the order of their names, and a write under another spelling locks no head but its own.
+  A transaction that locks head rows and their item takes the heads first, in the order of their names, even where it holds the item's own key.
+  A write under another spelling locks no head but its own; the writer under the item's own name locks every spelling before the item's commits.
+  Head writes, observed-word writes, stored-attribution passes and task-plan bindings predict finalized-event and eligibility-notice owners before locking their rows and values, then check that set again before appending events.
+  An enlarged set restarts a server write in a fresh transaction, for at most three attempts, then leaves the head unwritten (`ErrHeadNotStored`); a plan save rolls back with its stale-plan answer so its caller can save again.
+  A settled terminal head needs no prediction or owner lock when stored again.
   While something is hidden from somebody, the request that left the mark settles it after its commit, for at most 2 seconds.
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
   A write that changes stored runs or deliveries locks their heads, their items and their runs, in that order, before the lock of the delivery change log.

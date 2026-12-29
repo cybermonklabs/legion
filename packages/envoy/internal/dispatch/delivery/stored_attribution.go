@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,15 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 }
 
 func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (taken int, changed int64, more bool, err error) {
+	err = retryFinalizationOwners(ctx, func(ahead []store.Owner) error {
+		var err error
+		taken, changed, more, err = a.attributeTogetherAttempt(ctx, pool, broker, limit, ahead)
+		return err
+	})
+	return
+}
+
+func (a *Attributor) attributeTogetherAttempt(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int, ahead []store.Owner) (taken int, changed int64, more bool, err error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
@@ -51,7 +61,21 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 		return 0, 0, false, err
 	}
 	judged := movesTogether(found)
-	if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
+	heldOwners := slices.Clone(ahead)
+	if err := lockStoredPullRequests(ctx, tx, judged, func() error {
+		if broker == nil {
+			return nil
+		}
+		predicted, err := predictedStoredFinalizationOwners(ctx, tx, judged)
+		if err != nil {
+			return err
+		}
+		heldOwners = append(heldOwners, predicted...)
+		for _, j := range judged {
+			heldOwners = append(heldOwners, finalizedEventOwners(j.moveEvents())...)
+		}
+		return store.LockOwners(ctx, tx, heldOwners...)
+	}); err != nil {
 		return 0, 0, false, err
 	}
 	decideStoredWrites(judged)
@@ -60,10 +84,8 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 		for i := range judged {
 			moved = append(moved, judged[i].moveEvents()...)
 		}
-		if len(moved) > 0 {
-			if err := broker.LockOwners(ctx, tx, moved...); err != nil {
-				return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
-			}
+		if err := requireFinalizationOwners(heldOwners, moved); err != nil {
+			return 0, 0, false, err
 		}
 	}
 	if err := lockWrittenDeliveryRows(ctx, tx, judged); err != nil {
@@ -74,6 +96,9 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 		for i := range judged {
 			moved = append(moved, judged[i].moveEvents()...)
 		}
+	}
+	if err := requireFinalizationOwners(heldOwners, moved); err != nil {
+		return 0, 0, false, err
 	}
 	writes := storedWrites(judged)
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
@@ -97,7 +122,7 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 	}); err != nil {
 		return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	finalized, err := appendStoredFinalized(ctx, tx, broker, judged)
+	finalized, err := appendStoredFinalized(ctx, tx, broker, judged, heldOwners)
 	if err != nil {
 		return 0, 0, false, err
 	}
@@ -227,7 +252,7 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 	return judged, nil
 }
 
-func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
+func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement, beforeRows func() error) error {
 	writing := map[pullRequestKey]bool{}
 	for _, j := range judged {
 		if j.write != writeNothing {
@@ -255,6 +280,9 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	}
 	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
+	}
+	if err := beforeRows(); err != nil {
+		return err
 	}
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
