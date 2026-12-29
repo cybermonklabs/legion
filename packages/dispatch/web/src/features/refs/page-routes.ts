@@ -378,8 +378,16 @@ export function treeRowOf(search: string): string | null {
   return conversationIsTree(search) ? new URLSearchParams(search).get(TREE_ROW) : null;
 }
 
+const TREE_MODE_KINDS: ReadonlySet<string> = new Set([
+  "conversation",
+  "spec",
+  "verification",
+  "decisions",
+]);
+
 export function routeIsConversationTree(pathname: string, search = ""): boolean {
-  return parseIssuePath(pathname, search)?.kind === "conversation" && conversationIsTree(search);
+  const kind = parseIssuePath(pathname, search)?.kind;
+  return kind !== undefined && TREE_MODE_KINDS.has(kind) && conversationIsTree(search);
 }
 
 export function routeHasMargin(pathname: string, search = ""): boolean {

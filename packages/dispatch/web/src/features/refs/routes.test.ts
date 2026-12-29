@@ -1077,6 +1077,16 @@ test("routeHasMargin is true for issue and project-document routes and false for
   }
 });
 
+test("in tree mode the Conversation and the Spec, Verification and Decisions views have no margin; the document views keep it without the tree query", () => {
+  const tree = "?conversation=tree";
+  for (const view of ["conversation", "spec", "verification", "decisions"]) {
+    const pathname = `/issues/CORE-1/${view}`;
+    expect([view, routeHasMargin(pathname, tree)]).toEqual([view, false]);
+    expect([view, routeHasMargin(pathname)]).toEqual([view, true]);
+  }
+  expect(routeHasMargin("/issues/CORE-1/children", tree)).toBe(true);
+});
+
 test("routeIsInbox covers every path that renders the Inbox, and not the machine page", () => {
   for (const pathname of ["/", "/credentials/record-old-broker", "/credentials"]) {
     expect([pathname, routeIsInbox(pathname)]).toEqual([pathname, true]);
