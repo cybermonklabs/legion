@@ -14,7 +14,7 @@ type serverWriteState struct {
 	afterControllerAdmitted                                func(ctx context.Context)
 	inboxStatementBound                                    time.Duration
 	claimWalkStatement                                     string
-	claimWalkBound                                         time.Duration
+	claimWalkBound, goingTurnLimit                         time.Duration
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
 	receiving                                              receivingBodies
 	repeatFoundInFlight                                    func()
