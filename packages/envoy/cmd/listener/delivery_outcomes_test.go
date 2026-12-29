@@ -3008,6 +3008,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
 			privateRefusalRow(withheldFrameUnread)},
 		"refusal/" + withheldAnotherSessionForm: {"the relay's verdict on a copy of another session's per-session form (judgeFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
+		"refusal/" + withheldSessionList:        {"the relay's verdict on a session's own list, which its filter still takes in (judgeFrame)", ownSubjectRefusalRow(withheldSessionList)},
 		"refusal/" + bus.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedHeaderBlock)},
 		"refusal/" + bus.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedDirectGet)},
 		"refusal/" + bus.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedMessageID)},
@@ -3230,6 +3231,11 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		switch reason {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
+		case withheldSessionList:
+			subject, header = bus.ListTopicPrefix+sessionID, natsgo.Header{}
+			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+			rig.awaitStarted(t, sessionID)
+			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
 		case bus.LaneRefusedHeaderBlock:
 			header[natsgo.MsgIdHdr] = []string{writer, writersID(t, native.BrokerWakeMessageID)}
 		case bus.LaneRefusedDirectGet:

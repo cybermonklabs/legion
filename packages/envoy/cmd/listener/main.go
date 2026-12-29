@@ -575,34 +575,23 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 }
 
 var (
-	promptReconnectBuild       string
+	publishBusCallLinesBuild   string
 	silentCutPingIntervalBuild string
 )
 
-func listenerBuildDialOptions() []bus.DialOption {
-	var options []bus.DialOption
-	switch promptReconnectBuild {
-	case "":
-	case "1":
-		options = append(options, bus.WithPromptReconnect())
-	default:
-		panic("main.promptReconnectBuild is " + strconv.Quote(promptReconnectBuild) + ", want 1")
-	}
-	if listenerSilentCutPingInterval > 0 {
-		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
-	}
-	return options
+func listenerDialOptions() []bus.ConnectOption {
+	return append(listenerBuildDialOptions(), bus.WithPromptReconnect())
 }
 
-func listenerDialOptions() []bus.ConnectOption {
+func listenerBuildDialOptions() []bus.ConnectOption {
 	var options []bus.ConnectOption
-	for _, option := range listenerBuildDialOptions() {
-		options = append(options, option)
+	if listenerSilentCutPingInterval > 0 {
+		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}
 	return append(options, listenerRequestWaitOptions()...)
 }
 
-func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
+func reportsPublishBusCalls() bool { return publishBusCallLinesBuild == "1" }
 
 var listenerSilentCutPingInterval = listenerBuildDuration("silentCutPingIntervalBuild", silentCutPingIntervalBuild, 0)
 
@@ -1293,7 +1282,7 @@ func main() {
 	var sockets *relaySockets
 	if edge != nil {
 		socketsClient := openStartConnection(logger, start, "relay socket connection failed; retrying", "relay socket connection failed", relaySocketsRefusedLine, func() (*bus.Client, error) {
-			return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()), start.options()...)...)
+			return connectRelaySockets(cfg, edge, start.options())
 		})
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
 	}

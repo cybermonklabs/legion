@@ -136,9 +136,9 @@ func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwentyDeliveries(t *tes
 	}
 }
 
-// A connection that closes for good - an nkey refused twice in a row, which nats.go answers by
-// closing the connection, or any other close nats.go makes - leaves the lease's bucket handle on a
-// connection that answers every call with nats.ErrConnectionClosed. The lease dials its connection
+// A connection that closes for good, as nats.go closes one on a server error that it does not know,
+// leaves the lease's bucket handle on a connection that answers every call with
+// nats.ErrConnectionClosed. The lease dials its connection
 // again and reopens the bucket on it, so the pod holds the lease again: without that it never
 // renews its record again while /livez and /healthz say it is well. The row closes the lease's
 // connection as nats.go would, and reads the record renewed again through a handle on another
