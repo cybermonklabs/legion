@@ -5117,6 +5117,104 @@ test.each(GAP_ROW_SHAPES)(
   }
 );
 
+const LATE_CALL = "call_late";
+const LIVE_OUTPUT = "Process exited with code 1";
+const PAGE_OUTPUT = "Exit code 1, read back from the transcript";
+const WHILE_DOWN = "A turn written while the socket was down.";
+
+function commandCall(seq: number, at: number) {
+  return {
+    kind: "message",
+    message: {
+      at,
+      id: `a${at}`,
+      parts: [
+        {
+          argsText: JSON.stringify({ cmd: "make test" }),
+          toolCallId: LATE_CALL,
+          toolName: "exec_command",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  } as const satisfies AgentStreamFrame;
+}
+
+function commandResult(seq: number, at: number, isError: boolean, output: string) {
+  return {
+    kind: "tool-result",
+    result: { at, isError, output, toolCallId: LATE_CALL, toolName: "exec_command" },
+    seq,
+    v: 1,
+  } as const satisfies AgentStreamFrame;
+}
+
+test.each([
+  {
+    held: false,
+    name: "a call that failed while the socket was down says failed once the page that fills the gap arrives",
+    paged: true,
+    shown: { output: PAGE_OUTPUT, word: "failed" },
+  },
+  {
+    held: true,
+    name: "a page that says done leaves a call the view shows as failed as the view drew it",
+    paged: false,
+    shown: { output: LIVE_OUTPUT, word: "failed" },
+  },
+  {
+    held: true,
+    name: "a page that says failed leaves a call the view shows as failed as the view drew it",
+    paged: true,
+    shown: { output: LIVE_OUTPUT, word: "failed" },
+  },
+  {
+    held: false,
+    name: "a page that says done leaves a call the view shows as done as the view drew it",
+    paged: false,
+    shown: { output: LIVE_OUTPUT, word: "done" },
+  },
+])("$name", async ({ held, paged, shown }) => {
+  const callAt = GAP_AT - 3_000;
+  const resultAt = GAP_AT - 2_500;
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [
+      commandCall(1, callAt),
+      commandResult(1, resultAt, paged, PAGE_OUTPUT),
+      assistantFrame(1, GAP_AT - 2_000, BEFORE_GAP),
+      assistantFrame(1, GAP_AT - 1_000, WHILE_DOWN),
+    ],
+    kind: "history",
+    session_id: SESSION,
+    v: 1,
+  });
+  spies.push(read);
+  answeringView([
+    commandCall(1, callAt),
+    commandResult(2, resultAt, held, LIVE_OUTPUT),
+    assistantFrame(3, GAP_AT - 2_000, BEFORE_GAP),
+  ]);
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = within(await thread.findByTestId("agent-tool-call"));
+  const word = (shown: string) => row.findByText(shown, { exact: true });
+  await word(held ? "failed" : "done");
+
+  await replayAfterDrop([assistantFrame(6, GAP_AT + 1_000, AFTER_GAP)], GAP_CURSOR);
+  await thread.findByText(AFTER_GAP);
+  await thread.findByText(WHILE_DOWN);
+  expect(read.mock.calls.map((call) => call[1])).toEqual([GAP_CURSOR]);
+  expect(thread.queryAllByTestId("agent-tool-call")).toHaveLength(1);
+
+  await userEvent.setup().click(row.getByRole("button"));
+  expect(await row.findByTestId("agent-tool-result")).toHaveTextContent(shown.output);
+  expect(await word(shown.word)).toBeVisible();
+  expect(row.queryByText(shown.word === "done" ? "failed" : "done", { exact: true })).toBeNull();
+});
+
 test("a missing-scope refusal shows the view unavailable", async () => {
   const queryClient = renderLiveView({
     agentState: {},
