@@ -1,7 +1,6 @@
 package refs
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -14,12 +13,6 @@ const firstLineRunes = 160
 const excerptRunes = 240
 
 const BlockExcerptRunes = 480
-
-const itemExcerptWindow = excerptRunes + mentions.WindowRunes
-
-func itemExcerptWindowSQL(body string) string {
-	return `left(` + body + `, ` + strconv.Itoa(itemExcerptWindow) + `)`
-}
 
 func FirstLine(body string, origins text.Origins) (line string, piece bool) {
 	return FirstLineWithin(body, origins, firstLineRunes)
