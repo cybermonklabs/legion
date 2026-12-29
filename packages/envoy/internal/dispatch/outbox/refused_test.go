@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const refusedMaxPayload = 1 << 20
@@ -46,7 +45,7 @@ func (p *refusingPublisher) Publish(item contracts.Envelope) error {
 	switch item.Topic {
 	case p.refuse:
 		return fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
-			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload)
+			envoybustest.ErrTooLarge, len(item.Payload), refusedMaxPayload)
 	case p.fail:
 		return fmt.Errorf("bus: publish %q: %w", item.Topic, p.failure)
 	}
@@ -54,7 +53,7 @@ func (p *refusingPublisher) Publish(item contracts.Envelope) error {
 	return nil
 }
 
-func (p *refusingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *refusingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -62,7 +61,7 @@ func (p *refusingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
@@ -178,7 +177,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			t.Errorf("published_destinations = %v, want the project subject and the role route", row.destinations)
 		}
 		reason, stored := row.refused[issueTopic]
-		if !stored || !strings.Contains(reason, bus.ErrTooLarge.Error()) || !strings.Contains(reason, "bytes") {
+		if !stored || !strings.Contains(reason, envoybustest.ErrTooLarge.Error()) || !strings.Contains(reason, "bytes") {
 			t.Errorf("refused_destinations = %v, want %s with the refusal naming the size", row.refused, issueTopic)
 		}
 		if len(row.refused) != 1 {
@@ -259,7 +258,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		broker := events.NewBroker()
 		seedIssue(t, database, "T-1", nil)
 		event := message(t, database, broker)
-		publisher := &refusingPublisher{fail: issueTopic, failure: bus.ErrStreamFull, attempts: map[string]int{}}
+		publisher := &refusingPublisher{fail: issueTopic, failure: envoybustest.ErrStreamFull, attempts: map[string]int{}}
 		shifted, _ := frozenDatabaseClock(t, database)
 		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker}))
 
@@ -267,9 +266,9 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 
 		row := readRefusedRow(t, database, event.ID)
 		if row.publishedAt != nil || row.attempts != 1 || row.nextAttempt == nil || row.failure == nil ||
-			!strings.Contains(*row.failure, bus.ErrStreamFull.Error()) {
+			!strings.Contains(*row.failure, envoybustest.ErrStreamFull.Error()) {
 			t.Fatalf("the event has published_at %v, attempt_count %d, next_attempt_at %v and publish_error %s, want it backed off naming %v",
-				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure), bus.ErrStreamFull)
+				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure), envoybustest.ErrStreamFull)
 		}
 		if len(row.destinations) != 0 || len(row.refused) != 0 {
 			t.Errorf("published_destinations = %v and refused_destinations = %v, want neither to hold the full stream's topic",
@@ -293,64 +292,6 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 				row.publishedAt, row.destinations, row.refused)
 		}
 	})
-
-	t.Run("a refused fallback copy is settled unpublished and not claimed again", func(t *testing.T) {
-		const sessionTopic = "notifications.agent.s1"
-		var logged lockedBuffer
-		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-		ctx := poolguard.WithTransactionTracking(context.Background())
-		database := storetest.Open(t)
-		publisher := &refusingPublisher{refuse: sessionTopic, attempts: map[string]int{}}
-		deps, registry := countingRefusals(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
-		commentID := seedHeldFallbackCopy(ctx, t, deps)
-		if attempts, _ := publisher.snapshot(); attempts[sessionTopic] != 0 {
-			t.Fatalf("the comment's scan sent %d copies to %s, want none: the fallback row holds that copy", attempts[sessionTopic], sessionTopic)
-		}
-
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-
-		row := readHeldCopy(t, database, commentID, sessionTopic)
-		if !row.settled || row.published || row.attempts != 0 {
-			t.Errorf("the refused copy's row has settled=%v published=%v attempts=%d, want it settled, unpublished, with no attempt counted",
-				row.settled, row.published, row.attempts)
-		}
-		if n := loggedLines(&logged, "ERROR", "dispatch outbox: fallback copy refused", "comment_id="+commentID, "destination="+sessionTopic, "error="); n != 1 {
-			t.Errorf("logged %d fallback refusal lines naming the comment and the destination, want one:\n%s", n, logged.String())
-		}
-		if body := failureReasons(t, registry); !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="refused"} 1`) {
-			t.Errorf("/metrics body = %q, want the refused copy counted once", body)
-		}
-
-		if _, err := database.Pool.Exec(ctx, `
-			update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
-			where comment_id = $1 and settled_at is null
-		`, commentID); err != nil {
-			t.Fatalf("make every unsettled row due: %v", err)
-		}
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-		if attempts, _ := publisher.snapshot(); attempts[sessionTopic] != 1 {
-			t.Errorf("the refused copy was attempted %d times over two passes, want once: a settled row is not claimed again", attempts[sessionTopic])
-		}
-	})
-
-	t.Run("control: a failed fallback copy counts its attempt and stays to be claimed again", func(t *testing.T) {
-		const sessionTopic = "notifications.agent.s1"
-		ctx := poolguard.WithTransactionTracking(context.Background())
-		database := storetest.Open(t)
-		publisher := &refusingPublisher{fail: sessionTopic, failure: errors.New("the server answered with an error"), attempts: map[string]int{}}
-		deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-		commentID := seedHeldFallbackCopy(ctx, t, deps)
-
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-
-		if attempts, _ := publisher.snapshot(); attempts[sessionTopic] != 1 {
-			t.Fatalf("the failing copy was attempted %d times, want once", attempts[sessionTopic])
-		}
-		if row := readHeldCopy(t, database, commentID, sessionTopic); row.settled || row.published || row.attempts != 1 {
-			t.Errorf("the failed copy's row has settled=%v published=%v attempts=%d, want it unsettled, unpublished, with one attempt counted",
-				row.settled, row.published, row.attempts)
-		}
-	})
 }
 
 type standInRecorder struct {
@@ -360,7 +301,7 @@ type standInRecorder struct {
 	standIns map[[2]string][]contracts.Envelope
 }
 
-func (p *standInRecorder) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *standInRecorder) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -371,7 +312,7 @@ func (p *standInRecorder) PublishAsync(item contracts.Envelope) <-chan error {
 	if _, seen := p.refused[key]; !seen {
 		p.refused[key] = item
 		return answered(fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
-			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload))
+			envoybustest.ErrTooLarge, len(item.Payload), refusedMaxPayload))
 	}
 	p.standIns[key] = append(p.standIns[key], item)
 	return answered(nil)

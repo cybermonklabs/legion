@@ -16,12 +16,14 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -29,6 +31,8 @@ import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client"
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
+  GraphEdge,
+  GraphReferences,
   Issue,
   IssueDetails,
   StatusChangeAnswer,
@@ -103,7 +107,7 @@ const details: IssueDetails = {
   last_seen: null,
   open_asks: [],
   progress: { tasks: null, children: null },
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route_holder: null,
   route_status: null,
   route_status_reason: null,
@@ -707,6 +711,52 @@ async function openSubscribers(user: UserEvent): Promise<HTMLElement> {
   await user.click(await screen.findByRole("button", { name: "Subscribers: 1" }));
   return screen.getByRole("button", { name: "Unsubscribe" });
 }
+
+test("Unsubscribe hands the focus on when an earlier read of the subscribers was paused at its landing", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockResolvedValue(undefined);
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const view = renderHeader(
+    client,
+    <main>
+      <Header state={unpinnedState} />
+    </main>,
+    [planner]
+  );
+  const key = ["subscribers", "CORE-1"];
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = await openSubscribers(view.user);
+    act(() => opener.focus());
+    await view.user.keyboard("{Enter}");
+    act(() =>
+      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+        .getByRole("button", { name: "Confirm" })
+        .focus()
+    );
+    view.subscribers.mockResolvedValue([]);
+    await pauseRead(client, key);
+    await view.user.keyboard("{Enter}");
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(opener).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(opener).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      view.q.queryByRole("link", { name: "Add one in Settings" })
+    );
+  } finally {
+    resumeReads();
+    stopFixup();
+    view.unmount();
+    client.clear();
+    unsubscribe.mockRestore();
+    agents.mockRestore();
+  }
+});
 
 test("an Unsubscribe the reader stopped is read again, and the read that draws the agent gone hands the focus on", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -1460,6 +1510,67 @@ test.each([
       expect(focusedControl()).toBe(`button ${editor.openerAgain}`);
     } finally {
       unmount();
+    }
+  }
+);
+
+function citation(number: number): GraphEdge {
+  const id = `33333333-3333-4333-8333-${`${number}`.padStart(12, "0")}`;
+  return {
+    created_at: "2026-11-16T10:00:00Z",
+    direction: "in",
+    excerpt: { text: `Citing comment ${number}.` },
+    kind: "mentions",
+    node: graphNode({
+      id,
+      issue_key: "CORE-2",
+      kind: "comment",
+      project: "CORE",
+      ref: `dispatch://CORE-2/comment/${id}`,
+    }),
+    source_seq: number,
+  };
+}
+
+const unknownCitation = { ...citation(99), kind: "cited_by_a_newer_build" } as unknown as GraphEdge;
+
+test.each([
+  ["the rows of a list longer than the new page draws at once", 21],
+  ["none for a list with nothing in it", 0],
+] as const)(
+  "Referenced by names no number until its list is read, and then counts %s",
+  async (_name, count) => {
+    const answer = Promise.withResolvers<GraphReferences>();
+    const getReferences = spyOn(api, "getReferences").mockReturnValue(answer.promise);
+    const { unmount, user } = header();
+    try {
+      const row = within(await openIssueDetails(user)).getByTestId("issue-details-referenced-by");
+      const control = within(row).getByRole("button", { name: "Referenced by" });
+      expect(control.textContent).toBe("Referenced by");
+      expect(control).toHaveAttribute("aria-expanded", "false");
+      expect(getReferences, "the closed list was read").not.toHaveBeenCalled();
+
+      await user.click(control);
+      const list = await screen.findByRole("region", { name: "Referenced by" });
+      expect(control).toHaveAttribute("aria-expanded", "true");
+      expect(control, "the list still loads").toHaveAccessibleName("Referenced by");
+      expect(control.textContent).toBe("Referenced by");
+
+      await act(async () =>
+        answer.resolve({
+          edges: [
+            ...Array.from({ length: count }, (_, index) => citation(index + 1)),
+            unknownCitation,
+          ],
+          node: graphNode({ id: base.key, issue_key: base.key, kind: "issue" }),
+        })
+      );
+      await waitFor(() => expect(control).toHaveAccessibleName(`Referenced by (${count})`));
+      expect(control.textContent).toBe(`Referenced by (${count})`);
+      expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(count);
+    } finally {
+      unmount();
+      getReferences.mockRestore();
     }
   }
 );

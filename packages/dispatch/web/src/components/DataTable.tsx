@@ -45,8 +45,6 @@ import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
 
-export { flexRender };
-
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
@@ -321,6 +319,7 @@ export interface DataTableProps<Row> {
   readonly fitRows?: boolean;
   readonly trailingWidth?: number;
   readonly leaving?: (id: string) => boolean;
+  readonly unread?: string;
   readonly waits?: string;
 }
 
@@ -476,6 +475,7 @@ export function DataTable<Row>({
   sortOnlyOnPhone,
   stackColumn,
   trailingWidth = 0,
+  unread,
   waits,
 }: DataTableProps<Row>): ReactNode {
   const { displayRows, layout, names, table, virtualizer } = model;
@@ -621,6 +621,7 @@ export function DataTable<Row>({
           pagerRef={layout.pagerRef}
           size={size}
           table={table}
+          unread={unread}
         />
       )}
     </>

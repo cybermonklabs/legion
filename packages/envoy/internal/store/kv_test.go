@@ -424,6 +424,7 @@ func coldRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, natsgo.KeyValue) 
 	}
 	still := clocktest.New(registryClockStart)
 	r := &Registry{roleKV: roles, now: still.Now, timers: still, index: newSubjectIndex()}
+	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}}
 	r.epochNow = func() time.Time { return r.now() }
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
@@ -2588,7 +2589,7 @@ func (kv *historyFailKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.Key
 	return nil, kv.err
 }
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func TestTheRegistryClockStampsWhatItRecords(t *testing.T) {
 	t.Parallel()

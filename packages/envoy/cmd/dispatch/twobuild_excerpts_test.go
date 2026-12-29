@@ -1473,10 +1473,10 @@ func compareBothBuildsOnShared(
 	t.Helper()
 	withHiddenDocuments(t, citingRefKey, func() {
 		t.Run(stage, func(group *testing.T) {
-			for _, target := range targets {
+			for index, target := range targets {
 				query := url.Values{"to": {"dispatch://" + target}, "kind": {"mentions"}}
 				for _, login := range []string{dispatchTestLogin, excerptHiddenReader} {
-					group.Run(target+"/"+login, func(t *testing.T) {
+					group.Run(fmt.Sprintf("target %d/%s", index+1, login), func(t *testing.T) {
 						t.Parallel()
 						prevAns := readBothReferencesRoutes(t, stage+" / "+prevName+" / "+target, prev, login, query)
 						currAns := readBothReferencesRoutes(t, stage+" / "+currName+" / "+target, curr, login, query)
@@ -1881,11 +1881,17 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	}
 
 	blocksFor := func(sharedDocID, twinDocID string) func() (map[string]orderedBlock, map[string]orderedBlock) {
-		return sync.OnceValues(func() (map[string]orderedBlock, map[string]orderedBlock) {
-			sharedBlocks, _ := readDocumentBlocks(t, rolledBack.process, sharedDocID)
-			twinBlocks, _ := readDocumentBlocks(t, twin.process, twinDocID)
+		var (
+			blocksOnce               sync.Once
+			sharedBlocks, twinBlocks map[string]orderedBlock
+		)
+		return func() (map[string]orderedBlock, map[string]orderedBlock) {
+			blocksOnce.Do(func() {
+				sharedBlocks, _ = readDocumentBlocks(t, rolledBack.process, sharedDocID)
+				twinBlocks, _ = readDocumentBlocks(t, twin.process, twinDocID)
+			})
 			return sharedBlocks, twinBlocks
-		})
+		}
 	}
 
 	compareRollbackAgainstTwin := func(stage string, wantCuts map[string]string) {

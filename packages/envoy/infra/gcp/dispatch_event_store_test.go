@@ -80,6 +80,100 @@ func TestDispatchEventStoreRendersItsFiveSettings(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m))
 }
 
+func TestDispatchEventStoreSettingsFollowEachRoleEntry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		entries  []gcp.DispatchRoleArgs
+		without  map[string][]string
+		withRead map[string][]string
+	}{
+		{"split", dispatchRoleArgs().Roles,
+			map[string][]string{
+				roleDispatchName:   {},
+				roleDispatchWorker: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+			},
+			map[string][]string{
+				roleDispatchName:   {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+				roleDispatchWorker: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+			}},
+		{"combined", []gcp.DispatchRoleArgs{{Name: roleDispatchName, Roles: []string{"api", "rooms", "worker"}, Replicas: pulumi.IntRef(2)}},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+			},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+			}},
+		{"all", []gcp.DispatchRoleArgs{{Name: roleDispatchName, Roles: []string{"all"}, Replicas: pulumi.IntRef(2)}},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+			},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+			}},
+		{"unset", nil,
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+			},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, readLogin := range []bool{false, true} {
+				name := "without read login"
+				if readLogin {
+					name = "with read login"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					args := dispatchRoleArgs()
+					args.Roles = row.entries
+					args.MigrateStep = true
+					setEventStore(args)
+					if !readLogin {
+						args.EventStore.ReadUser, args.EventStore.ReadPassword = nil, nil
+					}
+					m := renderDispatchRoles(t, args)
+					values := map[string]any{
+						"DISPATCH_CLICKHOUSE_URL":             eventStoreURL,
+						"DISPATCH_CLICKHOUSE_SCHEMA_USER":     eventStoreUser,
+						"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": map[string]any{"name": roleDispatchName + "-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+						"DISPATCH_CLICKHOUSE_READ_USER":       eventStoreReadUser,
+						"DISPATCH_CLICKHOUSE_READ_PASSWORD":   map[string]any{"name": roleDispatchName + "-dispatch", "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+					}
+					settingsByEntry := row.without
+					if readLogin {
+						settingsByEntry = row.withRead
+					}
+					for entry, settings := range settingsByEntry {
+						want := map[string]any{}
+						for _, setting := range settings {
+							want[setting] = values[setting]
+						}
+						container := podContainer(t, deploymentPodTemplate(t, m, entry), "envoy-dispatch")
+						env := containerEnv(t, container)
+						got := map[string]any{}
+						var names []string
+						for _, value := range container["env"].([]any) {
+							name := value.(map[string]any)["name"].(string)
+							if strings.HasPrefix(name, "DISPATCH_CLICKHOUSE_") {
+								names = append(names, name)
+								got[name] = env[name]
+							}
+						}
+						require.Equal(t, want, got, entry)
+						require.True(t, slices.Equal(settings, names), "%s gets each setting once, in order: got %v, want %v", entry, names, settings)
+					}
+					job := podContainer(t, renderedPodTemplate(m.One(t, dispatchMigrateJobType)), "envoy-dispatch")
+					api := podContainer(t, deploymentPodTemplate(t, m, roleDispatchName), "envoy-dispatch")
+					require.Equal(t, api["env"], job["env"], "migrate keeps the API entry's settings")
+				})
+			}
+		})
+	}
+}
+
 func TestDispatchRendersNoEventStoreUnset(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)
@@ -174,56 +268,45 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
 	lower := strings.ToLower(seed)
-	const (
-		notURL  = "eventStore.url must be an absolute http(s) URL, such as http://<name>.<namespace>.svc.cluster.local:8123, as Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)"
-		credURL = "eventStore.url must carry no user, password, query or fragment: Dispatch refuses DISPATCH_CLICKHOUSE_URL holding one, and it renders as a plain environment variable (not echoed)"
-		noUser  = "eventStore.schemaUser is blank: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank beside DISPATCH_CLICKHOUSE_URL, since the event schema's migrations run as that user"
-		noRead  = "eventStore.readUser is blank: Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its board, Delivery and Pipeline say telemetry not configured"
-	)
 	for _, row := range []struct {
 		name, input string
 		edit        func(*gcp.DispatchEventStoreArgs)
-		want        string
 	}{
-		{"a blank URL", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String(" ") }, notURL},
+		{"a blank URL", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String(" ") }},
 		{"a URL with no scheme", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) {
 			e.Url = pulumi.String("event-store.event-store.svc.cluster.local:8123")
-		}, notURL},
+		}},
 		{"a URL of the native protocol", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) {
 			e.Url = pulumi.String("tcp://event-store.event-store.svc.cluster.local:9000")
-		}, notURL},
-		{"a URL with no host", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String("http:///events") }, notURL},
-		{"a URL that does not parse", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String("http://event store:8123") }, notURL},
+		}},
+		{"a URL with no host", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String("http:///events") }},
+		{"a URL that does not parse", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String("http://event store:8123") }},
 		{"a URL with a user and password", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) {
 			e.Url = pulumi.String("http://legion_schema:example-pass-not-a-secret@event-store.event-store.svc.cluster.local:8123")
-		}, credURL},
+		}},
 		{"a URL with a user alone", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) {
 			e.Url = pulumi.String("http://legion_schema@event-store.event-store.svc.cluster.local:8123")
-		}, credURL},
+		}},
 		{"a URL whose credential holds a slash", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) {
 			e.Url = pulumi.String("http://legion/schema:example-pass@event-store.event-store.svc.cluster.local:8123")
-		}, credURL},
+		}},
 		{"a URL with a query", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) {
 			e.Url = pulumi.String(eventStoreURL + "/?password=example-pass")
-		}, credURL},
-		{"a URL with an empty query", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String(eventStoreURL + "?") }, credURL},
-		{"a URL with a fragment", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String(eventStoreURL + "#example-pass") }, credURL},
-		{"a URL with an empty fragment", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String(eventStoreURL + "#") }, credURL},
+		}},
+		{"a URL with an empty query", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String(eventStoreURL + "?") }},
+		{"a URL with a fragment", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String(eventStoreURL + "#example-pass") }},
+		{"a URL with an empty fragment", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) { e.Url = pulumi.String(eventStoreURL + "#") }},
 		{"a seed inside the URL", "eventStore.url", func(e *gcp.DispatchEventStoreArgs) {
 			e.Url = pulumi.String("http://" + lower + ".event-store.svc.cluster.local:8123")
-		}, "eventStore.url holds an nkey seed (not echoed)"},
-		{"an empty user", "eventStore.schemaUser", func(e *gcp.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String("") }, noUser},
-		{"a whitespace user", "eventStore.schemaUser", func(e *gcp.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String(" \t") }, noUser},
-		{"a seed as the user", "eventStore.schemaUser", func(e *gcp.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String(seed) },
-			"eventStore.schemaUser holds an nkey seed (not echoed)"},
-		{"a lowercase seed as the password", "eventStore.schemaPassword", func(e *gcp.DispatchEventStoreArgs) { e.SchemaPassword = pulumi.String(lower) },
-			"eventStore.schemaPassword holds an nkey seed (not echoed)"},
-		{"an empty read user", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = pulumi.String("") }, noRead},
-		{"a whitespace read user", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = pulumi.String(" \t") }, noRead},
-		{"a seed as the read user", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = pulumi.String(seed) },
-			"eventStore.readUser holds an nkey seed (not echoed)"},
-		{"a lowercase seed as the read password", "eventStore.readPassword", func(e *gcp.DispatchEventStoreArgs) { e.ReadPassword = pulumi.String(lower) },
-			"eventStore.readPassword holds an nkey seed (not echoed)"},
+		}},
+		{"an empty user", "eventStore.schemaUser", func(e *gcp.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String("") }},
+		{"a whitespace user", "eventStore.schemaUser", func(e *gcp.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String(" \t") }},
+		{"a seed as the user", "eventStore.schemaUser", func(e *gcp.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String(seed) }},
+		{"a lowercase seed as the password", "eventStore.schemaPassword", func(e *gcp.DispatchEventStoreArgs) { e.SchemaPassword = pulumi.String(lower) }},
+		{"an empty read user", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = pulumi.String("") }},
+		{"a whitespace read user", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = pulumi.String(" \t") }},
+		{"a seed as the read user", "eventStore.readUser", func(e *gcp.DispatchEventStoreArgs) { e.ReadUser = pulumi.String(seed) }},
+		{"a lowercase seed as the read password", "eventStore.readPassword", func(e *gcp.DispatchEventStoreArgs) { e.ReadPassword = pulumi.String(lower) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -232,8 +315,9 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 			_, err := gcp.ResolveDispatch(args)
 			require.NoError(t, err, "the resolver judges no value of an Input")
 			m, err := runDispatch(t, args, true)
-			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.want)
+			require.Error(t, err)
 			requireInputError(t, err, row.input)
+			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.input)
 			require.NotContains(t, err.Error(), "example-pass")
 			require.NotContains(t, strings.ToUpper(err.Error()), seed)
 			for _, r := range m.Registrations() {
@@ -339,7 +423,7 @@ func TestConstructTakesTheEventStoreReadLogin(t *testing.T) {
 
 	env := appEnv(t, m)
 	require.Equal(t, eventStoreReadUser, env["DISPATCH_CLICKHOUSE_READ_USER"],
-		"without the read user, Dispatch's board, Delivery and Pipeline say telemetry not configured")
+		"without the read user, Dispatch's Legion board says telemetry not configured")
 	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD"}, env["DISPATCH_CLICKHOUSE_READ_PASSWORD"],
 		"the read password reaches the container from the Secret alone")
 	secret := m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-dispatch")

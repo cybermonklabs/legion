@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
+  NO_ROUTE_MESSAGE_PREFIX,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
@@ -257,8 +259,15 @@ describe("dispatch result --project, as a CI job writes it", () => {
     env: Record<string, string | undefined>,
     bound: ResultBound | undefined,
     drive: (clock: FakeClock) => Promise<void> = (clock) => clock.ended,
-    proxy?: string
-  ): Promise<{ code: number; stdout: string; stderr: string; ms: number | undefined }> {
+    proxy?: string,
+    builtInMs = 0
+  ): Promise<{
+    code: number;
+    stdout: string;
+    stderr: string;
+    ms: number | undefined;
+    builtAt: number | undefined;
+  }> {
     const restoreNoProxy = proxy === undefined ? () => {} : captureEnvironment(NO_PROXY_NAMES);
     if (proxy !== undefined) for (const name of NO_PROXY_NAMES) delete process.env[name];
     jest.useFakeTimers();
@@ -283,6 +292,18 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }) as typeof fetch;
     const started = performance.now();
     const elapsed = () => performance.now() - started;
+    let builtAt: number | undefined;
+    if (builtInMs > 0) {
+      Object.defineProperty(heard, "preconnect", {
+        get: () => {
+          if (builtAt === undefined) {
+            jest.advanceTimersByTime(builtInMs);
+            builtAt = elapsed();
+          }
+          return fetch.preconnect;
+        },
+      });
+    }
     let ms: number | undefined;
     const job = runJob(argv, env, bound, heard).finally(() => {
       ms = elapsed();
@@ -313,8 +334,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
         Promise.race([job, turns(50).then(() => undefined)])
       );
       return ran === undefined
-        ? { code: Number.NaN, stdout: "", stderr: "", ms: undefined }
-        : { ...ran, ms };
+        ? { code: Number.NaN, stdout: "", stderr: "", ms: undefined, builtAt }
+        : { ...ran, ms, builtAt };
     } finally {
       globalThis.setTimeout = faked;
       jest.useRealTimers();
@@ -322,11 +343,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }
 
-  async function eachWait(clock: FakeClock): Promise<void> {
+  async function eachWait(
+    clock: FakeClock,
+    advanceBy: (delay: number) => number = (delay) => delay
+  ): Promise<void> {
     for (let index = 0; ; index++) {
       const delay = await Promise.race([clock.ended.then(() => undefined), clock.timerSet(index)]);
       if (delay === undefined) return;
-      if (delay !== DISPATCH_WRITE_RETRY.silenceMs) clock.advance(delay);
+      if (delay !== DISPATCH_WRITE_RETRY.silenceMs) clock.advance(advanceBy(delay));
     }
   }
 
@@ -361,17 +385,19 @@ describe("dispatch result --project, as a CI job writes it", () => {
   test("with no DISPATCH_RESULTS_TOKEN it refuses before any request, naming agent-secrets result-grant", async () => {
     const { DISPATCH_RESULTS_TOKEN: _placeholder, ...none } = jobEnvironment();
     for (const env of [none, { ...none, DISPATCH_RESULTS_TOKEN: "" }]) {
-      const { code, stdout } = await runJob(record, env);
-      expect({ code, stdout }).toEqual({
+      const { code, stdout, stderr } = await runJob(record, env);
+      expect({ code, stdout, stderr }).toEqual({
         code: 2,
-        stdout:
+        stdout: "",
+        stderr:
           "dispatch: dispatch result --project runs under `agent-secrets result-grant -- …`, which gives it DISPATCH_RESULTS_TOKEN; this environment holds none, so nothing was sent\n",
       });
     }
     const spaced = await runJob(record, { ...none, DISPATCH_RESULTS_TOKEN: `${PLACEHOLDER} x` });
-    expect({ code: spaced.code, stdout: spaced.stdout }).toEqual({
+    expect(spaced).toEqual({
       code: 2,
-      stdout:
+      stdout: "",
+      stderr:
         "dispatch: DISPATCH_RESULTS_TOKEN holds white space or a control character, so it is no placeholder `agent-secrets result-grant` gives, and nothing was sent\n",
     });
     sentNothing();
@@ -1025,6 +1051,37 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
+  test("a wait for Dispatch's token check that ends inside the reserve starts no attempt", async () => {
+    const bound = shortBound(3_000, 500);
+    const lastRound = bound.totalMs - bound.reserveMs;
+    const retryAfterMs = 1_000;
+    const clientAsks = 2;
+    dispatchAnswer = tokenNotChecked.limited;
+    let overshotAt: number | undefined;
+    const { code, stdout, stderr } = await onFakeClock(record, jobEnvironment(), bound, (clock) =>
+      eachWait(clock, (delay) => {
+        if (delay !== retryAfterMs || posts() !== clientAsks || overshotAt !== undefined) {
+          return delay;
+        }
+        overshotAt = lastRound + 100;
+        return overshotAt - clock.elapsed();
+      })
+    );
+
+    expect({
+      overshot: overshotAt !== undefined && overshotAt > lastRound,
+      code,
+      stderr,
+      posts: posts(),
+    }).toEqual({
+      overshot: true,
+      code: 1,
+      stderr: "",
+      posts: clientAsks,
+    });
+    expect(stdout).toStartWith(turnedAwayLines(3)["Dispatch's 429 of its token check"] ?? "");
+  });
+
   for (const [name, answer, code] of [
     ["503 BROKER_UNAVAILABLE", tokenNotChecked.unavailable, "BROKER_UNAVAILABLE"],
     ["503 PROOF_STORE_UNAVAILABLE", tokenNotChecked.proofStore, "PROOF_STORE_UNAVAILABLE"],
@@ -1088,19 +1145,50 @@ describe("dispatch result --project, as a CI job writes it", () => {
     });
   }, 90_000);
 
-  test("a KEY_IN_FLIGHT for the whole bound asks nothing in the reserve and ends naming its code", async () => {
-    const bound = shortBound(10_000, 3_000);
-    const lastAsk = bound.totalMs - bound.reserveMs;
+  async function askedOnFakeClock(
+    bound: ResultBound,
+    answer: (asks: number) => Response,
+    builtInMs = 0
+  ) {
     const askedAt: number[] = [];
     let elapsed = (): number => Number.NaN;
     dispatchAnswer = () => {
       askedAt.push(elapsed());
-      return keyInFlight();
+      return answer(askedAt.length);
     };
-    const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
-      elapsed = clock.elapsed;
-      return eachWait(clock);
-    });
+    const ran = await onFakeClock(
+      record,
+      jobEnvironment(),
+      bound,
+      (clock) => {
+        elapsed = clock.elapsed;
+        return eachWait(clock);
+      },
+      undefined,
+      builtInMs
+    );
+    return { ran, askedAt, lastAsk: bound.totalMs - bound.reserveMs };
+  }
+
+  test("a client built slowly asks nothing after the command's last round", async () => {
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(
+      shortBound(4_000, 1_000),
+      tokenNotChecked.limited,
+      100
+    );
+
+    expect({
+      builtAt: ran.builtAt,
+      firstAskAfterTheBuild: askedAt[0] !== undefined && askedAt[0] >= 100,
+      askedAfterLastRound: askedAt.filter((at) => at > lastAsk),
+    }).toEqual({ builtAt: 100, firstAskAfterTheBuild: true, askedAfterLastRound: [] });
+  });
+
+  test("a KEY_IN_FLIGHT for the whole bound asks nothing in the reserve and ends naming its code", async () => {
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(
+      shortBound(10_000, 3_000),
+      keyInFlight
+    );
 
     expect({
       code: ran.code,
@@ -1116,6 +1204,86 @@ describe("dispatch result --project, as a CI job writes it", () => {
       askedAgain: true,
       askedInReserve: [],
       endedBeforeReserve: true,
+    });
+  });
+
+  test("a 429 EDIT_QUEUE_FULL for the whole bound asks past the fifth time, nothing in the reserve, and ends as the refusal", async () => {
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(shortBound(60_000, 14_000), () =>
+      Response.json(
+        { code: "EDIT_QUEUE_FULL", error: "another write holds this issue; nothing was stored" },
+        { status: 429, headers: { "Retry-After": "1" } }
+      )
+    );
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      askedAt,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+    }).toEqual({
+      code: 1,
+      stdout: "EDIT_QUEUE_FULL: another write holds this issue; nothing was stored\n",
+      stderr: "",
+      askedAt: [0, 1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000],
+      askedInReserve: [],
+    });
+  });
+
+  const noRoute = (): Response =>
+    Response.json(
+      { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}POST /api/v1/projects/ACME/results` },
+      { status: 404 }
+    );
+
+  test("a no-route answer is asked again only while the retry starts before the reserve, and ends naming no route", async () => {
+    const bound = shortBound(10_000, 8_000);
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(bound, noRoute);
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      asks: askedAt.length,
+      retriedAfterItsWait: askedAt[1] !== undefined && askedAt[1] >= 750 && askedAt[1] <= 1_250,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+      withinTheBound: ran.ms !== undefined && ran.ms < bound.totalMs,
+    }).toEqual({
+      code: 1,
+      stdout: `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE}\n`,
+      stderr: "",
+      asks: 2,
+      retriedAfterItsWait: true,
+      askedInReserve: [],
+      withinTheBound: true,
+    });
+  });
+
+  test("a write that may have landed and then meets no route ends as an outcome unknown", async () => {
+    const bound = shortBound(10_000, 8_500);
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(bound, (asks) =>
+      asks === 1
+        ? new Response("<html><body>504 Gateway Time-out</body></html>", {
+            status: 504,
+            headers: { "Content-Type": "text/html" },
+          })
+        : noRoute()
+    );
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      asks: askedAt.length,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+      withinTheBound: ran.ms !== undefined && ran.ms < bound.totalMs,
+    }).toEqual({
+      code: 1,
+      stdout: `${JSON.stringify({ write_outcome_unknown: "NOT_FOUND" })}\n`,
+      stderr: "",
+      asks: 2,
+      askedInReserve: [],
+      withinTheBound: true,
     });
   });
 

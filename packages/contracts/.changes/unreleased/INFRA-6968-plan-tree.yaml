@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The issue tree contract describes the Plan view and its task positions, cycles, and issue start and done positions. The Dispatch read tool accepts `view: "plan"` with an issue.
-time: 2026-12-24T18:38:43Z
-custom:
-    Issue: INFRA-6968

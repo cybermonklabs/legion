@@ -106,6 +106,11 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 	if err := errors.Join(reportErr, s.results.WriteSummary(r.Stdout, options.Summary)); err != nil {
 		return 1, err
 	}
+	if cases := s.env["XML_OUTPUT_FILE"]; cases != "" {
+		if err := s.results.WriteCases(cases); err != nil {
+			return 1, err
+		}
+	}
 	if s.results.Interrupted {
 		return 1, nil
 	}

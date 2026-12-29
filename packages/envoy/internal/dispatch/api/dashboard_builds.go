@@ -25,9 +25,6 @@ type dashboardBuilds struct {
 }
 
 func (s *server) getDashboardBuilds(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	entries, err := s.liveDashboardEntries(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

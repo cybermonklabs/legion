@@ -29,9 +29,6 @@ var errNoIndexedBlock = errors.New("the document's latest indexed version holds 
 var errNoRecordedText = errors.New("no text of the block is recorded for the body's text to replace")
 
 func (s *server) seedBlockCut(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

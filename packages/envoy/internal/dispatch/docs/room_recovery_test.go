@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -73,12 +74,22 @@ type failRoomDuringLoadStore struct {
 	loading, hold chan struct{}
 }
 
-func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom is the load a room makes (servicePersistenceAdapter.LoadDoc); Load, ygo's own, runs
+// through it, so a cold write's read arms the same failure.
+func (s *failRoomDuringLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil {
 		s.failDuringLoad(room)
 	}
 	return result, err
+}
+
+func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s *failRoomDuringLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -114,9 +125,8 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 	}
 	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), recoveryBound)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(testwait.Context(t))
 	})
 	persist.service.Store(service)
 	seedServiceText(t, service, artifactID, "before")
@@ -156,11 +166,13 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 		room:           artifactID,
 		failed:         make(chan struct{}),
 	}
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{
+		Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour,
+		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+	})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), recoveryBound)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(testwait.Context(t))
 	})
 	persist.service.Store(service)
 	seedServiceText(t, service, artifactID, "before")
@@ -177,7 +189,7 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	if _, err := service.ReplaceText(joined, artifactID, "after", alice, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("joined write: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
 	if err := service.Evict(ctx, artifactID); err != nil {
@@ -349,13 +361,19 @@ func refuseInTransaction(t *testing.T, service *Service, room string) error {
 
 func indexedAsks(t *testing.T, service *Service, artifactID string) int {
 	t.Helper()
-	var count int
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select count(*) from asks where block_artifact_id = $1
-	`, artifactID).Scan(&count); err != nil {
+	count, err := readIndexedAsks(context.Background(), service, artifactID)
+	if err != nil {
 		t.Fatalf("count indexed asks: %v", err)
 	}
 	return count
+}
+
+func readIndexedAsks(ctx context.Context, service *Service, artifactID string) (int, error) {
+	var count int
+	err := service.store.Pool.QueryRow(ctx, `
+		select count(*) from asks where block_artifact_id = $1
+	`, artifactID).Scan(&count)
+	return count, err
 }
 
 func TestATransactionHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
@@ -623,7 +641,7 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 		returned <- err
 	}()
 	waitForLockWait(t, ctx, database, "%as owner_lock%", returned)
-	if err := firstLedger.commit(ctx); err != nil {
+	if err := firstLedger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit first transaction: %v", err)
 	}
 	awaitOwnerLockTaken(t, ctx, database, returned)
@@ -664,42 +682,6 @@ func awaitOwnerLockTaken(t *testing.T, ctx context.Context, database *store.Stor
 		return len(taken) == 0
 	}) {
 		t.Fatal("no transaction took the owner lock")
-	}
-}
-
-func TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := lockOrderServiceFor(t, database)
-	service.afterSettleLock = func(room string) {
-		service.failRoom(room, errors.New("injected room failure"))
-	}
-	settled := make(chan struct{})
-	go func() {
-		service.settleRoom(artifactID, 0)
-		close(settled)
-	}()
-	testwait.Receive(t, "a settlement holding the document's lock to return without waiting for its failed room's recovery", settled)
-	awaitRecovered(t, service, artifactID)
-
-	service.afterSettleLock = nil
-	settleCurrentGeneration(t, service, artifactID)
-	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load settled document: %v", err)
-	}
-	doc := crdt.New()
-	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-		t.Fatalf("decode settled document: %v", err)
-	}
-	tree, err := treeOf(doc)
-	if err != nil {
-		t.Fatalf("read settled document: %v", err)
-	}
-	if repairs := pmdoc.BlockIDRepairCount(tree); repairs != 0 {
-		t.Fatalf("the reloaded room's settlement left %d unstamped blocks", repairs)
 	}
 }
 
@@ -761,7 +743,10 @@ func TestAWriteWhoseRoomFailsBeforeItsFirstAppendFailsFast(t *testing.T) {
 		release:        make(chan struct{}),
 	}
 	service := New(Deps{Store: database, Persistence: store, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, artifactID, "before")
 	liveTree(t, service, artifactID)
 

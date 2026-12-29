@@ -3,10 +3,10 @@
 // ID_AMBIGUOUS's candidates): where the answer holds it, in the notation of the text-read
 // inventory of internal/dispatch/api (text_read_inventory_test.go), which of its members hold a
 // display tree, and whether it names a text's document (question_document,
-// ask_question_document). The coverage step of that package's TestEachTextReadNamesItsDocument
-// reads the committed documents through it. It imports nothing of internal/dispatch/api, so it and
-// its tests build without that package. It is an ordinary package rather than a _test.go file
-// because Go cannot share test-only code across packages (see internal/ordertest).
+// ask_question_document). TestScopedReadInventoryAndCostBudgetMatchParts in that package reads
+// the committed documents through it. It imports nothing of internal/dispatch/api, so it and its
+// tests build without that package. It is an ordinary package rather than a _test.go file because
+// Go cannot share test-only code across packages (see internal/ordertest).
 package answertreetest
 
 import (
@@ -71,15 +71,17 @@ func (o Object) names(member string) bool {
 	return false
 }
 
-// Answers is every answer the operation method path declares with an application/json body, by
-// its status as the document keys it ("200", "409", "default"), each the objects it can hold,
-// sorted by path and schema. A status that declares no such body, a 304 or a 204, has no entry:
-// its answer holds no object. An answer whose objects hold no tree, an error's body, gives
-// Classes.Check nothing to hold to a class. The walk of an answer follows each $ref, each member
-// of `properties`, `items`, the schema of `additionalProperties` and each arm of `allOf`, `oneOf`
-// and `anyOf`, whose members it reads as the members of one object where they are an allOf's. It
-// does not enter a schema that is already on the path it walks, so a recursive shape (a reply
-// holding replies) is read once at each place it stands, and not again inside itself.
+// Answers is every answer the operation method path declares with an application/json or
+// application/problem+json body, by its status as the document keys it ("200", "409", "default"),
+// each the objects it can hold, sorted by path and schema. At a status that declares both media
+// types, their objects are combined and duplicates are returned once. A status that declares no
+// such body, a 304 or a 204, has no entry: its answer holds no object. An answer whose objects hold
+// no tree, an error's body, gives Classes.Check nothing to hold to a class. The walk of an answer
+// follows each $ref, each member of `properties`, `items`, the schema of `additionalProperties`
+// and each arm of `allOf`, `oneOf` and `anyOf`, whose members it reads as the members of one object
+// where they are an allOf's. It does not enter a schema that is already on the path it walks, so a
+// recursive shape (a reply holding replies) is read once at each place it stands, and not again
+// inside itself.
 func (d *Document) Answers(method, path string) (map[string][]Object, error) {
 	item, ok := d.paths[path].(map[string]any)
 	if !ok {
@@ -94,14 +96,24 @@ func (d *Document) Answers(method, path string) (map[string][]Object, error) {
 	for status, declared := range responses {
 		response, _ := declared.(map[string]any)
 		content, _ := response["content"].(map[string]any)
-		media, ok := content["application/json"].(map[string]any)
-		if !ok {
-			continue
+		var w walker
+		hasBody := false
+		for _, mediaType := range []string{"application/json", "application/problem+json"} {
+			media, ok := content[mediaType].(map[string]any)
+			if !ok {
+				continue
+			}
+			if !hasBody {
+				w = walker{schemas: d.schemas, found: map[string]Object{}}
+				hasBody = true
+			}
+			w.walk(media["schema"], "")
+			if w.err != nil {
+				return nil, fmt.Errorf("%s %s at status %s: %w", method, path, status, w.err)
+			}
 		}
-		w := walker{schemas: d.schemas, found: map[string]Object{}}
-		w.walk(media["schema"], "")
-		if w.err != nil {
-			return nil, fmt.Errorf("%s %s at status %s: %w", method, path, status, w.err)
+		if !hasBody {
+			continue
 		}
 		objects := slices.Collect(maps.Values(w.found))
 		slices.SortFunc(objects, func(a, b Object) int {
@@ -207,7 +219,7 @@ func (w *walker) record(path string, s shape, names []string) {
 	}
 	_, object.QuestionDocument = s.members[QuestionDocument]
 	_, object.AskQuestionDocument = s.members[AskQuestionDocument]
-	key := strings.Join(append([]string{path, s.name}, names...), "\x00")
+	key := strings.Join(slices.Concat([]string{path, s.name}, names, []string{"\x01"}, object.Trees), "\x00")
 	w.found[key] = object
 }
 

@@ -1,15 +1,18 @@
 """The index of every target of this package that runs a browser spec, and of every spec file.
 
 `e2e_population()` reads the rules the BUILD file has already made (`native.existing_rules()`), so
-a target's entry is the target: its spec files are the ones its own data and args name. It writes
-`<name>.json`:
+a target's entry is the target: its spec files are the ones its own data and args name, and the
+ones of the import closure it takes as its overlay. It writes `<name>.json`:
 
-    {"targets": [{"label", "tags", "stack", "projects", "specs"}],
-     "specs":   [{"spec", "targets", "reason"}]}
+    {"targets":   [{"label", "tags", "stack", "projects", "specs"}],
+     "discovery": [label],
+     "specs":     [{"spec", "targets", "reason"}]}
 
 `tags` are the identity tags (`e2e-lane:`, `e2e-shard:`, `e2e-project:`); `stack` is `real` or
 `stub`; `projects` are the Playwright projects the target's command selects; `specs` and `spec`
-are paths under this package. A spec file that no target runs carries the reason, and no target.
+are paths under this package. `discovery` names the targets that list spec files and run none: such
+a target is in no other list, so it counts for no project and covers no spec file, whatever its
+data holds. A spec file that no target runs carries the reason, and no target.
 `spec_targets_test` fails on a spec with neither, so a spec dropped from every target is named.
 """
 
@@ -57,7 +60,6 @@ _RUNNER_PROJECTS = {
     "e2e/multiprocess-run.sh": ["chromium"],
     "e2e/multiprocess-witness-run.sh": ["chromium"],
     "e2e/sealed-browser-run.sh": ["chromium"],
-    "e2e/verified-github-run.sh": ["chromium"],
     "e2e/visual-sandbox.sh": [
         "visual",
         "visual-phone",
@@ -116,24 +118,35 @@ def _projects_of(name, tags, words):
           "tag, or add its runner to _RUNNER_PROJECTS in e2e/population.bzl") %
          (native.package_name(), name))
 
-def _entry(name, attributes):
+def _closures(rules):
+    """The browser spec files of each e2e_import_closure that holds any, by the closure's name."""
+    closures = {}
+    for name, attributes in rules.items():
+        if attributes["kind"] == "e2e_import_closure":
+            specs = [_name(spec) for spec in attributes["specs"] if _name(spec).endswith(".e2e.ts")]
+            if specs:
+                closures[name] = specs
+    return closures
+
+def _entry(name, attributes, closures):
     data = attributes.get("data")
     if data == None:
         return None
     if type(data) not in _SEQUENCES:
-        if [entry for entry in _BROWSER_DATA if entry in str(data)]:
+        if [entry for entry in _BROWSER_DATA + closures.keys() if entry in str(data)]:
             fail("//%s:%s takes its browser data inside a select(), where the population index cannot read it" %
                  (native.package_name(), name))
         return None
     names = [_name(entry) for entry in data]
-    if not [entry for entry in names if entry in _BROWSER_DATA]:
+    closure_specs = [spec for entry in names for spec in closures.get(entry, [])]
+    if not closure_specs and not [entry for entry in names if entry in _BROWSER_DATA]:
         return None
     args = attributes.get("args") or []
     if type(args) not in _SEQUENCES:
         fail("//%s:%s runs browser specs with its args inside a select(), where the population index cannot read them" %
              (native.package_name(), name))
     words = _words(args)
-    specs = {entry: True for entry in names + words if entry.endswith(".e2e.ts")}
+    specs = {entry: True for entry in names + words + closure_specs if entry.endswith(".e2e.ts")}
     tags = [
         tag
         for tag in (attributes.get("tags") or [])
@@ -147,8 +160,8 @@ def _entry(name, attributes):
         "tags": sorted(tags),
     }
 
-def e2e_population(name, specs, on_demand):
-    """The population index of this package, and :e2e_all over every target in it.
+def e2e_population(name, specs, on_demand, discovery):
+    """The population index of this package, and :e2e_all over every target that runs a spec.
 
     Call it after every browser target of the package: it reads the rules made so far.
 
@@ -156,10 +169,18 @@ def e2e_population(name, specs, on_demand):
       name: the index target; it writes <name>.json.
       specs: every browser spec file of the package, as paths under it.
       on_demand: for each spec file no target runs, the reason it runs on demand.
+      discovery: the targets that take browser data to list spec files, and run none.
     """
+    rules = native.existing_rules()
+    for target in discovery:
+        if target not in rules:
+            fail("e2e_population names %s in discovery, which is no target of //%s" % (target, native.package_name()))
+    closures = _closures(rules)
     entries = []
-    for target, attributes in native.existing_rules().items():
-        entry = _entry(target, attributes)
+    for target, attributes in rules.items():
+        if target in discovery:
+            continue
+        entry = _entry(target, attributes, closures)
         if entry:
             entries.append(entry)
     entries = sorted(entries, key = lambda entry: entry["label"])
@@ -179,6 +200,7 @@ def e2e_population(name, specs, on_demand):
         name = name,
         index = json.encode_indent(
             {
+                "discovery": ["//%s:%s" % (native.package_name(), target) for target in sorted(discovery)],
                 "specs": [
                     {
                         "reason": on_demand.get(spec),

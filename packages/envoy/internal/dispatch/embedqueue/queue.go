@@ -841,11 +841,16 @@ func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, li
 		return rows.Err()
 	}
 	if err := boundOnPool(ctx, deps, commitStatementTimeout, read, `
+		with locked as materialized (
+			select e.kind, e.id, v.embedding
+			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+lockedInKeyOrder+`
+		)
 		update embeddings e
-		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
+		set embedding = locked.embedding::vector, embedded_hash = e.content_hash, model = $5,
 		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		from locked where e.kind = locked.kind and e.id = locked.id
 		returning e.kind
 	`, kinds, ids, hashes, literals, deps.Embedder.Identity()); err != nil {
 		return 0, fmt.Errorf("commit embeddings: %w", err)
@@ -901,13 +906,18 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		deads[i] = dead
 	}
 	_, err := deps.Store.Pool.Exec(ctx, `
+		with locked as materialized (
+			select e.kind, e.id, v.attempts, v.confirmed_failures, v.next_attempt_at, v.dead
+			from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
+			  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+lockedInKeyOrder+`
+		)
 		update embeddings e
-		set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
-		    next_attempt_at = v.next_attempt_at, dead = v.dead,
-		    dead_model = case when v.dead then $8::text end
-		from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
-		  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		set attempt_count = locked.attempts, confirmed_failures = locked.confirmed_failures,
+		    next_attempt_at = locked.next_attempt_at, dead = locked.dead,
+		    dead_model = case when locked.dead then $8::text end
+		from locked where e.kind = locked.kind and e.id = locked.id
 	`, kinds, ids, hashes, attempts, confirmedFailures, nextAttempts, deads, deps.Embedder.Identity())
 	if err != nil {
 		slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows), "error", err)

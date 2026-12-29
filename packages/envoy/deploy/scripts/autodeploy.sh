@@ -8,7 +8,7 @@ COMPOSE_DIR="${COMPOSE_DIR:-$REPO/packages/envoy/deploy/compose}"
 BACKUPS="${BACKUPS:-/home/ubuntu/tmp/dispatch-backups}"
 IMAGE="${IMAGE:-ghcr.io/cybermonklabs/legion/envoy}"
 COMPOSE_FILE="$COMPOSE_DIR/dispatch.compose.yml"
-PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:16.11-alpine}"
+PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:18.7-alpine}"
 SCHEMA_READ_DEADLINE="${SCHEMA_READ_DEADLINE:-60}"
 
 case "$#" in
@@ -339,7 +339,7 @@ oauth_redirect_uri() {
   local port="$2"
   local host="${origin#http://}"
   host="${host#https://}"
-  curl -s -o /dev/null -w '%{redirect_url}' -H "Host: $host" "http://127.0.0.1:$port/auth/start" |
+  curl -s --max-time 15 -o /dev/null -w '%{redirect_url}' -H "Host: $host" "http://127.0.0.1:$port/auth/start" |
     python3 -c 'import sys, urllib.parse as u; query = u.parse_qs(u.urlparse(sys.stdin.read()).query); print(query.get("redirect_uri", [""])[0])'
 }
 
@@ -493,7 +493,7 @@ deploy() {
     roll_back_or_stop "$sha" "$previous" "$baseline" "$dispatchPort"
     return 1
   fi
-  redirect=$(oauth_redirect_uri "$origin" "$dispatchPort")
+  redirect=$(oauth_redirect_uri "$origin" "$dispatchPort") || redirect=""
   expected="$origin/auth/callback"
   if [[ "$redirect" != "$expected" ]]; then
     log "deployed $sha but the OAuth redirect_uri is '$redirect', expected '$expected' - login would break"

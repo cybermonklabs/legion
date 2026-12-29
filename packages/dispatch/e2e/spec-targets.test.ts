@@ -15,6 +15,7 @@ interface Spec {
 }
 
 interface Index {
+  readonly discovery: readonly string[];
   readonly specs: readonly Spec[];
   readonly targets: readonly Target[];
 }
@@ -35,4 +36,12 @@ test("each spec file runs in a target or names why none runs it", () => {
 test("each target runs a spec file in a project", () => {
   const empty = index.targets.filter((target) => !target.specs.length || !target.projects.length);
   expect(empty.map((target) => target.label)).toEqual([]);
+});
+
+test("a target that only lists spec files counts for no project and covers no spec file", () => {
+  const running = new Set([
+    ...index.targets.map((target) => target.label),
+    ...index.specs.flatMap((spec) => spec.targets),
+  ]);
+  expect(index.discovery.filter((label) => running.has(label))).toEqual([]);
 });

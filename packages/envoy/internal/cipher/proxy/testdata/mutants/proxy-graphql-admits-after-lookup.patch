@@ -2,8 +2,13 @@
 # must fail: TestGraphQLPolicyRefusesBeforeRepositoryLookup
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -532,3 +532,3 @@
- 		// Reject forbidden GraphQL requests before any installation spends a lookup.
--		graphQLPath := info.host == s.gitHubAPIHost && request.Path == "/graphql"
-+		graphQLPath := false && info.host == s.gitHubAPIHost && request.Path == "/graphql"
- 		if graphQLPath {
+@@ -447,3 +447,3 @@
+ 		// are refused before any installation spends a lookup.
+-		if _, why := proxyrules.Admit(rules, grant, request); why != "" {
++		if _, why := proxyrules.Admit(rules, grant, request); why != "" && request.Path != "/graphql" {
+ 			refuse(http.StatusForbidden, codeNotAllowed, why)
+@@ -455,3 +455,3 @@
+ 		}
+-		if operationRefused() {
++		if request.Path != "/graphql" && operationRefused() {
+ 			return

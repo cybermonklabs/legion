@@ -16,11 +16,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type heldPullRequests struct {
@@ -120,9 +122,9 @@ func mergedPullRequest(number int) map[string]string {
 	}
 }
 
-func deliveryConsumerInfo(t *testing.T, natsClient *bus.Client) *natsgo.ConsumerInfo {
+func deliveryConsumerInfo(t *testing.T, natsClient *envoybustest.Client) *natsgo.ConsumerInfo {
 	t.Helper()
-	info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the delivery consumer: %v", err)
 	}
@@ -604,10 +606,10 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 	natsClient := intakeTestClient(t)
 	wanted := deliveryConsumerConfig(tuningFor(t))
 	wanted.DeliverPolicy = natsgo.DeliverNewPolicy
-	if err := natsClient.JS().DeleteConsumer(bus.Stream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}
-	if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+	if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
@@ -646,10 +648,10 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 		t.Helper()
 		wanted := deliveryConsumerConfig(tuningFor(t))
 		wanted.DeliverPolicy = natsgo.DeliverNewPolicy
-		if err := natsClient.JS().DeleteConsumer(bus.Stream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Fatalf("delete the delivery durable: %v", err)
 		}
-		if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+		if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 			t.Fatalf("create the delivery durable: %v", err)
 		}
 		return wanted
@@ -713,7 +715,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOne(fake)
 	github := fake.newHoldingClient()
-	natsClient := intakeTestClient(t, bus.WithLogger(logger))
+	natsClient := intakeTestClient(t, envoybustest.WithLogger(logger))
 	hooked := make(chan struct{}, 8)
 	natsClient.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 		hooked <- struct{}{}
@@ -797,8 +799,27 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 			t.Errorf("the stop logged %q (%v)", message, record["error"])
 		}
 	}
+	waitFor(t, func() bool { return !holdLive(t, pool, intake.holder) }, func() string {
+		return "the stopped intake still holds the durable's hold"
+	})
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	tries := newHoldTries()
+	replacement := newIntake(tuningFor(t), intakeTestClient(t, envoybustest.WithLogger(logger)), pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	tries.on(replacement)
+	t.Cleanup(func() {
+		finalized := make(chan struct{})
+		go func() {
+			defer close(finalized)
+			replacement.waitFinalizers()
+		}()
+		moveTicks(t, tries.clock, intakeFlushWait, func() bool { return closedChannel(finalized) }, func() string {
+			return fmt.Sprintf("the replacement's finalizer has not returned; its hold clock stands at %s, with %v armed", tries.clock.Now(), tries.clock.Armed())
+		})
+	})
+	runIntake(t, replacement)
+	if !tries.first(t, "the replacement's first try") {
+		tries.untilDelivering(t, "the replacement to take the durable over")
+	}
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("2"), []string{"start 2", "end 2"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 2's events = %q, want %q: the next process handles the message published during the stop", events, want)
