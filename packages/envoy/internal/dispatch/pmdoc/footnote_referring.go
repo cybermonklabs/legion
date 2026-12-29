@@ -13,20 +13,7 @@ func DefinedFootnoteLabels(markdown string) []string {
 	if err != nil {
 		return nil
 	}
-	return FootnoteLabelsOf(doc)
-}
-
-func FootnoteLabelsOf(tree *Node) []string {
-	var labels []string
-	Walk(tree, func(node *Node) bool {
-		if node.Type == "footnote_definition" {
-			if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok && !slices.Contains(labels, label) {
-				labels = append(labels, label)
-			}
-		}
-		return true
-	})
-	return labels
+	return FootnoteDefinitionLabels(doc)
 }
 
 func referredLabels(markdown string, labels []string) []string {
@@ -74,7 +61,7 @@ func parseReferring(markdown string, labels []string, budget *WriteBudget, parse
 		return plain, err
 	}
 	if budget != nil && budget.definitions {
-		own := FootnoteLabelsOf(plain)
+		own := FootnoteDefinitionLabels(plain)
 		referred = slices.DeleteFunc(referred, func(label string) bool { return slices.Contains(own, label) })
 		if len(referred) == 0 {
 			return plain, nil
