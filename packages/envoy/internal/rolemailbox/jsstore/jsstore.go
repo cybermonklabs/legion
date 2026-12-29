@@ -48,9 +48,9 @@ func New(conn *nats.Conn) *Store {
 }
 
 // Check asks each stream whether it can hold role mail. It is an error if one is missing or would lose a
-// copy, if one says that it is another one or one of another number of streams, or if none of them answers.
-// A stream without a leader is none: its roles have to wait, and the others do not. What it says is judged
-// with each later answer.
+// copy, if one has no identity or says that it is another one or one of another number of streams, or if none
+// of them answers. A stream without a leader is none: its roles have to wait, and the others do not. What it
+// says is judged with each later answer.
 func (s *Store) Check(ctx context.Context) error {
 	var silent [topology.RoleMailStreams]error
 	var group errgroup.Group
@@ -102,11 +102,7 @@ func (s *Store) Identity(ctx context.Context, of rolemailbox.Name) (string, erro
 	if err != nil {
 		return "", err
 	}
-	identity := a.Config.Metadata[bus.StreamIDMetadataKey]
-	if identity == "" {
-		return "", fmt.Errorf("%w: stream %s has no %s", rolemailbox.ErrTryAgain, at.name, bus.StreamIDMetadataKey)
-	}
-	return identity, nil
+	return a.Config.Metadata[bus.StreamIDMetadataKey], nil
 }
 
 // Put implements rolemailbox.Store. It lists the subject before it writes: a leader that cannot open the block
@@ -219,15 +215,17 @@ func (a answer) isFor(asked string) bool {
 }
 
 type config struct {
-	Subjects             []string          `json:"subjects"`
-	Metadata             map[string]string `json:"metadata"`
-	MaxAge               time.Duration     `json:"max_age"`
-	Discard              string            `json:"discard"`
-	MaxMsgsPerSubject    int64             `json:"max_msgs_per_subject"`
-	DiscardNewPerSubject bool              `json:"discard_new_per_subject"`
-	AllowRollup          bool              `json:"allow_rollup_hdrs"`
-	DenyPurge            bool              `json:"deny_purge"`
-	Retention            string            `json:"retention"`
+	Subjects             []string                     `json:"subjects"`
+	Metadata             map[string]string            `json:"metadata"`
+	MaxAge               time.Duration                `json:"max_age"`
+	Discard              string                       `json:"discard"`
+	MaxMsgsPerSubject    int64                        `json:"max_msgs_per_subject"`
+	DiscardNewPerSubject bool                         `json:"discard_new_per_subject"`
+	AllowRollup          bool                         `json:"allow_rollup_hdrs"`
+	DenyPurge            bool                         `json:"deny_purge"`
+	Retention            string                       `json:"retention"`
+	AllowMsgTTL          bool                         `json:"allow_msg_ttl"`
+	SubjectTransform     *nats.SubjectTransformConfig `json:"subject_transform"`
 }
 
 var errUnfit = errors.New("the stream cannot hold role mail")
@@ -255,6 +253,12 @@ func (s *stream) judge(c config) error {
 		return fmt.Errorf("%w: %s lets no message end (deny_purge)", errUnfit, s.name)
 	case c.Retention != "limits":
 		return fmt.Errorf("%w: %s keeps a message only while a consumer waits for it (retention %s)", errUnfit, s.name, c.Retention)
+	case c.AllowMsgTTL:
+		return fmt.Errorf("%w: %s lets an unread message end by itself (allow_msg_ttl)", errUnfit, s.name)
+	case c.SubjectTransform != nil:
+		return fmt.Errorf("%w: %s stores a message on another subject than its own (subject_transform)", errUnfit, s.name)
+	case c.Metadata[bus.StreamIDMetadataKey] == "":
+		return fmt.Errorf("%w: %s has no %s", errUnfit, s.name, bus.StreamIDMetadataKey)
 	}
 	return nil
 }

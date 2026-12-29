@@ -105,3 +105,42 @@ func TestTheLastValueReadRefusesAnAnswerForAnotherSubject(t *testing.T) {
 		})
 	}
 }
+
+func TestListSubjectsAndNextValueRefuseASubjectOutsideTheirFilter(t *testing.T) {
+	const (
+		otherValue = `{"message":{"subject":"t.a","seq":8,"data":"eQ=="}}`
+		value      = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
+		otherPage  = `{"total":2,"state":{"subjects":{"s.b":1,"t.a":1}},"cluster":{"leader":"n1"}}`
+		first      = `{"total":2,"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		second     = `{"total":2,"state":{"subjects":{"s.b":1}},"cluster":{"leader":"n1"}}`
+	)
+	next := func(ctx context.Context, api bus.JetStreamAPI) ([]string, error) {
+		got, err := bus.NextValue(ctx, api, "S", "s.*", 1)
+		if err != nil {
+			return nil, err
+		}
+		return []string{got.Subject}, nil
+	}
+	list := func(ctx context.Context, api bus.JetStreamAPI) ([]string, error) {
+		return bus.ListSubjects(ctx, api, "S", "s.*")
+	}
+	for name, row := range map[string]struct {
+		read    func(context.Context, bus.JetStreamAPI) ([]string, error)
+		answers answers
+		want    []string
+		err     error
+	}{
+		"one other value":       {next, answers{otherValue, value}, []string{"s.a"}, nil},
+		"two other values":      {next, answers{otherValue, otherValue}, nil, bus.ErrOtherSubject},
+		"one other first page":  {list, answers{otherPage, first, second}, []string{"s.a", "s.b"}, nil},
+		"one other second page": {list, answers{first, otherPage, second}, []string{"s.a", "s.b"}, nil},
+		"two other pages":       {list, answers{first, otherPage, otherPage}, nil, bus.ErrOtherSubject},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := row.read(t.Context(), bus.JetStreamAPI{Requests: &row.answers})
+			require.ErrorIs(t, err, row.err)
+			require.Equal(t, row.want, got)
+			require.Empty(t, row.answers)
+		})
+	}
+}

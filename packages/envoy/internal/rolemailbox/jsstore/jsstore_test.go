@@ -353,6 +353,8 @@ func TestWhatTheServerRefuses(t *testing.T) {
 	if identity, err := store.Identity(t.Context(), mailboxAB); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a stream without an identity calls itself %q, %v", identity, err)
 	}
+	config.Metadata = streamConfig(ofAB, 1).Metadata
+	testnats.UpdateStream(t, jetStream(t, conn), config)
 	for name, body := range map[string]int{"the stream's limit": 2_000, "the server's limit": int(conn.MaxPayload()) + 1} {
 		if err := store.Put(t.Context(), subject, nil, make([]byte, body)); !errors.Is(err, rolemailbox.ErrTooLarge) {
 			t.Errorf("%s: %v", name, err)

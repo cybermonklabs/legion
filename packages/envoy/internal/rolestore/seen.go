@@ -20,7 +20,7 @@ var errOlder = errors.New("the leader names an older lease than this process has
 // of each role, and the newest good record of each group (roles.GroupMemory). A server that searches wrongly can
 // name an older record of a key, or none, and says nothing of it. A deletion leaves nothing behind, so a lease
 // that is not there any more has to show by itself that it may be gone (rolelease.Lease.MayBeGone). A lease that
-// this release cannot decode is not remembered.
+// this release cannot decode is not remembered, and takes nothing from what was seen before it.
 //
 // It forgets the leases when the record of a group notes a later loss or restore, and after 50 minutes without a
 // whole copy of them: a role can have been released and its lease deleted by then. A bucket that is made again
@@ -111,7 +111,7 @@ func (s *Seen) saw(key string, seen sight, record roleservice.Record) {
 	case now.revision > max(seen.revision, record.Revision):
 	case read.revision > 0:
 		s.leases[key] = read
-	default:
+	case !record.Found:
 		delete(s.leases, key)
 	}
 }

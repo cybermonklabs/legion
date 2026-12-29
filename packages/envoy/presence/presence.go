@@ -108,6 +108,12 @@ func (e PresenceEntry) Age(now time.Time) time.Duration {
 
 // ReadSession reads the records of the session sid from the stream's leader.
 //
+// A session that changes its process stores the new process's record before the old one's is stopped.
+// So where a key was stopped, or left, after the keys were listed, the session may hold a newer record
+// under a key that the list does not name, or that was read before it was stored: the keys are listed
+// again, and each is read again. A marker up to the list's last sequence calls for no new list, since
+// the stream's info takes that sequence before it takes the keys.
+//
 // Only an answer with Present false and no error says that the session has no record. An error says
 // nothing about the session: it is a *Refused where the same read would fail again, for an id of
 // another form, a missing bucket or a missing right, and an *Outage for every other failure.

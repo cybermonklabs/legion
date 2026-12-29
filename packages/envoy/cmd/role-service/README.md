@@ -94,6 +94,7 @@ Move in this order, so that each program finds what it uses:
 A release of the role service can need a right that only the auth service of the same release gives.
 So bring the auth service to a new release before the role service, also where the role service runs already, and take the role service back before the auth service.
 The other way round, NATS refuses the message that tells a holder that mail waits, and the holder finds its mail only when it reads next.
+From the release before the suspend marks to this one, that step takes from the old role service the right to its stream of role mail, so the old one answers `unavailable` until the new one runs, and nobody calls it before the first group moves.
 
 Go back in the other order:
 
@@ -132,7 +133,7 @@ It hands no send to a listener then: only the stores say which side serves a rol
 
 Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
 Stream `<n>` takes `notifications.envoy.mailbox.role.<n>.>` and no other subject, and its metadata says which one it is and that they are four (`topology.RoleMailStream`).
-The service does not start on a stream with other subjects, without that metadata or with another count: it could lose a message.
+The service does not start on a stream with other subjects, without that metadata, with another count or without an `envoy_stream_id`, nor on one with `allow_msg_ttl` or a `subject_transform`: it could lose a message.
 While one of them has no leader, a send, a page and a receipt hear `unavailable` for the roles whose mail lies there.
 A claim and the question who holds the role need no mail, and every other role is served.
 A minute pass does its work for the others and is not whole.
@@ -283,6 +284,8 @@ So an owner starts a process only once the last one has ended.
 While nobody can read the mark, a new process hears `unavailable` as long as the last one counts as live.
 While nobody can read it and its owner has the answer `none`, a claim of one more role hears `unavailable` too, since the role could get lost while the agent sleeps.
 A role that the agent has handed back is free again once the mark has ended and 5 minutes have passed since the hand-back.
+In the answer of `successors` a session whose mark stands is `unresponsive` once it is silent, and never `gone`, and the whole answer is `unavailable` while nobody can read such a mark.
+A mark that is missing because its store was lost does not show there, since a link names no owner.
 
 The service answers each mark that stands under `roles.<owner>.<session>` in the bucket `envoy_role_succession`:
 
@@ -360,7 +363,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `refused`, `forbidden_caller` | The caller's `authority` is at fault, or the caller has no right to send at all, as with a read-only or an approve-only scope. The log's `error`, where there is one, names the member at fault or says that the authority is not this caller's. | Without an `error`: give the caller the right to send, if it should have it. With one: correct the row of a daemon in `ENVOY_ROLE_TRUSTED_SCOPES`, or bring the caller's program and this service to releases that know the same members. |
 | `refused`, `topic_not_in_project` | The caller may send, but not to this project. | Name this project in the caller's token or entry, if it should send there. |
 | `refused`, `sender_mismatch` | A session named another session as the source. | Look at that session's program. |
-| `refused`, `forbidden_mode` | The holder does not take the message's delivery mode. | Nothing here. |
+| `refused`, `forbidden_mode` | The listener that serves the role answered that its holder does not take the message's delivery mode. Where this service serves the role, it stores such a message. | Nothing here. |
 | `refused`, `too_large` | The message does not fit. | Nothing here. The caller sends less. |
 | `refused`, `key_taken` | Another sender's message has this id. | Nothing here. The caller uses a new id. |
 
@@ -373,7 +376,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
 | `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one that a suspended holder may see. A message counts also while Dispatch does not say whether its project is private. The owner of the agent reads `waits` and starts the agent, so above a few minutes, look at the owner. Above an hour the alert `envoy_suspended_role_mail_waits` fires (`alerts/README.md`). |
 | `envoy_role_service_marks_read` | 1 while the last pass could read every suspend mark, else 0. The log names each mark that cannot be read. |
-| `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
+| `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. A role whose lease is lost counts by the key that keeps it for its suspended holder. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
 | `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. An older lease can also come right by itself. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |

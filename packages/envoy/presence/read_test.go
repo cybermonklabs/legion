@@ -83,26 +83,28 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 			asked, err = presence.Write(ctx, r.conn, record.SessionID, record)
 			require.NoError(t, err)
 		}
-		readAfter := func(others int) (presence.SessionPresence, error) {
-			relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET."+presenceStream, func(request []byte) ([]byte, error) {
-				if others == 0 {
-					return request, nil
-				}
-				others--
-				return bytes.Replace(request, []byte("ses_asked"), []byte("ses_other"), 1), nil
-			})
-			conn, _ := connectSeed(t, relay.URL(), readerSeed)
-			js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-			require.NoError(t, err)
-			return presence.ReadSession(ctx, js, "ses_asked")
+		for _, api := range []string{"STREAM.INFO.", "STREAM.MSG.GET."} {
+			readAfter := func(others int) (presence.SessionPresence, error) {
+				relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API."+api+presenceStream, func(request []byte) ([]byte, error) {
+					if others == 0 {
+						return request, nil
+					}
+					others--
+					return bytes.Replace(request, []byte("ses_asked"), []byte("ses_other"), 1), nil
+				})
+				conn, _ := connectSeed(t, relay.URL(), readerSeed)
+				js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+				require.NoError(t, err)
+				return presence.ReadSession(ctx, js, "ses_asked")
+			}
+			session, err := readAfter(1)
+			require.NoError(t, err, api)
+			require.Len(t, session.Entries, 1, api)
+			require.Equal(t, asked, session.Entries[0].Revision, "the revision of ses_asked after one answer of %s for ses_other", api)
+			_, err = readAfter(2)
+			var outage *presence.Outage
+			require.ErrorAs(t, err, &outage, api)
 		}
-		session, err := readAfter(1)
-		require.NoError(t, err)
-		require.Len(t, session.Entries, 1)
-		require.Equal(t, asked, session.Entries[0].Revision)
-		_, err = readAfter(2)
-		var outage *presence.Outage
-		require.ErrorAs(t, err, &outage)
 	})
 
 	t.Run("a session id at the native session-id bound reads its entry, and one a byte past it is refused", func(t *testing.T) {

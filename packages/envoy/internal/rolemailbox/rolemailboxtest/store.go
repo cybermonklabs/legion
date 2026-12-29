@@ -36,7 +36,7 @@ func partOf(subject string) topology.RoleMailStream {
 	return topology.RoleMailStreamOf(project, role)
 }
 
-// NewStore returns an empty store that stamps each message with now and has room for so many bytes.
+// NewStore returns an empty store that stamps each message with now and has room for so many bytes in each part.
 func NewStore(now func() time.Time, room int) *Store {
 	return &Store{now: now, room: room, messages: map[string]rolemailbox.Copy{}, broken: map[string]bool{}}
 }
@@ -140,7 +140,9 @@ func (s *Store) Put(ctx context.Context, subject string, meta map[string]string,
 	}
 	used := len(subject) + len(body)
 	for held, m := range s.messages {
-		used += len(held) + len(m.Body)
+		if partOf(held) == partOf(subject) {
+			used += len(held) + len(m.Body)
+		}
 	}
 	if used > s.room {
 		return rolemailbox.ErrFull

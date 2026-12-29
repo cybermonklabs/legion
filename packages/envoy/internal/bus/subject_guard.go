@@ -20,6 +20,19 @@ var ErrUnreadableSubject = errors.New("the stream's leader lists a message on th
 // for. Nothing is known then of the one that it asked for.
 var ErrOtherSubject = errors.New("the stream's leader answered for another subject")
 
+// AskTwice asks once more where an answer does not fit what was asked for: a server can mix two answers up. After
+// two that do not fit it returns ErrOtherSubject.
+func AskTwice[A any](ask func() (A, error), fits func(A) bool) (A, error) {
+	for range 2 {
+		answer, err := ask()
+		if err != nil || fits(answer) {
+			return answer, err
+		}
+	}
+	var none A
+	return none, ErrOtherSubject
+}
+
 type UnreadableSubjectError struct {
 	Stream, Subject string
 }
@@ -154,18 +167,17 @@ func listedValueOnce(ctx context.Context, api JetStreamAPI, stream, subject stri
 }
 
 func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string) (bool, error) {
-	for range 2 {
-		info, err := leaderInfo(ctx, api, stream, struct {
+	page, err := listedUnder(ctx, api, stream, subject, 0)
+	return page.State.Subjects[subject] > 0, err
+}
+
+func listedUnder(ctx context.Context, api JetStreamAPI, stream, filter string, offset int) (leaderAnswer, error) {
+	return AskTwice(func() (leaderAnswer, error) {
+		return leaderInfo(ctx, api, stream, struct {
 			SubjectsFilter string `json:"subjects_filter"`
-		}{subject})
-		if err != nil {
-			return false, err
-		}
-		if SubjectContainsAll(subject, info.State.Subjects) {
-			return info.State.Subjects[subject] > 0, nil
-		}
-	}
-	return false, ErrOtherSubject
+			Offset         int    `json:"offset,omitempty"`
+		}{filter, offset})
+	}, func(page leaderAnswer) bool { return SubjectContainsAll(filter, page.State.Subjects) })
 }
 
 func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expectedLastSubjectSeq uint64) (A, error)) (A, error) {

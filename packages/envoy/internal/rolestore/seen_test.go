@@ -1,6 +1,7 @@
 package rolestore_test
 
 import (
+	"bytes"
 	"log/slog"
 	"strings"
 	"sync"
@@ -89,6 +90,21 @@ func TestWhatAProcessKnowsOfALease(t *testing.T) {
 		s := newMemoryScene(t, r)
 		s.writesTheNewer()
 		s.hidesTheNewest()
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
+	})
+	t.Run("an older one is refused also after a newer one that this release cannot decode", func(t *testing.T) {
+		s := newMemoryScene(t, r)
+		s.writesTheNewer()
+		newer := s.last(t, leasesStream)
+		later := []byte(`{"v":2,"what":"a later release wrote"}`)
+		r.put(t, bus.RoleLeasesBucket, role, later)
+		if record, err := s.stores.Leases.Read(t.Context(), role); err != nil || !bytes.Equal(record.Value, later) {
+			t.Fatalf("the lease of a later release is read as %+v (%v)", record, err)
+		}
+		s.hidesTheNewest()
+		if err := s.js.DeleteMsg(leasesStream, newer); err != nil {
+			t.Fatal(err)
+		}
 		s.refuses(s.stores.Leases.Read(t.Context(), role))
 	})
 	t.Run("an older one is refused since another call wrote the newer one between two tries", func(t *testing.T) {

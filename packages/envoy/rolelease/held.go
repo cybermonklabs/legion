@@ -78,6 +78,13 @@ func (p Presence) State(now time.Time) native.HolderState {
 	return native.HolderLive
 }
 
+// Shown is how a native session counts for everybody else at this time, without regard to a role, empty if nobody
+// can say. A session whose suspend mark stands is not gone, however long it is silent.
+func Shown(p Presence, m Mark, now time.Time) native.HolderState {
+	f := Facts{Lease: Lease{Holder: &Holder{}}, Mark: m, Presence: p, Now: now}
+	return Held{State: f.state(), Suspended: m.Stands}.shown()
+}
+
 // WantsKey says that the key of a suspended role decides who holds the role: there is no lease, or the mark is
 // gone without a word of its end while its agent is silent.
 func (f Facts) WantsKey() bool {

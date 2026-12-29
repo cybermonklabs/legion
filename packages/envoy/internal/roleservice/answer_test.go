@@ -303,6 +303,15 @@ func TestAPassThatTellsNoOwnerIsNotWhole(t *testing.T) {
 	}
 }
 
+func TestAPassAnswersTheMarksThatItKnowsWithoutTheListOfTheAnswers(t *testing.T) {
+	s := newPassScene(t)
+	suspendedAgent(s)
+	if err := s.on(storetest.Around(s.world.Stores(), refuses("Links.Keys "+rolelease.AnswerKeys))).Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot list the answers is whole")
+	}
+	s.hears("a mark that the pass knows", native.AnswerStateNone)
+}
+
 func TestAMessageChangesTheAnswerWithNoPass(t *testing.T) {
 	s := newPassScene(t)
 	s.quiet()
@@ -601,6 +610,13 @@ func TestTheSignalOfTheRolesThatAreHeldBack(t *testing.T) {
 	s.world.Mark(markOfA, standing)
 	s.pass()
 	s.wants(heldBackSeries+`{owner="owner-1"}`, 1)
+	s.world.LoseMarks("owner-1")
+	s.pass()
+	s.wants(heldBackSeries+`{owner="owner-1"}`, 2)
+	s.world.Leases.Lose()
+	s.pass()
+	s.wants(heldBackSeries+`{owner="owner-1"}`, 1)
+	s.wants(heldBackSeries+`{owner="owner-2"}`, 0)
 	s.world.LoseMarks()
 	s.pass()
 	s.wants(heldBackSeries+`{owner="owner-1"}`, 0)

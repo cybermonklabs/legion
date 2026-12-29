@@ -593,7 +593,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The role service tells the owner of a suspend mark whether role mail waits, in the key `roles.<owner>.<session>` beside the keys of suspended roles.
   The owner freezes the agent on `none` and starts it on `waits`, so a doubt gives neither, and `waits` stays as long as its mark.
   A mark whose value cannot be read or decoded turns `none` into `waits`: its agent would else sleep on beside an old answer.
-  `none` rests on four things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, both groups are on the service's side and not about to leave it, and no leases were lost within one live window.
+  `none` rests on five things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, both groups are on the service's side and not about to leave it, no leases were lost within one live window, and the mark was set at least 10 seconds after the last restore of the mail or the links.
   `waits` rests on the mail of the roles that name this owner alone: the time in it would else tell one owner when mail came for another one's agent.
   So a role that names another owner ends a `none` without a word of mail: nobody else would wake the agent for it.
 
