@@ -64,6 +64,9 @@ func (s Store) WriteIndex(ctx context.Context, bucket, repo string, repositoryID
 	if err := validateIndexEntries(index, repositoryID); err != nil {
 		return err
 	}
+	if err := validateIndexObjectNames(repo, repositoryID, index); err != nil {
+		return err
+	}
 	if index.Engine.Settings == nil {
 		index.Engine.Settings = map[string]string{}
 	}

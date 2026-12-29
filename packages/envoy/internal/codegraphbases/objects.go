@@ -92,6 +92,11 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 	if err := validateIndexEntries(index, repositoryID); err != nil {
 		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
+	if !skipInvalidGenerations {
+		if err := validateIndexObjectNames(repo, repositoryID, index); err != nil {
+			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+		}
+	}
 	return index, generation, len(index.Entries) == len(stored.Entries), nil
 }
 
@@ -230,6 +235,19 @@ func validateIndexEntries(index Index, repositoryID int64) error {
 	for _, retired := range index.Retired {
 		if !ValidGeneration(retired.Generation) || retired.RunSequence <= 0 || retired.LeftAt.IsZero() {
 			return fmt.Errorf("%w: incomplete retirement %q", ErrObjectIntegrity, retired.Generation)
+		}
+	}
+	return nil
+}
+
+func validateIndexObjectNames(repo string, repositoryID int64, index Index) error {
+	for _, entry := range index.Entries {
+		prefix, err := GenerationPrefix(repo, repositoryID, index.Engine.Hash, entry.Generation)
+		if err != nil {
+			return err
+		}
+		if entry.Manifest.Object != prefix+"manifest.json" || entry.Database.Object != prefix+"codegraph.db.zst" {
+			return fmt.Errorf("%w: manifest or database object name does not match generation %s", ErrObjectIntegrity, entry.Generation)
 		}
 	}
 	return nil
