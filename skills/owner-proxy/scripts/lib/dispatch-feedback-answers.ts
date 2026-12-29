@@ -5,21 +5,16 @@ import {
   feedbackActor,
   readAct,
 } from "./dispatch-feedback-act.ts";
+import { type AnswerValue, readAnswerValue, sameAnswer } from "./dispatch-feedback-answer-value.ts";
 import {
   type DispatchRead,
   instant,
   integer,
   type JsonObject,
-  list,
   object,
   readAnswerEvents,
   text,
 } from "./dispatch-feedback-read.ts";
-
-interface AnswerValue {
-  selected: string[];
-  text: string | null;
-}
 
 interface AnswerFeedbackBase extends DispatchFeedbackStamp {
   askId: string;
@@ -68,30 +63,13 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
       owner.issue == null ? null : text(object(owner.issue, "answer issue").key, "issue key"),
     answerInstant: instant(answer.at, "answer time"),
     user,
-    answer: {
-      selected: list(answer.selected, "answer selected").map((label) =>
-        text(label, "option label")
-      ),
-      text: answer.text === null ? null : text(answer.text, "answer text"),
-    },
+    answer: readAnswerValue(answer),
     stamp: {
       at: text(row.at, "answer event time"),
       actor: legacyToken === null ? feedbackActor(user, act, sources, { eventId }) : "other",
       act: act ?? legacyToken,
     },
   };
-}
-
-function sameAnswer(left: AnswerValue, right: AnswerValue): boolean {
-  const leftText = left.text?.trim() ? left.text : null;
-  const rightText = right.text?.trim() ? right.text : null;
-  const leftOptions = new Set(left.selected);
-  const rightOptions = new Set(right.selected);
-  return (
-    leftText === rightText &&
-    leftOptions.size === rightOptions.size &&
-    left.selected.every((label) => rightOptions.has(label))
-  );
 }
 
 function feedbackBase(original: AnswerRow) {
