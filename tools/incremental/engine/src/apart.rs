@@ -9,6 +9,9 @@
 //! open is not in that table: a copy of a handle would keep a pipe from its end, and a lock of `flock(2)` or the space of a
 //! removed file from being free after the host closed it.
 //!
+//! A host can start a thread for each piece of its work. A companion has nothing of the thread that it reads for, so the
+//! next one gets it where that ended.
+//!
 //! Where the system gives a thread no table of its own, a file that the process has open has no answer, and no other thread
 //! may open it in the moment between that look and the end of the reading.
 
@@ -21,6 +24,7 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// How a thread reads files.
@@ -36,7 +40,43 @@ pub enum Opens {
 
 thread_local! {
     static OPENS: Cell<Opens> = const { Cell::new(Opens::Apart) };
-    static COMPANION: RefCell<Option<Result<Companion, String>>> = const { RefCell::new(None) };
+    static COMPANION: RefCell<Option<Result<Lent, String>>> = const { RefCell::new(None) };
+}
+
+/// The companions of threads that ended.
+static IDLE: Mutex<Vec<Companion>> = Mutex::new(Vec::new());
+
+/// So many of them wait for the next thread. The others end.
+const MOST_IDLE: usize = 16;
+
+/// The companion of a thread for as long as that runs.
+struct Lent(ManuallyDrop<Companion>);
+
+impl Lent {
+    /// One that waits, or a new one.
+    fn get() -> io::Result<Self> {
+        // The lock is only tried: in the copy after a `fork(2)` it can be held by a thread that is not there.
+        while let Some(companion) = IDLE.try_lock().ok().and_then(|mut idle| idle.pop()) {
+            // That copy has the list of its parent too, and not the threads.
+            if companion.is_of_this_process() {
+                return Ok(Self(ManuallyDrop::new(companion)));
+            }
+        }
+        Companion::start().map(|companion| Self(ManuallyDrop::new(companion)))
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        // SAFETY: nothing uses it after this.
+        let companion = unsafe { ManuallyDrop::take(&mut self.0) };
+        if companion.is_of_this_process()
+            && let Ok(mut idle) = IDLE.try_lock()
+            && idle.len() < MOST_IDLE
+        {
+            idle.push(companion);
+        }
+    }
 }
 
 /// Says how this thread reads files from now on.
@@ -53,11 +93,11 @@ pub fn apart<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) 
         Opens::Apart => {
             let mut read = Some(read);
             let found = COMPANION.with_borrow_mut(|companion| {
-                if companion.as_ref().is_none_or(|one| one.as_ref().is_ok_and(|one| !one.is_of_this_process())) {
-                    *companion = Some(Companion::start().map_err(|error| error.to_string()));
+                if companion.as_ref().is_none_or(|one| one.as_ref().is_ok_and(|one| !one.0.is_of_this_process())) {
+                    *companion = Some(Lent::get().map_err(|error| error.to_string()));
                 }
                 match companion.as_ref() {
-                    Some(Ok(companion)) => Ok(companion.run(read.take())),
+                    Some(Ok(companion)) => Ok(companion.0.run(read.take())),
                     Some(Err(why)) => Err(why.clone()),
                     None => Err(String::new()),
                 }
@@ -98,7 +138,7 @@ fn is_open_here(path: &Path) -> io::Result<bool> {
 
 type Work = Box<dyn FnOnce() + Send>;
 
-/// A thread with its own table of open files. It ends with the thread that it reads for.
+/// A thread with its own table of open files. It ends when this is dropped.
 struct Companion {
     /// Another process has a copy of this after a `fork(2)`, and not the thread.
     process: u32,
