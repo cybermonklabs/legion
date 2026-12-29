@@ -125,7 +125,8 @@ export interface NatsTokenFunctions {
   readonly drop: (token: NatsToken) => void;
 }
 
-function sharedTokenFunctions(
+/** @internal */
+export function sharedTokenFunctions(
   env: BrokerEnvironment,
   session: BrokerSessionName | undefined
 ): NatsTokenFunctions {
