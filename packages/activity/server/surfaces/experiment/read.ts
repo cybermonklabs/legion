@@ -326,13 +326,14 @@ export function perProofOf(
 /**
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
- * `configuration` gives the project of the scoped merge facts read.
+ * `configuration` gives the project of the scoped merge facts read. The canonical cost carries
+ * the amount used by the item and the exact micro-dollars available to server consumers.
  */
-export function readExperiment(
+export function readExperimentWithCost(
   db: Database,
   read: ExperimentRead,
   configuration: ExperimentConfiguration
-): Experiment {
+) {
   const { scope } = read.receipt;
   if (scope.kind !== "experiments")
     throw new HttpError(400, "experiment_scope", "Select one or more experiments.");
@@ -718,7 +719,7 @@ export function readExperiment(
   const roundedCost =
     costReason === null
       ? canonicalCost([...costs.values()].reduce((sum, value) => sum + value, 0))
-      : { micros: null, reason: costReason };
+      : { displayed: null, micros: null, reason: costReason };
   const costTotal: Total =
     roundedCost.micros === null
       ? { value: null, reason: roundedCost.reason }
@@ -831,7 +832,7 @@ export function readExperiment(
       : totalParts === null
         ? { value: null, reason: staleWork ?? "no work of the window's sessions is recorded" }
         : { value: Math.round(totalParts.work), reason: null };
-  return {
+  const item: Experiment = {
     receipt: read.receipt,
     graded,
     delivered: merges.delivered,
@@ -869,6 +870,16 @@ export function readExperiment(
     },
     notes,
   };
+  return { item, canonicalCost: roundedCost };
+}
+
+/** Read the public Experiment item. */
+export function readExperiment(
+  db: Database,
+  read: ExperimentRead,
+  configuration: ExperimentConfiguration
+): Experiment {
+  return readExperimentWithCost(db, read, configuration).item;
 }
 
 /**

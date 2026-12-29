@@ -345,6 +345,48 @@ describe("whether the window's tool time and model cost are read", () => {
   });
 });
 
+test.each([
+  ["positive half-micro-dollar", 0.0000005, 0.000001, 1n],
+  ["negative half-micro-dollar", -0.0000005, -0.000001, -1n],
+  ["one micro-dollar", 0.000001, 0.000001, 1n],
+  ["positive precision limit", 2 ** 33, 2 ** 33, null],
+  ["negative precision limit", -(2 ** 33), -(2 ** 33), null],
+] as const)("native item canonical cost for %s", (_case, usd, displayed, micros) => {
+  using model = experimentModel();
+  model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  prepared(model, experimentSurface, "g", day.to);
+  costHour(model, measured, day.from, usd);
+
+  const result = withSelection(model, selection, (selected) =>
+    experimentRead.readExperimentWithCost(model.db, selected, { project: fixtureProject })
+  );
+  expect(result.canonicalCost.displayed).toBe(displayed);
+  expect(result.canonicalCost.micros).toBe(micros);
+  const { reason } = result.canonicalCost;
+  expect(reasonKind(reason)).toBe(micros === null ? "string" : null);
+  expect(result.item.cost).toEqual({
+    usd: micros === null ? null : displayed,
+    usdReason: reason,
+    unpriced: 0,
+    uncosted: 0,
+  });
+});
+
+test("native item canonical cost without a calls read", () => {
+  using model = experimentModel();
+  const { item, canonicalCost } = withSelection(model, selection, (selected) =>
+    experimentRead.readExperimentWithCost(model.db, selected, { project: fixtureProject })
+  );
+  expect(item.cost).toBeNull();
+  if (item.tools.state !== "notRead")
+    throw new Error("Expected calls without a read to be unknown.");
+  expect(canonicalCost).toEqual({
+    displayed: null,
+    micros: null,
+    reason: item.tools.reason,
+  });
+});
+
 test("fractional comparison bounds retain the whole work hours inside them", () => {
   using model = experimentModel();
   model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
