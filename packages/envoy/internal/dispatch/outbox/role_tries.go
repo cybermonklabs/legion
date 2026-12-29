@@ -90,10 +90,11 @@ func pastRoleLimit(triedFor float64, since time.Duration) bool {
 }
 
 func (e *batchEvent) pastRoleLimit(role string, now time.Time) bool {
-	triedFor, tried := e.roleTriedFor[role]
-	return tried && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(triedFor, now.Sub(e.readAt))
+	triedFor := e.roleSends[role].TriedFor
+	return triedFor != nil && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(*triedFor, now.Sub(e.readAt))
 }
 
+<<<<<<< 5768200522481e16d2de1ea3bcde36e7d777f506
 const roleTriedForSQL = `(select jsonb_object_agg(r.addressee, extract(epoch from now() - r.first_tried_at))
 	        from event_recipients r
 	        where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindRole + `' and r.first_tried_at is not null)`
@@ -112,6 +113,11 @@ var roleRowSQL = `(values (true)) one
 				select r.* from event_recipients r where ` + roleRowsSQL("$1", "$2::text") + `
 				order by r.addressee = $2::text desc, r.first_tried_at limit 1
 			) r on true`
+=======
+const roleRowSQL = `(values (true)) one
+			left join event_recipients r on r.event_id = $1 and r.addressee_kind = '` + model.RecipientKindRole + `'
+			  and md5(r.addressee) = md5($2) and r.addressee = $2`
+>>>>>>> refs/keep/fen9
 
 func readRoleTries(ctx context.Context, tx pgx.Tx, eventID int64, role string, firstTryUnknown bool) (first time.Time, doubt bool, reason string, err error) {
 	var tried pgtype.Timestamptz

@@ -33,7 +33,7 @@ type pendingEvent struct {
 	failureLog   string
 	record       *recordIssue
 	asksUnfollow bool
-	roleTriedFor map[string]float64
+	roleSends    map[string]roleSends
 	readAt       time.Time
 	// earlierTrace is that a batch before this one may have tried a copy of the event. owed_keys
 	// tells nothing of that: a record writes it for an event that its batch only read too.
@@ -118,7 +118,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `, ` + roleTriedForSQL + `,
+	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `, ` + roleSendsSQL + `,
 	       e.attempt_count <> 0 or coalesce(cardinality(e.published_destinations), 0) <> 0
 	           or coalesce(e.refused_destinations, '{}'::jsonb) <> '{}'::jsonb
 	from ranked r
@@ -207,7 +207,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&recordProject,
 			&item.marked,
 			&recorded,
-			&item.roleTriedFor,
+			&item.roleSends,
 			&item.earlierTrace,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)

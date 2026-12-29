@@ -73,8 +73,10 @@ type Answer struct {
 	// EventID is the event id of the stored message, for Delivered and Stored. It can be that of an
 	// earlier try, and an expiry notice names this one and not the envelope's.
 	EventID string
-	// Holder is the session that has the message, or empty where Envoy does not name it.
-	Holder string
+	// Holder is the session that has the message, or empty where Envoy does not name it. HolderEpoch is
+	// the epoch under which it holds the role, 0 where Envoy gives none.
+	Holder      string
+	HolderEpoch uint64
 	// Reason is Envoy's own word for Refused, Unavailable or EndedByEnvoy, or the word that
 	// StatusAnswer gives a bare 400, or empty where there is none.
 	Reason string
@@ -257,7 +259,8 @@ type Account struct {
 }
 
 // End is a send that ended undelivered, for the comment that tells of it. It names an event's copy by
-// EventID, or the Attempts of Post that ended together.
+// EventID, or the Attempts of Post that ended together. SentTo is the session that Envoy handed the post
+// to before it ended, or empty where there was none.
 type End struct {
 	Role       string
 	Known      Account
@@ -265,6 +268,7 @@ type End struct {
 	FirstTried time.Time
 	Post       listenerwire.DispatchPost
 	Attempts   []int
+	SentTo     string
 }
 
 // TellAnswer is Tell for a try that got an answer. An EndedByEnvoy answer says how the message ended,
@@ -296,6 +300,12 @@ func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 		return Tell(kept, contracts.KeptForwardUnconfirmedCause)
 	}
 	return Tell(kept, Words(expired))
+}
+
+// TellFinalNotice is TellAnswer for a notice that Envoy's role service ended a message for good. The notice
+// and an EndedByEnvoy answer to a later try tell of the same end, so they have the same words.
+func TellFinalNotice(reason string) Account {
+	return TellAnswer("", Answer{Outcome: EndedByEnvoy, Reason: reason})
 }
 
 // LastingCause is the kept Failure where it says that a try may have arrived, and empty otherwise. A
