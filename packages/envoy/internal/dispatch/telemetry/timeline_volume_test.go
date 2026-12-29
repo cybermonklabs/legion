@@ -279,10 +279,13 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	f.comment("TL-1", "2026-12-10T14:25:00Z", farm, "A note.")
 	f.send(store)
 	refreshTimeline(t, store)
-	one, _ := refreshReadCounts(t, store, 1)
+	one, written := refreshReadCounts(t, store, 1)
 	t.Logf("a refresh after one new event of TL-1 read %d rows", one)
 	if one*100 >= fill {
 		t.Errorf("a refresh after one new event read %d rows, the fill %d: want under a hundredth", one, fill)
+	}
+	if written != 1 {
+		t.Errorf("a refresh after one new event of TL-1 wrote %d timeline rows, want one", written)
 	}
 	// refreshesFollowTheViews sends TL-2's visit with this same fixture, which keeps TL-1's event:
 	// its send gives the refresh an event it has already stored beside the new one, as the one
@@ -315,7 +318,11 @@ FROM (SELECT arrayJoin([(mark - INTERVAL 1 MILLISECOND, 'TL-2'),
 		t.Fatal(err)
 	}
 	refreshTimeline(t, store)
-	_, written := refreshReadCounts(t, store, 1)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(),
+		"INSERT INTO events.issue_timeline_rows (project, issue_key) SELECT 'TL', 'TL-1' WHERE false"); err != nil {
+		t.Fatal(err)
+	}
+	_, written := readTimelineRefreshLog(t, store, 1, 2)
 	if got := lastComputed("TL-2"); got != behind {
 		t.Errorf("a change behind the global timeline mark rewrote TL-2: computation time went from %s to %s", behind, got)
 	}
@@ -636,6 +643,11 @@ const refreshLogSinceMark = "AND query_kind = 'Insert' AND query LIKE 'INSERT IN
 
 func refreshReadCounts(t *testing.T, store *telemetrytest.Store, expected int) (readRows, writtenRows int) {
 	t.Helper()
+	return readTimelineRefreshLog(t, store, expected, expected)
+}
+
+func readTimelineRefreshLog(t *testing.T, store *telemetrytest.Store, expectedRefreshes, expectedInserts int) (readRows, writtenRows int) {
+	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
 		t.Fatal(err)
 	}
@@ -643,12 +655,11 @@ func refreshReadCounts(t *testing.T, store *telemetrytest.Store, expected int) (
 		"countIf(client_name = 'refreshable materialized view' AND query LIKE 'INSERT INTO events.issue_timeline_rows (%'), "+
 		"sum(read_rows), sum(written_rows) FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark)
 	fields := strings.Split(result, "\t")
-	want := strconv.Itoa(expected)
-	if len(fields) != 4 || fields[1] != want {
-		t.Fatalf("UNKNOWN: the query log returned %q (inserts, refresh inserts, read rows, written rows), want %d completed timeline refresh inserts", result, expected)
+	if len(fields) != 4 || fields[1] != strconv.Itoa(expectedRefreshes) {
+		t.Fatalf("UNKNOWN: the query log returned %q (inserts, refresh inserts, read rows, written rows), want %d completed timeline refresh inserts", result, expectedRefreshes)
 	}
-	if fields[0] != want {
-		t.Fatalf("the query log holds more timeline inserts than refreshes: %s inserts, want %d", fields[0], expected)
+	if fields[0] != strconv.Itoa(expectedInserts) {
+		t.Fatalf("the query log holds %s timeline inserts, want %d (%d completed refresh inserts)", fields[0], expectedInserts, expectedRefreshes)
 	}
 	readRows, readErr := strconv.Atoi(fields[2])
 	writtenRows, writeErr := strconv.Atoi(fields[3])
