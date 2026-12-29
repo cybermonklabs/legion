@@ -16,6 +16,7 @@ import {
   type Mailbox,
   newMailbox,
   otherMailbox,
+  outdateReads,
   place,
   type ReadCall,
   readWanted,
@@ -24,7 +25,6 @@ import {
   saveGap,
   standingPlace,
   takePage,
-  outdateReads,
 } from "../native/mailbox";
 
 const spot = (seq: number, log_seq = seq * 10, log_id = "l1"): Spot => ({
