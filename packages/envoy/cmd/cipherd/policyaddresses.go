@@ -5,11 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const policyAddressesCommand = "policy-addresses"
@@ -39,16 +35,9 @@ func runPolicyAddresses(ctx context.Context, args []string, stdout, stderr io.Wr
 		flags.Usage()
 		return 2
 	}
-	cfg, err := config.LoadDatabase(os.Getenv)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", policyAddressesCommand, err)
-		return 2
-	}
-	database := "BROKER_DATABASE_URL " + redact.URL(cfg.DatabaseURL)
-	st, err := openStore(ctx, cfg)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %s: %v\n", policyAddressesCommand, database, err)
-		return exitUnknown
+	st, database, code := commandStore(ctx, policyAddressesCommand, stderr)
+	if st == nil {
+		return code
 	}
 	defer st.Close()
 	if retiring {
