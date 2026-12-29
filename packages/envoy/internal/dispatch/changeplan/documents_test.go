@@ -245,19 +245,51 @@ func TestANewDocumentGoesOnAnotherProjectThePersonNames(t *testing.T) {
 func TestASuggestionAndAMessageToTheArchitectGoInOnePlan(t *testing.T) {
 	t.Parallel()
 	architect := Agent{ID: "session-architect-01", Title: "Architect of DEMO-16", Role: "architect", Issues: []string{"DEMO-16"}}
+	const tells = "tells:send:session-architect-01:0"
+	for name, tc := range map[string]struct {
+		words  string
+		create bool
+		likely float64
+		body   string
+		first  string
+		needs  []int
+	}{
+		"a message that tells of the suggestion": {words: "in the spec, say exports keep 30 days, and tell the architect", likely: 1,
+			body: "I suggested in the spec that exports keep 30 days.", first: "dispatch_suggest", needs: []int{0}},
+		"a message that stands apart": {words: "in the spec, say exports keep 30 days, and tell the architect to finish the review today",
+			body: "Please finish the review today.", first: "dispatch_suggest"},
+		"a message that may tell of it": {words: "in the spec, say exports keep 30 days, and let the architect know", likely: 0.4,
+			body: "Exports keep 30 days.", first: "dispatch_suggest", needs: []int{0}},
+		"a message that tells of a new document": {words: "write a one-page plan for the CSV fix and tell the architect it is there", create: true, likely: 1,
+			body: "I wrote a one-page plan for the CSV fix.", first: "dispatch_artifact", needs: []int{0}},
+	} {
+		source := exportPapers()
+		source.agents = map[string][]Agent{"DEMO-16": {architect}}
+		source.yes = map[string]bool{"op:document": !tc.create, "op:new_document": tc.create, "op:send": true, "pick:send:session-architect-01": true}
+		source.scores = map[string]float64{tells: tc.likely}
+		maps.Copy(source.choices, map[string]string{"do:1": "change", "owner": "DEMO-16", "val:send:session-architect-01:delivery": "aside"})
+		source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]}]}`
+		if tc.create {
+			source.written = `{"name":"CSV fix plan","summary":"A plan for the CSV fix.","body":"# CSV fix plan\n\nQuote every field."}`
+		}
+		source.bodies = `{"items":[{"id":"send:session-architect-01","body":"` + tc.body + `"}]}`
+		outcome, err := Plan(t.Context(), source, Request{Words: tc.words, Issue: "DEMO-16", Project: "DEMO"})
+		if err != nil || outcome.Proposal == nil {
+			t.Fatalf("%s: no plan: %v, asked %q", name, err, outcome.Question)
+		}
+		rows := outcome.Proposal.Changes
+		if len(rows) != 2 || rows[0].Tool != tc.first || rows[1].Tool != "dispatch_send_to_agent" || !strings.Contains(string(rows[1].Arguments), tc.body) {
+			t.Fatalf("%s: want the %s and then the message to the architect in one plan, got %+v", name, tc.first, rows)
+		}
+		if !slices.Equal(rows[1].Needs, tc.needs) || len(rows[0].Needs) != 0 {
+			t.Errorf("%s: the message needs rows %v, want %v; a person who unticks what the message tells of must not send it", name, rows[1].Needs, tc.needs)
+		}
+	}
 	source := exportPapers()
 	source.agents = map[string][]Agent{"DEMO-16": {architect}}
 	source.yes = map[string]bool{"op:document": true, "op:send": true, "pick:send:session-architect-01": true}
-	maps.Copy(source.choices, map[string]string{"do:1": "change", "val:send:session-architect-01:delivery": "aside"})
-	source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]}]}`
-	source.bodies = `{"items":[{"id":"send:session-architect-01","body":"I suggested in the spec that exports keep 30 days."}]}`
-	request := Request{Words: "in the spec, say exports keep 30 days, and tell the architect", Issue: "DEMO-16", Project: "DEMO"}
-	got := calls(t, source, request)
-	if len(got) != 2 || !strings.HasPrefix(got[0], "dispatch_suggest ") || !strings.Contains(got[0], `"after":"Exports keep 30 days."`) ||
-		got[1] != `dispatch_send_to_agent {"body":"I suggested in the spec that exports keep 30 days.","delivery":"aside","issue":"DEMO-16","session":"session-architect-01"}` {
-		t.Fatalf("want the suggestion and then the message to the architect in one plan, got %q", got)
-	}
 	source.blocks = map[string][]DocumentBlock{}
+	request := Request{Words: "in the spec, say exports keep 30 days, and tell the architect", Issue: "DEMO-16", Project: "DEMO"}
 	if got := calls(t, source, request); !slices.Equal(got, []string{"spec has no words yet. Should I write it as a new document?"}) {
 		t.Errorf("with no suggestion to make, got %q; want the bar to ask, not to tell the architect of a suggestion it did not make", got)
 	}

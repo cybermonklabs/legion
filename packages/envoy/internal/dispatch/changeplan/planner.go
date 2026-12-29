@@ -206,6 +206,7 @@ type planner struct {
 	shut           map[string][]string
 	settled        map[string]bool
 	edited         []string
+	documented     []documentRows
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {

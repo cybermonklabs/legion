@@ -43,11 +43,7 @@ func (b *planBackend) observeBlockEdits(ctx context.Context, issue model.Issue, 
 	if isSpecDocument(artifact) {
 		title = "Suggest a change to the spec"
 	}
-	after := goingplan.BlockEditsAfter{Title: title, Summary: summary, Edits: make([]goingplan.BlockEdit, len(edits))}
-	after.Project = artifact.Project
-	if issue.Key != "" {
-		after.Project = issue.Project
-	}
+	after := goingplan.BlockEditsAfter{Title: title, Summary: summary, Project: artifact.Project, Edits: make([]goingplan.BlockEdit, len(edits))}
 	for at, edit := range edits {
 		after.Edits[at] = goingplan.BlockEdit{Block: edit.Block, Before: found.Now[at], After: edit.After}
 	}

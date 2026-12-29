@@ -236,6 +236,7 @@ func (p *planner) words(asked intent) error {
 	if len(picked) == 0 {
 		return nil
 	}
+	p.tellQuestions(picked, values)
 	if len(values) != 0 {
 		more, err := p.decide(state, values)
 		if err != nil {
@@ -250,7 +251,7 @@ func (p *planner) words(asked intent) error {
 		return err
 	}
 	for _, c := range picked {
-		if err := p.change(c.action.tool, c.action.row(c.target, found, bodies[c.id()])); err != nil {
+		if err := p.change(c.action.tool, c.action.row(c.target, found, bodies[c.id()]), p.told(c, found)...); err != nil {
 			return err
 		}
 	}

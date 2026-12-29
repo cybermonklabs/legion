@@ -113,6 +113,7 @@ func (p *planner) editDocument(asked intent) error {
 	if err := p.writeParts(*document, blocks, &work, parts); err != nil {
 		return err
 	}
+	first := len(p.changes)
 	for at, part := range parts {
 		if len(part) == 0 {
 			continue
@@ -130,7 +131,45 @@ func (p *planner) editDocument(asked intent) error {
 		}
 	}
 	p.edited = append(p.edited, documentCalled(*document))
+	p.documentRows("the change to "+documentCalled(*document), first)
 	return nil
+}
+
+type documentRows struct {
+	about string
+	rows  []int
+}
+
+func (p *planner) documentRows(about string, first int) {
+	var rows []int
+	for at := first; at < len(p.changes); at++ {
+		rows = append(rows, at)
+	}
+	if len(rows) != 0 {
+		p.documented = append(p.documented, documentRows{about: about, rows: rows})
+	}
+}
+
+func tellsID(c chosen, document int) string {
+	return fmt.Sprintf("tells:%s:%d", c.id(), document)
+}
+
+func (p *planner) tellQuestions(picked []chosen, questions map[string]agentloop.Question) {
+	for _, c := range picked {
+		for at, document := range p.documented {
+			questions[tellsID(c, at)] = noul("Does `request` ask %s to tell of %s, such as that it was suggested, written or made, or what the document says? Answer no when those words stand apart from it.", c.action.name(c.target), document.about)
+		}
+	}
+}
+
+func (p *planner) told(c chosen, found answers) []int {
+	var needs []int
+	for at, document := range p.documented {
+		if found[tellsID(c, at)].Noul > perhaps {
+			needs = append(needs, document.rows...)
+		}
+	}
+	return needs
 }
 
 func documentCalled(document Document) string {

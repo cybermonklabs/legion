@@ -426,3 +426,42 @@ func TestCommandBarTurnsAPersonsWordsIntoABlockSuggestion(t *testing.T) {
 		t.Fatalf("the suggestion wrote the document: %q", got)
 	}
 }
+
+func TestCommandBarSendsNoReportOfASuggestionItsPersonUnticked(t *testing.T) {
+	t.Parallel()
+	const report = "I suggested in the spec that exports keep 30 days."
+	for name, tc := range map[string]struct {
+		ticked      bool
+		state       string
+		suggestions int
+		messages    int
+	}{
+		"the person unticks the suggestion": {state: "skipped"},
+		"the person keeps both":             {ticked: true, state: "done", suggestions: 1, messages: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := seedBlocks(t)
+			message := agentwire.PlanChange{Tool: "dispatch_send_to_agent", Needs: []int{0}, Arguments: commandJSON(t, map[string]string{
+				"issue": f.issue, "session": "session-architect-01", "delivery": "aside", "body": report,
+			})}
+			path, client := f.propose(t, "in the spec, say exports keep 30 days, and tell the architect", f.suggest(t, blocksBefore), message)
+			plan := f.readPlan(t, path)
+			requireCommandStatus(t, "Alice approves her plan",
+				f.review(t, path, plan, commandTick{Row: 0, Tick: tc.ticked}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+			if tc.ticked {
+				applyCommandRows(t, client, plan.Run, []int{0, 1})
+			}
+			if row := f.readPlan(t, path).Rows[1]; row.State != tc.state {
+				t.Fatalf("the message row is %s, want %s", row.State, tc.state)
+			}
+			var sent int
+			if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from messages where issue_key = $1 and body = $2`, f.issue, report).Scan(&sent); err != nil {
+				t.Fatal(err)
+			}
+			if suggestions := len(f.suggestions(t)); sent != tc.messages || suggestions != tc.suggestions {
+				t.Fatalf("sent %d reports and made %d suggestions, want %d and %d", sent, suggestions, tc.messages, tc.suggestions)
+			}
+		})
+	}
+}

@@ -74,7 +74,12 @@ func (p *planner) newDocument(asked intent) error {
 	if err := p.source.Note(p.ctx, "Planned a new document "+name); err != nil {
 		return err
 	}
-	return p.change("dispatch_artifact", arguments)
+	first := len(p.changes)
+	if err := p.change("dispatch_artifact", arguments); err != nil {
+		return err
+	}
+	p.documentRows("the new document "+name, first)
+	return nil
 }
 
 func documentSlug(name string) string {
