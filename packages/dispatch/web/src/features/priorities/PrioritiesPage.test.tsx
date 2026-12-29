@@ -15,7 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
@@ -708,6 +708,10 @@ test("a first priority whose Add the reader stopped, read made after it, leaves 
       read.resolve(body({ priorities: [priority("first", { title: "First" })] }))
     );
     await tick(1_000);
+    await onRealTurns(
+      () => screen.queryByRole("row", { name: "#1 First" }) !== null,
+      "the priorities table draws the read's first priority"
+    );
     expect(screen.getByRole("row", { name: "#1 First" })).toBeDefined();
     const focused = document.activeElement;
     const named = focused === document.body ? "the body" : focused?.textContent;
@@ -860,6 +864,28 @@ test("the start of a description shows on a closed row, its lines run together i
   expect(box.textContent).toBe(
     "The first line. The rest of it, which the row shows when it is open."
   );
+});
+
+test("a row's chevron says whether the row is open, and keeps the focus as it opens and closes it", async () => {
+  const user = userEvent.setup();
+  const { editors } = page(FIFTEEN);
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  const chevron = screen.getByRole("button", { name: "Open #1 Legion works reliably first" });
+  expect(chevron).toHaveAttribute("aria-expanded", "false");
+  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-right");
+
+  await user.click(chevron);
+  await editors.named("Description of #1");
+  expect(chevron).toHaveAccessibleName("Close #1 Legion works reliably first");
+  expect(chevron).toHaveAttribute("aria-expanded", "true");
+  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-down");
+  expect(chevron).toHaveFocus();
+
+  await user.keyboard("{Enter}");
+  expect(chevron).toHaveAccessibleName("Open #1 Legion works reliably first");
+  expect(chevron).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("textbox", { name: "Description of #1" })).not.toBeInTheDocument();
+  expect(chevron).toHaveFocus();
 });
 
 test("a closed row runs a description's paragraphs together, a reference read as its key", async () => {
@@ -1050,10 +1076,27 @@ test("a blank title keeps the New priority form open and the focus in its title 
   await user.type(title, "   {Enter}");
   expect(screen.getByRole("form", { name: "New priority" })).toBe(form);
   expect(document.activeElement).toBe(title);
-  expect(
-    (within(form).getByRole("button", { name: "Add priority" }) as HTMLButtonElement).disabled
-  ).toBe(true);
+  const add = within(form).getByRole("button", { name: "Add priority" });
+  expect(add).toHaveAttribute("aria-disabled", "true");
+  expect(add).toHaveAccessibleDescription("The new priority needs a title.");
+  expect(add).toHaveAttribute("title", "The new priority needs a title.");
+
+  const submits = mock();
+  form.addEventListener("submit", submits);
+  await user.tab();
+  expect(add).toHaveFocus();
+  await user.keyboard("{Enter}");
+  await user.click(add);
+  expect(submits).not.toHaveBeenCalled();
+  expect(screen.getByRole("form", { name: "New priority" })).toBe(form);
   expect(create).not.toHaveBeenCalled();
+
+  await user.type(title, "Named");
+  expect(add).not.toHaveAttribute("aria-disabled");
+  expect(add).toHaveAccessibleDescription("");
+  expect(add).not.toHaveAttribute("title");
+  await user.click(add);
+  expect(submits).toHaveBeenCalledTimes(1);
 });
 
 test("an Add Dispatch refuses in the control row keeps the keyboard focus on its New priority", async () => {

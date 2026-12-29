@@ -100,7 +100,7 @@ func (m *UserData) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 		return Minted{}, err
 	}
 	mint := m.Retry.start(req.Type)
-	whole, err := generateAccessToken(ctx, mint, m.HTTP, m.IAMBaseURL, source, secret.ServiceAccount, []string{GoogleCloudPlatformScope})
+	whole, err := generateAccessToken(ctx, mint, m.HTTP, m.IAMBaseURL, source, secret.ServiceAccount, []string{GoogleCloudPlatformScope}, GoogleAccessTokenLifetime)
 	if err != nil {
 		return Minted{}, err
 	}

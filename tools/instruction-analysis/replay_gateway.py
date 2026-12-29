@@ -33,6 +33,7 @@ _BATCHES = _PATHS[_ANTHROPIC] + '/batches'
 _HEADERS = frozenset({'anthropic-beta', 'anthropic-version', 'content-encoding', 'content-type',
                       'openai-beta', 'openai-version', 'x-goog-api-version'})
 _MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}')
+_ACCOUNT = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
 _MAX_REPLY = 16 * 1024 * 1024
 _RESPONSE_ID = re.compile(r'(?:msg_|resp_|chatcmpl[-_])[A-Za-z0-9_-]+')
 _SIGNAL_HTTP_STATUSES = (400, 403, 413, 422)
@@ -70,11 +71,12 @@ def _request_headers(record, api):
     return {name.title(): value for name, value in headers.items()}
 
 
-def _runtime_headers():
+def _runtime_headers(account=None):
     tags = [(key, os.environ.get('LEGION_' + key.upper())) for key in ('tree', 'issue', 'role')]
-    if all(value for _, value in tags):
-        return {'X-LiteLLM-Tags': ','.join(f'legion-{key}:{value}' for key, value in tags)}
-    return {}
+    values = [f'legion-{key}:{value}' for key, value in tags] if all(value for _, value in tags) else []
+    if account is not None:
+        values.append('account:' + account)
+    return {'X-LiteLLM-Tags': ','.join(values)} if values else {}
 
 
 def _batch_model(model):
@@ -236,6 +238,20 @@ def _anthropic_json(reply, model, record, token):
         if (action := _anthropic_action(block)) is not None:
             return action
     return None
+
+
+def _anthropic_blocks(reply, token):
+    """Every visible text block and proposed tool call, in order; thinking is left out."""
+    blocks = []
+    for block in _dicts(reply.get('content')):
+        kind = block.get('type')
+        if kind == 'text' and isinstance(block.get('text'), str):
+            blocks.append({'type': 'text', 'text': block['text']})
+        elif kind == 'tool_use' and isinstance(block.get('input'), dict) and isinstance(block.get('name'), str):
+            blocks.append({'type': 'tool_use', 'name': block['name'], 'input': block['input']})
+    if token in json.dumps(blocks):
+        raise GatewayStop('invalid_response')
+    return blocks
 
 
 def _responses_json(reply, model, record, token):
@@ -519,9 +535,10 @@ class ReplayGateway:
     status or complete set of item records.
     """
 
-    def __init__(self, base: str, token: Callable[[], str]):
+    def __init__(self, base: str, token: Callable[[], str], *, account: str | None = None):
         self._base = _origin(base)
         self._credential = token
+        self._account = None if account is None else _checked(account, _ACCOUNT, 'invalid_account')
         self._opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def _token(self):
@@ -551,7 +568,7 @@ class ReplayGateway:
                 raise GatewayStop('invalid_request')
             validate_replay_payload(payload, api)
             del payload
-            wire_headers = {**_request_headers(headers, api), **_runtime_headers()}
+            wire_headers = {**_request_headers(headers, api), **_runtime_headers(self._account)}
             wire_headers['Accept'] = 'text/event-stream' if stream else 'application/json'
             token = self._token()
             request = Request(self._base + _PATHS[api], data=body, headers=wire_headers, method='POST')
@@ -615,7 +632,7 @@ class ReplayGateway:
             validate_replay_payload(params, _ANTHROPIC)
         if len(models) != 1:
             raise GatewayStop('mixed_batch_models')
-        wire_headers = {**_request_headers(headers, _ANTHROPIC), **_runtime_headers()}
+        wire_headers = {**_request_headers(headers, _ANTHROPIC), **_runtime_headers(self._account)}
         token = self._token()
         with open_batches(self._base, token, [('POST', _BATCHES)], {}) as batches:
             reply = dump_batch_payload(batches.create(requests=requests, extra_headers=wire_headers))
@@ -629,7 +646,7 @@ class ReplayGateway:
 
         ident = _checked(id, _BATCH_ID, 'invalid_batch_id')
         with open_batches(self._base, self._token(), [('GET', f'{_BATCHES}/{ident}')], {}) as batches:
-            reply = dump_batch_payload(batches.retrieve(ident, extra_headers=_runtime_headers()))
+            reply = dump_batch_payload(batches.retrieve(ident, extra_headers=_runtime_headers(self._account)))
         if reply.get('id') != ident:
             raise GatewayStop('invalid_batch_id')
         status = reply.get('processing_status')
@@ -637,7 +654,7 @@ class ReplayGateway:
             raise GatewayStop('invalid_response')
         return status
 
-    def batch_results(self, id: str, expected_model: str) -> dict[str, dict]:
+    def batch_results(self, id: str, expected_model: str, *, keep_blocks: bool = False) -> dict[str, dict]:
         from unseen_batch_sdk import dump_batch_payload, open_batches
 
         ident = _checked(id, _BATCH_ID, 'invalid_batch_id')
@@ -648,7 +665,7 @@ class ReplayGateway:
         path = f'{_BATCHES}/{ident}'
         outputs = {}
         with open_batches(self._base, token, [('GET', path), ('GET', path + '/results')], {}) as batches:
-            for item in batches.results(ident, extra_headers=_runtime_headers()):
+            for item in batches.results(ident, extra_headers=_runtime_headers(self._account)):
                 signal = _sdk_batch_error_signal(item)
                 if signal is None:
                     envelope = dump_batch_payload(item)
@@ -675,6 +692,8 @@ class ReplayGateway:
                         if not isinstance(message, dict):
                             raise GatewayStop('invalid_response')
                         _action(row, _anthropic_json(message, expected_model, row, token), token)
+                        if keep_blocks:
+                            row['blocks'] = _anthropic_blocks(message, token)
                     except GatewayStop as error:
                         row['status'] = error.reason
                     except (ValueError, RecursionError):

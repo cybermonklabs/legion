@@ -21,7 +21,7 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	admission := pwAdmission(t, 2)
 	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-	token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateFailed, "")
+	token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateFailed)
 	markGivenEntry(t, pool, token, 3)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
 	pwApplied(t, pool, admission, "api", "retry", intake.RestartPhase{Issue: spParent, Role: claim.RoleImplementer, Claim: token})
@@ -41,7 +41,7 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 		t.Fatalf("the parent after the implementer's completion = phase %s, want testing", got.Phase)
 	}
 	tester := pwRoleToken(t, spParent, claim.RoleTester)
-	putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle, "")
+	putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle)
 	pwDeliver(t, pool, spParent, tester, pnWorkerStart(t, pool, spParent, claim.RoleTester))
 	pwApplied(t, pool, admission, "api", "failed", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
 		Claim: tester, Summary: "a check failed", Verdict: "fail", Commit: "head-42",

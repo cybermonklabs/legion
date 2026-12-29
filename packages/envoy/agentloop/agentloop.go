@@ -39,7 +39,7 @@ func refusesForcedToolUse(kind Kind, modelID string) bool {
 }
 
 var forcedToolUseRefused = []string{
-	"claude-opus-5-5", "claude-sonnet-5-5",
+	"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6",
 	"claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2",
 }
 
@@ -66,6 +66,8 @@ type Model struct {
 	Endpoint   Endpoint
 	ID, Effort string
 	Price      Price
+
+	ToolChanges bool
 }
 
 const EffortThinkingOff = "thinking-off"

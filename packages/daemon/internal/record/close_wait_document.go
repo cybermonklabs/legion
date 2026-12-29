@@ -27,6 +27,7 @@ type StoredWait struct {
 	Beneath                []WaitIssue       `json:"beneath,omitempty"`
 	OpenChildren           []WaitIssue       `json:"openChildren,omitempty"`
 	PullRequests           []WaitPullRequest `json:"pullRequests,omitempty"`
+	InFlight               []WaitHead        `json:"inFlight,omitempty"`
 	Defects                []WaitReason      `json:"defects,omitempty"`
 	NextChange             *WaitChange       `json:"nextChange,omitempty"`
 	Unread                 *WaitUnread       `json:"unread,omitempty"`
@@ -35,6 +36,9 @@ type StoredWait struct {
 	Ended                  *WaitChangeEnd    `json:"ended,omitempty"`
 	Withdrawn              []WaitWithdrawal  `json:"withdrawn,omitempty"`
 	Closed                 *time.Time        `json:"closed,omitempty"`
+	ClosedInLinger         *time.Time        `json:"closedInLinger,omitempty"`
+	ClosedAtSeq            int64             `json:"closedAtSeq,omitempty"`
+	PersonMovedAtSeq       int64             `json:"personMovedAtSeq,omitempty"`
 	Failed                 *WaitFailed       `json:"failed,omitempty"`
 	VerificationArtifactID string            `json:"verificationArtifactId,omitempty"`
 }
@@ -44,6 +48,14 @@ func (w StoredWait) ProductionHolds() []WaitProduction {
 		return w.ProductionChecks
 	}
 	return append([]WaitProduction{*w.Production}, w.ProductionChecks...)
+}
+
+// WaitHead is a task head an open pull request of the issue still holds. It is not work no merge
+// holds, so it is no reason of a change, and it holds the close until a read classifies it.
+type WaitHead struct {
+	Task  string    `json:"task,omitempty"`
+	Head  string    `json:"head"`
+	Since time.Time `json:"since"`
 }
 
 type WaitCheck struct {
@@ -131,6 +143,7 @@ type WaitFailed struct {
 	Unapproved   *WaitUnapproved `json:"unapproved,omitempty"`
 	Unlisted     *WaitUnapproved `json:"unlisted,omitempty"`
 	Unread       *WaitUnread     `json:"unread,omitempty"`
+	InFlight     []WaitHead      `json:"inFlight,omitempty"`
 	Counted      bool            `json:"counted,omitempty"`
 }
 
@@ -155,13 +168,14 @@ const (
 	beneathHeading           = "Issues beneath"
 	openChildrenHeading      = "Open children"
 	pullRequestsHeading      = "Pull requests"
+	inFlightHeading          = "Heads still in flight"
 	reportedDefectsHeading   = "Reported defects"
 	nextChangeHeading        = "Next change"
 )
 
 var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdrawnRequestsHeading, closedHeading,
 	unreadHeading, unapprovedHeading, checksHeading, productionHeading, beneathHeading, openChildrenHeading,
-	pullRequestsHeading, reportedDefectsHeading, nextChangeHeading}
+	pullRequestsHeading, inFlightHeading, reportedDefectsHeading, nextChangeHeading}
 
 func withdrawnSection(requests bool) (DefectKind, string) {
 	if requests {
@@ -283,6 +297,16 @@ func CloseWaitDocument(issue Issue) (string, error) {
 		section(pullRequestsHeading)
 		for _, held := range wait.PullRequests {
 			fmt.Fprintf(&doc, itemMark+"%s#%d (%s), since %s\n", held.Repo, held.Number, held.Hold, waitTime(held.Since))
+		}
+	}
+	if len(wait.InFlight) > 0 {
+		section(inFlightHeading)
+		for _, head := range wait.InFlight {
+			fmt.Fprintf(&doc, itemMark+"%s, which an open pull request of this issue still holds", codeSpan(head.Head))
+			if head.Task != "" {
+				fmt.Fprintf(&doc, ", passed by task %s", head.Task)
+			}
+			fmt.Fprintf(&doc, ", since %s\n", waitTime(head.Since))
 		}
 	}
 	if len(wait.Defects) > 0 {

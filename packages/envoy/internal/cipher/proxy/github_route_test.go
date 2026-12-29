@@ -39,7 +39,7 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 		{http.MethodGet, "/repos/acme/a/pulls/550/", "/repos/{owner}/{repo}/pulls/{id}/"},
 		{http.MethodGet, "/", "/"},
 	} {
-		if got := githubRoute(row.method, row.path, githubGraphQL{}); got != row.want {
+		if got := githubRoute(row.method, row.path, graphQLCall{}); got != row.want {
 			t.Errorf("githubRoute(%s, %s) = %q; want %q", row.method, row.path, got, row.want)
 		}
 	}
@@ -92,11 +92,11 @@ func TestGraphQLRouteNamesOperationAndField(t *testing.T) {
 		{`{"query":"query Q(` + strings.Repeat("(", 100000) + `) { x }"}`, "graphql query"},
 		{`{"query":"` + strings.Repeat("fragment F on X { a } ", 1000) + `{ y }"}`, "graphql query y"},
 	} {
-		if got := githubRoute(http.MethodPost, "/graphql", parseGitHubGraphQL([]byte(row.body))); got != row.want {
+		if got := githubRoute(http.MethodPost, "/graphql", graphQLCall{githubGraphQL: parseGitHubGraphQL([]byte(row.body))}); got != row.want {
 			t.Errorf("githubRoute(POST, /graphql, %s) = %q; want %q", row.body, got, row.want)
 		}
 	}
-	if got := githubRoute(http.MethodPost, "/graphql", githubGraphQL{}); got != "graphql" {
+	if got := githubRoute(http.MethodPost, "/graphql", graphQLCall{}); got != "graphql" {
 		t.Errorf("githubRoute(POST, /graphql, no body read) = %q; want graphql", got)
 	}
 }

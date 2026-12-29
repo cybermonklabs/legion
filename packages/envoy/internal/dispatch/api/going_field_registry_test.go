@@ -28,6 +28,8 @@ var fieldRegistryCases = []fieldRegistryCase{
 	{"dispatch_claim", "claim", "reverse", []string{"DELETE " + fieldClaim, "PUT " + fieldClaim}, [][]string{{"PUT " + fieldClaim}, {"DELETE " + fieldClaim}}, ""},
 	{"dispatch_follow", "link", "not_undone", []string{"PUT " + fieldAskFollower}, [][]string{nil}, "followed_by"},
 	{"dispatch_unfollow", "link", "not_undone", []string{"DELETE " + fieldAskFollower}, [][]string{nil}, "followed_by"},
+	{"dispatch_suggest", "document", "reject_suggestion", []string{"POST /api/v2/issues/{key}/comments", "POST /api/v2/artifacts/{id}/comments"}, [][]string{{"PUT /api/v2/comments/{id}/state"}, nil}, "anchored_to"},
+	{"dispatch_doc_edit", "document", "not_undone", []string{"POST /api/v2/artifacts/{id}/edits"}, [][]string{nil}, "mentions"},
 }
 
 func TestEveryWriteToolNamesItsRoutes(t *testing.T) {

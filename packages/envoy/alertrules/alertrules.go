@@ -27,12 +27,14 @@ type File struct {
 
 // Rule is one rule of the file: the name of its alert, the line a person reads when it fires, its
 // PromQL expression with a ${<parameter>} placeholder for each threshold, the Prometheus duration
-// its expression must hold before the alert fires, and its parameters by name.
+// its expression must hold before the alert fires, its parameters by name, and the owner whose
+// runbook answers it, empty where the file names none.
 type Rule struct {
 	Name    string
 	Summary string
 	Expr    string
 	For     string
+	Owner   string
 	Params  map[string]Param
 }
 
@@ -53,8 +55,8 @@ type Group struct {
 }
 
 // AlertingRule is one rule of a Group as Prometheus reads it: the rule's name as `alert`, its
-// expression with each placeholder replaced by a value, its `for`, and its summary as the
-// `summary` annotation.
+// expression with each placeholder replaced by a value, its `for`, its summary as the `summary`
+// annotation, and its owner, where it has one, as the `owner` annotation.
 type AlertingRule struct {
 	Alert       string            `yaml:"alert"`
 	Expr        string            `yaml:"expr"`
@@ -77,6 +79,7 @@ type (
 		Summary string               `yaml:"summary"`
 		Expr    string               `yaml:"expr"`
 		For     string               `yaml:"for"`
+		Owner   *string              `yaml:"owner"`
 		Params  map[string]paramYAML `yaml:"params"`
 	}
 	paramYAML struct {
@@ -100,8 +103,9 @@ func Load(path string) (File, error) {
 
 // Parse reads a rules file, one YAML document, and refuses it, naming each problem, where it holds
 // a key the schema does not have, no rule, a rule with a field missing or a name another rule has,
-// a placeholder that names no parameter of its rule, a parameter no placeholder of its rule uses,
-// a parameter with no value or with an empty reason, or anything after its one document.
+// an explicitly empty or whitespace-only owner string, a placeholder that names no parameter of its
+// rule, a parameter no placeholder of its rule uses, a parameter with no value or with an empty
+// reason, or anything after its one document. An omitted or YAML-null owner names no annotation.
 func Parse(data []byte) (File, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
@@ -140,6 +144,12 @@ func Parse(data []byte) (File, error) {
 			problems = append(problems, fmt.Errorf("rule %q has no params: each threshold of its expression is a parameter", name))
 		}
 		rule := Rule{Name: r.Name, Summary: r.Summary, Expr: r.Expr, For: r.For, Params: make(map[string]Param, len(r.Params))}
+		if r.Owner != nil {
+			if strings.TrimSpace(*r.Owner) == "" {
+				problems = append(problems, fmt.Errorf("rule %q has an empty owner: name the owner or leave the field out", name))
+			}
+			rule.Owner = *r.Owner
+		}
 		for _, param := range slices.Sorted(maps.Keys(r.Params)) {
 			p := r.Params[param]
 			if !parameterName.MatchString(param) {
@@ -204,11 +214,15 @@ func (f File) Render(values Values) (Group, error) {
 		if err != nil {
 			return Group{}, err
 		}
+		annotations := map[string]string{"summary": r.Summary}
+		if r.Owner != "" {
+			annotations["owner"] = r.Owner
+		}
 		g.Rules = append(g.Rules, AlertingRule{
 			Alert:       r.Name,
 			Expr:        expr,
 			For:         r.For,
-			Annotations: map[string]string{"summary": r.Summary},
+			Annotations: annotations,
 		})
 	}
 	return g, nil

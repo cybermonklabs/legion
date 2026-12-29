@@ -56,7 +56,7 @@ var (
 	MyRepliesDismissed = MyRepliesOwner + ` and u.dismissed_at is not null`
 )
 
-// MyRepliesPageRest is what every state selects over the rows the cut kept. The unread count
+// MyRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count
 // reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
 // asks.NodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
 // issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms), climbed once
@@ -64,9 +64,10 @@ var (
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
 // over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
-// ask's type (AskThreadTypeOf). It is a variable, as the terms are, so the four page reads below
-// it are too.
-var MyRepliesPageRest = `
+// ask's type (AskThreadTypeOf). The subject and newest write resolve against documents for
+// the reader whose credential param binds.
+func MyRepliesPageRestFor(param string) string {
+	return `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
 	), ` + refs.IssuePriorityTerms + `,
@@ -98,7 +99,13 @@ var MyRepliesPageRest = `
 	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
-	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type
+	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type,
+	       ` + refs.ScopeColumnByKind(`p.kind`, `p.thread_id`, param) + `,
+	       ` + refs.ScopeColumnByKind(`case
+	         when p.kind = 'message' then 'message'
+	         when p.kind = 'ask' and p.last_reply_id = p.thread_id then 'ask'
+	         else 'comment'
+	       end`, `p.last_reply_id`, param) + `
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -166,3 +173,4 @@ var MyRepliesPageRest = `
 	left join issues i on i.key = p.issue_key
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
+}

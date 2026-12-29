@@ -1,0 +1,15 @@
+# nats-verify-service-relay-alias-unread: service-relay skips an import that has an alias, so an account hands on a service that it imports under another name.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/relay-through-an-alias-at-the-first-hold
+# must fail: TestTheVerifierRefuses/relay-through-an-alias-at-containment
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -174,7 +174,7 @@
+ 	for _, a := range j.l.Accounts {
+ 		for _, e := range a.ServiceExports {
+ 			for _, i := range a.ServiceImports {
+-				if meet, ok := natsgrant.SubjectsMeet(e.Subject, i.LocalSubject()); ok && !subjectUnder(meet, jsFlow+">") {
++				if meet, ok := natsgrant.SubjectsMeet(e.Subject, i.LocalSubject()); ok && i.Alias == "" && !subjectUnder(meet, jsFlow+">") {
+ 					j.refuse(RuleServiceRelay, a.Name, e.Subject, "its export to %s also takes its own import of %s from %s, which the server would relay", strings.Join(e.To, ", "), i.Subject, i.From)
+ 				}
+ 			}

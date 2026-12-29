@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/fixtureenv"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -26,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -397,7 +398,8 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 		t.Errorf("legion launcher mode %o, want executable", got)
 	}
 	instructions, err := os.ReadFile(filepath.Join(c.defaultDir, "deployment-instructions.md"))
-	if err != nil || !strings.HasPrefix(string(instructions), "# Deployment instructions (demo)\n\nAlways be kind.") {
+	_, body, hasHeader := strings.Cut(string(instructions), "\n\n")
+	if err != nil || !hasHeader || strings.TrimSpace(body) != "Always be kind." {
 		t.Errorf("deployment instructions = %q, %v", instructions, err)
 	}
 	cwd, err := os.ReadFile(filepath.Join(c.record, "cwd"))
@@ -580,7 +582,7 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 		t.Fatalf("the held run of legion controller start = %d", code)
 	}
 	got, err := os.ReadFile(filepath.Join(c.record, "held-prompt"))
-	if err != nil || !strings.Contains(string(got), "Design gate steps: `spec`.") {
+	if err != nil || !strings.Contains(string(got), daemon.DesignGateFragment([]record.DesignStep{record.DesignStepSpec})) {
 		t.Fatalf("the held run's Oh My Pi read %q (%v) from the prompt file it was handed, want the controller prompt: the other run's exit removed it", got, err)
 	}
 	secrets := filepath.Join(c.defaultDir, "secrets")
@@ -631,11 +633,11 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		{Path: ".claude/skills/review/scripts/check.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
 	}
 	for _, tc := range []struct {
-		mode string
-		role func(headless bool) ([]string, error)
+		mode  string
+		parts []string
 	}{
-		{"overlay", composer.ControllerPromptPaths},
-		{"replace", composer.ControllerWorkingWithLegion},
+		{"overlay", []string{"controller.md", "common.md", "controller-interactive.md"}},
+		{"replace", []string{"common.md", "controller-interactive.md"}},
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
 			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
@@ -656,16 +658,17 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
 			prompt := c.systemPrompt()
-			paths, err := tc.role(false)
-			if err != nil || len(paths) != 1 {
-				t.Fatalf("the controller's role text under %s = %q, %v", tc.mode, paths, err)
+			var parts []string
+			for _, name := range tc.parts {
+				role, err := os.ReadFile(composer.Part(name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				parts = append(parts, strings.TrimRight(string(role), "\n"))
 			}
-			role, err := os.ReadFile(paths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.HasPrefix(prompt, strings.TrimRight(string(role), "\n")+"\n\n") {
-				t.Fatalf("Oh My Pi's system prompt = %q; want it to open with the controller's role text the mode %s keeps, %q", prompt, tc.mode, role)
+			role := strings.Join(parts, "\n\n")
+			if !strings.HasPrefix(prompt, role+"\n\n"+runtime.RepositoryRolePreamble) {
+				t.Fatalf("Oh My Pi's system prompt = %q; want only %v before the repository part under %s", prompt, tc.parts, tc.mode)
 			}
 			if strings.Contains(prompt, "mode: "+tc.mode) {
 				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
@@ -721,7 +724,7 @@ func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 			t.Fatalf("the controller's gh token for %s = %q, %v; want the review App's read-only token", owner, hosts, err)
 		}
 	}
-	if prompt, want := c.systemPrompt(), "Your role's GitHub App is installed on the owners acme, example-org, and its token reaches every repository its installation holds there."; !strings.Contains(prompt, want) {
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"acme", "example-org"}); !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of acme and example-org, %q", prompt, want)
 	}
 }
@@ -768,23 +771,12 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 		t.Fatalf("Oh My Pi's argv = %q, want three words", argv)
 	}
 	prompt := c.systemPrompt()
-	if want := "Your role's GitHub App is installed on the owner cybermonklabs, and its token reaches every repository its installation holds there."; !strings.Contains(prompt, want) {
+	if want := daemon.RepositoriesSentence([]string{"cybermonklabs"}); !strings.Contains(prompt, want) {
 		t.Errorf("Oh My Pi's system prompt = %q; want it to carry the reach of cybermonklabs alone, %q", prompt, want)
 	}
-	for _, control := range []struct {
-		source   string
-		sentence string
-		names    string
-	}{
-		{"the bundle's directories", "Your role's GitHub App is installed on the owners cybermonklabs, sjawhar, and its token reaches every repository its installation holds there.", "sjawhar"},
-		{"the installations alone", "Your role's GitHub App is installed on the owners acme, cybermonklabs, and its token reaches every repository its installation holds there.", "acme"},
-	} {
-		sentence := control.sentence
-		if !strings.Contains(sentence, control.names) {
-			t.Fatalf("the sentence built from %s is %q, want it to name %s: the control proves nothing otherwise", control.source, sentence, control.names)
-		}
-		if strings.Contains(prompt, sentence) {
-			t.Errorf("the controller's prompt carries %q, the sentence built from %s, which names %s", sentence, control.source, control.names)
+	for _, owners := range [][]string{dirs, answer.Installed} {
+		if sentence := daemon.RepositoriesSentence(owners); strings.Contains(prompt, sentence) {
+			t.Errorf("the controller's prompt incorrectly reports installations for %q", owners)
 		}
 	}
 }
@@ -832,7 +824,7 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(c.defaultDir, "gh", "example-org", ghconfig.HostsFile)); err != nil {
 		t.Fatalf("the controller's gh holds no token for example-org (%v), so this case proves nothing", err)
 	}
-	if prompt, want := c.systemPrompt(), "Your role's GitHub App is installed on the owner example-org, and its token reaches every repository its installation holds there."; !strings.Contains(prompt, want) {
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"example-org"}); !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of example-org, %q", prompt, want)
 	}
 }
@@ -844,7 +836,7 @@ func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-	if prompt, want := c.systemPrompt(), "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; !strings.Contains(prompt, want) {
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence(nil); !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of no owner, %q", prompt, want)
 	}
 }
@@ -899,7 +891,7 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[],"watchedWorkflows":[]}`))
+		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[]}`))
 	}))
 	defer server.Close()
 	answer, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion())
@@ -1282,7 +1274,6 @@ func TestControllerStartDropsEachInheritedVariableThatIsNotTheControllers(t *tes
 		"LEGION_BOOT_TOKEN":              "a-pane-boot-token",
 		"LEGION_BOOT_TOKEN_FILE":         filepath.Join(c.dir, "boot-token"),
 		runtime.RoleIdentitiesVariable:   `{"implementer":{"name":"legion-implementer[bot]","email":"7+legion-implementer[bot]@users.noreply.github.com"}}`,
-		"LEGION_SLACK_CHANNELS":          "C00000001",
 		runtime.SessionExclusiveVariable: runtime.SessionExclusiveValue,
 	}
 	for name, value := range inherited {

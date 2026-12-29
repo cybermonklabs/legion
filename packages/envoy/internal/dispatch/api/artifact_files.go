@@ -21,26 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// made first, from the pool and locking nothing (refuseUploadBeforeItsObject, and refuseFileBase
-// closed or missing is refused before the body is spooled or parsed, refuseUploadToAClosedIssue):
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" || s.deps.Files == nil {
 		return true
 	}
-	artifactID, err := s.refuseUploadBeforeItsObject(r.Context(), target, input.name, kind, input.precondition != nil)
-	if err != nil {
+	if err := s.refuseUploadBeforeItsObject(r.Context(), s.deps.Store.Pool, target, input, kind); err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
-	}
-	if artifactID != "" && input.precondition != nil {
-		standing, err := newestFileVersion(r.Context(), s.deps.Store.Pool, kind, artifactID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if s.refuseFileBase(w, r, kind, input.name, input.precondition, standing) {
-			return false
-		}
 	}
 	if err := s.deps.Files.Put(r.Context(), sha, input.contentType, input.content); err != nil {
 		if !accesslog.ClosedByClient(w, err) {
@@ -52,59 +39,59 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	return true
 }
 
-// refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
-// new one, for the check of the token the upload names (refuseFileBase).
-func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifactTarget, name, kind string, namesToken bool) (string, error) {
-	pool := s.deps.Store.Pool
+func (s *server) refuseUploadBeforeItsObject(ctx context.Context, q queryer, target artifactTarget, input artifactUploadInput, kind string) error {
+	name := input.name
 	if target.IssueKey == nil && target.Session == "" {
-		if _, err := s.loadProject(ctx, pool, target.Project); err != nil {
-			return "", err
+		if _, err := s.loadProject(ctx, q, target.Project); err != nil {
+			return err
 		}
 	}
-	artifact, err := lookupArtifactByNameOrSlug(ctx, pool, target, name)
-	created := false
+	artifact, err := lookupArtifactByNameOrSlug(ctx, q, target, name)
 	switch {
 	case err == nil:
 		if refusal := artifactDeletedError(artifact); refusal != nil {
-			return "", refusal
+			return refusal
 		}
 		if refusal := fileUnderRoleNameRefusal(target, kind, name, &artifact, ""); refusal != nil {
-			return "", refusal
+			return refusal
 		}
 		if artifact.Retired {
-			return "", readRetiredDocumentRefusal(ctx, pool, artifact, name)
+			return readRetiredDocumentRefusal(ctx, q, artifact, name)
 		}
 		if artifact.Kind != kind {
-			return "", artifactKindMismatch(name, artifact, kind)
+			return artifactKindMismatch(name, artifact, kind)
 		}
-	case !errors.Is(err, pgx.ErrNoRows):
-		return "", err
-	default:
-		if refusal := newArtifactNameRefusal(name); refusal != nil {
-			return "", refusal
+		if input.precondition == nil {
+			return nil
 		}
-		if refusal := decisionsAreNodes(target, name); refusal != nil {
-			return "", refusal
-		}
-		slug, err := s.nextArtifactSlug(ctx, pool, target, name)
+		standing, err := newestFileVersion(ctx, q, kind, artifact.ID)
 		if err != nil {
-			return "", err
+			return err
 		}
-		if refusal := fileUnderRoleNameRefusal(target, kind, name, nil, slug); refusal != nil {
-			return "", refusal
-		}
-		if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
-			return "", refusal
-		}
-		created = true
+		return fileBaseRefusal(kind, name, input.precondition, standing)
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
 	}
-	if !created {
-		return artifact.ID, nil
+	if refusal := newArtifactNameRefusal(name); refusal != nil {
+		return refusal
 	}
-	if namesToken {
-		return "", uploadNoTokenRefusal(name)
+	if refusal := decisionsAreNodes(target, name); refusal != nil {
+		return refusal
 	}
-	return "", nil
+	slug, err := s.nextArtifactSlug(ctx, q, target, name)
+	if err != nil {
+		return err
+	}
+	if refusal := fileUnderRoleNameRefusal(target, kind, name, nil, slug); refusal != nil {
+		return refusal
+	}
+	if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
+		return refusal
+	}
+	if input.precondition != nil {
+		return uploadNoTokenRefusal(name)
+	}
+	return nil
 }
 
 func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, error) {

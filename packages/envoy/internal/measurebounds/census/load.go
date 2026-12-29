@@ -90,11 +90,14 @@ func (c *census) list(args, env []string) {
 			if p.Module != nil && p.Module.Path == natsModule {
 				c.nats = append(c.nats, p)
 			}
-			if p.Module != nil && p.Module.Path == c.module && !p.Standard && !p.DepOnly {
+			switch {
+			case p.Module != nil && p.Module.Path == c.module && !p.Standard && (!p.DepOnly || c.dependencies):
 				c.packages = append(c.packages, p)
 				if c.dir == "" {
 					c.dir = p.Module.Dir
 				}
+			case !p.DepOnly:
+				c.listErrors(p)
 			}
 		}
 	}
@@ -227,7 +230,15 @@ func (c *census) check(fset *token.FileSet, p *listedPackage, path string, names
 		if !filepath.IsAbs(name) {
 			name = filepath.Join(p.Dir, name)
 		}
-		file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		var src any
+		if replacement, ok := c.replaced[name]; ok {
+			content, err := os.ReadFile(replacement)
+			if err != nil {
+				return nil, err
+			}
+			src = content
+		}
+		file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
 		}

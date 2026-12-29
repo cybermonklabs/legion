@@ -7,15 +7,14 @@ processwrapper-sandbox), another process's listener on port 0 or its connect() c
 port, and the service then fails to bind it and exits: svcinit stops with "exited before
 becoming healthy" or panics with "exit status 1".
 
-This patch changes that one behaviour, on Linux alone: for a service that is not
-so_reuseport_aware, svcinit binds 127.0.0.1:0 with a socket that sets SO_REUSEADDR and never
-listens, and keeps that socket open until svcinit exits, as it already keeps the reservation of a
-so_reuseport_aware service. While that socket is open, Linux hands the port to no bind of port 0
-and to no connect(). A service listener that sets SO_REUSEADDR (Go's net.Listen, PostgreSQL) binds
-and listens beside it; one that does not set it is refused the port. A process that binds the
-port explicitly with SO_REUSEADDR can still share it. A health check that connects before the
-service listens is refused, as before. so_reuseport_aware services and other platforms keep
-upstream's behaviour.
+On Linux, svcinit reserves each port with a bound, non-listening SO_REUSEADDR socket until
+svcinit exits. The reservation covers the IPv4 and IPv6 wildcard addresses because a service
+such as ClickHouse Keeper's Raft listener can bind a wildcard even if clients dial loopback.
+The kernel does not give the port to a bind of port 0 or to a connect() while the hold is open.
+A service that sets SO_REUSEADDR can bind beside the hold and listen; an explicit bind by an
+unrelated process that also sets SO_REUSEADDR can still share the port. A health check fails
+until the service listens. so_reuseport_aware services and other platforms use upstream's
+port assignment.
 
 No upstream issue or pull request covers this yet: hermeticbuild/rules_itest#106 (open) holds
 the port only until the service process starts. MODULE.bazel applies the patch; drop it with the
@@ -74,10 +73,9 @@ index 6114f6c..4423074 100644
  				reservedPorts[label] = append(reservedPorts[label], reservedPort)
 diff --git a/cmd/svcinit/reserve_service_port_linux.go b/cmd/svcinit/reserve_service_port_linux.go
 new file mode 100644
-index 0000000..8dbd2fa
 --- /dev/null
 +++ b/cmd/svcinit/reserve_service_port_linux.go
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,64 @@
 +//go:build linux
 +
 +package main
@@ -94,28 +92,36 @@ index 0000000..8dbd2fa
 +// so_reuseport_aware until svcinit exits, rather than closing it before the service starts.
 +const holdServicePorts = true
 +
-+// reserveServicePort binds a socket that never listens to 127.0.0.1:port (0: a free port the kernel
-+// picks) with SO_REUSEADDR, and returns it and its port. While it is open, Linux hands the port to
-+// no other bind of port 0 and to no connect() as its source port, so neither takes it between the
-+// assignment and the service's own bind, however long the service takes to start. A listener that
-+// sets SO_REUSEADDR too, as Go's net.Listen and PostgreSQL do, may
-+// bind the port beside a socket that is not listening, and then listen; one that does not set it is
-+// refused the port.
++// reserveServicePort holds a port across local addresses without listening on it. Reserving
++// loopback alone leaves other addresses free to conflict with a wildcard listener. A listener
++// that also sets SO_REUSEADDR can bind the port while the reservation is open.
++// On IPv4-only kernels, the IPv4 wildcard covers every address the service can bind.
 +func reserveServicePort(port string) (io.Closer, string, error) {
 +	requested, err := strconv.Atoi(port)
 +	if err != nil || requested < 0 || requested > 65535 {
 +		return nil, "", fmt.Errorf("invalid port %q", port)
 +	}
-+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, syscall.IPPROTO_TCP)
++	var address syscall.Sockaddr = &syscall.SockaddrInet6{Port: requested}
++	fd, err := syscall.Socket(syscall.AF_INET6, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, syscall.IPPROTO_TCP)
++	if err == syscall.EAFNOSUPPORT {
++		address = &syscall.SockaddrInet4{Port: requested}
++		fd, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, syscall.IPPROTO_TCP)
++	}
 +	if err != nil {
 +		return nil, "", fmt.Errorf("socket: %w", err)
 +	}
 +	file := os.NewFile(uintptr(fd), "rules_itest_reserved_port")
++	if _, ipv6 := address.(*syscall.SockaddrInet6); ipv6 {
++		if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_V6ONLY, 0); err != nil {
++			file.Close()
++			return nil, "", fmt.Errorf("set dual-stack mode on the port reservation: %w", err)
++		}
++	}
 +	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
 +		file.Close()
 +		return nil, "", fmt.Errorf("set SO_REUSEADDR on the port reservation: %w", err)
 +	}
-+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Port: requested, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
++	if err := syscall.Bind(fd, address); err != nil {
 +		file.Close()
 +		return nil, "", fmt.Errorf("bind the port reservation: %w", err)
 +	}
@@ -124,12 +130,15 @@ index 0000000..8dbd2fa
 +		file.Close()
 +		return nil, "", fmt.Errorf("getsockname of the port reservation: %w", err)
 +	}
-+	inet4, ok := addr.(*syscall.SockaddrInet4)
-+	if !ok {
++	switch bound := addr.(type) {
++	case *syscall.SockaddrInet4:
++		return file, strconv.Itoa(bound.Port), nil
++	case *syscall.SockaddrInet6:
++		return file, strconv.Itoa(bound.Port), nil
++	default:
 +		file.Close()
-+		return nil, "", fmt.Errorf("getsockname of the port reservation returned %T, not *syscall.SockaddrInet4", addr)
++		return nil, "", fmt.Errorf("getsockname of the port reservation returned %T, not a TCP address", addr)
 +	}
-+	return file, strconv.Itoa(inet4.Port), nil
 +}
 diff --git a/cmd/svcinit/reserve_service_port_other.go b/cmd/svcinit/reserve_service_port_other.go
 new file mode 100644

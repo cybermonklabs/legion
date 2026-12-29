@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,17 +17,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-var gitLockInterval = time.Minute
+const gitLockInterval = time.Minute
 
 const gitLockGuard = 15 * time.Minute
 
-var gitLockRecheck = 2 * time.Second
+const gitLockRecheck = 2 * time.Second
 
-var gitLockRemove = os.Remove
+const gitLockProc = "/proc"
 
-var gitLockProc = "/proc"
-
-var gitLockServed = func(<-chan struct{}) {}
+type gitLockConfig struct {
+	workDir           string
+	interval, recheck time.Duration
+	remove            func(string) error
+	proc              string
+	launch            packLauncher
+	served            func(<-chan struct{})
+}
 
 const gitLockFirstPassBound = 30 * time.Second
 
@@ -41,7 +47,7 @@ type gitLockSweep struct {
 
 	git             string
 	start           procgroup.Starter
-	launch          func(PackRefsConfig) (argv, env []string, err error)
+	launch          packLauncher
 	cover           RoleCover
 	microVM         bool
 	firstBound      time.Duration
@@ -61,30 +67,42 @@ type gitLockSweep struct {
 }
 
 func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{} {
-	if !containerInit() {
+	cfg := managers[0].cfg
+	if !cfg.firstProcess() {
 		managers[0].log.linef("launcher: git lock sweep: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may hold a lock",
 			os.Getpid())
 		done := make(chan struct{})
 		close(done)
 		return done
 	}
-	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), managers[0].cfg.cover(), managers[0].cfg.Workspace)
-	sweep.microVM = managers[0].cfg.MicroVM
+	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), cfg.cover(), cfg.Workspace, cfg.gitLock)
+	sweep.microVM = cfg.MicroVM
 	for _, m := range managers {
 		m.gitLocks = sweep
 	}
 	done := sweep.serve(ctx)
-	gitLockServed(done)
+	if cfg.gitLock.served != nil {
+		cfg.gitLock.served(done)
+	}
 	return done
 }
 
-func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover, named string) *gitLockSweep {
+func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover, named string, cfg gitLockConfig) *gitLockSweep {
+	if cfg.remove == nil {
+		cfg.remove = os.Remove
+	}
 	s := &gitLockSweep{
-		proc: gitLockProc, guard: gitLockGuard, interval: gitLockInterval, recheck: gitLockRecheck,
-		remove: gitLockRemove, now: time.Now, log: log,
-		git: "git", start: start, launch: packLaunch, cover: cover, firstBound: gitLockFirstPassBound,
+		proc: cmp.Or(cfg.proc, gitLockProc), guard: gitLockGuard, interval: cmp.Or(cfg.interval, gitLockInterval),
+		recheck: cmp.Or(cfg.recheck, gitLockRecheck), remove: cfg.remove, now: time.Now, log: log,
+		git: "git", start: start, launch: cfg.launch, cover: cover, firstBound: gitLockFirstPassBound,
+	}
+	if s.launch == nil {
+		s.launch = packLaunch
 	}
 	dir, what, from := named, "workspace", "which --"+WorkspaceFlag+" names"
+	if dir == "" {
+		dir, what, from = cfg.workDir, "working directory", "which is the launcher's own working directory"
+	}
 	if dir == "" {
 		var err error
 		if dir, err = os.Getwd(); err != nil {
