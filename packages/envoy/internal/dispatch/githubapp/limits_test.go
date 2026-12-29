@@ -3,6 +3,7 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1022,6 +1023,23 @@ func TestAClientMintsOneTokenForConcurrentColdReadsOfAnInstallation(t *testing.T
 			}()
 		}
 		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		canceled := make(chan error, 1)
+		go func() {
+			_, err := client.Token(ctx, 7)
+			canceled <- err
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-canceled:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("a canceled waiter returned %v before the mint answered, want context cancellation", err)
+			}
+		default:
+			t.Error("a canceled waiter did not return while the shared mint was still in flight")
+		}
 		mints := fake.count("POST /app/installations/7/access_tokens")
 		fake.mu.Lock()
 		if fake.mintsArrived != nil {

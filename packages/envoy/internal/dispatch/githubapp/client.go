@@ -174,6 +174,11 @@ type cachedToken struct {
 	granted     TokenGrants
 }
 
+type tokenMintResult struct {
+	token                cachedToken
+	retryWithOtherCaller bool
+}
+
 type mintedToken struct {
 	installation int64
 	expires      time.Time
@@ -1393,29 +1398,40 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		if err := ctx.Err(); err != nil {
 			return cachedToken{}, err
 		}
-		led := false
+		leaderStarted := make(chan struct{})
 		results := c.tokenMints.DoChan(key, func() (any, error) {
-			led = true
+			close(leaderStarted)
 			if cached, ok := c.freshToken(installationID); ok {
-				return cached, nil
+				return tokenMintResult{token: cached}, nil
 			}
-			shared, cancel := c.sharedFetchContext(context.WithoutCancel(ctx), 2)
+			shared, cancel := c.sharedFetchContext(ctx, 2)
 			defer cancel()
-			return c.mintToken(shared, installationID)
-		})
-		select {
-		case <-ctx.Done():
-			return cachedToken{}, ctx.Err()
-		case result := <-results:
+			token, err := c.mintToken(shared, installationID)
 			var refused *restPermitRefusal
-			if !led && errors.As(result.Err, &refused) {
+			retry := errors.As(err, &refused) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))
+			return tokenMintResult{token: token, retryWithOtherCaller: retry}, err
+		})
+		var result singleflight.Result
+		select {
+		case result = <-results:
+		case <-ctx.Done():
+			select {
+			case <-leaderStarted:
+				// A GitHub refusal still needs to reach its caller after the ledger records it.
+				result = <-results
+			default:
+				return cachedToken{}, ctx.Err()
+			}
+		}
+		mint := result.Val.(tokenMintResult)
+		if mint.retryWithOtherCaller {
+			select {
+			case <-leaderStarted:
+			default:
 				continue
 			}
-			if result.Err != nil {
-				return cachedToken{}, result.Err
-			}
-			return result.Val.(cachedToken), nil
 		}
+		return mint.token, result.Err
 	}
 }
 
