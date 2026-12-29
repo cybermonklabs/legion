@@ -72,7 +72,7 @@ func refusesEveryBrowserLate(rule callerRule) bool {
 	case callerFenceRaiser:
 		return true
 	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove, callerSessionMoveConsumer, callerBoxSession,
-		callerProvenSession, callerPrivacyStore:
+		callerProvenSession, callerPrivacyStore, callerNamedSession:
 		return true
 	}
 	return false
