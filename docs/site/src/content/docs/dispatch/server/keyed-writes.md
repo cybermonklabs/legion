@@ -42,6 +42,7 @@ A repeat after a lost answer is that replay too, never `409 KEY_COMMITTED`.
 
 A repeat of a `POST /api/v1/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
+A repeat of a failed sync of a project's architecture sources imports what the first attempt did not, and never answers `409 KEY_COMMITTED`.
 
 `POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
 A repeat of a finished call answers its `200` from what its steps stored, each issue as its step's write answered it.
