@@ -1359,6 +1359,10 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	if r.c.KillReader {
 		go r.killReader(phase)
 	}
+	comes := func() {}
+	if r.c.ServerLate {
+		comes = r.comesLate(phase)
+	}
 	looks := r.looksAtConsumers(question, phase)
 	back := r.letIn(sessions)
 	r.askAt = time.Time{}
@@ -1373,6 +1377,7 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	late += farLate
 	r.event("%s: every session is through after %.1f s, but %d", phase, longest, late)
 	looks()
+	comes()
 	if far != 0 {
 		_, farHad, _ := r.awaited(phase, sessions[:far], back, fullHad, let, 0, 0)
 		r.report(question, fmt.Sprintf("%s: longest time from its own return on until one of %d sessions that were away for longer had all of its copies; with %d older ones each it shows the rule and not the time that days of mail take", phase, far, fullFarCopies), farHad, "s")
@@ -1459,6 +1464,9 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	r.report(question, phase+": largest resident memory of the reader of old copies", float64(r.peak(began, until, "reader"))/(1<<30), "GiB")
 	r.report(question, phase+": largest resident memory of a replica", float64(r.peak(began, until, "replica"))/(1<<30), "GiB")
 	r.judgeReader(question, phase, began)
+	if r.c.ServerLate {
+		r.judgeLateServer(question, phase, began)
+	}
 	r.atMost(question, phase+": sessions whose stored place lies before the last copy that they confirmed", float64(fullBehind(r.placesOf(), back)), 0, "sessions")
 }
 
@@ -1602,6 +1610,9 @@ func (r *fullRun) partBack() {
 			}
 		}
 		r.storeMail(older)
+	}
+	if r.c.ServerLate {
+		r.goesAway(phase)
 	}
 	owed := rand.Perm(r.c.Present * r.c.Outage)
 	for i := range owed {

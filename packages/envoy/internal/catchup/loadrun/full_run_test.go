@@ -144,6 +144,7 @@ func (r *fullRun) runParts(settings []string, away []int) {
 				ways := strings.Split(form, "+")
 				r.c.Receipts, r.c.ServerProcs, r.quiet = ways[0], procs, 0
 				r.c.KillReader, r.c.StopEarly, r.c.CutOldest, r.c.FarAway = slices.Contains(ways, "kill"), slices.Contains(ways, "stops"), slices.Contains(ways, "cut"), slices.Contains(ways, "far")
+				r.c.ServerLate = slices.Contains(ways, "late")
 				if r.c.OldNear = *fullNearest; r.c.FarAway {
 					if r.c.StopEarly || r.c.CutOldest {
 						r.t.Fatalf("-full.backs %s: with +stops or +cut the border of +far does not lie between the two mails", form)

@@ -71,7 +71,9 @@ var fullTables = map[string]string{
 	"asked-again": "at\tended\tsession\tnumber\ttries\tcame",
 	// Each time that the reader of old copies had its consumer read from another number on, and each time that it brought
 	// nothing.
-	"consumers":       "at\tfrom",
+	"consumers":       "at\tfrom\tmade\tserver\tpending",
+	"late-looks":      "at\tread\tserver_last\tmailbox_last",
+	"late-deletions":  "at\tserver",
 	"consumer-errors": "at\tfrom\terror",
 	// One row for each stretch that the reader of old copies read, with how often its way up had begun.
 	"stretches": "from\tuntil\tasked\tanswered\tcopies\tsessions_waiting\tcopies_held\tway",

@@ -72,7 +72,11 @@ func (f *fullConsumer) bringTo(ctx context.Context, from uint64) error {
 	if err != nil {
 		return err
 	}
-	f.rows.row("consumers", time.Now(), from)
+	info, server := on.CachedInfo(), ""
+	if info.Cluster != nil {
+		server = info.Cluster.Leader
+	}
+	f.rows.row("consumers", time.Now(), from, info.Created, server, info.NumPending)
 	f.on, f.read, f.first = on, from-1, first
 	return nil
 }

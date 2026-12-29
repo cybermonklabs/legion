@@ -118,7 +118,7 @@ var (
 	fullSeenFile = flag.String("full.seen", "", "the controls.tsv that the call with the controls wrote; without one that has each of them seen at full size, a full run does not end as passed")
 	fullNearOf   = flag.Uint64("full.near", 0, "how many of the newest copies a replica reads itself, whatever the size of the run")
 	fullHourOf   = flag.Int("full.outage", 0, "how many copies each session finds when all come back; 0 is an hour")
-	fullBacks    = flag.String("full.backs", "", "how part 3 runs, one time after the other, separated by commas; each is copy, page or collect, what a session confirms, and +quiet has all sessions connect and ask a minute later, +wide gives each server 4 processors, +kill, +stops, +cut and +far are KillReader, StopEarly, CutOldest and FarAway, the last one with neither +stops nor +cut")
+	fullBacks    = flag.String("full.backs", "", "how part 3 runs, one time after the other, separated by commas; each is copy, page or collect, what a session confirms, and +quiet has all sessions connect and ask a minute later, +wide gives each server 4 processors, +kill, +stops, +cut, +late and +far are KillReader, StopEarly, CutOldest, ServerLate and FarAway, the last one with neither +stops nor +cut")
 	fullLook     = flag.Duration("full.look", fullPaceLook, "time after which the control of the pace ends where less than a quarter of the sessions are through; a full run takes no shorter one")
 	fullReturn   = flag.Duration("full.return", fullReturnWithin, "how long the files of a server that part 7 stopped may take until they hold the mailbox; a full run takes no other one")
 	fullHalted   = flag.Duration("full.halted", 0, "how long the server that part 7 stopped is halted as soon as NATS calls it current, so that also a small run has files that are late; 0 halts nothing")
@@ -208,7 +208,7 @@ type fullConfig struct {
 	// KillReader has the reader of old copies die while it fetches, StopEarly the first fullStopping sessions find 200 copies
 	// more and stop with their second page unhandled, and CutOldest the oldest fiftieth of the hour leave the mailbox.
 	// FarAway has the first fullFar sessions have been away for longer than the others.
-	KillReader, StopEarly, CutOldest, FarAway bool
+	KillReader, StopEarly, CutOldest, FarAway, ServerLate bool
 }
 
 func fullConfigOf(scale, duration, rate float64) fullConfig {
