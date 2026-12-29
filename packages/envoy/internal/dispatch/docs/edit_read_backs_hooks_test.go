@@ -3,7 +3,6 @@
 package docs
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -93,14 +92,18 @@ func TestAnEditParsesTheSameMarkdownOnce(t *testing.T) {
 					for _, text := range test.blocks {
 						named = append(named, blockIDOfText(t, tree, text))
 					}
-					blocks, err := service.Blocks(context.Background(), artifactID)
-					if err != nil {
-						t.Fatal(err)
-					}
-					for _, block := range blocks {
-						if slices.Contains(named, block.ID) {
-							guard.Blocks = append(guard.Blocks, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
+					pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+						if slices.Contains(named, node.ID()) {
+							token, err := nodeToken(node)
+							if err != nil {
+								t.Fatal(err)
+							}
+							guard.Blocks = append(guard.Blocks, model.EditBlockPrecondition{ID: node.ID(), Token: token})
 						}
+						return true
+					})
+					if len(guard.Blocks) != len(named) {
+						t.Fatalf("the guard covers %d blocks, want %d", len(guard.Blocks), len(named))
 					}
 				}
 				var parses atomic.Int64
