@@ -429,6 +429,18 @@ func TestAPrivateRolesKeptMessageWaitsUntilTheHoldersEntryNamesItsProject(t *tes
 	}
 }
 
+func (c *accessCase) skipClaimHandovers(t *testing.T) {
+	t.Helper()
+	c.rig.deps.delivery.takeoverFaults = &takeoverFaultHooks{}
+	setTakeoverFaults(t, *c.rig.deps.delivery, takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
+}
+
+func (c *accessCase) besideDispatch() listenerDeliveryHandlerConfig {
+	beside := *c.rig.deps.delivery
+	beside.privateProjects = walkedPrivateProjects(config.Service{NoSessionConsumerGrant: true}, nil)
+	return beside
+}
+
 // TestTheSweepLeavesAPrivateRolesKeptMessageUntilTheHoldersEntryNamesItsProject: a sweep leaves the
 // messages on their lane while the holder's entry does not name PRIV, also on the listener beside
 // Dispatch, which reads no list of private projects, and the next sweep once the entry names PRIV
@@ -439,14 +451,12 @@ func TestTheSweepLeavesAPrivateRolesKeptMessageUntilTheHoldersEntryNamesItsProje
 	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
 	c.register(t, http.StatusOK, c.token("INFRA"), c.topics("INFRA")...)
 	c.requireNone(t)
-	c.rig.deps.delivery.takeoverFaults = &takeoverFaultHooks{}
-	setTakeoverFaults(t, *c.rig.deps.delivery, takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
+	c.skipClaimHandovers(t)
 	other := ciphertokentest.NewCaller(t)
 	requireStatus(t, c.claimWith(t, other, c.tokenOf(other, "eve@example.com", "PRIV"), accessSession), http.StatusOK, "the claim that leaves the session's projects")
 	kept := []contracts.Envelope{c.keepForRole(t, accessRole), c.keepForRole(t, accessRole)}
 
-	beside := *c.rig.deps.delivery
-	beside.privateProjects = walkedPrivateProjects(config.Service{NoSessionConsumerGrant: true}, nil)
+	beside := c.besideDispatch()
 	for name, cfg := range map[string]listenerDeliveryHandlerConfig{"ordinary": *c.rig.deps.delivery, "beside Dispatch": beside} {
 		t.Log("a sweep of the listener:", name)
 		sweepOnce(testwait.Context(t), cfg)
@@ -456,6 +466,29 @@ func TestTheSweepLeavesAPrivateRolesKeptMessageUntilTheHoldersEntryNamesItsProje
 	requireStatus(t, c.private.claimAs(t, c.token("PRIV"), accessSession, accessRole), http.StatusOK, "the claim that names PRIV")
 	sweepOnce(testwait.Context(t), beside)
 	c.requireArrivesOnce(t, accessRole, kept...)
+}
+
+// TestTheListenerBesideDispatchLeavesAPublicRolesKeptMessageToAnotherListener: a session of INFRA
+// holds a role of the public project OSS. The listener beside Dispatch, which reads no list of private
+// projects, leaves the role's kept message on its lane, and the next sweep of an ordinary listener
+// hands it over once.
+func TestTheListenerBesideDispatchLeavesAPublicRolesKeptMessageToAnotherListener(t *testing.T) {
+	t.Parallel()
+	const role = "OSS.access-reviewer"
+	c, _ := newClaimCase(t, false)
+	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+	c.register(t, http.StatusOK, c.token("INFRA"), c.topics("INFRA")...)
+	c.requireNone(t)
+	c.skipClaimHandovers(t)
+	c.private.read(t)
+	requireStatus(t, c.private.claimAs(t, c.token("INFRA"), accessSession, role), http.StatusOK, "the claim of "+role)
+	kept := c.keepForRole(t, role)
+
+	sweepOnce(testwait.Context(t), c.besideDispatch())
+	c.requireWaits(t, role)
+
+	sweepOnce(testwait.Context(t), *c.rig.deps.delivery)
+	c.requireArrivesOnce(t, role, kept)
 }
 
 // TestAPublicRolesKeptMessageReachesAHolderWhoseEntryDoesNotNameItsProject: a session of INFRA claims
