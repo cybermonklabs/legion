@@ -175,7 +175,11 @@ func TestCallerWithoutAHoldWaitsForAnotherRunAndDeletesNone(t *testing.T) {
 			run, began := scheduledRun(other, "other-uid", "foreign"), w.deps.clock.Now().Add(-10*time.Minute)
 			lists := 0
 			var claims []int
+			var deletes []string
 			w.hook = func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodDelete {
+					deletes = append(deletes, w.deletedJob(r))
+				}
 				if !strings.HasSuffix(r.URL.Path, "/jobs") {
 					return false
 				}
@@ -194,7 +198,8 @@ func TestCallerWithoutAHoldWaitsForAnotherRunAndDeletesNone(t *testing.T) {
 			}
 			require.NotNil(t, w.run(t).Reading)
 			require.Equal(t, tc.claims, claims, "the caller claims only after a list in which no other run is active")
-			require.NotContains(t, w.sent(), "DELETE /apis/batch/v1/namespaces/census/jobs/"+other)
+			require.Equal(t, []string{"nats-census-read job-1", "nats-census-read job-2"}[:len(tc.claims)], deletes, "the caller deletes each of its own Jobs by its UID, and no other run's")
+			w.requireNoJobLeft(t)
 		})
 	}
 }

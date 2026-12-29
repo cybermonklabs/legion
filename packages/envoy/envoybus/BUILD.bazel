@@ -6,6 +6,7 @@ go_library(
         "doc.go",
         "private_projects.go",
         "requests.go",
+        "role_send_ids.go",
         "rooms.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",
@@ -13,6 +14,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire",
     ],
 )
 
@@ -26,7 +28,9 @@ go_test(
         "requests_test.go",
         "rooms_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        ":go_files",  # keep
+    ],
     deps = [
         "@com_github_stretchr_testify//require",
     ] + select({

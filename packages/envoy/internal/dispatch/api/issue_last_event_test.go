@@ -20,8 +20,6 @@ var baseBrokerAppendSQL string
 // TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter holds issue_last_event to its contract
 // after every writer of events: for every issue, its row's last_event_id equals max(id) of its
 // events and its row's project_key is the issue's, or the issue has no row when it has no event.
-//
-// Base verdict: fails at the base commit (issue_last_event does not exist).
 func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

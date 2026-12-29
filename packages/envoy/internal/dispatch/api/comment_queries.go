@@ -431,7 +431,12 @@ const replyChainQuery = `
 			from comments c where c.%s = $1
 			union
 			select ` + inboxsql.CommentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + inboxsql.CommentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + inboxsql.CommentColumns + `
 		from replies
@@ -673,6 +678,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 	if scopeFor != nil {
 		scopes = make(map[string]commentScopes, len(comments))
 	}
+	var failed []failedAttempt
 	for index := range comments {
 		comment := &comments[index]
 		side := sides[comment.ID]
@@ -683,6 +689,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 		if comment.Deliveries == nil {
 			comment.Deliveries = []model.CommentDelivery{}
 		}
+		failed = appendFailedCommentAttempts(failed, comment.Deliveries)
 		if scopeFor == nil {
 			continue
 		}
@@ -691,6 +698,9 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 			comment.ReplyBlock.Scope = side.scopes.block
 		}
 		scopes[comment.ID] = side.scopes
+	}
+	if err := loadCommentAttemptTimes(ctx, q, failed); err != nil {
+		return nil, err
 	}
 	return scopes, nil
 }

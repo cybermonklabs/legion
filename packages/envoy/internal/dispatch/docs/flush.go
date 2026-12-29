@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -190,7 +191,7 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 	first, stored, err := s.persistence.AppendRoomUpdatesTx(ctx, tx, flush.room, flush, updates)
 	if err != nil {
 		if errors.Is(err, errSocketProjectAccess) {
-			s.closeRefusedAppend(flush.room, taking[0].instance, appendCloseAccess, err)
+			s.closeRefusedAppend(flush.room, taking[0].instance, appendCloseAccess, err, time.Time{})
 		}
 		return err
 	}
