@@ -7,7 +7,7 @@ import type { SubscribeResult } from "@legion/envoy-client/transport";
 
 type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
 
-export type SubagentDirectRender = RenderInboundResult & {
+type SubagentDirectRender = RenderInboundResult & {
   readonly subagentIdentity?: HandledIdentity;
   readonly mayBeRepeat?: boolean;
 };

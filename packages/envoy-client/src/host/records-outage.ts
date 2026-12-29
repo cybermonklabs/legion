@@ -97,6 +97,7 @@ export function recordsOutage({
       note(answer, place, askedAt);
     },
     answered() {
+      closed = false;
       cancel();
       began = undefined;
       last = undefined;

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
@@ -333,12 +334,20 @@ test("a fork of a conversation begun on this build inherits only its latest foll
   });
   await first.save("relay-position", { consumer: "parent-consumer", sequence: 42 });
   await first.complete(post(1), { kind: "passed-over", shown: false, reason: "only the parent" });
+  const mail = sessionMail("parent-only-card", {
+    source: "github",
+    source_session: undefined,
+    source_event_id: "parent-only-source-event",
+    dedupe_key: "github.parent-only-source-event",
+  });
   journal.append("custom_message", {
     customType: "envoy-message",
-    content: renderInbound(sessionMail("parent-only-card"), RECORDED_SESSION).content,
+    content: renderInbound(mail, RECORDED_SESSION).content,
   });
+  await journal.save();
 
-  const fork = await upgraded(new ConfirmedJournal(journal.reopened().rows, "ses_new_fork"));
+  const forkJournal = new ConfirmedJournal(journal.reopened().rows, "ses_new_fork");
+  const fork = await upgraded(forkJournal);
   const view = await fork.view();
   expect(savedFollows(view)).toMatchObject({
     state: { topics: ["notifications.team.beta"], unfollowed: ["notifications.team.alpha"] },
@@ -347,6 +356,25 @@ test("a fork of a conversation begun on this build inherits only its latest foll
   expect(view.completions).toEqual([]);
   expect(view.attempts.size).toBe(0);
   expect(await decision(first, post(1))).toBe("handled");
+  const own = frameIdentity("ses_new_fork", renderInbound(mail, "ses_new_fork"), {
+    streamID: "fork-stream",
+    streamSeq: 1,
+  });
+  const shown: string[] = [];
+  const content = renderInbound(mail, "ses_new_fork").content;
+  await fork.deliver({
+    identity: own,
+    effect: () => {
+      shown.push(content);
+      forkJournal.append("custom_message", {
+        customType: "envoy-message",
+        content,
+        details: { envoyIdentity: own },
+      });
+      return { admitted: Promise.resolve(), effect: fork.written(own) };
+    },
+  }).effect;
+  expect(shown).toEqual([content]);
 });
 
 test("a fork imports a legacy take and line that name that fork", async () => {

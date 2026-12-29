@@ -630,7 +630,13 @@ describe("subagent repeat notes name the message, not its stream place", () => {
       });
       expect(await child.address()).toBe(ADDRESS);
       listener.send("ses_peer", "send the mail once");
-      await clock.steps(1_000, 500);
+      await clock.steppingUntil(
+        "the first child to receive the mail before its failed save",
+        () => child.got.length === 1,
+        5_000,
+        100
+      );
+      expect(child.got[0]).not.toContain(MAY_BE_A_REPEAT);
       session.push(reply("toolUse"));
       let back: Awaited<ReturnType<typeof parent.startChild>> | undefined;
       parent.state.wake = async () => {
@@ -638,13 +644,24 @@ describe("subagent repeat notes name the message, not its stream place", () => {
       };
       await child.end("parked");
       await clock.steps(35_000, 500);
-      expect(back?.got).toHaveLength(1);
-      expect(back?.got[0]).toContain(MAY_BE_A_REPEAT);
-      await back?.written();
+      if (back?.got.length !== 1) {
+        throw new Error(JSON.stringify({
+          reason: "the parked child's repeat did not reach its restarted conversation",
+          original: child.got,
+          restarted: back?.got,
+          wakes: parent.wakes,
+          listener: listener.events,
+          mail: listener.stored,
+          cards: parent.cards,
+          roster: testAgentRoster().map(({ id, session }) => ({ id, attached: session !== null })),
+        }));
+      }
+      expect(back.got[0]).toContain(MAY_BE_A_REPEAT);
+      await back.written();
       await clock.steps(1_000, 100);
       expect(parent.cards).toEqual([]);
       expect(settledSeqs(listener)).toEqual([1]);
-      await back?.end("finished");
+      await back.end("finished");
     })
   );
 });

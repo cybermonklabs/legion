@@ -242,12 +242,12 @@ export class UnwrittenFrames {
     ]).finally(() => clearTimeout(timer));
     if (saved !== undefined) return saved;
     turn.claim.reopen();
-    this.tellWithdrawn(messageID, turn);
+    void this.tellWithdrawn(messageID, turn);
     return false;
   }
 
-  tellWithdrawn(messageID: string, turn: HandedTurn): void {
-    this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments });
+  tellWithdrawn(messageID: string, turn: HandedTurn): Promise<void> {
+    return this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments });
   }
 
   releaseTurn(messageID: string): void {
@@ -317,11 +317,11 @@ export class UnwrittenFrames {
       if (turn.sessionID !== sessionID || turn.handedAt === undefined || turn.handedAt >= since) {
         continue;
       }
-      if (turn.stopped) this.#tellUnplaced(messageID, turn);
+      if (turn.stopped) void this.#tellUnplaced(messageID, turn);
       else this.releaseTurn(messageID);
     }
     for (const turn of this.#untold) {
-      if (turn.sessionID === sessionID && turn.withdrawnAt < since) this.#tellWithdrawn(turn);
+      if (turn.sessionID === sessionID && turn.withdrawnAt < since) void this.#tellWithdrawn(turn);
     }
   }
 
@@ -394,9 +394,9 @@ export class UnwrittenFrames {
     }
   }
 
-  #tellUnplaced(messageID: string, turn: UnwrittenTurn): void {
+  #tellUnplaced(messageID: string, turn: UnwrittenTurn): Promise<void> {
     this.#turns.delete(messageID);
-    this.#tellStopped(messageID, turn, false, () => this.#turns.set(messageID, turn));
+    return this.#tellStopped(messageID, turn, false, () => this.#turns.set(messageID, turn));
   }
 
   #tellWithdrawn(turn: WithdrawnTurn): Promise<void> {
@@ -406,23 +406,21 @@ export class UnwrittenFrames {
     );
   }
 
-  #tellStopped(
+  async #tellStopped(
     messageID: string,
     turn: HandedTurn,
     withdrawn: boolean,
     keep: () => void
   ): Promise<void> {
-    return this.#host.tellStopped(turn, withdrawn).then(
-      (outcome) => {
-        this.#host.turnWithdrawn(turn.sessionID, messageID);
-        return turn.claim.settle(outcome).then(() => undefined);
-      },
-      (error: unknown) => {
-        if (this.#host.sessionID() === turn.sessionID) keep();
-        else turn.claim.release();
-        this.#host.tellStoppedFailed(messageID, error);
-      }
-    );
+    try {
+      const outcome = await this.#host.tellStopped(turn, withdrawn);
+      this.#host.turnWithdrawn(turn.sessionID, messageID);
+      await turn.claim.settle(outcome);
+    } catch (error) {
+      if (this.#host.sessionID() === turn.sessionID) keep();
+      else turn.claim.release();
+      this.#host.tellStoppedFailed(messageID, error);
+    }
   }
 
   #takeTurn(messageID: string): UnwrittenTurn | undefined {

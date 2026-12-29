@@ -106,6 +106,27 @@ test.each([4_000, 5_000])(
   }
 );
 
+test("a successful open restores an outage after its failed opening runtime closed", () => {
+  const told: string[] = [];
+  let now = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    now: () => now,
+  });
+  outage.openRefused(DOWN, PLACE, 0);
+  now = MINUTE + 1;
+  outage.openRefused(DOWN, PLACE, 0);
+  expect(told).toHaveLength(1);
+  outage.close();
+  outage.answered();
+  expect(told).toHaveLength(2);
+  expect(told[1]).toContain("Envoy inbound restored");
+  outage.answered();
+  expect(told).toHaveLength(2);
+  outage.close();
+});
+
 test("one unanswered save tells the held conversation after a minute without another refusal", async () => {
   jest.useFakeTimers();
   const told: string[] = [];

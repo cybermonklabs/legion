@@ -1045,6 +1045,31 @@ describe("a person's turn a Stop found neither queued nor written", () => {
     expect(became).toEqual(["conversation"]);
     expect(told).toEqual([]);
   });
+
+  test("keeps an unknown Stop for retry when saving its answered outcome fails", async () => {
+    const { frames, failures, told } = harness();
+    const became: string[] = [];
+    let saves = 0;
+    const claim: FrameClaim = {
+      ...notingClaim().claim,
+      settle: async (outcome) => {
+        saves++;
+        if (saves === 1) throw new Error("the completion was not saved");
+        became.push(outcome.kind);
+        return true;
+      },
+    };
+    stopped(frames, claim);
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+    expect(failures).toEqual(["m-1: the completion was not saved"]);
+    expect(became).toEqual([]);
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1", "event-1"]);
+    expect(became).toEqual(["stop-not-known"]);
+  });
 });
 
 describe("two attempts of one message under one Stop", () => {

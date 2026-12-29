@@ -574,6 +574,7 @@ async function bootDirectSession(
     readonly setInterval?: SessionContext["setInterval"];
     readonly cwd?: string;
     readonly ensureOnDisk?: () => Promise<void>;
+    readonly flushSyncThenConfirm?: () => Promise<void>;
     readonly sideTurn?: (prompt: string) => string | Promise<string>;
     readonly dispatchCredential?: "broker";
     readonly beforeAccept?: (messageID: string) => Promise<void>;
@@ -729,6 +730,9 @@ async function bootDirectSession(
         getEntries: () => [...prior, ...fixture.lines],
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
         ...(options.sessionFile !== undefined && { getSessionFile: () => options.sessionFile }),
+        ...(options.flushSyncThenConfirm !== undefined && {
+          flushSyncThenConfirm: options.flushSyncThenConfirm,
+        }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
       },
     },
@@ -4843,7 +4847,7 @@ describe("envoy OMP extension", () => {
     let shouldHoldFlush = () => false;
     const { accepts, agent, context, fixture, inputs, replies } = await bootDirectSession(slug, {
       accept: (count) => ({ accepted: true, body: count === 1 ? body : DIRECT_MESSAGE_BODY }),
-      ensureOnDisk: async () => {
+      flushSyncThenConfirm: async () => {
         if (!shouldHoldFlush()) return;
         shouldHoldFlush = () => false;
         flushing.resolve();

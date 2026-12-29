@@ -3749,7 +3749,7 @@ function* acceptPersonTurn(
         }
         releaseWaitingHandoff({ owner, claim });
         relayed.release();
-        unwritten.tellWithdrawn(address.message_id, {
+        await unwritten.tellWithdrawn(address.message_id, {
           sessionID: session,
           claim,
           identity,
