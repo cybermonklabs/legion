@@ -109,6 +109,7 @@ class Seen:
         self.lists: dict[str, None] = {}
         self.variables: dict[str, None] = {}
         self.of_project: set[str] = set()
+        self.set_by_project: set[str] = set()
         self.named_in: set[str] = set()  # the variables that a command or script names
         self.wrote: set[str] = set()
         self.made: set[str] = set()  # files that were not there before
@@ -201,6 +202,9 @@ class Seen:
         self.named_in.add(name)
         self._is_compared(name)
 
+    def set_variable(self, name: str) -> None:
+        self.set_by_project.add(name)
+
     def _is_compared(self, name: str) -> None:
         if name in _OF_A_SESSION:
             self.missed[f"it asked for {name}, which is not compared: each session has its own"] = (
@@ -265,6 +269,8 @@ class _Forked:
 
     def variable(self, name: str, *, by_project: bool) -> None:
         self._tell(b"f" if by_project else b"v", name)
+
+    def set_variable(self, name: str) -> None: ...
 
     def named(self, name: str) -> None:
         self._tell(b"f", name)
@@ -732,7 +738,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     takes_all = _ALL_VARIABLES in seen.missed
     if not (reads or links or lists or asked or seen.searched or takes_all):
         return
-    if not (seen.is_between or _kept.is_something()):
+    if not (seen.is_between or _kept.is_something(seen.set_by_project)):
         _earlier.unseen.update({**reads, **links, **lists, **asked})
         return
     _earlier.reads.update(reads)

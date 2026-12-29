@@ -305,7 +305,7 @@ def test_an_open_that_failed_to_make_a_file_is_no_write(
     assert stage.kinds("w") == []
 
 
-WALKS = ("ftw", "nftw", "old_nftw", "fts_read")
+WALKS = ("ftw", "ftw64", "nftw", "nftw64", "old_nftw", "old_nftw64", "fts_read", "fts64_read")
 
 
 @pytest.mark.parametrize(
@@ -317,7 +317,9 @@ WALKS = ("ftw", "nftw", "old_nftw", "fts_read")
         "scandir64",
         "scandirat",
         "glob",
+        "glob64",
         "old_glob",
+        "old_glob64",
         "getdents64",
         *WALKS,
     ],
@@ -433,7 +435,7 @@ def test_a_relative_name_in_the_root(stage: Stage, programs, tmp_path):
     assert f"/{name}" in stage.kinds("r") and f"//{name}" not in stage.kinds("r")
 
 
-@uses("old_realpath", "old_posix_spawn")
+@uses("old_realpath", "old_posix_spawn", "old_posix_spawnp")
 def test_a_function_of_an_older_version_is_that_version(stage: Stage, programs, tmp_path):
     (tmp_path / "file.txt").write_text("")
     (tmp_path / "script").write_text("true\n")
@@ -441,11 +443,11 @@ def test_a_function_of_an_older_version_is_that_version(stage: Stage, programs, 
     assert (
         stage.run(programs["calls"], "old_realpath", "file.txt", cwd=tmp_path).stdout == "-1 22\n"
     )
-    assert (
-        stage.run(programs["calls"], "old_posix_spawn", "./script", cwd=tmp_path).stdout == "0 0\n"
-    )
-    assert stage.run(programs["calls"], "posix_spawn", "./script", cwd=tmp_path).stdout == "-1 8\n"
-    assert sum(kind == "S" for kind, _ in stage.read()[0]) == 1
+    for way in ("posix_spawn", "posix_spawnp"):
+        found = stage.run(programs["calls"], f"old_{way}", "./script", cwd=tmp_path)
+        assert found.stdout == "0 0\n"
+        assert stage.run(programs["calls"], way, "./script", cwd=tmp_path).stdout == "-1 8\n"
+    assert sum(kind == "S" for kind, _ in stage.read()[0]) == 2
 
 
 SYSCALLS = {
@@ -899,21 +901,26 @@ def test_a_look_at_a_file_that_os_scandir_listed_is_a_read(library: str, tmp_pat
     assert [n for n in notes if n[0] == "r"] == []
 
 
+POOL = (
+    "import multiprocessing, sys\nsys.path.insert(0, '.')\nimport {module}\n"
+    "if __name__ == '__main__':\n"
+    "    with multiprocessing.get_context('spawn').Pool(1) as pool:\n"
+    "        pool.map({module}.same, [1])\n"
+)
+
+# case: (the program's file, its code, whether the project is listed, the module that it reads)
 STARTED_PYTHON = {
-    "tool": ("tool.py", "import helper\n", False),
-    "pool": (
-        "pool.py",
-        "import multiprocessing, sys\nsys.path.insert(0, '.')\nimport helper\n"
-        "if __name__ == '__main__':\n"
-        "    with multiprocessing.get_context('spawn').Pool(1) as pool:\n"
-        "        pool.map(helper.same, [1])\n",
-        False,
-    ),
-    "listdir": ("tool.py", "import helper, os\nos.listdir('.')\n", True),
+    "tool": ("tool.py", "import helper\n", False, "helper.py"),
+    "pool": ("pool.py", POOL.format(module="helper"), False, "helper.py"),
+    "package": ("tool.py", "import lib.helpers\n", False, "lib/helpers.py"),
+    "package-pool": ("pool.py", POOL.format(module="lib.helpers"), False, "lib/helpers.py"),
+    "listdir": ("tool.py", "import helper, os\nos.listdir('.')\n", True, "helper.py"),
+    "listdir-first-in-a-module": ("tool.py", "import lister\n", True, "lister.py"),
     "listdir-after-failed-import": (
         "tool.py",
-        "import os\ntry:\n    import absent_module\nexcept ImportError:\n    pass\nos.listdir('.')\n",
+        "import os\ntry:\n    import absent_module\nexcept ImportError:\n    pass\nos.listdir({root!r})\n",
         True,
+        None,
     ),
 }
 
@@ -923,14 +930,18 @@ STARTED_PYTHON = {
 def test_a_started_python_lists_the_project_only_where_its_code_does(
     case: str, stage: Stage, tmp_path: pathlib.Path
 ):
-    name, code, listed = STARTED_PYTHON[case]
+    name, code, listed, read = STARTED_PYTHON[case]
     root = tmp_path / "project"
-    root.mkdir()
+    (root / "lib").mkdir(parents=True)
     (root / "helper.py").write_text("def same(x):\n    return x\n")
-    (root / name).write_text(code)
+    (root / "lib/__init__.py").write_text("")
+    (root / "lib/helpers.py").write_text("def same(x):\n    return x\n")
+    (root / "lister.py").write_text(f"__import__('os').listdir({str(root)!r})\n")
+    (root / name).write_text(code.format(root=str(root)))
     stage.run(sys.executable, name, cwd=root)
-    assert stage.kinds("d").count(str(root)) == listed
-    assert str(root / "helper.py") in stage.kinds("r") or case.startswith("listdir-after")
+    project = [path for path in stage.kinds("d") if path == str(root) or path.startswith(f"{root}/")]
+    assert project == [str(root)] * listed
+    assert read is None or str(root / read) in stage.kinds("r")
 
 
 def standalone_python() -> str | None:

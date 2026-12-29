@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from incremental_watch._stage import Record
 
@@ -20,9 +21,11 @@ _EARLIER = "a stage before it in the same process used this, and a module can ha
 
 def explain(record: Record | None) -> list[str]:
     """What a stage used and does not declare, one line for each, with what declares it. None is
-    the record of a stage that ran before stages were watched."""
+    the record of a stage that ran before stages were watched. A record that the host kept in
+    another form, or that an older version made, says what it has."""
     if record is None:
         return [NOT_WATCHED_YET]
+    record = _in_full(record)
     earlier = set(record["earlier"])
     lines = list[str]()
     for path in record["files"]:
@@ -45,6 +48,11 @@ def explain(record: Record | None) -> list[str]:
     if names := sorted({os.path.basename(path) for path in record["programs"]}):
         lines.append(OF_PROGRAMS.format(", ".join(names)))
     return lines
+
+
+def _in_full(record: Record) -> Record:
+    full: Any = {key: [] for key in Record.__annotations__} | dict(record)
+    return full
 
 
 def _find(path: str, how: str, declares: str | None, earlier: set[str]) -> str:

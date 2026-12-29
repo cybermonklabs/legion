@@ -33,24 +33,37 @@ extern int old_xstat(int, const char *, struct stat *), old_xstat64(int, const c
 // Functions that have two versions in the C library, as a program that was built before the second asks for the first.
 __asm__(".symver old_realpath, realpath@GLIBC_2.2.5");
 __asm__(".symver old_posix_spawn, posix_spawn@GLIBC_2.2.5");
+__asm__(".symver old_posix_spawnp, posix_spawnp@GLIBC_2.2.5");
 __asm__(".symver old_glob, glob@GLIBC_2.2.5");
+__asm__(".symver old_glob64, glob64@GLIBC_2.2.5");
 __asm__(".symver old_nftw, nftw@GLIBC_2.2.5");
+__asm__(".symver old_nftw64, nftw64@GLIBC_2.2.5");
 extern char *old_realpath(const char *, char *);
 extern int old_posix_spawn(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *,
-                           char *const[], char *const[]);
-extern int old_glob(const char *, int, int (*)(const char *, int), glob_t *);
-extern int old_nftw(const char *, int (*)(const char *, const struct stat *, int, struct FTW *), int, int);
+                           char *const[], char *const[]),
+    old_posix_spawnp(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[],
+                     char *const[]);
+extern int old_glob(const char *, int, int (*)(const char *, int), glob_t *),
+    old_glob64(const char *, int, int (*)(const char *, int), glob64_t *);
+extern int old_nftw(const char *, int (*)(const char *, const struct stat *, int, struct FTW *), int, int),
+    old_nftw64(const char *, int (*)(const char *, const struct stat64 *, int, struct FTW *), int, int);
 
 static int all(const struct dirent *d) { return d != NULL; }
 static int all64(const struct dirent64 *d) { return d != NULL; }
 static int each(const char *p, const struct stat *s, int flag) { return (void)p, (void)s, (void)flag, 0; }
 static int each_n(const char *p, const struct stat *s, int flag, struct FTW *f) { return (void)p, (void)s, (void)flag, (void)f, 0; }
+static int each64(const char *p, const struct stat64 *s, int flag) { return (void)p, (void)s, (void)flag, 0; }
+static int each_n64(const char *p, const struct stat64 *s, int flag, struct FTW *f) {
+    return (void)p, (void)s, (void)flag, (void)f, 0;
+}
 
-// Starts the program by posix_spawn, or by its first version, with `actions`: what it answers, as errno.
-static long spawned(int first, const char *path, posix_spawn_file_actions_t *actions) {
+// Starts the program by posix_spawn or posix_spawnp (`search`), or by its first version, with `actions`: what it answers,
+// as errno.
+static long spawned(int first, int search, const char *path, posix_spawn_file_actions_t *actions) {
     char *argv[] = {(char *)path, NULL};
     pid_t child;
-    int status, answer = (first ? old_posix_spawn : posix_spawn)(&child, path, actions, NULL, argv, environ);
+    __typeof__(&posix_spawn) way = search ? (first ? old_posix_spawnp : posix_spawnp) : first ? old_posix_spawn : posix_spawn;
+    int status, answer = way(&child, path, actions, NULL, argv, environ);
     if (!answer) waitpid(child, &status, 0);
     return answer ? (errno = answer, -1) : 0;
 }
@@ -67,6 +80,13 @@ static long walked(const char *p) {
     FTS *f = fts_open(paths, FTS_PHYSICAL, NULL);
     while (f && fts_read(f)) {}
     return f ? fts_close(f) : -1;
+}
+
+static long walked64(const char *p) {
+    char *paths[] = {(char *)p, NULL};
+    FTS64 *f = fts64_open(paths, FTS_PHYSICAL, NULL);
+    while (f && fts64_read(f)) {}
+    return f ? fts64_close(f) : -1;
 }
 
 int main(int count, char **a) {
@@ -111,10 +131,18 @@ int main(int count, char **a) {
         glob_t g = {0};
         snprintf(b, sizeof b, "%s/*", p);
         r = (IS("glob") ? glob : old_glob)(b, 0, NULL, &g) ? -1 : 0;
+    } else if (IS("glob64") || IS("old_glob64")) {
+        glob64_t g = {0};
+        snprintf(b, sizeof b, "%s/*", p);
+        r = (IS("glob64") ? glob64 : old_glob64)(b, 0, NULL, &g) ? -1 : 0;
     } else if (IS("ftw")) r = ftw(p, each, 4);
+    else if (IS("ftw64")) r = ftw64(p, each64, 4);
     else if (IS("nftw")) r = nftw(p, each_n, 4, FTW_CHDIR);
+    else if (IS("nftw64")) r = nftw64(p, each_n64, 4, FTW_CHDIR);
     else if (IS("old_nftw")) r = old_nftw(p, each_n, 4, FTW_CHDIR);
+    else if (IS("old_nftw64")) r = old_nftw64(p, each_n64, 4, FTW_CHDIR);
     else if (IS("fts_read")) r = walked(p);
+    else if (IS("fts64_read")) r = walked64(p);
     else if (IS("getdents64")) r = entries(p, 0);
     else if (IS("stat")) r = stat(p, &s);
     else if (IS("stat64")) r = stat64(p, &s64);
@@ -154,12 +182,13 @@ int main(int count, char **a) {
     else if (IS("fchdir")) r = fchdir(open(p, O_RDONLY | O_DIRECTORY)) || open(q, O_RDONLY) < 0 ? -1 : 0;
     else if (IS("cwd-renamed")) r = chdir(p) || close(open("file.txt", O_RDONLY)) || rename(p, q) ? -1 : open("file.txt", O_RDONLY);
     else if (IS("cwd-removed")) r = chdir(p) || rmdir(p) ? -2 : open("file.txt", O_RDONLY);
-    else if (IS("posix_spawn") || IS("old_posix_spawn")) r = spawned(IS("old_posix_spawn"), p, NULL);
+    else if (IS("posix_spawn") || IS("old_posix_spawn")) r = spawned(IS("old_posix_spawn"), 0, p, NULL);
+    else if (IS("posix_spawnp") || IS("old_posix_spawnp")) r = spawned(IS("old_posix_spawnp"), 1, p, NULL);
     else if (IS("posix_spawn_file_actions_addopen")) {
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_addopen(&actions, 0, p, O_RDONLY, 0);
-        r = spawned(0, "/bin/true", &actions);
+        r = spawned(0, 0, "/bin/true", &actions);
     }
     else if (IS("syscall-open")) r = syscall(SYS_open, p, O_RDONLY);
     else if (IS("syscall-openat")) r = syscall(SYS_openat, here, p, O_RDONLY);

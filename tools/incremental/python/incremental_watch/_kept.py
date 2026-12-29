@@ -17,7 +17,7 @@ import sys
 import time
 import types
 import zlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 type _Space = Mapping[Any, Any]
@@ -50,7 +50,7 @@ class Kept:
         self._libraries: dict[int, tuple[_Space, list[int]]] = {}
         self._sent: dict[int, list[int]] = {}
         self._variables: dict[bytes, bytes] = {}
-        self._sets_variables = False
+        self._changed: set[bytes] = set()
 
     def begin(self) -> None:
         """A stage begins. What was imported since the last one is not of this stage."""
@@ -64,7 +64,8 @@ class Kept:
 
     def pause(self) -> None:
         """The stage is over. The host can change variables from here on."""
-        self._sets_variables = self._variables != _variables()
+        before, now = self._variables, _variables()
+        self._changed = {name for name, value in now.items() if before.get(name) != value}
 
     def asked_by(self, frame: types.FrameType | None, own: tuple[str, ...]) -> None:
         """A library that looks at a file can keep it too: those on the way to the look count.
@@ -76,8 +77,9 @@ class Kept:
                 self._libraries[_address(space)] = space, _state(space, set())
             frame = frame.f_back
 
-    def is_something(self) -> bool:
-        """Whether a module holds something else than when this was asked last."""
+    def is_something(self, variables: Iterable[str] = ()) -> bool:
+        """Whether a module holds something else than when this was asked last, or one of the
+        `variables`, which the project's own code set in this stage."""
         before, libraries = self._before, self._libraries
         if before is None:
             return True
@@ -92,7 +94,8 @@ class Kept:
         is_changed = any(before.get(at) != state for at, state in now.items())
         self._forget_too_much()
         is_changed |= any(self._sent.get(at) != state for at, state in _of_sent().items())
-        is_changed |= self._sets_variables or self._libraries != libraries
+        is_changed |= not self._changed.isdisjoint(map(os.fsencode, variables))
+        is_changed |= self._libraries != libraries
         return is_changed or self._before is None
 
     def _states(self, spaces: Mapping[int, _Space]) -> dict[int, list[int]]:

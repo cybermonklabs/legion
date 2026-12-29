@@ -316,15 +316,33 @@ def test_a_directory_that_an_earlier_stage_changed_itself_is_as_that_one_left_it
     assert second["as_of"] == {"puts": first["as_of"]["puts"]}
 
 
-def test_the_variables_of_the_host_are_not_left_by_the_stage(
-    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+def test_the_variables_of_the_host_or_a_library_are_not_left_by_the_stage(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    library = load(
+        "import os\nos.environ['OF_A_LIBRARY'] = '1'", "setter", f"{sys.prefix}/setter.py"
+    )
+    assert os.environ.pop("OF_A_LIBRARY") == "1"
     monkeypatch.setenv("OF_THE_HOST", "1")
     watch.begin(str(root), str(root / ".scratch"))
     read_own()
+    exec(compile("os.environ['OF_A_LIBRARY'] = '1'", library.__file__, "exec"), vars(library))
     watch.pause()
     monkeypatch.delenv("OF_THE_HOST")
     watch.finish_stage()
+    assert stage(lambda: None)["files"] == []
+    monkeypatch.delenv("OF_A_LIBRARY")
+
+
+def test_a_variable_that_the_stage_set_and_took_away_is_not_left(stage: Finish) -> None:
+    def work() -> None:
+        os.environ["TABLE"] = read_own()
+        del os.environ["TABLE"]
+
+    stage(work)
     assert stage(lambda: None)["files"] == []
 
 

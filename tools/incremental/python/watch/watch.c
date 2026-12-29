@@ -17,9 +17,10 @@
 // of size is set as the place is taken; when kind and text are there, size is written again without it, with release
 // order. A record whose bit 31 stays set had a writer that was killed: a reader steps over it and counts it as lost.
 //
-//   r w b                  a file opened to read, to write anew, for both, after the call; w only where it worked. w is
-//                          also the new name of a rename or a link, after the call, where it worked
-//   d                      a directory listed, after the call
+//   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call;
+//                          w only where it worked. w is also the new name of a rename or a link, after the call, where
+//                          it worked
+//   d                      a directory listed, after the call; by fts, as fts_read gives the directory
 //   s                      a look at a path that found nothing (ENOENT, ENOTDIR), after the call
 //   l                      a link or a real path that was read, after the call, where there was an answer
 //   m                      a directory that was made, after the call, where it was
@@ -58,6 +59,9 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fts.h>
+#include <ftw.h>
+#include <glob.h>
 #include <limits.h>
 #include <link.h>
 #include <spawn.h>
@@ -313,10 +317,10 @@ static int seen_before(uint64_t hash) {
 // The interpreter's own calls. In the process that called watch_begin, Python's hooks hear a call that Python announces by
 // an audit event: the event marks the thread, and the next call of its kind from the interpreter there is left out. A look
 // from the interpreter is left out always. Where Python has no audit hooks, so is each call from it. In a started Python,
-// a listing that its import makes is left out: one of a whole path that os.listdir announces while the event import is
-// the last one. So is a listing of a whole path by os.listdir at once after an import that failed: no event comes between.
+// a listing by the import system is left out: one that os.listdir announces from code whose file begins with
+// "<frozen importlib". Where a function of Python that tells it is missing, the listing is noted.
 
-enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, IMPORTS = 128 };
+enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64 };
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
@@ -324,6 +328,31 @@ static struct {
     uintptr_t from, to;
 } interpreter[8];
 static int interpreters = -1;
+
+// Functions of Python's stable ABI, found by hook_python.
+static struct {
+    void *(*frame)(void);
+    void *(*code_of)(void *);
+    void *(*attribute)(void *, const char *);
+    const char *(*text)(void *, ssize_t *);
+    void (*drop)(void *);
+    void *(*failed)(void);
+    void (*clear)(void);
+} python;
+
+// Whether the Python code that runs now is the import system's. Not where an error was pending before.
+static int asked_by_import(void) {
+    if (!python.clear || python.failed()) return 0;
+    void *frame = python.frame(), *code = frame ? python.code_of(frame) : NULL;
+    void *file = code ? python.attribute(code, "co_filename") : NULL;
+    ssize_t size = 0;
+    const char *text = file ? python.text(file, &size) : NULL;
+    int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);
+    if (file) python.drop(file);
+    if (code) python.drop(code);
+    if (python.failed()) python.clear();
+    return found;
+}
 
 // Python's own hooks ask who called (sys._getframe, frame.f_code); those events do nothing else, so they keep the mark.
 static int hear_python(const char *event, void *args, void *data) {
@@ -333,7 +362,7 @@ static int hear_python(const char *event, void *args, void *data) {
         if (!strcmp(event, "open")) now = OPENS;
         else if (event[1] == 's' && event[2] == '.') {
             const char *rest = event + 3;
-            if (!strcmp(rest, "listdir")) now = LISTS | (announced & IMPORTS);
+            if (!strcmp(rest, "listdir")) now = in_stage || asked_by_import() ? LISTS : 0;
             else if (!strcmp(rest, "scandir")) now = SCANS;
             else if (!strcmp(rest, "mkdir")) now = MAKES;
             else if (!strcmp(rest, "rename")) now = RENAMES;
@@ -341,8 +370,6 @@ static int hear_python(const char *event, void *args, void *data) {
         } else if (!strcmp(event, "object.__getattr__")) return 0;
     } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename"))) {
         return 0;
-    } else if (event[0] == 'i' && !strcmp(event, "import")) {
-        now = IMPORTS;
     }
     if (announced != now) announced = now;
     return 0;
@@ -366,6 +393,12 @@ static int find_interpreter(struct dl_phdr_info *info, size_t size, void *first)
 static void hook_python(int always) {
     if (hooked < 0) {
         int (*add)(int (*)(const char *, void *, void *), void *) = (__typeof__(add))dlsym(RTLD_DEFAULT, "PySys_AddAuditHook");
+        __typeof__(python) found = {dlsym(RTLD_DEFAULT, "PyEval_GetFrame"), dlsym(RTLD_DEFAULT, "PyFrame_GetCode"),
+                                    dlsym(RTLD_DEFAULT, "PyObject_GetAttrString"), dlsym(RTLD_DEFAULT, "PyUnicode_AsUTF8AndSize"),
+                                    dlsym(RTLD_DEFAULT, "Py_DecRef"), dlsym(RTLD_DEFAULT, "PyErr_Occurred"),
+                                    dlsym(RTLD_DEFAULT, "PyErr_Clear")};
+        if (found.frame && found.code_of && found.attribute && found.text && found.drop && found.failed && found.clear)
+            python = found;
         hooked = add && add(hear_python, NULL) == 0;
     }
     if (interpreters < 0 && (always || hooked == 1)) {
@@ -381,13 +414,13 @@ static int from_interpreter(const void *from) {
     return 0;
 }
 
-static int left_out(unsigned what, int dir, const char *path, const void *from) {
+static int left_out(unsigned what, int dir, const void *from) {
     if (!what || interpreters <= 0 || !from_interpreter(from)) return 0;
     unsigned had = announced;
     if (!in_stage) {
-        if (!(what & LISTS) || (had & (IMPORTS | LISTS)) != (IMPORTS | LISTS)) return 0;
+        if (!(what & LISTS) || !(had & LISTS)) return 0;
         announced = had & ~LISTS;
-        return dir == AT_FDCWD && path && *path == '/';
+        return dir == AT_FDCWD;
     }
     if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;
     if (had & what) announced = had & ~what;
@@ -423,7 +456,7 @@ static int in_scanned(int dir, const char *path, const void *from) {
 // A note of a path that was named, made whole, once in a process. `from` is who called, `what` the kind of call for
 // left_out.
 static void note_at(char kind, unsigned what, int dir, const char *path, const void *from) {
-    if (!listening() || !path || !*path || left_out(what, dir, path, from)) return;
+    if (!listening() || !path || !*path || left_out(what, dir, from)) return;
     int before = errno;
     uint64_t hash = 1469598103934665603u ^ (unsigned char)kind;
     char *room = *path == '/' || kind == 'v' ? NULL : take_room();
@@ -459,7 +492,7 @@ static long answered(int worked, int dir, const char *path, const void *from) {
 
 static long made(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
     if (answer == 0) note_at(kind, what, dir, path, from);
-    else left_out(what, dir, path, from);
+    else left_out(what, dir, from);
     return answer;
 }
 
@@ -467,16 +500,19 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
 // what Python announced.
 static long took(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
     int error = errno;
-    if (answer < 0 && (error == EFAULT || error == EBADF)) left_out(what, dir, NULL, from);
+    if (answer < 0 && (error == EFAULT || error == EBADF)) left_out(what, dir, from);
     else note_at(kind, what, dir, path, from);
     return answer;
 }
 
-#define KIND(flags) (((flags) & O_ACCMODE) == O_RDONLY ? 'r' : ((flags) & (O_TRUNC | O_EXCL)) || ((flags) & O_ACCMODE) == O_WRONLY ? 'w' : 'b')
+#define KIND(flags) \
+    (((flags) & O_ACCMODE) == O_RDONLY ? 'r' \
+     : ((flags) & (O_TRUNC | O_EXCL)) || (((flags) & O_ACCMODE) == O_WRONLY && !((flags) & O_APPEND)) ? 'w' \
+     : 'b')
 
 // After an open: what it opened for, but a file to write anew only where it worked, since one that was there is not new.
 static long opened(long answer, int flags, int dir, const char *path, const void *from) {
-    if ((flags & O_TMPFILE) == O_TMPFILE || (answer < 0 && KIND(flags) == 'w')) left_out(OPENS, dir, NULL, from);
+    if ((flags & O_TMPFILE) == O_TMPFILE || (answer < 0 && KIND(flags) == 'w')) left_out(OPENS, dir, from);
     else took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
 }
@@ -1172,18 +1208,29 @@ OUT int old_posix_spawnp(pid_t *restrict pid, const char *restrict file, const p
 FIRST(posix_spawn);
 FIRST(posix_spawnp);
 
+// An open that a started program will make: noted where it was asked for, from the directory of the moment.
+OUT int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *restrict actions, int fd, const char *restrict p, int flags, mode_t mode) {
+    REAL(posix_spawn_file_actions_addopen, ENOSYS);
+    int answer = real_(actions, fd, p, flags, mode);
+    if (!answer) opened(0, flags, AT_FDCWD, p, FROM);
+    return answer;
+}
+
 // system and popen start the shell by the variables of this process, so these have the two while they run. An array that
 // was lent stays, for a thread that reads it then, and serves again while the variables are the same.
 static char **lent;
 static size_t lent_count;
 static struct place *lent_for;
 
+// The same, LD_PRELOAD aside, and LD_PRELOAD as it was when they were lent.
 static int same_as_lent(char **before) {
     size_t j = 0;
     for (size_t i = 0; before && before[i]; i++)
         if (strncmp(before[i], PRELOAD, sizeof PRELOAD - 1) && strncmp(before[i], WATCH, sizeof WATCH - 1))
             if (j >= lent_count || lent[j++] != before[i]) return 0;
-    return j + 2 == lent_count;
+    if (j + 2 != lent_count) return 0;
+    const char *theirs = value_in(before, PRELOAD, sizeof PRELOAD - 1), *tail = lent[j] + sizeof PRELOAD - 1 + self_size;
+    return theirs ? *tail == ':' && !strcmp(tail + 1, theirs) : !*tail;
 }
 
 // The variables as they were, or NULL where nothing was lent: then they need not come back.
@@ -1284,6 +1331,15 @@ OUT int __openat64_2(int d, const char *p, int flags) {
     REAL(__openat64_2, -1);
     return (int)opened(real_(d, p, flags), flags, d, p, FROM);
 }
+extern int __open(const char *, int, ...), __open64(const char *, int, ...);
+OUT int __open(const char *p, int flags, ...) {
+    MODE REAL(__open, -1);
+    return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
+}
+OUT int __open64(const char *p, int flags, ...) {
+    MODE REAL(__open64, -1);
+    return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
+}
 
 static int flags_of(const char *mode) {
     int flags = !mode || *mode == 'r' ? O_RDONLY : *mode == 'a' ? O_WRONLY | O_APPEND : O_WRONLY | O_TRUNC;
@@ -1340,6 +1396,106 @@ OUT int scandir64(const char *p, struct dirent64 ***l, int (*f)(const struct dir
 OUT int scandirat(int d, const char *p, struct dirent ***l, chooser f, order c) {
     REAL(scandirat, -1);
     return (int)took(real_(d, p, l, f, c), 'd', LISTS | SCANS, d, p, FROM);
+}
+OUT ssize_t getdents64(int d, void *b, size_t n) {
+    REAL(getdents64, -1);
+    return (ssize_t)took(real_(d, b, n), 'd', LISTS, d, ".", FROM);
+}
+
+// glob lists by the functions that it is given (GLOB_ALTDIRFUNC): this library's, where the caller gave none.
+#define GLOBBED(type, read, look, find) \
+    if (flags & GLOB_ALTDIRFUNC) return real_(pattern, flags, error, g); \
+    type kept = *g; \
+    g->gl_opendir = (void *)opendir, g->gl_readdir = (void *)read, g->gl_closedir = (void *)closedir; \
+    g->gl_lstat = (void *)look, g->gl_stat = (void *)find; \
+    int answer = real_(pattern, flags | GLOB_ALTDIRFUNC, error, g); \
+    g->gl_flags &= ~GLOB_ALTDIRFUNC; \
+    g->gl_opendir = kept.gl_opendir, g->gl_readdir = kept.gl_readdir, g->gl_closedir = kept.gl_closedir; \
+    g->gl_lstat = kept.gl_lstat, g->gl_stat = kept.gl_stat; \
+    return answer
+typedef int (*glob_error)(const char *, int);
+OUT int glob(const char *restrict pattern, int flags, glob_error error, glob_t *restrict g) {
+    REAL(glob, GLOB_ABORTED);
+    GLOBBED(glob_t, readdir, lstat, stat);
+}
+OUT int glob64(const char *restrict pattern, int flags, glob_error error, glob64_t *restrict g) {
+    REAL(glob64, GLOB_ABORTED);
+    GLOBBED(glob64_t, readdir64, lstat64, stat64);
+}
+OUT int old_glob(const char *restrict pattern, int flags, glob_error error, glob_t *restrict g) {
+    REAL_OF(glob, "GLIBC_2.2.5", GLOB_ABORTED);
+    GLOBBED(glob_t, readdir, lstat, stat);
+}
+OUT int old_glob64(const char *restrict pattern, int flags, glob_error error, glob64_t *restrict g) {
+    REAL_OF(glob64, "GLIBC_2.2.5", GLOB_ABORTED);
+    GLOBBED(glob64_t, readdir64, lstat64, stat64);
+}
+FIRST(glob);
+FIRST(glob64);
+
+// ftw and nftw: a directory that the walk read, from the caller's function, which is kept for the walk in this thread.
+static __thread struct {
+    void *function;
+    int flags;
+} walking __attribute__((tls_model("initial-exec")));
+
+static int walked(const char *path, int flag, int answer, const struct FTW *f) {
+    if ((flag == FTW_D && !answer) || flag == FTW_DP)
+        note_at('d', LISTS, AT_FDCWD, f && (walking.flags & FTW_CHDIR) ? path + f->base : path, NULL);
+    return answer;
+}
+static int walk_old(const char *path, const struct stat *s, int flag) {
+    return walked(path, flag, ((__ftw_func_t)walking.function)(path, s, flag), NULL);
+}
+static int walk_new(const char *path, const struct stat *s, int flag, struct FTW *f) {
+    return walked(path, flag, ((__nftw_func_t)walking.function)(path, s, flag, f), f);
+}
+#define WALK(function_, flags_, ...) \
+    __typeof__(walking) before = walking; \
+    walking.function = (void *)function_, walking.flags = flags_; \
+    int answer = real_(__VA_ARGS__); \
+    walking = before; \
+    return answer
+#define AS(type, function) ((type)(void (*)(void))function)
+OUT int ftw(const char *p, __ftw_func_t f, int n) {
+    REAL(ftw, -1);
+    WALK(f, 0, p, walk_old, n);
+}
+OUT int ftw64(const char *p, __ftw64_func_t f, int n) {
+    REAL(ftw64, -1);
+    WALK(f, 0, p, AS(__ftw64_func_t, walk_old), n);
+}
+OUT int nftw(const char *p, __nftw_func_t f, int n, int flags) {
+    REAL(nftw, -1);
+    WALK(f, flags, p, walk_new, n, flags);
+}
+OUT int nftw64(const char *p, __nftw64_func_t f, int n, int flags) {
+    REAL(nftw64, -1);
+    WALK(f, flags, p, AS(__nftw64_func_t, walk_new), n, flags);
+}
+OUT int old_nftw(const char *p, __nftw_func_t f, int n, int flags) {
+    REAL_OF(nftw, "GLIBC_2.2.5", -1);
+    WALK(f, flags, p, walk_new, n, flags);
+}
+OUT int old_nftw64(const char *p, __nftw64_func_t f, int n, int flags) {
+    REAL_OF(nftw64, "GLIBC_2.2.5", -1);
+    WALK(f, flags, p, AS(__nftw64_func_t, walk_new), n, flags);
+}
+FIRST(nftw);
+FIRST(nftw64);
+
+// fts: a directory that it is about to read, by the path from the directory where fts is then.
+OUT FTSENT *fts_read(FTS *f) {
+    REAL(fts_read, NULL);
+    FTSENT *e = real_(f);
+    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
+    return e;
+}
+OUT FTSENT64 *fts64_read(FTS64 *f) {
+    REAL(fts64_read, NULL);
+    FTSENT64 *e = real_(f);
+    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
+    return e;
 }
 
 OUT int stat(const char *p, struct stat *s) {
@@ -1439,6 +1595,13 @@ OUT char *old_realpath(const char *restrict p, char *restrict b) {
     return answer;
 }
 FIRST(realpath);
+extern char *__realpath_chk(const char *, char *, size_t);
+OUT char *__realpath_chk(const char *p, char *b, size_t n) {
+    REAL(__realpath_chk, NULL);
+    char *answer = real_(p, b, n);
+    answered(answer != NULL, AT_FDCWD, p, FROM);
+    return answer;
+}
 OUT char *canonicalize_file_name(const char *p) {
     REAL(canonicalize_file_name, NULL);
     char *answer = real_(p);
@@ -1553,7 +1716,7 @@ long watched_syscall(long number, ...) {
     case SYS_openat2:
         if (answer >= 0 || (error != EFAULT && error != EINVAL && error != E2BIG))
             opened(answer, (int)((const struct open_how *)a[2])->flags, dir, second, from);
-        else left_out(OPENS, dir, NULL, from);
+        else left_out(OPENS, dir, from);
         break;
     case SYS_stat: case SYS_lstat: case SYS_access: looked(answer, AT_FDCWD, first, from); break;
     case SYS_newfstatat: case SYS_statx: case SYS_faccessat: case SYS_faccessat2: looked(answer, dir, second, from); break;
@@ -1566,6 +1729,7 @@ long watched_syscall(long number, ...) {
     case SYS_renameat: case SYS_renameat2: made(answer, 'w', RENAMES, (int)a[2], (const char *)a[3], from); break;
     case SYS_linkat: made(answer, 'w', LINKS, (int)a[2], (const char *)a[3], from); break;
     case SYS_symlinkat: made(answer, 'w', LINKS, (int)a[1], (const char *)a[2], from); break;
+    case SYS_getdents64: took(answer, 'd', LISTS, dir, ".", from); break;
     }
     errno = error;
     return answer;
@@ -1818,19 +1982,21 @@ __asm__(".text\n"
 
 #define STAND(name, interpreter) {#name, (void *)name, interpreter}
 static const struct stand_in stand_ins[] = {
-    STAND(__fxstatat, 0), STAND(__fxstatat64, 0), STAND(__lxstat, 0), STAND(__lxstat64, 0), STAND(__open64_2, 1),
-    STAND(__open_2, 1), STAND(__openat64_2, 1), STAND(__openat_2, 1), STAND(__xstat, 0), STAND(__xstat64, 0),
-    STAND(access, 0), STAND(canonicalize_file_name, 0), STAND(creat, 1), STAND(creat64, 1),
-    {"dlsym", (void *)watch_dlsym, 0}, STAND(eaccess, 0), STAND(euidaccess, 0), STAND(execl, 1), STAND(execle, 1),
-    STAND(execlp, 1), STAND(execv, 1), STAND(execve, 1), STAND(execveat, 1), STAND(execvp, 1), STAND(execvpe, 1),
-    STAND(faccessat, 0), STAND(fdopendir, 1), STAND(fexecve, 1), STAND(fopen, 1), STAND(fopen64, 1),
-    STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 0), STAND(fstatat64, 0), STAND(getenv, 1), STAND(link, 1),
-    STAND(linkat, 1), STAND(lstat, 0), STAND(lstat64, 0), STAND(mkdir, 1), STAND(mkdirat, 1), STAND(open, 1),
-    STAND(open64, 1), STAND(openat, 1), STAND(openat64, 1), STAND(opendir, 1), STAND(popen, 1), STAND(posix_spawn, 1),
-    STAND(posix_spawnp, 1), STAND(readlink, 0), STAND(readlinkat, 0), STAND(realpath, 0), STAND(rename, 1),
-    STAND(renameat, 1), STAND(renameat2, 1), STAND(scandir, 1), STAND(scandir64, 1), STAND(scandirat, 1),
-    STAND(secure_getenv, 1), STAND(stat, 0), STAND(stat64, 0), STAND(statx, 0), STAND(symlink, 1), STAND(symlinkat, 1),
-    STAND(syscall, 0), STAND(system, 1),
+    STAND(__fxstatat, 0), STAND(__fxstatat64, 0), STAND(__lxstat, 0), STAND(__lxstat64, 0), STAND(__open, 1),
+    STAND(__open64, 1), STAND(__open64_2, 1), STAND(__open_2, 1), STAND(__openat64_2, 1), STAND(__openat_2, 1),
+    STAND(__realpath_chk, 0), STAND(__xstat, 0), STAND(__xstat64, 0), STAND(access, 0), STAND(canonicalize_file_name, 0),
+    STAND(creat, 1), STAND(creat64, 1), {"dlsym", (void *)watch_dlsym, 0}, STAND(eaccess, 0), STAND(euidaccess, 0),
+    STAND(execl, 1), STAND(execle, 1), STAND(execlp, 1), STAND(execv, 1), STAND(execve, 1), STAND(execveat, 1),
+    STAND(execvp, 1), STAND(execvpe, 1), STAND(faccessat, 0), STAND(fdopendir, 1), STAND(fexecve, 1), STAND(fopen, 1),
+    STAND(fopen64, 1), STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 0), STAND(fstatat64, 0),
+    STAND(fts64_read, 1), STAND(fts_read, 1), STAND(ftw, 1), STAND(ftw64, 1), STAND(getdents64, 1), STAND(getenv, 1),
+    STAND(glob, 1), STAND(glob64, 1), STAND(link, 1), STAND(linkat, 1), STAND(lstat, 0), STAND(lstat64, 0),
+    STAND(mkdir, 1), STAND(mkdirat, 1), STAND(nftw, 1), STAND(nftw64, 1), STAND(open, 1), STAND(open64, 1),
+    STAND(openat, 1), STAND(openat64, 1), STAND(opendir, 1), STAND(popen, 1), STAND(posix_spawn, 1),
+    STAND(posix_spawn_file_actions_addopen, 1), STAND(posix_spawnp, 1), STAND(readlink, 0), STAND(readlinkat, 0),
+    STAND(realpath, 0), STAND(rename, 1), STAND(renameat, 1), STAND(renameat2, 1), STAND(scandir, 1),
+    STAND(scandir64, 1), STAND(scandirat, 1), STAND(secure_getenv, 1), STAND(stat, 0), STAND(stat64, 0),
+    STAND(statx, 0), STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 1),
 };
 #define STAND_INS ((int)(sizeof stand_ins / sizeof *stand_ins))
 
@@ -1854,7 +2020,10 @@ __attribute__((used)) void *stand_in_for(const char *name) {
 static const struct {
     const char *name;
     void *ours;
-} firsts[] = {{"posix_spawn", (void *)old_posix_spawn}, {"posix_spawnp", (void *)old_posix_spawnp}, {"realpath", (void *)old_realpath}};
+} firsts[] = {
+    {"glob", (void *)old_glob}, {"glob64", (void *)old_glob64}, {"nftw", (void *)old_nftw}, {"nftw64", (void *)old_nftw64},
+    {"posix_spawn", (void *)old_posix_spawn}, {"posix_spawnp", (void *)old_posix_spawnp}, {"realpath", (void *)old_realpath},
+};
 
 // The version that a library asks for of its symbol `index` (DT_VERSYM, DT_VERNEED), or NULL.
 static const char *version_needed(uintptr_t strtab, uintptr_t versym, uintptr_t verneed, unsigned index) {
