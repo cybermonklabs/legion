@@ -407,7 +407,7 @@ func TestATimedPostsExpirySettlesItsDeliveryFromATakeoversCopy(t *testing.T) {
 	taken := envelopeOf(t, kept)
 	taken.DedupeKey = envoybustest.PublishDedupePrefix + "takeover." + uuid.NewString()
 	again := keepCopyFor(t, rig, role, taken, kept.Keep)
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	subscription, unsubscribe := rig.broker.Subscribe()
 	defer unsubscribe()
 	if notice := expire(t, rig.client, role, again); notice.DedupeKey == taken.DedupeKey {

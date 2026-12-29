@@ -273,7 +273,7 @@ func TestANoticeWhoseCopyTheServerCannotReadIsReadAgain(t *testing.T) {
 			}
 			seedRoleAttempts(t, rig.database, post, role, carried)
 			reads, deps := lanesReadThrough(t, rig)
-			outbox := holding(t, deps)
+			outbox := holding(t, rig.withIssueMessages(t, deps))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
 			expire(t, rig.client, role, kept)
