@@ -71,6 +71,23 @@ func noLiveSessionLookup(ctx context.Context, d *listenerDeps, hold *privateHold
 	return refusal
 }
 
+// stoppedRecord is the known-session record of a session that has no entry: this listener's copy of
+// it, or where the copy holds none, what the bucket's leader answers. An error says that the record
+// could not be read, so its caller may not answer the session as unknown. A store that is not open
+// holds no records, and neither does an id no key can carry.
+func stoppedRecord(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, sessionID string) (session.KnownSession, bool, error) {
+	if record, recorded := known.Get(sessionID); recorded {
+		return record, true, nil
+	}
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(sendSessionReadTimeout))
+	defer cancel()
+	record, recorded, err := known.Read(readCtx, sessionID)
+	if errors.Is(err, session.ErrKnownSessionsUnavailable) || errors.Is(err, bus.ErrRefused) {
+		return session.KnownSession{}, false, nil
+	}
+	return record, recorded, err
+}
+
 func lastSeenOf(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) int64 {
 	if entry.UpdatedAt != 0 {
 		return entry.UpdatedAt
@@ -690,7 +707,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
 		}
-		target, recipientState, err := liveSessionEntry(ctx, d.clk(), d.sessions, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone, d.sessions.Refresh)
+		// A send with a keep time goes on to resolveMarkedKeepSend, which reads the leaders itself.
+		readTarget := d.sessions.RefreshConfirmed
+		if keep.For > 0 {
+			readTarget = d.sessions.Refresh
+		}
+		target, recipientState, err := liveSessionEntry(ctx, d.clk(), d.sessions, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone, readTarget)
 		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, target, err); confErr != nil {
 			record.refuseBusUnavailable(w, confErr)
 			return
@@ -716,13 +738,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var known session.KnownSession
 		var recorded bool
 		var hidden bool
-		var hideErr error
+		var hideErr, unread error
 		switch hold := d.privateProjects.holdOf(r); {
 		case err == nil:
 			hidden, hideErr = hold.hidesScope(entryScope(target))
 		case errors.Is(err, nats.ErrKeyNotFound):
-			known, recorded = d.known.Get(targetSession)
-			hidden, hideErr = hold.hidesStopped(d.known, targetSession, target, false)
+			known, recorded, unread = stoppedRecord(ctx, d.clk(), d.known, targetSession)
+			if unread != nil && hold.mayHide() {
+				hideErr = unread
+				break
+			}
+			hidden, hideErr = hold.hidesStoppedRecord(d.known, targetSession, target, known, recorded, false)
 		}
 		if hidden {
 			hideErr = errHiddenAgent
@@ -772,6 +798,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			if handed != nil {
 				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
+				return
+			}
+			if unread != nil {
+				record.refuseBusUnavailable(w, unread)
 				return
 			}
 			if recorded {
