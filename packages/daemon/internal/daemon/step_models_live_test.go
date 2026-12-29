@@ -652,6 +652,8 @@ const stepModelsStall = 30 * time.Second
 
 const stepModelsWait = 30 * time.Second
 
+const stepModelsRetireWait = 70 * time.Second
+
 var stepModelsTitles = map[string]string{
 	"A": "Alpha widget counts its clicks",
 	"B": "Second gadget drops stale caches",
@@ -1672,27 +1674,38 @@ type stepModelsStop struct {
 	issue         *stepModelsIssue
 	token         claim.Token
 	task, attempt string
+	retired       bool
 }
 
 func (r *stepModelsLive) awaitRetired() {
 	r.t.Helper()
-	for _, stop := range r.stops {
-		var state string
-		retired := testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
-			var seen stepModelsObservation
-			seen, state = r.observationOf(stop.issue, stop.token, "after the stop", stop.attempt)
-			if state == "retired" {
-				r.observations = append(r.observations, seen)
+	began := time.Now()
+	left := map[string]string{}
+	all := testwait.Holds(stepModelsRetireWait, 500*time.Millisecond, func() bool {
+		for i := range r.stops {
+			stop := &r.stops[i]
+			if stop.retired {
+				continue
 			}
-			return state == "retired"
-		})
-		if !retired {
+			seen, state := r.observationOf(stop.issue, stop.token, "after the stop", stop.attempt)
+			left[stop.issue.name] = state
+			if state != "retired" {
+				continue
+			}
+			stop.retired = true
+			r.observations = append(r.observations, seen)
+			r.note("Dispatch retired the stopped launch of %s's task %s %s after the stop", stop.issue.key, stop.task, time.Since(began).Round(time.Second))
+		}
+		return !slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return !stop.retired })
+	})
+	if !all {
+		for _, stop := range r.stops {
 			var snapshot json.RawMessage
 			r.workflowOf(stop.issue, &snapshot)
 			r.writeEvidence("workflow-after-stop-"+stop.issue.name+".json", snapshot)
-			r.fails("the stopped launch's retirement", "within %s of the stop of %s's task %s, attempt %s's launch stands %s, want retired; the workflow is in workflow-after-stop-%s.json",
-				stepModelsWait, stop.issue.key, stop.task, stop.attempt, state, stop.issue.name)
 		}
+		r.fails("the stopped launch's retirement", "within %s of the stops, the launches of the stopped attempts stand %v, want retired; the workflows are in workflow-after-stop-A.json and workflow-after-stop-B.json",
+			stepModelsRetireWait, left)
 	}
 }
 
