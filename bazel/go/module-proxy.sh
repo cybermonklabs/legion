@@ -125,7 +125,9 @@ else
   fi
 fi
 
-mkdir -p "$out"
+# A graph whose modules all replace local directories downloads nothing, and the other modes
+# make this directory above; either way the tree below is the modules the proxy holds.
+mkdir -p "$out" "$download"
 cd "$download"
 find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
   xargs -0 -r cp --parents -t "$out"
