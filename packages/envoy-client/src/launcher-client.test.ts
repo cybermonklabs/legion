@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,6 +17,8 @@ import {
   LauncherTurnAnswerSchema,
   LauncherWaitBodySchema,
 } from "@legion/contracts/launcher";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { until } from "@legion/test-fixtures/wait";
 import fixtureData from "../../contracts/fixtures/launcher/lines.json";
 import {
   type ConversationState,
@@ -79,15 +82,7 @@ function setup() {
       c.write(bytes);
     },
     async waitForReconnect(socket: LauncherSocket): Promise<void> {
-      if (socket.connected) return;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const iv = setInterval(() => {
-        if (socket.connected) {
-          clearInterval(iv);
-          resolve();
-        }
-      }, 10);
-      return promise;
+      await until("socket reconnects", () => socket.connected);
     },
     cleanup(): void {
       for (const c of connections) c.destroy();
@@ -248,7 +243,7 @@ describe("LauncherSocket", () => {
     env.answerTo("first", { state: "ok" });
     await p1;
     for (const c of [...env.connections]) c.destroy();
-    await new Promise((r) => setTimeout(r, 50));
+    await until("socket disconnect after server destroy", () => !socket.connected);
     const p2 = socket.send({ v: 1, id: "second", kind: "agent" });
     const req2 = await env.received();
     expect(req2.id).toBe("second");
@@ -820,7 +815,7 @@ describe("TurnDelivery", () => {
     void d.request();
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
-    await new Promise((r) => setTimeout(r, 10));
+    await until("delivery enters stopped state", () => d.state === "stopped");
     expect(d.state).toBe("stopped");
     d.resume();
     const req2 = await env.received();
@@ -861,7 +856,7 @@ describe("TurnDelivery", () => {
     void d.request();
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "started", turn: "turn-10", proof: "read" });
-    await new Promise((r) => setTimeout(r, 10));
+    await until("delivery enters confirmed state", () => d.state === "confirmed");
     expect(d.state).toBe("confirmed");
     void d.request();
     const req2 = await env.received();
@@ -954,7 +949,7 @@ describe("ConversationWatcher", () => {
       cwd: "/w",
       turn: "turn-1",
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await until("first state callback fires", () => count >= 1);
     expect(w.lastTurn).toBe("last-ended");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
@@ -1159,7 +1154,7 @@ describe("reconnect and disconnect", () => {
       cwd: "/w",
       ended: { turn: "turn-1", reason: "completed" },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await until("first state callback with ended turn", () => count >= 1);
     expect(w.lastTurn).toBe("turn-1");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
@@ -1183,18 +1178,34 @@ describe("reconnect and disconnect", () => {
     env = setup();
     const socket = new LauncherSocket(env.socketPath);
     socket.connect();
+    let stateCount = 0;
     const w = new ConversationWatcher({
       socket,
-      onState() {},
+      onState() {
+        stateCount++;
+      },
       onError() {},
     });
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
+    await until("initial state callback", () => stateCount >= 1);
+
     env.connections[env.connections.length - 1]?.destroy();
+
     const req2 = await env.received();
     expect(req2.kind).toBe("conversation");
-    await new Promise((r) => setTimeout(r, 500));
+
     env.answerTo(req2.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
+    await until("reconnect state callback", () => stateCount >= 2);
+
+    const dup = { arrived: false };
+    void env.received().then(() => {
+      dup.arrived = true;
+    });
+    await turn();
+    await turn();
+    expect(dup.arrived).toBe(false);
+
     w.stop();
     socket.destroy();
   });
@@ -1222,7 +1233,7 @@ describe("reconnect and disconnect", () => {
       cwd: "/w",
       ended: { turn: "turn-1", reason: "completed" },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await until("first state callback in gap test", () => count >= 1);
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
     env.answerTo(req2.id as string, {
@@ -1266,7 +1277,7 @@ describe("abort and destroy", () => {
     ac.abort();
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
     const p = c.deliver("c1", "m-pre", [{ type: "text", text: "hi" }]);
-    await expect(p).rejects.toThrow("aborted");
+    await expect(p).rejects.toThrow("launcher client destroyed");
     c.destroy();
   });
 
@@ -1287,7 +1298,7 @@ describe("abort and destroy", () => {
     await env.received();
     env.connections[env.connections.length - 1]?.destroy();
     await expect(p).rejects.toThrow();
-    await new Promise((r) => setTimeout(r, 400));
+    await env.waitForReconnect(socket);
     expect(socket.connected).toBe(true);
     socket.destroy();
   });
@@ -1304,7 +1315,7 @@ describe("abort and destroy", () => {
       () => results.push("resolved"),
       () => results.push("rejected")
     );
-    await new Promise((r) => setTimeout(r, 100));
+    await until("rejection handler settles", () => results.length > 0);
     expect(results).toEqual(["rejected"]);
     socket.destroy();
   });
@@ -1352,8 +1363,8 @@ describe("silence retry and stale requests", () => {
     });
     void delivery.request();
     await serverAnswered.promise;
-    const turn = await confirmed.promise;
-    expect(turn).toBe("t-retry");
+    const confirmedTurn = await confirmed.promise;
+    expect(confirmedTurn).toBe("t-retry");
     expect(ids.length).toBe(2);
     expect(ids[0]).not.toBe(ids[1]);
     socket.destroy();
@@ -1377,7 +1388,7 @@ describe("silence retry and stale requests", () => {
           const second = ids[1];
           if (first === undefined || second === undefined) throw new Error("missing id");
           env.answerTo(first, { state: "started", turn: "stale-turn", proof: "turn" });
-          await new Promise((r) => setTimeout(r, 10));
+          await turn();
           env.answerTo(second, { state: "started", turn: "real-turn", proof: "turn" });
           break;
         }
@@ -1404,8 +1415,8 @@ describe("silence retry and stale requests", () => {
       },
     });
     void delivery.request();
-    const turn = await confirmed.promise;
-    expect(turn).toBe("real-turn");
+    const confirmedTurn = await confirmed.promise;
+    expect(confirmedTurn).toBe("real-turn");
     expect(events).toEqual(["confirmed:real-turn"]);
     socket.destroy();
   });
@@ -1439,8 +1450,8 @@ describe("silence retry and stale requests", () => {
       onError() {},
     });
     void delivery.request();
-    const turn = await confirmed.promise;
-    expect(turn).toBe("t-bound");
+    const confirmedTurn = await confirmed.promise;
+    expect(confirmedTurn).toBe("t-bound");
     expect(new Set(ids).size).toBe(4);
     delivery.cancel();
     socket.destroy();
@@ -1448,7 +1459,41 @@ describe("silence retry and stale requests", () => {
 });
 
 describe("bounded reconnect", () => {
-  test("missing server does not spin CPU on reconnect", async () => {
+  afterEach(() => {
+    if (jest.isFakeTimers()) jest.useRealTimers();
+  });
+
+  test("socket retries at RECONNECT_MS intervals without a watcher", async () => {
+    jest.useFakeTimers();
+    const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
+    const errors: string[] = [];
+    const socket = new LauncherSocket(socketPath, {
+      onError(e) {
+        errors.push(e.message);
+      },
+    });
+    socket.connect();
+
+    await turnsUntil("initial connect error", () => errors.length > 0);
+    const afterConnect = errors.length;
+
+    for (let interval = 0; interval < 12; interval++) {
+      jest.advanceTimersByTime(250);
+      await turn();
+    }
+    const retries = errors.length - afterConnect;
+    expect(retries).toBeGreaterThan(2);
+    expect(retries).toBeLessThan(30);
+
+    socket.destroy();
+    const afterDestroy = errors.length;
+    jest.advanceTimersByTime(2000);
+    await turn();
+    expect(errors.length).toBe(afterDestroy);
+  });
+
+  test("socket plus watcher retries stay bounded, cleanup halts them", async () => {
+    jest.useFakeTimers();
     const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
     const errors: string[] = [];
     const socket = new LauncherSocket(socketPath, {
@@ -1464,10 +1509,24 @@ describe("bounded reconnect", () => {
         errors.push(e.message);
       },
     });
-    await new Promise((r) => setTimeout(r, 500));
+
+    await turnsUntil("initial connect error", () => errors.length > 0);
+    const afterConnect = errors.length;
+
+    for (let interval = 0; interval < 12; interval++) {
+      jest.advanceTimersByTime(250);
+      await turn();
+    }
+    const retriesIn3s = errors.length - afterConnect;
+    expect(retriesIn3s).toBeGreaterThan(2);
+    expect(retriesIn3s).toBeLessThan(30);
+
     w.stop();
     socket.destroy();
-    expect(errors.length).toBeLessThan(10);
+    const afterCleanup = errors.length;
+    jest.advanceTimersByTime(2000);
+    await turn();
+    expect(errors.length).toBe(afterCleanup);
   });
 });
 
@@ -1483,7 +1542,9 @@ describe("pre-aborted and destroyed API calls", () => {
     const ac = new AbortController();
     ac.abort();
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
-    await expect(c.deliver("c1", "m1", [{ type: "text", text: "hi" }])).rejects.toThrow("aborted");
+    await expect(c.deliver("c1", "m1", [{ type: "text", text: "hi" }])).rejects.toThrow(
+      "launcher client destroyed"
+    );
     c.destroy();
   });
 
@@ -1492,7 +1553,7 @@ describe("pre-aborted and destroyed API calls", () => {
     const ac = new AbortController();
     ac.abort();
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
-    await expect(c.stop("c1", "t1")).rejects.toThrow("aborted");
+    await expect(c.stop("c1", "t1")).rejects.toThrow("launcher client destroyed");
     c.destroy();
   });
 
@@ -1500,21 +1561,21 @@ describe("pre-aborted and destroyed API calls", () => {
     env = setup();
     const c = createLauncherClient({ socketPath: env.socketPath });
     c.destroy();
-    await expect(c.agent()).rejects.toThrow("closed");
+    await expect(c.agent()).rejects.toThrow("launcher client destroyed");
   });
 
   test("startTask after destroy rejects immediately", async () => {
     env = setup();
     const c = createLauncherClient({ socketPath: env.socketPath });
     c.destroy();
-    await expect(c.startTask()).rejects.toThrow("closed");
+    await expect(c.startTask()).rejects.toThrow("launcher client destroyed");
   });
 
   test("declareWait after destroy rejects immediately", async () => {
     env = setup();
     const c = createLauncherClient({ socketPath: env.socketPath });
     c.destroy();
-    await expect(c.declareWait("k1")).rejects.toThrow("closed");
+    await expect(c.declareWait("k1")).rejects.toThrow("launcher client destroyed");
   });
 
   test("deliver after destroy rejects immediately", async () => {
@@ -1528,7 +1589,7 @@ describe("pre-aborted and destroyed API calls", () => {
     env = setup();
     const c = createLauncherClient({ socketPath: env.socketPath });
     c.destroy();
-    await expect(c.stop("c1", "t1")).rejects.toThrow("closed");
+    await expect(c.stop("c1", "t1")).rejects.toThrow("launcher client destroyed");
   });
 });
 
@@ -2381,7 +2442,10 @@ describe("lifetime cleanup", () => {
     });
     const op = delivery.request();
     await stale;
-    await new Promise((r) => setTimeout(r, 25));
+    await until(
+      "delivery enters awaiting-turn after disconnect",
+      () => delivery.state === "awaiting-turn"
+    );
     expect(delivery.state).toBe("awaiting-turn");
     delivery.cancel();
     const { promise: deadline, resolve: trip } = Promise.withResolvers<string>();
@@ -2496,6 +2560,551 @@ describe("lifetime cleanup", () => {
     watcher.stop();
     expect(streamsSize(socket)).toBe(0);
     socket.destroy();
+  });
+
+  test("settled deliveries do not leak abort listeners", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const before = getEventListeners(ac.signal, "abort").length;
+    for (let i = 0; i < 50; i++) {
+      const done = Promise.withResolvers<void>();
+      const delivery = new TurnDelivery({
+        socket,
+        conversation: "c",
+        messageId: `m-${i}`,
+        blocks: [{ type: "text", text: "test" }],
+        signal: ac.signal,
+        onConfirmed() {
+          done.resolve();
+        },
+        onBusy() {},
+        onRefused() {},
+        onError() {},
+        onAborted() {},
+      });
+      void delivery.request();
+      const req = await env.received();
+      env.answerTo(req.id as string, { state: "started", turn: `t-${i}`, proof: "turn" });
+      await done.promise;
+    }
+    const after = getEventListeners(ac.signal, "abort").length;
+    expect(after).toBe(before);
+    socket.destroy();
+  });
+
+  test("cancelled delivery removes its abort listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const before = getEventListeners(ac.signal, "abort").length;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-cancel",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {},
+      onRefused() {},
+      onError() {},
+      onAborted() {},
+    });
+    const op = delivery.request();
+    await env.received();
+    const during = getEventListeners(ac.signal, "abort").length;
+    expect(during).toBe(before + 1);
+    delivery.cancel();
+    await op;
+    const after = getEventListeners(ac.signal, "abort").length;
+    expect(after).toBe(before);
+    socket.destroy();
+  });
+
+  test("aborted signal removes its abort listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const before = getEventListeners(ac.signal, "abort").length;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-abort",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {},
+      onRefused() {},
+      onError() {},
+      onAborted() {},
+    });
+    const op = delivery.request();
+    await env.received();
+    ac.abort();
+    await op;
+    const after = getEventListeners(ac.signal, "abort").length;
+    expect(after).toBe(before);
+    socket.destroy();
+  });
+
+  test("pre-aborted signal adds no listener", () => {
+    const ac = new AbortController();
+    ac.abort();
+    const before = getEventListeners(ac.signal, "abort").length;
+    const socket = new LauncherSocket("/tmp/x.sock");
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-pre",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {},
+      onRefused() {},
+      onError() {},
+      onAborted() {},
+    });
+    expect(getEventListeners(ac.signal, "abort").length).toBe(before);
+    expect(delivery.state).toBe("idle");
+    socket.destroy();
+  });
+
+  test("watcher stop removes its abort listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const before = getEventListeners(ac.signal, "abort").length;
+    const watcher = new ConversationWatcher({
+      socket,
+      onState() {},
+      onError() {},
+      signal: ac.signal,
+    });
+    const req = await env.received();
+    const during = getEventListeners(ac.signal, "abort").length;
+    expect(during).toBe(before + 1);
+    env.answerTo(req.id as string, { state: "open", conversation: "c1", cwd: "/w" });
+    watcher.stop();
+    const after = getEventListeners(ac.signal, "abort").length;
+    expect(after).toBe(before);
+    socket.destroy();
+  });
+
+  test("client destroy removes its abort listener", () => {
+    const ac = new AbortController();
+    const before = getEventListeners(ac.signal, "abort").length;
+    const c = createLauncherClient({ socketPath: "/tmp/nonexistent.sock", signal: ac.signal });
+    const during = getEventListeners(ac.signal, "abort").length;
+    expect(during).toBe(before + 1);
+    c.destroy();
+    const after = getEventListeners(ac.signal, "abort").length;
+    expect(after).toBe(before);
+  });
+
+  test("resume after busy reattaches abort listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const busy = Promise.withResolvers<void>();
+    const confirmed = Promise.withResolvers<void>();
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-resume",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {
+        confirmed.resolve();
+      },
+      onBusy() {
+        busy.resolve();
+      },
+      onRefused() {},
+      onError() {},
+      onAborted() {
+        abortedCount++;
+      },
+    });
+    void delivery.request();
+    const req1 = await env.received();
+    env.answerTo(req1.id as string, { state: "busy", turn: "t-busy" });
+    await busy.promise;
+    expect(delivery.state).toBe("busy-waiting");
+    const afterBusy = getEventListeners(ac.signal, "abort").length;
+    expect(afterBusy).toBe(0);
+    delivery.resume();
+    const afterResume = getEventListeners(ac.signal, "abort").length;
+    expect(afterResume).toBe(1);
+    const _req2 = await env.received();
+    ac.abort();
+    await until("delivery aborted", () => abortedCount > 0);
+    expect(abortedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("abort in gap before resume fires teardown on resume", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const busy = Promise.withResolvers<void>();
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-gap",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {
+        busy.resolve();
+      },
+      onRefused() {},
+      onError() {},
+      onAborted() {
+        abortedCount++;
+      },
+    });
+    void delivery.request();
+    const req1 = await env.received();
+    env.answerTo(req1.id as string, { state: "busy", turn: "t-gap" });
+    await busy.promise;
+    expect(delivery.state).toBe("busy-waiting");
+    ac.abort();
+    expect(abortedCount).toBe(0);
+    delivery.resume();
+    expect(abortedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("synchronous abort in onConfirmed does not fire onAborted", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    let confirmedCount = 0;
+    let abortedCount = 0;
+    const done = Promise.withResolvers<void>();
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-sync",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {
+        confirmedCount++;
+        ac.abort();
+      },
+      onBusy() {},
+      onRefused() {},
+      onError() {},
+      onAborted() {
+        abortedCount++;
+      },
+    });
+    void delivery.request().then(() => done.resolve());
+    const req = await env.received();
+    env.answerTo(req.id as string, { state: "started", turn: "t-sync", proof: "turn" });
+    await done.promise;
+    expect(confirmedCount).toBe(1);
+    expect(abortedCount).toBe(0);
+    expect(delivery.state).toBe("confirmed");
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("synchronous abort in onBusy does not fire onAborted", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    let busyCount = 0;
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-syncbusy",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {
+        busyCount++;
+        ac.abort();
+      },
+      onRefused() {},
+      onError() {},
+      onAborted() {
+        abortedCount++;
+      },
+    });
+    void delivery.request();
+    const req = await env.received();
+    env.answerTo(req.id as string, { state: "busy", turn: "t-syncbusy" });
+    await until("busy callback fired", () => busyCount > 0);
+    expect(busyCount).toBe(1);
+    expect(abortedCount).toBe(0);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("pre-aborted client signal: socket destroyed, no listener", () => {
+    const ac = new AbortController();
+    ac.abort();
+    const before = getEventListeners(ac.signal, "abort").length;
+    const c = createLauncherClient({ socketPath: "/tmp/nonexistent.sock", signal: ac.signal });
+    expect(c.socket.destroyed).toBe(true);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(before);
+    c.destroy();
+  });
+
+  test("client signal abort removes its own listener", () => {
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: "/tmp/nonexistent.sock", signal: ac.signal });
+    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
+    ac.abort();
+    expect(c.socket.destroyed).toBe(true);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    c.destroy();
+  });
+
+  test("50 retired watchers + 1 live: destroy only stops the live one", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    const trackers: Array<{ count: number }> = [];
+    for (let i = 0; i < 50; i++) {
+      const w = c.watchConversation(() => {});
+      await env.received();
+      const tracker = { count: 0 };
+      const inner = w.stop.bind(w);
+      w.stop = () => {
+        tracker.count++;
+        inner();
+      };
+      w.stop();
+      trackers.push(tracker);
+    }
+    expect(trackers.every((t) => t.count === 1)).toBe(true);
+    const live = c.watchConversation(() => {});
+    await env.received();
+    let liveStopCount = 0;
+    const liveInner = live.stop.bind(live);
+    live.stop = () => {
+      liveStopCount++;
+      liveInner();
+    };
+    expect(getEventListeners(ac.signal, "abort").length).toBe(2);
+    c.destroy();
+    expect(liveStopCount).toBe(1);
+    expect(trackers.every((t) => t.count === 1)).toBe(true);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+  });
+
+  test("watch after destroy throws and adds no listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    const _before = getEventListeners(ac.signal, "abort").length;
+    c.destroy();
+    expect(() => c.watchConversation(() => {})).toThrow("launcher client destroyed");
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+  });
+
+  test("deliver after destroy rejects", async () => {
+    env = setup();
+    const c = createLauncherClient({ socketPath: env.socketPath });
+    c.destroy();
+    await expect(c.deliver("c", "m", [{ type: "text", text: "x" }])).rejects.toThrow(
+      "launcher client destroyed"
+    );
+  });
+
+  test("client destroy stops watchers without manual stop", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    const _w = c.watchConversation(() => {});
+    await env.received();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(2);
+    c.destroy();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    expect(c.socket.destroyed).toBe(true);
+  });
+
+  test("client signal abort stops watchers and clears listeners", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    const _w = c.watchConversation(() => {});
+    await env.received();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(2);
+    ac.abort();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    expect(c.socket.destroyed).toBe(true);
+  });
+
+  test("stop from onState callback retires watcher before destroy", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    let w: ConversationWatcher;
+    let stateCount = 0;
+    w = c.watchConversation((_state) => {
+      stateCount++;
+      w.stop();
+    });
+    const req = await env.received();
+    env.answerTo(req.id as string, { state: "not-open" });
+    await until("onState fires", () => stateCount > 0);
+    expect(stateCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
+    let reStopCount = 0;
+    const inner = w.stop.bind(w);
+    w.stop = () => {
+      reStopCount++;
+      inner();
+    };
+    c.destroy();
+    expect(reStopCount).toBe(0);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+  });
+
+  test("destroy while waiting for reply settles delivery", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    const p = c.deliver("c1", "m-wait", [{ type: "text", text: "x" }]);
+    await env.received();
+    c.destroy();
+    await expect(p).rejects.toThrow();
+  });
+
+  test("destroy during reconnect retry clears timers", async () => {
+    jest.useFakeTimers();
+    const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
+    const ac = new AbortController();
+    const errors: string[] = [];
+    const c = createLauncherClient({
+      socketPath,
+      signal: ac.signal,
+      onError(e) {
+        errors.push(e.message);
+      },
+    });
+    const _w = c.watchConversation(() => {});
+    await turnsUntil("initial connect error", () => errors.length > 0);
+    const afterConnect = errors.length;
+    jest.advanceTimersByTime(250);
+    await turn();
+    jest.advanceTimersByTime(250);
+    await turn();
+    const retries = errors.length - afterConnect;
+    expect(retries).toBeGreaterThan(0);
+    c.destroy();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    const afterDestroy = errors.length;
+    jest.advanceTimersByTime(2000);
+    await turn();
+    expect(errors.length).toBe(afterDestroy);
+    jest.useRealTimers();
+  });
+
+  test("resume in onBusy callback keeps abort listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    let busyCount = 0;
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-reenter",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {
+        busyCount++;
+        delivery.resume();
+      },
+      onRefused() {},
+      onError() {},
+      onAborted() {
+        abortedCount++;
+      },
+    });
+    void delivery.request();
+    const req1 = await env.received();
+    env.answerTo(req1.id as string, { state: "busy", turn: "t-reenter" });
+    const _req2 = await env.received();
+    expect(busyCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
+    ac.abort();
+    await until("delivery aborted", () => abortedCount > 0);
+    expect(abortedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("resume in onRefused-stopped callback keeps abort listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    let refusedCount = 0;
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-stopped-reenter",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {},
+      onRefused() {
+        refusedCount++;
+        delivery.resume();
+      },
+      onError() {},
+      onAborted() {
+        abortedCount++;
+      },
+    });
+    void delivery.request();
+    const req1 = await env.received();
+    env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
+    const _req2 = await env.received();
+    expect(refusedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
+    ac.abort();
+    await until("delivery aborted", () => abortedCount > 0);
+    expect(abortedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("facade deliver: 50 settled calls leave zero listeners on shared signal", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    const clientOnly = getEventListeners(ac.signal, "abort").length;
+    for (let i = 0; i < 50; i++) {
+      const p = c.deliver("c1", `m-${i}`, [{ type: "text", text: "hi" }]);
+      const req = await env.received();
+      env.answerTo(req.id as string, { state: "started", turn: `t-${i}`, proof: "turn" });
+      await p;
+    }
+    expect(getEventListeners(ac.signal, "abort").length).toBe(clientOnly);
+    c.destroy();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
   });
 });
 

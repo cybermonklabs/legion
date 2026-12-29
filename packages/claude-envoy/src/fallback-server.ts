@@ -540,8 +540,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
         const parsed = JSON.parse(data) as Record<string, unknown>
         const id = parsed["event_id"] ?? parsed["dedupe_key"]
         messageId = typeof id === "string" && id !== "" ? id : undefined
-      } catch {
-      }
+      } catch {}
 
       if (messageId === undefined) {
         options.warn(`relay: no stable event ID in frame at seq ${streamSeq}; NAKing`)

@@ -2242,8 +2242,7 @@ describe("binary with Envoy integration", () => {
     try {
       process.kill(pid, 0)
       stillAlive = true
-    } catch {
-    }
+    } catch {}
     expect(stillAlive).toBe(false)
   })
 
@@ -2362,7 +2361,6 @@ describe("built binary with scripted relay", () => {
       } catch {}
     })
 
-
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
@@ -2383,7 +2381,6 @@ describe("built binary with scripted relay", () => {
     expect(envoy.standIn.subs[0]?.subject).toBe(deliverSubject(sessionId))
 
     expect(reg["session_id"]).toBe(sessionId)
-
 
     const reply1 = envoy.standIn.deliver(
       sessionId,
@@ -2411,7 +2408,6 @@ describe("built binary with scripted relay", () => {
     const nakCount = () => envoy.standIn.receipts.filter((r) => r.body === "nak").length
     await waitUntil("relay ACK receipt", () => ackCount() > 0)
     expect(ackCount()).toBe(1)
-
 
     launcher.sendConversationUpdate({
       state: "open",
@@ -2465,7 +2461,6 @@ describe("built binary with scripted relay", () => {
     await waitUntil("ACK for after-stops message", () => ackCount() >= 2)
     expect(ackCount()).toBe(2)
 
-
     const subsBeforeDrop = envoy.standIn.subs.length
     envoy.standIn.drop(sessionId)
 
@@ -2493,7 +2488,6 @@ describe("built binary with scripted relay", () => {
 
     await waitUntil("ACK after reconnect", () => ackCount() >= 3)
     expect(ackCount()).toBe(3)
-
 
     const socketsBefore = envoy.standIn.sockets(sessionId)
     expect(socketsBefore).toBeGreaterThan(0)
