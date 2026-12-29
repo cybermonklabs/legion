@@ -106,7 +106,8 @@ const (
 // belongs to Expired: a session holds the role at the drop, and did not take the message. It is no
 // id, because that session can be in a private project that the reader of the letter may not see.
 // Mode and Unreadable belong to DeliveryMode: the mode the message asked for, and that Envoy could
-// not read it.
+// not read it. KeepFor gives a listener expiry's explicit keep duration. Zero means the ordinary
+// hour.
 type Drop struct {
 	Reason     Reason
 	Forwarded  bool
@@ -114,10 +115,22 @@ type Drop struct {
 	Holder     bool
 	Mode       string
 	Unreadable bool
+	KeepFor    time.Duration
 }
 
 func (d Drop) received() bool {
 	return d.Forwarded || d.Former || d.Reason == RecipientRefused
+}
+
+func (d Drop) expiryPeriod() string {
+	switch d.KeepFor {
+	case 0, time.Hour:
+		return "hour"
+	case 3 * time.Hour:
+		return "three hours"
+	default:
+		return "retention period"
+	}
 }
 
 func (d Drop) summary() string {
@@ -142,11 +155,11 @@ func (d Drop) cause() string {
 	case d.Reason == RecipientRefused:
 		return "the session that held the role refused it"
 	case d.Forwarded:
-		return "its hour ended before Envoy confirmed that the session that held the role got it"
+		return "its " + d.expiryPeriod() + " ended before Envoy confirmed that the session that held the role got it"
 	case d.Holder:
-		return "its hour ended before the session that holds the role now took it"
+		return "its " + d.expiryPeriod() + " ended before the session that holds the role now took it"
 	}
-	return "Envoy found no session that holds the role after its hour ended"
+	return "Envoy found no session that holds the role after its " + d.expiryPeriod() + " ended"
 }
 
 // ReadRole tells the reader of a letter about a role where to see its holder, which the letter does
@@ -177,11 +190,11 @@ func (d Drop) causeText() string {
 	switch {
 	case d.Forwarded:
 		return "Envoy started to send the message to the session that held the role. " +
-			"The hour ended before Envoy confirmed that send. The message may have reached that session."
+			"The " + d.expiryPeriod() + " ended before Envoy confirmed that send. The message may have reached that session."
 	case d.Holder:
-		return "The hour ended before the session that holds the role now took the message."
+		return "The " + d.expiryPeriod() + " ended before the session that holds the role now took the message."
 	}
-	return "Envoy found no session that holds the role after the hour ended."
+	return "Envoy found no session that holds the role after the " + d.expiryPeriod() + " ended."
 }
 
 func (d Drop) earlierForward() string {
