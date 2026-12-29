@@ -256,6 +256,7 @@ type Timing struct {
 	poolWait    atomic.Int64
 	rosterWait  atomic.Int64
 	githubCalls atomic.Int64
+	accessCheck atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -290,6 +291,14 @@ func (t *Timing) AddPoolWait(waited time.Duration) {
 func (t *Timing) AddRosterWait(waited time.Duration) {
 	if t != nil {
 		t.rosterWait.Add(int64(waited))
+	}
+}
+
+// AddAccessCheck adds one authoritative grant read, or the setting of the rights it found on the
+// transaction, to the request's access-check time.
+func (t *Timing) AddAccessCheck(spent time.Duration) {
+	if t != nil {
+		t.accessCheck.Add(int64(spent))
 	}
 }
 
@@ -1446,6 +1455,10 @@ const (
 
 	fieldGitHubCalls = "github_calls"
 
+	fieldAccessCheckMS = "access_check_ms"
+
+	fieldAccessCheckNS = "access_check_ns"
+
 	fieldCommit = "commit"
 
 	fieldReadShape = "read_shape"
@@ -1566,7 +1579,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	lineKind, lineID, lineCredential := caller.lineFields()
-	attrs := make([]slog.Attr, 0, 25)
+	attrs := make([]slog.Attr, 0, 27)
 	attrs = append(attrs,
 		slog.String(fieldMethod, Clip(r.Method)),
 		slog.String(fieldRoute, rec.route),
@@ -1587,6 +1600,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
 		slog.String(fieldCommit, rec.commit),
 	)
+	if spent := rec.timing.accessCheck.Load(); spent > 0 {
+		attrs = append(attrs, slog.Int64(fieldAccessCheckMS, time.Duration(spent).Milliseconds()), slog.Int64(fieldAccessCheckNS, spent))
+	}
 	if readShape != "" {
 		attrs = append(attrs, slog.String(fieldReadShape, readShape))
 	}
