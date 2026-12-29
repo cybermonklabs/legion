@@ -24,6 +24,7 @@ import {
   type ExpectsReply,
   IssueEventPayloadSchema as IssuePayloadSchema,
   isCommentTargetedDelivery,
+  isLegionDaemonSession,
   legacyAgentSubject,
   MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
   MessageEventPayloadSchema as MessagePayloadSchema,
@@ -492,6 +493,7 @@ export type ReplyHint =
 
 export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
   if (envelope.source !== "agent" || envelope.source_session === undefined) return undefined;
+  if (isLegionDaemonSession(envelope.source_session)) return undefined;
   return {
     tool: "envoy_send",
     args: {

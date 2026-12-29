@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The card of a message that a Legion daemon sent names the daemon and no longer offers a reply to it.
+  No daemon reads such a reply, and Envoy refuses it. The replies to a session and to a role stay as they are.
+time: 2026-12-29T06:00:00Z
+custom:
+  Issue: INFRA-8526

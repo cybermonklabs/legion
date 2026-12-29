@@ -217,6 +217,28 @@ describe("inbound delivery policy", () => {
       replyWith(envelope({ source: "dispatch", source_session: "ses_dispatch" }))
     ).toBeUndefined();
   });
+
+  test("a daemon's card names the daemon and offers no reply, which nobody would read", () => {
+    const card = (sent: Parameters<typeof envelope>[0]) =>
+      decode(renderInbound(JSON.stringify(envelope({ source: "agent", ...sent })), reader).content);
+    const daemon = card({ source_session: "legion-daemon:INFRA" });
+    expect(daemon).toMatchObject({ envoy: { from: "legion-daemon:INFRA" } });
+    expect(daemon).not.toHaveProperty("envoy.reply_with");
+    expect(card({ source_session: "legion-daemonic-session" })).toMatchObject({
+      envoy: { reply_with: { args: { session_id: "legion-daemonic-session" } } },
+    });
+    expect(
+      card({
+        source_session: "ses_agent",
+        sender: { session_id: "ses_agent", roles: ["legion-infra-controller"] },
+      })
+    ).toMatchObject({
+      envoy: {
+        reply_with: { args: { session_id: "ses_agent" } },
+        reply_role: { args: { topic: "notifications.role.legion-infra-controller" } },
+      },
+    });
+  });
 });
 
 describe("renderInbound dispatch events", () => {

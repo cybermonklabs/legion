@@ -21,8 +21,14 @@ export function actorActText(person: string, act: ActorAct | WrittenActorAct | u
   return person;
 }
 
+/** Whether a session id is the name under which a Legion daemon sends and writes. It is no session:
+ *  a message sent to it reaches nobody. */
+export function isLegionDaemonSession(id: string): boolean {
+  return id.startsWith("legion-daemon:");
+}
+
 export function shortSessionId(id: string): string {
-  return id.startsWith("legion-daemon:") ? id : `session:${id.slice(0, 8)}…`;
+  return isLegionDaemonSession(id) ? id : `session:${id.slice(0, 8)}…`;
 }
 
 export function sessionLabel(sessionId: string, title: string | undefined): string {
