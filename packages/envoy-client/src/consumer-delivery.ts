@@ -641,11 +641,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       matchingFirstHandlingReply(frame.reply, frame.firstHandlingReply, options.sessionID);
     if (!firstHandling) send(frame.reply, "received");
 
-    if (frame.gap) {
-      if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
-      else if (!gapTold) tellGap("retention_gap", undefined, undefined, undefined, gapFloor, streamID);
-    }
-    gapTold = false;
     if (frame.streamID !== streamID) {
       if (streamID !== undefined && (written !== undefined || held.size > 0)) {
         tellGap("stream_recreated");
@@ -654,6 +649,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       }
       switchStream(frame.streamID);
     }
+    if (frame.gap) {
+      if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
+      else if (!gapTold) tellGap("retention_gap", undefined, undefined, undefined, gapFloor, streamID);
+    }
+    gapTold = false;
     passed = Math.max(passed ?? Number.NEGATIVE_INFINITY, frame.storedAtMs);
 
     const key = `${frame.streamID}:${frame.streamSeq}`;

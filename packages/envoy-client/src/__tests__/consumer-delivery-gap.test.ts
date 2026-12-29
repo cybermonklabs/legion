@@ -1046,7 +1046,7 @@ describe("keyed gaps", () => {
     const later = setup();
     later.delivery.restore(snap);
     later.delivery.registration();
-    later.delivery.answered(answer(true, FIRST));
+    later.delivery.answered({ ...answer(true, FIRST), stream_id: "new-stream", consumer_start: 1 });
     await turn();
     expect(later.told.map((n) => n.key)).toEqual([FIRST]);
   });
@@ -1069,4 +1069,58 @@ describe("keyed gaps", () => {
     await turn();
     expect(later.told).toHaveLength(0);
   });
+
+  for (const scenario of [
+    { label: "new", resume: undefined },
+    { label: "same", resume: { stream_id: STREAM, seq: 100 } },
+    { label: "replaced", resume: { stream_id: "earlier-stream", seq: 100 } },
+  ] as const) {
+    test(`overlapping identical relay key while first write is pending on ${scenario.label} stream`, async () => {
+      const pending = Promise.withResolvers<void>();
+      const told: ConsumerGapNotice[] = [];
+      let calls = 0;
+      const writes: ConsumerDeliverySnapshot[] = [];
+      const delivery = createConsumerDelivery({
+        sessionID: SESSION,
+        host: {
+          deliver: () => undefined,
+          gap: (n) => {
+            told.push(n);
+            calls += 1;
+            if (calls === 1) return pending.promise;
+          },
+          log: () => undefined,
+        },
+        publish: () => undefined,
+        ledger: { delivered: () => false, liveFailed: async () => false },
+        persist: (x) => {
+          writes.push(x);
+          return true;
+        },
+        now: () => AT,
+      });
+      if (scenario.resume !== undefined) {
+        delivery.restore({ resume: scenario.resume, follows: {} });
+      }
+      delivery.registration();
+      delivery.receive(frame(200, true, FIRST));
+      await turn();
+      delivery.receive(frame(201, true, FIRST));
+      await turn();
+      expect(told).toHaveLength(1);
+
+      pending.resolve();
+      await turn();
+      delivery.gapDisplayed();
+      const snap = writes.at(-1)!;
+      expect(snap.gap_keys).toEqual([`${FIRST.stream_id}:${FIRST.sequence}`]);
+
+      const later = setup();
+      later.delivery.restore(snap);
+      later.delivery.registration();
+      later.delivery.answered({ ...answer(true, FIRST), stream_id: STREAM, consumer_start: 200 });
+      await turn();
+      expect(later.told).toHaveLength(0);
+    });
+  }
 });
