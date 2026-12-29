@@ -170,6 +170,7 @@ jobs:
             "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
             "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            "--build_metadata=LEGION_PACKAGE_RECEIPT=$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:${LEGION_PACKAGE_PART:-none}"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
             "--repository_cache=$BAZEL_REPOSITORY_CACHE"
             --jobs=100)
