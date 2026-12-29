@@ -13,6 +13,7 @@ test.each([
   "postgres://127.0.0.1:15432/dispatch",
   "postgres://user@/dispatch?host=%2Ftmp%2Fstack&port=5433&sslmode=disable",
   "postgres://db.example.com/dispatch?host=localhost",
+  "postgres://127.0.0.1:55432/dispatch?user=postgres&password=dispatch&connect_timeout=5",
 ])("a command that truncates its database takes %s", (url) => {
   expect(databaseUrlRefusal(url)).toBeUndefined();
 });
@@ -21,10 +22,11 @@ test.each([
   ["", "not a postgres:// or postgresql:// URL"],
   ["postgres://db.example.com/dispatch", "it names db.example.com"],
   ["postgres://localhost/dispatch?host=localhost&host=db.example.com", "it names db.example.com"],
-  ["postgres://localhost/dispatch?hostaddr=203.0.113.5", "hostaddr"],
+  ["postgres://localhost/dispatch?host =db.example.com", "a key other than host, port"],
+  ["postgres://localhost/dispatch?hostaddr=203.0.113.5", "a key other than host, port"],
   ["postgres://localhost,db.example.com/dispatch", "more than one host"],
-  ["postgres://localhost/dispatch?service=production", "it names a service"],
-  ["postgres:///dispatch?%73ervice=production", "it names a service"],
+  ["postgres://localhost/dispatch?service=production", "a key other than host, port"],
+  ["postgres:///dispatch?%73ervice=production", "a key other than host, port"],
   ["postgres:///dispatch", "no host"],
 ])("it refuses %s", (url, reason) => {
   expect(databaseUrlRefusal(url)).toContain(reason);

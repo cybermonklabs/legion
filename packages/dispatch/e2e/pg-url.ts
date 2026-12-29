@@ -67,27 +67,25 @@ export type DatabaseAddress =
   | { readonly path: string }
   | { readonly host: string; readonly port: number };
 
+const addressParams = ["host", "port"];
+const otherParams = ["application_name", "connect_timeout", "password", "sslmode", "user"];
+const knownParams = [...addressParams, ...otherParams];
+
+/** The one address that libpq and pgx connect to for `url`. It refuses each query key it does not know, since `hostaddr`, `service` or a `host` with a space beside it gives libpq another address. */
 export function databaseAddress(url: string): DatabaseAddress {
   const parts = partsOf(url);
   const hosts = parts.hosts === "" ? [] : parts.hosts.split(",").map(hostAndPort);
   let host = decode(hosts.map((entry) => entry.host).join(","), "its host");
   let port = decode(hosts.map((entry) => entry.port).join(","), "its port");
-  let hostaddr = "";
   for (const param of parts.params ?? []) {
     const name = paramName(param);
-    if (name === "service") {
-      refuse("it names a service, whose entry can give libpq another server's hostaddr");
+    if (!knownParams.includes(name)) {
+      refuse(`its query string holds a key other than ${knownParams.join(", ")}`);
     }
-    if (name !== "host" && name !== "port" && name !== "hostaddr") continue;
+    if (!addressParams.includes(name)) continue;
     const value = decode(param.slice(param.indexOf("=") + 1), `its query string's ${name}`);
     if (name === "host") host = value;
-    else if (name === "port") port = value;
-    else hostaddr = value;
-  }
-  if (hostaddr !== "") {
-    refuse(
-      "it names a hostaddr, which libpq connects to in place of its host and pgx does not read"
-    );
+    else port = value;
   }
   if (host === "") refuse("it names no host, in its hosts or in a host= of its query string");
   if (host.includes(",") || port.includes(",")) refuse("it names more than one host");
