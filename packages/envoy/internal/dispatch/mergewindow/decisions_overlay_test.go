@@ -1,11 +1,109 @@
 package mergewindow_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
+
+// TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest: #1's change conflicts with #2, which ranks
+// ahead of it and whose checks were read only at an older head, so the window judges #1 Not judged
+// on #2's checks, as the production window judged #15836 on #6854 on 2026-12-29. The title and the
+// line say that the window cannot tell whether #2 holds #1. Without that, both name a fact of #2
+// and no relation, and a reader of #1 takes it for a fault of #1's own.
+//
+// Two controls, each a pull request Not judged on a fact that decides no hold. One is its own
+// stack. The other is the queue cap: with one place, #2 is Not judged on the code owners of #1,
+// which decide whether #1 takes the place, not whether #1 holds #2. Both keep the words they had.
+func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
+	t.Parallel()
+	const asked = "is not judged: the window cannot tell whether #2 holds it."
+	t.Run("the checks of a pull request that ranks ahead of it", func(t *testing.T) {
+		t.Parallel()
+		s := window(
+			pull(1, issueAt("ACME", 30)),
+			pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }),
+		)
+		h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
+		if v.Kind != mergewindow.NotJudged || len(v.Unread) != 1 || v.Unread[0] != "the checks of #2 at h2" {
+			t.Fatalf("#1 = kind %v on %q, want Not judged on the checks of #2 at h2", v.Kind, v.Unread)
+		}
+		if want := "Not judged: whether #2 holds it; the checks of #2 at h2"; h.Title != want {
+			t.Fatalf("#1's head title = %q, want %q", h.Title, want)
+		}
+		if !strings.Contains(v.Line, asked) {
+			t.Fatalf("#1's line = %q, want it to hold %q", v.Line, asked)
+		}
+	})
+	t.Run("its own fact alone", func(t *testing.T) {
+		t.Parallel()
+		s := window(
+			pull(1, issueAt("ACME", 30), func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }),
+			pull(2, issueAt("ACME", 20)),
+		)
+		h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
+		if v.Kind != mergewindow.NotJudged || len(v.Unread) != 1 || v.Unread[0] != "the stack of #1" {
+			t.Fatalf("#1 = kind %v on %q, want Not judged on its own stack alone", v.Kind, v.Unread)
+		}
+		if h.Title != "Not judged: the stack of #1" || strings.Contains(v.Line, "cannot tell whether") {
+			t.Fatalf("#1's title = %q and line = %q, want neither to name another pull request", h.Title, v.Line)
+		}
+	})
+	t.Run("a fact that decides a queue place", func(t *testing.T) {
+		t.Parallel()
+		s := capped(1, nil,
+			pull(1, issueAt("ACME", 5), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }),
+			pull(2, issueAt("ACME", 10)),
+		)
+		h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s)).Heads, 2)
+		if v.Kind != mergewindow.NotJudged {
+			t.Fatalf("#2 = kind %v on %q, want Not judged on the code owners of #1", v.Kind, v.Unread)
+		}
+		if h.Title != "Not judged: the code owners of #1" || strings.Contains(v.Line, "cannot tell whether") {
+			t.Fatalf("#2's title = %q and line = %q, want neither to say #1 may hold it: with two places #2 is free", h.Title, v.Line)
+		}
+	})
+}
+
+// TestANotReadyPullRequestKeepsItsRunThroughAPeerRead: #1 is not ready for a reason of its own,
+// a reviewer asked for changes, and the only fact it is not judged on is the checks of #2, which
+// conflicts with it and ranks ahead. The window keeps the run already posted at its head, as it
+// does for a ready pull request, because a red posted about another pull request's unread checks
+// tells the reader of #1 nothing its own run does not already say. This is what turned the check
+// of cybermonklabs/legion#15836 red twice on 2026-12-29 while #6854 and #13193 pushed.
+//
+// The control is #1 not judged on a fact of its own, its stack: the window posts that, since no
+// read of a peer clears it.
+func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
+	t.Parallel()
+	t.Run("only a peer's checks are unread", func(t *testing.T) {
+		t.Parallel()
+		s := window(
+			pull(1, issueAt("ACME", 30), changesRequested),
+			pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }),
+		)
+		a := answer(s, edge{headOf(1), headOf(2)})
+		if _, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1); v.Kind != mergewindow.NotJudged {
+			t.Fatalf("#1 = kind %v on %q, want Not judged on the checks of #2", v.Kind, v.Unread)
+		}
+		if deferred := mergewindow.PeerReadDeferred(s, a); !deferred[1] {
+			t.Errorf("#1 defers the peer read = %v, want true: a not-ready subject keeps its run too", deferred[1])
+		}
+	})
+	t.Run("a fact of its own is unread", func(t *testing.T) {
+		t.Parallel()
+		s := window(
+			pull(1, issueAt("ACME", 30), changesRequested, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }),
+			pull(2, issueAt("ACME", 20)),
+		)
+		a := answer(s, edge{headOf(1), headOf(2)})
+		if deferred := mergewindow.PeerReadDeferred(s, a); deferred[1] {
+			t.Errorf("#1 defers the peer read = %v, want false: no read of a peer clears its own stack", deferred[1])
+		}
+	})
+}
 
 // TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun: #2's own change conflicts with main,
 // and peer #3, which conflicts with #1's change below it, owes the read of its Dispatch issue.

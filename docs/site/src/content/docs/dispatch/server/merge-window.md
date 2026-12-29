@@ -138,6 +138,10 @@ So a pull request that nothing holds, with a confirmed base conflict, every conf
 Only the published verdict changes: the queue cap and the replay of unread facts still count the pull request as not judged.
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
+Where a pull request is not judged because the window could not tell whether another pull request holds it, both the title and the line say so: the title reads `Not judged: whether #<other> holds it; <the fact not read>`, and the line reads `is not judged: the window cannot tell whether #<other> holds it`.
+The other pull request is one whose own unread fact entered this verdict through a conflict question about it, so a verdict whose unread facts decide something else, the subject's own stack or a place under the queue cap for instance, keeps the words it had.
+A pull request that is not ready for reasons of its own keeps its posted run while only a peer's facts are unread, as a ready one does, so a push on a pull request that conflicts with it does not turn its check red for a pass.
+
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 After a failed read of an issue's results or design gate the pass is due again by itself, since no input of the window moves when that read works again: 5 seconds after the pass ends at first, and at most a minute, or at the end of a mint hold that is later for a replica with no cached check token.
 Where the bot's facts as a whole cannot be read, the pass does not complete, and it is due again after the same waits.

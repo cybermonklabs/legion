@@ -767,7 +767,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if !agree {
 				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
-				h.judged[m] = judgement{kind: NotJudged, unread: unread,
+				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: original.asked,
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
 				h.kept = false

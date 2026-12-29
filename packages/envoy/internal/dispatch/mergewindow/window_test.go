@@ -656,7 +656,7 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		}
 		s := checkMode(window(pull(1, issueAt("ACME", 30), checked), pull(2, issueAt("ACME", 20), unread)))
 		verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
-		requireKind(t, verdicts, 1, mergewindow.NotJudged, "Not judged: the approval check of #2 at h2")
+		requireKind(t, verdicts, 1, mergewindow.NotJudged, "Not judged: whether #2 holds it; the approval check of #2 at h2")
 		requireKind(t, verdicts, 2, mergewindow.NotJudged, "Not judged: the approval check of #2 at h2")
 	})
 }
@@ -881,10 +881,10 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		}{
 			{"the upper layer not ready", lower(low), upper(high, changesRequested), mergewindow.Free, freeTitle(3), nil},
 			{"the upper layer no longer on it", lower(low), pull(2, high), mergewindow.Held, "Held by #2", []int{2}},
-			{"the upper layer's stack read failed", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
-			{"the upper layer's stack read at an older head", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.StackKnown = false }), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
+			{"the upper layer's stack read failed", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), mergewindow.NotJudged, "Not judged: whether #2 holds it; the stack of #2", nil},
+			{"the upper layer's stack read at an older head", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.StackKnown = false }), mergewindow.NotJudged, "Not judged: whether #2 holds it; the stack of #2", nil},
 			{"the upper layer's chain broken", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.BaseRef = "gone" }), mergewindow.Held, "Held by #2", []int{2}},
-			{"the lower layer read now in another stack", lower(low, layerOf(8, "main")), upper(high), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
+			{"the lower layer read now in another stack", lower(low, layerOf(8, "main")), upper(high), mergewindow.NotJudged, "Not judged: whether #2 holds it; the stack of #2", nil},
 			// LoadWindowSnapshot keeps no HeadRef for a fork's pull request (windowPullRequest).
 			{"a fork's branch of the lower layer's name", pull(1, low, func(p *mergewindow.PullRequest) { p.HeadRef = "" }), upper(high), mergewindow.Held, "Held by #2", []int{2}},
 		} {
@@ -1729,7 +1729,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		{"its own rank past its closure's bound", fresh, linked(1, "ACME-9", &read), linked(2, "ACME-3", &read), nil, mergewindow.NotJudged,
 			"Not judged: the delivery rank of the Dispatch issue of #1 (" + boundReason + ")"},
 		{"GitHub not read for 16 minutes, so the window gives way", now.Add(-16 * time.Minute), linked(1, "ACME-2", &read), linked(2, "ACME-1", &read), nil, mergewindow.GivesWay, gaveWayPrefix + "GitHub not read since 2026-11-29T11:44:00Z"},
-		{"the holder's checks unread", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), conflicting, mergewindow.NotJudged, "Not judged: the checks of #2 at h2"},
+		{"the holder's checks unread", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), conflicting, mergewindow.NotJudged, "Not judged: whether #2 holds it; the checks of #2 at h2"},
 		{"the holder's checks unread and no conflict", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), nil, mergewindow.Free, freeTitle(1)},
 		{"its stack unread", fresh, linked(1, "ACME-2", &read, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: the stack of #1"},
 		{"its stack unread and queued", fresh, linked(1, "ACME-2", &read, queued, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }), linked(2, "ACME-1", &read), conflicting, mergewindow.Queued, queuedTitle(1)},
@@ -2292,7 +2292,11 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 				named = row.fact + " (" + row.shown + ")."
 			}
 			for _, n := range row.judged {
-				requireKind(t, verdicts, n, mergewindow.NotJudged, "Not judged: "+row.fact)
+				title := "Not judged: " + row.fact
+				if n != 2 {
+					title = "Not judged: whether #2 holds it; " + row.fact
+				}
+				requireKind(t, verdicts, n, mergewindow.NotJudged, title)
 				_, v := verdictOf(t, verdicts, n)
 				if !strings.Contains(v.Line, "Not read: "+named) {
 					t.Errorf("#%d's line = %q, want it to read %q", n, v.Line, "Not read: "+named)
@@ -2483,7 +2487,7 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 				}
 				return
 			}
-			requireKind(t, verdicts, 1, mergewindow.NotJudged, row.own)
+			requireKind(t, verdicts, 1, mergewindow.NotJudged, strings.Replace(row.own, "Not judged: ", "Not judged: whether #2 holds it; ", 1))
 		})
 	}
 }
