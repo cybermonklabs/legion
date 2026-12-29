@@ -1,11 +1,14 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -543,7 +543,7 @@
- 			return ActNone
- 		case !isFound && !a.IsDeleted && !a.HasMark(id) && (isKnown || !a.isMarkOwed()):
- 			return ActAdopt
--		case a.EndID() == "", a.EndID() == id:
-+		case true:
- 			return ActEnd
- 		default:
- 			return ActOver
+@@ -549,10 +549,8 @@
+ 		return ActAnswer
+ 	case a.ReportID != "":
+ 		return ActNone
+-	case isStanding && (a.EndID() == "" || a.EndID() == id):
++	case isStanding:
+ 		return ActEnd
+-	case isStanding:
+-		return ActOver
+ 	case a.IsOver():
+ 		return ActClear
+ 	case !a.isOwedEnd():

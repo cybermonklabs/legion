@@ -125,15 +125,16 @@ type Agent struct {
 // IsAtRest reports whether the owner has nothing to look at for the agent: it runs, and nothing is left of its last
 // suspend, neither a mark that is owed its end nor an answer to one (Rest).
 func (a Agent) IsAtRest() bool {
-	return a.State == AgentRunning && a.EndID() == "" && a.FoundID == "" && !a.MayHaveAnswers
+	return a.State == AgentRunning && a.EndID() == "" && !a.MayHaveAnswers
 }
 
-// IsOver reports whether the agent runs and is owed no end now, and an answer can be left.
+// IsOver reports whether the agent runs and is owed no end, and an answer can be left. One that is asked for a report is not:
+// it can sleep under the mark that was found.
 func (a Agent) IsOver() bool {
-	return a.State == AgentRunning && (a.MayHaveAnswers || a.MarkID != "") && !a.isOwedEnd()
+	return a.State == AgentRunning && a.ReportID == "" && (a.MayHaveAnswers || a.MarkID != "") && !a.isOwedEnd()
 }
 
-func (a Agent) isOwedEnd() bool { return a.isMarkOwed() || a.FoundID != "" && a.ReportID == "" }
+func (a Agent) isOwedEnd() bool { return a.isMarkOwed() || a.FoundID != "" }
 
 func (a Agent) isMarkOwed() bool { return cmp.Or(a.MarkID, a.OpenID) != "" && !a.IsMarkOver }
 
@@ -148,7 +149,7 @@ func (a Agent) withoutMark() Agent {
 // restore. An empty id is that of an answer that names no mark. No end takes it away, so the record waits until its
 // service has.
 func (a Agent) Owes(id string) Agent {
-	if a.State != AgentRunning || a.isOwedEnd() {
+	if a.State != AgentRunning || a.ReportID != "" || a.isOwedEnd() {
 		return a
 	}
 	if id != "" && id != a.MarkID {
@@ -531,27 +532,27 @@ func (a Agent) stands(id, store string) bool {
 	return a.HasMark(id) && (store == "" || in == store)
 }
 
+// judgeOwedEnd judges for an agent that runs. While its record waits for a report, the agent can sleep under a mark that the
+// record did not name, and a look can bring any value in the place of that mark. So nothing is ended or cleared then,
+// whatever was found: the owner notes another mark, or an operator's end, and waits.
 func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before *Found) Act {
 	isEnded := isKnown && mark.State == native.MarkStateEnded
+	isStanding := found.Data != nil && !isEnded
 	id := native.UndecodableMarkID
 	if isKnown {
 		id = mark.ID
 	}
-	if found.Data != nil && !isEnded {
-		switch isFound := id == a.FoundID; {
-		case isFound && a.ReportID != "":
-			return ActNone
-		case !isFound && !a.IsDeleted && !a.HasMark(id) && (isKnown || !a.isMarkOwed()):
-			return ActAdopt
-		case a.EndID() == "", a.EndID() == id:
-			return ActEnd
-		default:
-			return ActOver
-		}
-	}
 	switch {
+	case isStanding && !a.IsDeleted && id != a.FoundID && !a.HasMark(id) && (isKnown || !a.isMarkOwed()):
+		return ActAdopt
 	case isEnded && a.isUnanswered(mark):
 		return ActAnswer
+	case a.ReportID != "":
+		return ActNone
+	case isStanding && (a.EndID() == "" || a.EndID() == id):
+		return ActEnd
+	case isStanding:
+		return ActOver
 	case a.IsOver():
 		return ActClear
 	case !a.isOwedEnd():

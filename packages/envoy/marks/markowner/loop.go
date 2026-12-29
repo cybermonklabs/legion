@@ -172,6 +172,9 @@ func (l *Loop) Look(ctx context.Context, session string) error {
 func (l *Loop) finds(ctx context.Context, kind, session string) (seen, error) {
 	began := time.Now()
 	look, err := l.keys.Look(ctx, kind, session)
+	if err == nil {
+		l.undoes(look)
+	}
 	return seen{look, began}, err
 }
 
@@ -468,6 +471,7 @@ func (l *Loop) hears(ctx context.Context, kind string, still *standstill) error 
 	newest := map[string]seen{}
 	for _, look := range brought.Looks {
 		if look.Key.Kind == kind {
+			l.undoes(look)
 			newest[look.Key.Session] = seen{look, began}
 		}
 	}
@@ -488,34 +492,77 @@ func (l *Loop) looksAgain(ctx context.Context, kind string) error {
 	l.mu.Unlock()
 	var unanswered silence
 	_, err := sideBySide(ctx, due, unanswered.isNoted, func(key native.MarkKeyName) error {
-		first := l.firstLook(key)
-		if first == nil {
-			return nil
-		}
-		return l.looks(ctx, kind, key.Session, first, &unanswered)
+		return l.looks(ctx, kind, key.Session, &key, &unanswered)
 	})
 	return err
 }
 
-func (l *Loop) firstLook(key native.MarkKeyName) *note {
+// firstLook gives the first look at key for a second one that began then. That at both answers stays noted until the second
+// one is judged: a look at one of them can still undo it (undoes).
+func (l *Loop) firstLook(key native.MarkKeyName, began time.Time) *note {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	first, isNoted := l.first[key]
-	if !isNoted || !l.isOld(first, time.Now()) {
+	if !isNoted || !l.isOld(first, began) {
 		return nil
 	}
-	delete(l.first, key)
+	if key.Kind != bothAnswers {
+		delete(l.first, key)
+	}
 	return &first
+}
+
+// isNoted reports whether first is still the look that is noted under key.
+func (l *Loop) isNoted(key native.MarkKeyName, first *note) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	noted, isNoted := l.first[key]
+	return isNoted && first != nil && noted.at.Equal(first.at)
+}
+
+func (l *Loop) forgetsFirst(key native.MarkKeyName) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.first, key)
+}
+
+// undoes drops a first look at both answers that has missed the one that look finds.
+func (l *Loop) undoes(look markstore.Look) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := native.MarkKeyName{Kind: bothAnswers, Session: look.Key.Session}
+	first := l.first[key]
+	if first.left == nil || look.Data == nil {
+		return
+	}
+	if look.Key.Kind == native.MarkKindMail && first.left.Mail.Data == nil || look.Key.Kind == native.MarkKindRoles && first.left.Roles.Data == nil {
+		delete(l.first, key)
+	}
 }
 
 func (l *Loop) isOld(first note, now time.Time) bool {
 	return now.Sub(first.at) >= l.options.SecondLookAfter
 }
 
-func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {
+// looks looks at a key and judges what it finds. first is the key under which the first look is noted that this one follows, nil
+// for none.
+func (l *Loop) looks(ctx context.Context, kind, session string, first *native.MarkKeyName, unanswered *silence) error {
 	look, err := l.finds(ctx, kind, session)
-	if err == nil {
-		err = unlessFirst(l.inTurn(ctx, session, func() error { return l.judges(ctx, look, before) }))
+	switch {
+	case err == nil:
+		err = unlessFirst(l.inTurn(ctx, session, func() error {
+			if first == nil {
+				return l.judges(ctx, look, nil)
+			}
+			before := l.firstLook(*first, look.began)
+			err := l.judges(ctx, look, before)
+			if l.isNoted(*first, before) {
+				l.forgetsFirst(*first)
+			}
+			return err
+		}))
+	case first != nil:
+		l.forgetsFirst(*first)
 	}
 	if unanswered != nil {
 		unanswered.hears(err)
@@ -570,8 +617,12 @@ func (l *Loop) findsLeft(ctx context.Context, agent marks.Agent, session string,
 	if err := errors.Join(noMail, noRoles); err != nil {
 		return left, drain, err
 	}
+	key := native.MarkKeyName{Kind: bothAnswers, Session: session}
+	if !l.isNoted(key, before) {
+		before = nil
+	}
 	if drain = left.Judge(before.leftAbout(agent.EndID()), agent.EndID()); drain == marks.DrainAgain && !agent.IsAtRest() {
-		l.notesFirst(native.MarkKeyName{Kind: bothAnswers, Session: session}, note{left: &left, at: time.Now(), markID: agent.EndID()})
+		l.notesFirst(key, note{left: &left, at: time.Now(), markID: agent.EndID()})
 	}
 	return left, drain, nil
 }

@@ -1086,6 +1086,34 @@ func TestAnEndIsKnownBesideTheEndOfAnEarlierMark(t *testing.T) {
 	}
 }
 
+// A slice starts while nobody can read its answers, and reads the end of a mark. The store of marks gives no answer after that.
+// Once the wait for that mark can be read, it is known to be over.
+func TestAnEndIsKnownBeforeItsAnswerCanBeRead(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.stores(mailOf(session), r.encoded(r.waits(first)))
+		ended := r.mark(first)
+		ended.State, ended.Reason = native.MarkStateEnded, native.MarkEndResumed
+		r.store.put(session, ended)
+		r.slice.fail("read mail", errNoLeader)
+		r.slice.fail("write mail", errNoLeader)
+		r.hearsWhatIsAnswered()
+		r.passes(3 * time.Second)
+		r.silent()
+		r.slice.mu.Lock()
+		delete(r.slice.fails, "read mail")
+		r.slice.mu.Unlock()
+		r.passes((marks.ReadAnewAfter + 2) * marks.CompareEvery)
+		_ = r.takesFailures()
+		require.Zero(r, r.marks.Measure().WaitsSince)
+		r.slice.heals()
+		r.speaks()
+		r.passes(2 * marks.CompareEvery)
+		_ = r.takesFailures()
+		require.Nil(r, r.answer())
+	})
+}
+
 // An answer of a later release was judged under the first log, and cannot be removed when its mark ends. The log changes, the
 // mark comes back and another one takes its place. Whether anybody could read the answer meanwhile, it was not judged under the
 // new log, so it becomes a wait.

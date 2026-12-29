@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -842,7 +842,12 @@
+@@ -893,7 +893,12 @@
  	return row.Save(ctx, agent.Adopts(mark), "mark: stands, and the record does not name it")
  }
  
@@ -13,7 +13,7 @@
  	found, _ := native.DecodeMark(look.Data)
  	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent, found.ID), time.Now())
  	if err != nil {
-@@ -854,6 +859,9 @@
+@@ -905,6 +910,9 @@
  // closes writes the owner's own end over what a look found, whatever that was. It goes under the one id for which the owner
  // owes an end (marks.Agent.EndID).
  func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {

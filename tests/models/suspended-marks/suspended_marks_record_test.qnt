@@ -47,7 +47,8 @@ module suspended_marks_record_test {
     .then(whole(signIn(w, "a"), "sign")).then(do(seeAgent(w, "P")))
     .then(whole(lookAtMark(w, "P", { ...NO_MARK, st: "stands", id: 1, gen: 1, rev: 1 }), "P"))
     .expect(w.records.get("a").id == alone.records.get("a").id and w.records.get("a").found == 1 and w.records.get("a").mustReport)
-    .then(asks("P", "mark"))
+    .then(asks("P", "mark")).expect(kept(w, "a"))
+    .then(reportsTo("P")).then(asks("P", "mark"))
     .expect(w.marks.get("a").st == "ended" and w.records.get("a").isOver and w.records.get("a").found == 0)
     .then(rests).expect(w.broken == Set())
   // The mark that stands is one of an earlier record. The end of the record's own mark takes its place, since an answer can
@@ -57,10 +58,11 @@ module suspended_marks_record_test {
     .then(reportsTo("P")).then(asks("P", "mark"))
     .expect(w.marks.get("a").st == "ended" and w.marks.get("a").id == 9 and w.records.get("a").isOver and w.records.get("a").found == 0)
     .then(rests).expect(w.broken == Set())
-  // An answer to the mark that stands is found before the agent has reported. The record then names that mark, which still
-  // ends only after the report.
+  // A look finds nothing, and one after it an older mark, both at servers that are behind. The mark that stands still ends only
+  // after the report.
   run foundMarkWaitsForTheReportTest = from({ ...asleep, records: asleep.records.setBy("a", r => { ...rest(r), st: "running" }), sleeping: Set("b") })
     .then(asks("P", "mark")).then(whole(lookAtMark(w, "P", NO_MARK), "P")).then(asks("P", "mark"))
+    .then(whole(lookAtMark(w, "P", { ...w.marks.get("a"), id: 8, rev: 0 }), "P")).then(asks("P", "mark"))
     .expect(kept(w, "a") and w.records.get("a").mustReport)
     .then(reportsTo("P")).then(asks("P", "mark"))
     .expect(w.marks.get("a").st == "ended")

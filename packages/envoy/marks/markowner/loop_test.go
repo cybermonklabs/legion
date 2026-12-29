@@ -170,8 +170,7 @@ func TestAnOwedEndStaysOwedWhileTheStoreHoldsAMarkThatTheLooksDoNotFind(t *testi
 		stands := r.mark()
 		looks := make([]marks.Found, 6)
 		r.finds(keyOf(native.MarkKindMark, session), looks...)
-		r.record.changes(marks.Agent.Start)
-		r.record.changes(func(a marks.Agent) marks.Agent { a.State = marks.AgentRunning; return a })
+		r.record.changes(startsAndReports)
 		r.after(markowner.PassEvery + 2*marks.SecondLookAfter)
 		require.False(r, r.record.get().IsAtRest(), "the store has refused the end")
 		require.Equal(r, stands, r.mark())
@@ -277,8 +276,11 @@ func TestAnOwedEndOutlivesAnEarlierMarkThatIsTakenIn(t *testing.T) {
 		require.NoError(r, r.loop.Look(r.Context(), session))
 		require.Equal(r, []string{slept, older}, []string{r.record.get().MarkID, r.record.get().FoundID})
 		require.Equal(r, []string{slept, native.MarkStateStands}, []string{r.mark().ID, r.mark().State})
-		r.after(markowner.PassEvery)
-		require.Equal(r, []string{slept, native.MarkStateEnded}, []string{r.mark().ID, r.mark().State}, "that end waits for no report about the other")
+		r.after(2 * markowner.PassEvery)
+		require.Equal(r, []string{slept, native.MarkStateStands}, []string{r.mark().ID, r.mark().State}, "nothing ends before the next report")
+		reports()
+		require.NoError(r, r.loop.Look(r.Context(), session))
+		require.Equal(r, []string{slept, native.MarkStateEnded}, []string{r.mark().ID, r.mark().State})
 		require.Empty(r, r.record.get().FoundID, "the store has taken an end over whatever its key held")
 		r.rests()
 	})
@@ -289,29 +291,144 @@ func TestAnOwedEndOutlivesAnEarlierMarkThatIsTakenIn(t *testing.T) {
 func TestAFoundMarkStandsUntilTheReportWhateverItsAnswersSay(t *testing.T) {
 	t.Parallel()
 	mark, mail := keyOf(native.MarkKindMark, session), keyOf(native.MarkKindMail, session)
-	for name, isMissed := range map[string]bool{"each look finds it": false, "one look finds nothing": true} {
+	stands := func(r *rig, id string, revision uint64) marks.Found {
+		data, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: id, At: time.Now(), Host: "h", Title: "t"})
+		require.NoError(r, err)
+		return marks.Found{Data: data, Revision: revision}
+	}
+	const earlier = "33333333333333333333333333333333"
+	for name, looks := range map[string]func(*rig){
+		"each look finds it":                              func(*rig) {},
+		"one look finds nothing":                          func(r *rig) { r.finds(mark, marks.Found{}) },
+		"one look finds nothing, and one an earlier mark": func(r *rig) { r.finds(mark, marks.Found{}, stands(r, earlier, 3)) },
+		"one look finds nothing, and then nobody can decode it": func(r *rig) {
+			r.finds(mark, marks.Found{})
+			r.after(markowner.PassEvery)
+			r.puts(mark, []byte(`{"state":"later"}`))
+		},
+	} {
 		begins(t, func(r *rig) {
 			r.keepsAnswers = true
-			stands, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-			require.NoError(r, err)
 			r.revision = 9
 			r.values[mail] = marks.Found{Data: r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}), Revision: 8}
-			r.values[mark] = marks.Found{Data: stands, Revision: 9}
+			r.values[mark] = stands(r, older, 9)
 		}, func(r *rig) {
 			r.after(2 * markowner.PassEvery)
 			require.Equal(r, older, r.record.get().FoundID)
-			if isMissed {
-				r.finds(mark, marks.Found{})
+			looks(r)
+			r.hub.mu.Lock()
+			written := len(r.writes)
+			r.hub.mu.Unlock()
+			r.after(4 * markowner.PassEvery)
+			require.Len(r, r.wrote(), written, "%s: the agent can sleep under it", name)
+			for range 2 {
+				r.record.changes(reportsBack)
+				r.after(3 * markowner.PassEvery)
 			}
-			for range 24 {
-				r.after(5 * time.Second)
-				require.Equal(r, native.MarkStateStands, r.mark().State, name)
-			}
-			r.record.changes(reportsBack)
-			r.after(2 * markowner.PassEvery)
 			require.Equal(r, []string{older, native.MarkEndResumed}, []string{r.mark().ID, r.mark().Reason}, name)
 		})
 	}
+}
+
+// The end of the mark is stored, and an answer to it is left. Two looks at both answers miss it, and in between another look has
+// found it. So the two are no proof that it has gone, whoever has looked meanwhile.
+func TestALookThatFindsAnAnswerUndoesTheOneThatMissedIt(t *testing.T) {
+	t.Parallel()
+	mail := keyOf(native.MarkKindMail, session)
+	for name, finds := range map[string]func(*rig){
+		"the pass itself":      func(*rig) {},
+		"another look at both": func(r *rig) { require.NoError(r, r.loop.Look(r.Context(), session)) },
+	} {
+		for _, isBeside := range []bool{false, true} {
+			begins(t, func(r *rig) { r.isDeaf, r.keepsAnswers = true, true }, func(r *rig) {
+				r.freezesByLooks()
+				slept := r.mark().ID
+				r.record.changes(startsAndReports)
+				r.after(markowner.PassEvery)
+				if !isBeside {
+					r.loses(native.MarkKindRoles)
+				}
+				require.True(r, r.record.get().IsOver())
+				misses := func() {
+					r.finds(mail, marks.Found{})
+					for range 2 * markowner.PassEvery / time.Second {
+						if r.after(time.Second); len(r.next[mail]) == 0 {
+							return
+						}
+					}
+					require.Fail(r, "nobody has looked")
+				}
+				misses()
+				finds(r)
+				misses()
+				require.Equal(r, []string{slept, slept}, []string{r.record.get().MarkID, r.mark().ID}, "%s: the answer is there, and so is its end", name)
+				require.False(r, r.record.get().IsAtRest(), name)
+			})
+		}
+	}
+}
+
+// Two looks at both answers miss one that is left. The owner's reader brings it while the second one is under way.
+func TestAReaderThatBringsAnAnswerUndoesALookThatIsUnderWay(t *testing.T) {
+	t.Parallel()
+	mail := keyOf(native.MarkKindMail, session)
+	for name, isBrought := range map[string]bool{"it is brought": true, "nothing is": false} {
+		begins(t, func(r *rig) { r.keepsAnswers = true }, func(r *rig) {
+			r.freezesByLooks()
+			r.record.changes(startsAndReports)
+			r.after(markowner.PassEvery)
+			require.True(r, r.record.get().IsOver())
+			looked := func() int {
+				r.hub.mu.Lock()
+				defer r.hub.mu.Unlock()
+				return r.looked[mail]
+			}
+			looks := func(step time.Duration) {
+				for before := looked(); looked() == before; {
+					r.after(step)
+				}
+			}
+			r.hub.mu.Lock()
+			answer := r.values[mail]
+			delete(r.values, mail)
+			delete(r.values, keyOf(native.MarkKindRoles, session))
+			r.hub.mu.Unlock()
+			looks(time.Second)
+			r.after(time.Second)
+			r.hub.mu.Lock()
+			r.slow = 2 * time.Second
+			r.hub.mu.Unlock()
+			looks(100 * time.Millisecond)
+			if isBrought {
+				r.news[native.MarkKindMail] <- markstore.Look{Key: mail, Found: answer}
+			}
+			r.after(5 * time.Second)
+			require.Equal(r, !isBrought, r.record.get().IsAtRest(), name)
+		})
+	}
+}
+
+// While no server answers, the look that has to follow a first one waits for the next pass, and not for the next moment.
+func TestASecondLookThatFailsWaitsForTheNextPass(t *testing.T) {
+	t.Parallel()
+	begins(t, func(r *rig) { r.isDeaf, r.keepsAnswers = true, true }, func(r *rig) {
+		r.freezesByLooks()
+		r.record.changes(startsAndReports)
+		r.after(markowner.PassEvery)
+		r.loses(native.MarkKindMail)
+		r.loses(native.MarkKindRoles)
+		mark := keyOf(native.MarkKindMark, session)
+		require.NoError(r, r.loop.Look(r.Context(), session))
+		r.hub.mu.Lock()
+		r.isDown, r.failures = true, nil
+		before := r.looked[mark]
+		r.hub.mu.Unlock()
+		r.after(markowner.PassEvery - time.Second)
+		r.hub.mu.Lock()
+		defer r.hub.mu.Unlock()
+		r.failures = nil
+		require.LessOrEqual(r, r.looked[mark]-before, 3)
+	})
 }
 
 // A starting agent has an answer to its mark from one service and one to the mark that was written again from the other. The

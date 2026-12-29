@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -249,7 +249,7 @@
+@@ -248,7 +248,7 @@
    pure def found(x: World, s: str): World = {
      val r = x.records.get(s)
      val y = if (r.isOver and not(r.isEnded)) bare(r) else leaves(r)

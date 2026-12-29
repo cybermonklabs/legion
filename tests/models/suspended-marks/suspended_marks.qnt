@@ -101,9 +101,8 @@ module suspended_marks {
     broken: Set[str], seen: Set[str], cut: str -> int, since: str -> int, freed: str -> bool,
     ended: Set[(int, str, int)], gap: str -> bool, owed: Set[str], quiet: Set[str], lostWakes: Set[str], told: Set[str], strays: Set[str], closed: Set[str],
     lostEnds: Set[str], restored: Set[str],
-    // The mark that stood although the record of the session's owner did not name it, until the agent has sent a call after
-    // that owner found it.
-    strange: str -> int,
+    // The sessions whose owner has found a mark that its record did not name, until the agent has sent a call after that.
+    strange: Set[str],
   }
 
   pure val NO_MARK: Mark = { st: "missing", id: 0, gen: 0, rev: 0, stays: false, word: 0 }
@@ -344,6 +343,9 @@ module suspended_marks {
     val own = if (ownId(r) > 0) ownId(r) else id
     { ...r, id: own, open: 0, openStore: 0, found: 0, mustReport: false, drains: true, isOver: r.isOver or id == own }
   }
+  // An agent can sleep under a mark that its record did not name. So whatever a look finds, no end of its owner goes out
+  // before the agent has reported.
+  pure def endsAfterAReport(x: World, s: str): World = breaks(x, "foundEndsAfterAReport", x.strange.contains(s))
   pure def markStep(from: World, p: str, op: Op): World = {
     val x = if (op.at == 1 and Set("running", "suspending").contains(from.records.get(op.s).st)) found(from, op.s) else from
     val r = x.records.get(op.s)
@@ -353,18 +355,19 @@ module suspended_marks {
     val itsStore = if (op.mark.id == r.open) r.openStore else r.store
     val left = if (x.mail.get(op.s).st != "missing") x.mail.get(op.s).id else x.roles.get(op.s).id
     if (op.at == 1) {
-      if (isUnsure(x, op.s) or (r.st == "running" and stands and op.mark.id == r.found and r.mustReport)) drop(x, p)
+      if (isUnsure(x, op.s)) drop(x, p)
       else if (r.st == "running" and stands and not(isIts) and op.mark.id != r.found)
-        drop(setRecord({ ...asksAnew(x, op.s), strange: x.strange.set(op.s, op.mark.id) }, op.s, adopts(r, op.mark.id)), p)
+        drop(setRecord({ ...asksAnew(x, op.s), strange: x.strange.union(Set(op.s)) }, op.s, adopts(r, op.mark.id)), p)
+      else if (r.st == "running" and r.mustReport and not(isUnanswered(r, op.mark))) drop(x, p)
       else if (r.st == "running" and stands)
-        go(breaks(x, "foundEndsAfterAReport", x.strange.get(op.s) == op.mark.id), p,
-          { ...op, was: endId(r), id: endId(r), verdict: if (endId(r) == op.mark.id) "end" else "over" })
+        go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: endId(r), verdict: if (endId(r) == op.mark.id) "end" else "over" })
       else if (r.st == "running" and isUnanswered(r, op.mark)) {
         val y = named(x, op.s, op.mark)
         val answers = { ...y.records.get(op.s), word: op.mark.word, isEnded: true, isOver: false, drains: true }
-        go(setRecord(y, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
+        if (r.mustReport) drop(setRecord(y, op.s, answers), p)
+        else go(endsAfterAReport(setRecord(y, op.s, answers), op.s), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
       }
-      else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: endId(r), verdict: "over" })
+      else if (isOwed(r)) go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: endId(r), verdict: "over" })
       else if (r.st == "running" and not(r.drains)) drop(x, p)
       else if (r.st == "running" and left == 0) drop(restsFor(x, op.s), p)
       else if (r.st == "running" and op.mark.st == "ended" and (op.mark.id == left or op.mark.id == x.roles.get(op.s).id)) drop(x, p)
@@ -445,7 +448,7 @@ module suspended_marks {
   pure def awaits(r: Record): bool = r.st == "started" or r.mustReport
   pure def report(x: World, s: str): World =
     if (frozen(x, s) or x.signed.get(s) == 0 or not(awaits(x.records.get(s)))) x
-    else { ...x, reported: x.reported.union(Set(s)), strange: x.strange.set(s, 0) }
+    else { ...x, reported: x.reported.union(Set(s)), strange: x.strange.exclude(Set(s)) }
   // The owner hears of that report, and finds the agent running. Answers to a mark that its record had forgotten can be left.
   pure def seeAgent(x: World, p: str): World = {
     val s = sessionOf(p)
@@ -938,10 +941,12 @@ module suspended_marks {
   }
   pure def allUp(x: World): World = SESSIONS.fold(
     Set("P", "Q", "S", "F", "G", "R", "D").fold({ ...x, isBlind: false }, (y, p) => if (isUp(y, p)) y else start(y, p)), (y, s) => doze(y, s))
-  // The key of a mark holds one end, so answers to three marks go one after the other, each in two rounds.
-  pure val ROUNDS = 9
+  pure def isLeft(x: World, s: str): bool = x.records.get(s).st == "running" and
+    (not(isAtRest(x.records.get(s))) or x.mail.get(s).st != "missing" or x.roles.get(s).st != "missing")
+  // The key of a mark holds one end. So answers to three marks go one after the other, and those take three rounds more.
   pure def settle(x: World): World = {
-    range(0, ROUNDS).foldl(finish(copyAll(allUp({ ...x, room: true }))), (y, _) => round(y))
+    val y = range(0, 6).foldl(finish(copyAll(allUp({ ...x, room: true }))), (z, _) => round(z))
+    if (SESSIONS.exists(s => isLeft(y, s))) range(0, 3).foldl(y, (z, _) => round(z)) else y
   }
   // What the services do while no process of an owner runs.
   pure def served(x: World): World =
@@ -988,7 +993,7 @@ module suspended_marks {
     places: SESSIONS.mapBy(_ => { box: 1, n: 0 }), posts: Set(),
     slice: 1, passed: 2, newest: SESSIONS.mapBy(_ => 0), lease: SESSIONS.mapBy(_ => { held: true, rev: 1 }),
     records: SESSIONS.mapBy(_ => { st: "running", id: 0, gen: 1, mail: NO_ANSWER, roles: NO_ANSWER, isEnded: false, isOver: false, store: 0, open: 0, openStore: 0, unmarked: 0, word: 0, drains: false, found: 0, mustReport: false }), room: true,
-    sleeping: Set(), dozing: Set(), isBlind: false, reported: Set(), strange: SESSIONS.mapBy(_ => 0),
+    sleeping: Set(), dozing: Set(), isBlind: false, reported: Set(), strange: Set(),
     oldMarks: SESSIONS.mapBy(_ => Set()), oldMail: SESSIONS.mapBy(_ => Set()), oldRoles: SESSIONS.mapBy(_ => Set()),
     news: SESSIONS.mapBy(_ => Set()), knows: OWNERS.mapBy(_ => 1),
     terms: Map("F" -> 1, "G" -> -1), asked: SLICES.mapBy(_ => { store: 1, n: 0 }), follows: SLICES.mapBy(_ => KNOWS_NONE), todo: Set("F", "G", "R").mapBy(_ => Set()),

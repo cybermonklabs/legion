@@ -63,7 +63,7 @@ module suspended_marks_small {
     val oldRoles = older(r, x.oldRoles.get("a"))
     val mails = oldMail.union(Set(x.mail.get("a"), r.mail))
     val roles = oldRoles.union(Set(x.roles.get("a"), r.roles))
-    val ids = mails.union(roles).map(a => a.id).union(Set(r.id, r.open, r.found, m.id, b.id, x.strange.get("a"))).union(stale.map(l => l.id))
+    val ids = mails.union(roles).map(a => a.id).union(Set(r.id, r.open, r.found, m.id, b.id)).union(stale.map(l => l.id))
       .union(Set("P", "Q").map(t => ops.get(t).id)).union(Set("P", "Q").map(t => ops.get(t).was)).union(Set("P", "Q").map(t => ops.get(t).mark.id))
       .filter(i => i > 0)
     val words = Set(r.word, m.word, b.word).union(stale.map(l => l.word)).union(Set("P", "Q").map(t => ops.get(t).mark.word)).filter(i => i > 0)
@@ -73,7 +73,6 @@ module suspended_marks_small {
       news: S::ready.news, todo: S::ready.todo, follows: S::ready.follows, asked: S::ready.asked,
       age: 0, seen: Set(), ended: Set(), owed: x.owed, gap: S::ready.gap, told: if (r.st == "running") Set() else x.told,
       closed: if (r.st == "running") Set() else x.closed,
-      strange: x.strange.setBy("a", id => place(ids, id)),
       strays: x.strays, reported: if (S::awaits(r)) x.reported else Set(),
       lists: S::ready.lists, passed: S::ready.passed, nextSig: S::ready.nextSig, nextId: ids.size(),
       seqs: x.seqs.set("log", S::ready.passed).set("marks", if (m.rev == x.seqs.get("marks")) 2 else 3)

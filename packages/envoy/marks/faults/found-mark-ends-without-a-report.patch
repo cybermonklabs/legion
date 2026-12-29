@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -539,7 +539,7 @@
- 	}
- 	if found.Data != nil && !isEnded {
- 		switch isFound := id == a.FoundID; {
--		case isFound && a.ReportID != "":
-+		case false:
- 			return ActNone
- 		case !isFound && !a.IsDeleted && !a.HasMark(id) && (isKnown || !a.isMarkOwed()):
- 			return ActAdopt
+@@ -547,7 +547,7 @@
+ 		return ActAdopt
+ 	case isEnded && a.isUnanswered(mark):
+ 		return ActAnswer
+-	case a.ReportID != "":
++	case false:
+ 		return ActNone
+ 	case isStanding && (a.EndID() == "" || a.EndID() == id):
+ 		return ActEnd

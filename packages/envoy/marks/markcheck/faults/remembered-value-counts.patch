@@ -8,10 +8,10 @@
  	refused map[string]note
  	written map[string]write
  
-@@ -512,8 +513,31 @@
- 	return now.Sub(first.at) >= l.options.SecondLookAfter
- }
+@@ -546,8 +547,31 @@
  
+ // looks looks at a key and judges what it finds. first is the key under which the first look is noted that this one follows, nil
+ // for none.
 +func (l *Loop) recalls(ctx context.Context, kind, session string) (seen, error) {
 +	_, agent, err := l.loads(ctx, session)
 +	if err != nil {
@@ -35,9 +35,9 @@
 +	return look, err
 +}
 +
- func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {
+ func (l *Loop) looks(ctx context.Context, kind, session string, first *native.MarkKeyName, unanswered *silence) error {
 -	look, err := l.finds(ctx, kind, session)
 +	look, err := l.recalls(ctx, kind, session)
- 	if err == nil {
- 		err = unlessFirst(l.inTurn(ctx, session, func() error { return l.judges(ctx, look, before) }))
- 	}
+ 	switch {
+ 	case err == nil:
+ 		err = unlessFirst(l.inTurn(ctx, session, func() error {

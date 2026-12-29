@@ -30,9 +30,9 @@ type truth struct {
 	// found none since.
 	canStand, canBeAnswered bool
 	// isMarkSeen says that the record's mark was found standing in the store that is there, isOpenFirst that its open mark is
-	// the only one of a suspend, and isReported that the agent has reported back since the mark was found that the record
+	// the only one of a suspend, and isUnheard that the agent has not reported back since a mark was found that the record
 	// did not name.
-	isMarkSeen, isOpenFirst, isReported bool
+	isMarkSeen, isOpenFirst, isUnheard bool
 	// isEndTaken says that the store has taken the owner's own end of the record's mark since it was owed last.
 	isEndTaken bool
 	// isRefused says that the store has refused a mark for good, and endedAs what an end by somebody else said of this suspend.
@@ -60,7 +60,7 @@ func (p place) key() string {
 	}
 	key = append(key, byte('0'+int(is.State)))
 	for _, is := range []bool{is.Mail.Data != nil, is.Roles.Data != nil, is.IsMarkOver, is.MayHaveAnswers, is.IsDeleted, now.isAsleep, now.canStand,
-		now.canBeAnswered, now.isMarkSeen, now.isOpenFirst, now.isReported, now.isEndTaken, now.isRefused} {
+		now.canBeAnswered, now.isMarkSeen, now.isOpenFirst, now.isUnheard, now.isEndTaken, now.isRefused} {
 		if is {
 			key = append(key, '1')
 		} else {
@@ -203,7 +203,7 @@ func (w *walk) steps(p place) (steps []step) {
 		add("the agent starts", is, func(t *truth) { t.isAsleep = false })
 	}
 	if !p.truth.isAsleep {
-		add("a report comes", is.ReportBack(is.ReportID), func(t *truth) { t.isReported = true })
+		add("a report comes", is.ReportBack(is.ReportID), func(t *truth) { t.isUnheard = false })
 	}
 	add("a report to an earlier question comes", is.ReportBack("an earlier question"), nil)
 	lost := is
@@ -215,8 +215,8 @@ func (w *walk) steps(p place) (steps []step) {
 	add("the store is lost", lost, func(t *truth) { t.canStand, t.isMarkSeen, t.isRefused = false, false, false })
 	for _, isAsleep := range []bool{false, true} {
 		add(fmt.Sprintf("the record comes back as it was once, asleep %t", isAsleep), is, func(t *truth) {
-			*t = truth{isAsleep: isAsleep, canBeAnswered: is.MayHaveAnswers, isMarkSeen: is.MarkStore == here,
-				isOpenFirst: is.State == marks.AgentSuspending && is.OpenID != "", isReported: is.FoundID != "" && is.ReportID == "",
+			*t = truth{isAsleep: isAsleep, canStand: is.FoundID != "" || cmp.Or(is.MarkID, is.OpenID) != "" && !is.IsMarkOver, canBeAnswered: is.MayHaveAnswers, isMarkSeen: is.MarkStore == here,
+				isOpenFirst: is.State == marks.AgentSuspending && is.OpenID != "", isUnheard: is.State == marks.AgentRunning && is.ReportID != "",
 				isEndTaken: is.IsMarkOver, isRefused: is.UnmarkedIn == here, endedAs: is.MarkEndedAs, answered: is.OperatorEndedAt}
 		})
 	}
@@ -291,7 +291,7 @@ func (w *walk) after(p place, at look, act marks.Act) (steps []step) {
 	case marks.ActMarked:
 		steps = append(steps, w.marked(p, name))
 	case marks.ActEnd, marks.ActOver:
-		id, wrong := at.mark.ID, p.endsTooSoon(at)
+		id, wrong := at.mark.ID, p.endsTooSoon()
 		if act == marks.ActOver {
 			id = cmp.Or(is.EndID(), another(is))
 		}
@@ -315,7 +315,7 @@ func (w *walk) after(p place, at look, act marks.Act) (steps []step) {
 		if adopts.ReportID == is.ReportID {
 			wrong = "a report from before that mark was found counts"
 		}
-		add("", adopts, cmp.Or(wrong, drops(is, adopts)), func(t *truth) { t.canStand, t.canBeAnswered, t.isReported = true, true, false })
+		add("", adopts, cmp.Or(wrong, drops(is, adopts)), func(t *truth) { t.canStand, t.canBeAnswered, t.isUnheard = true, true, true })
 	case marks.ActStart:
 		if is.State == marks.AgentSuspending {
 			add("", is.Start(), "", func(*truth) {})
@@ -334,7 +334,7 @@ func (w *walk) after(p place, at look, act marks.Act) (steps []step) {
 		})
 	case marks.ActClear:
 		add(": two looks find none", is.Rest(), "", func(t *truth) { t.canBeAnswered, t.endedAs = false, "" })
-		for _, id := range []string{is.EndID(), another(is), ""} {
+		for _, id := range []string{is.EndID(), is.FoundID, another(is), ""} {
 			add(": an answer is left", is.Owes(id), "", func(t *truth) {
 				t.canBeAnswered, t.isEndTaken = true, t.isEndTaken && id == ""
 				if id != "" && id != is.MarkID {
@@ -352,17 +352,14 @@ func (w *walk) after(p place, at look, act marks.Act) (steps []step) {
 
 // endsTooSoon says whether an end goes out for an agent that sleeps, or over a mark that was found beside the record and for
 // whose agent there is no report yet. Such a mark stays one of those until the report, whatever answer has named it since.
-func (p place) endsTooSoon(at look) string {
-	is, id := p.record, cmp.Or(at.mark.ID, native.UndecodableMarkID)
-	isStanding, isFound := at.found.Data != nil && at.mark.State != native.MarkStateEnded, id == is.FoundID
-	isNamed := is.HasMark(id) || at.mark.ID == "" && (is.MarkID != "" || is.OpenID != "")
+func (p place) endsTooSoon() string {
 	switch {
-	case is.IsDeleted:
+	case p.record.IsDeleted:
 		return ""
 	case p.truth.isAsleep:
 		return "an end goes out while its agent sleeps"
-	case isStanding && (isFound || !isNamed) && !(isFound && p.truth.isReported):
-		return "a mark ends that the record did not name, before its agent has reported back"
+	case p.truth.isUnheard:
+		return "a mark can end that the record did not name, before its agent has reported back"
 	default:
 		return ""
 	}

@@ -1,20 +1,17 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -513,7 +513,17 @@
- }
- 
- func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {
-+	row, agent, err := l.loads(ctx, session)
-+	if err != nil {
-+		return err
-+	}
+@@ -547,7 +547,14 @@
+ // looks looks at a key and judges what it finds. first is the key under which the first look is noted that this one follows, nil
+ // for none.
+ func (l *Loop) looks(ctx context.Context, kind, session string, first *native.MarkKeyName, unanswered *silence) error {
++	row, agent, noRow := l.loads(ctx, session)
  	look, err := l.finds(ctx, kind, session)
-+	if err == nil && kind == native.MarkKindMark && agent.JudgeMark("", look.Found, nil) == marks.ActEnd {
++	if noRow == nil && err == nil && kind == native.MarkKindMark && agent.JudgeMark("", look.Found, nil) == marks.ActEnd {
 +		if look, err = l.finds(ctx, kind, session); err != nil {
 +			return err
 +		}
 +		return l.ends(ctx, row, agent, look, l.storeNow())
 +	}
- 	if err == nil {
- 		err = unlessFirst(l.inTurn(ctx, session, func() error { return l.judges(ctx, look, before) }))
- 	}
+ 	switch {
+ 	case err == nil:
+ 		err = unlessFirst(l.inTurn(ctx, session, func() error {

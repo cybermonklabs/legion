@@ -109,7 +109,7 @@ func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, e
 	case standing == marks.Unknown && !isMissing:
 		w.isUnreadable = true
 	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || w.isOver):
-		if standing == marks.Ended && mark.ID == w.id {
+		if standing == marks.Ended {
 			w.notesEnd(mark.ID)
 		}
 		return false, w.gone(ctx)
@@ -167,7 +167,6 @@ func (w *work) readsAnswer(ctx context.Context, tells func(error)) (err error) {
 		w.stored, err = w.slice.Stored(ctx, w.mailKey)
 	}
 	if err != nil {
-		w.answer = was.Answer
 		return err
 	}
 	switch answer, noAnswer := marks.DecodeAnswer(native.MarkKindMail, w.stored.Data); {
@@ -181,7 +180,7 @@ func (w *work) readsAnswer(ctx context.Context, tells func(error)) (err error) {
 	if w.stored.Data == nil && w.stored.Revision >= was.revision && w.known.id == was.ID {
 		w.known.id = ""
 	}
-	if was.ID != "" && !was.hasEnded {
+	if was.ID != "" {
 		isLater := was.State == native.AnswerStateWaits && w.answer.ID == was.ID && (w.answer.State != was.State || was.Since.Before(w.answer.Since))
 		if w.stored.Revision < was.revision || w.isSpoiled || isLater {
 			w.answer, w.isLost = was.Answer, true
@@ -191,17 +190,14 @@ func (w *work) readsAnswer(ctx context.Context, tells func(error)) (err error) {
 	return nil
 }
 
-// keepsAnswer keeps what the bucket has shown. A damaged value can be that of the answer that the slice knew.
+// keepsAnswer keeps what the bucket has shown.
 func (w *work) keepsAnswer() {
 	was, revision := w.known.answer, max(w.known.answer.revision, w.stored.Revision)
-	switch {
-	case w.answer.ID == "" && !w.isSpoiled:
+	switch w.answer.ID {
+	case "":
 		w.next.answer = kept{}
-	case w.answer.ID == "" || w.answer.ID == was.ID:
-		w.next.answer.revision = revision
-		if w.answer.ID != "" {
-			w.next.answer.Answer = w.answer
-		}
+	case was.ID:
+		w.next.answer.Answer, w.next.answer.revision = w.answer, revision
 	default:
 		w.next.answer = kept{Answer: w.answer, revision: revision, stores: w.stores}
 		if w.answer.ID == w.known.id {
@@ -223,9 +219,6 @@ func (w *work) judges(ctx context.Context) error {
 	}
 	notWritten := w.writes(ctx)
 	w.isDone = isReady && notJudged == nil && notWritten == nil && !w.isStale
-	if w.isDone && w.isAnswered() {
-		w.next.answer.stores = w.stores
-	}
 	w.keeps(isReady || w.noAnswer != nil || noEnd != nil)
 	return errors.Join(w.noAnswer, noEnd, notEnded, notJudged, notWritten)
 }

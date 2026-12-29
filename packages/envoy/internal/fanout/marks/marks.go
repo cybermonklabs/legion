@@ -75,7 +75,7 @@ type kept struct {
 	// hasEnded says that its mark has ended by an end that names it, and that it could not be removed yet. That stays true
 	// however long the removal fails, and the end can go by its age meanwhile. It is over once the mark stands again.
 	hasEnded bool
-	// stores are those under which it was judged last or, before that, those that the slice saw first with its mark.
+	// stores are those under which the slice wrote it, or that it saw first with the mark of one that it has read.
 	stores Stores
 }
 

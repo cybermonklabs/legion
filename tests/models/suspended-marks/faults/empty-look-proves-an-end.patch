@@ -1,10 +1,10 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -364,7 +364,7 @@
-         val answers = { ...y.records.get(op.s), word: op.mark.word, isEnded: true, isOver: false, drains: true }
-         go(setRecord(y, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
+@@ -367,7 +367,7 @@
+         if (r.mustReport) drop(setRecord(y, op.s, answers), p)
+         else go(endsAfterAReport(setRecord(y, op.s, answers), op.s), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
        }
--      else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: endId(r), verdict: "over" })
+-      else if (isOwed(r)) go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: endId(r), verdict: "over" })
 +      else if (isOwed(r)) drop(leavesNoStray(setRecord(x, op.s, over(r, endId(r))), op.s), p)
        else if (r.st == "running" and not(r.drains)) drop(x, p)
        else if (r.st == "running" and left == 0) drop(restsFor(x, op.s), p)

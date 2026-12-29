@@ -323,14 +323,14 @@ func TestAMarkThatTheRecordDoesNotNameEndsOnceItsAgentHasReportedBack(t *testing
 	require.NoError(t, err)
 	over := marks.Agent{MarkID: own, MarkStore: here, IsMarkOver: true, MayHaveAnswers: true, OperatorEndedAt: noon}
 	for name, row := range map[string]struct {
-		record              marks.Agent
-		endID               string
-		waits, behind, ends marks.Act
+		record       marks.Agent
+		endID        string
+		behind, ends marks.Act
 	}{
-		"at rest":                       {marks.Agent{OperatorEndedAt: noon}, older, marks.ActClear, marks.ActLookAgain, marks.ActEnd},
-		"its last mark is over":         {over, own, marks.ActClear, marks.ActOver, marks.ActOver},
-		"the end of its mark is owed":   {marks.Agent{MarkID: own, MarkStore: here, MayHaveAnswers: true}, own, marks.ActLookAgain, marks.ActOver, marks.ActOver},
-		"an answer without a name left": {marks.Agent{}.Owes(""), older, marks.ActClear, marks.ActLookAgain, marks.ActEnd},
+		"at rest":                       {marks.Agent{OperatorEndedAt: noon}, older, marks.ActLookAgain, marks.ActEnd},
+		"its last mark is over":         {over, own, marks.ActOver, marks.ActOver},
+		"the end of its mark is owed":   {marks.Agent{MarkID: own, MarkStore: here, MayHaveAnswers: true}, own, marks.ActOver, marks.ActOver},
+		"an answer without a name left": {marks.Agent{}.Owes(""), older, marks.ActLookAgain, marks.ActEnd},
 	} {
 		adopts := row.record.Adopts(mark)
 		want := row.record
@@ -339,9 +339,13 @@ func TestAMarkThatTheRecordDoesNotNameEndsOnceItsAgentHasReportedBack(t *testing
 		require.False(t, adopts.IsAtRest(), name)
 		require.Equal(t, adopts, adopts.Suspend(), name)
 		require.Equal(t, row.endID, adopts.EndID(), "%s: the end that an answer waits for goes first", name)
-		require.Equal(t, marks.ActNone, adopts.JudgeMark(here, stands, nil), "%s: the agent can sleep under it", name)
-		require.Equal(t, row.waits, adopts.JudgeMark(here, nothing, nil), "%s: what is owed for the last mark goes on", name)
-		require.Equal(t, marks.ActNone, adopts.Owes(older).JudgeMark(here, stands, nil), "%s: an answer that names it is no report", name)
+		for _, found := range []marks.Found{stands, nothing, ownEnded, markOf(t, native.MarkStateStands, own)} {
+			if act := adopts.JudgeMark(here, found, &found); act != marks.ActAdopt {
+				require.Equal(t, marks.ActNone, act, "%s: the agent can sleep under it, whatever a look finds", name)
+			}
+		}
+		require.Contains(t, []marks.Act{marks.ActNone, marks.ActAdopt}, adopts.JudgeMark(here, later, nil), name)
+		require.Equal(t, []marks.Agent{adopts, adopts}, []marks.Agent{adopts.Owes(older), adopts.Rest()}, "%s: nor what an answer says", name)
 
 		back := reports(adopts)
 		require.Equal(t, row.ends, back.JudgeMark(here, stands, nil), "%s: under the id that an answer can wait for", name)
