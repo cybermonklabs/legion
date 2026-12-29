@@ -38,7 +38,7 @@ func TestRigDaemon(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
 	t.Cleanup(func() { t.Logf("all daemon rig cases completed in %s", time.Since(started)) })
-	run, wait := subtestsAtOnce(t)
+	run := inSlots(t)
 
 	run("the route", func(t *testing.T) {
 		r := newRigDaemon(t, rigDaemonSteps)
@@ -140,7 +140,19 @@ func TestRigDaemon(t *testing.T) {
 	run("the moments", testRigMoments)
 	run("the case steps", testRigCaseSteps)
 	run("the retro after a close", testRigRetroAfterClose)
-	wait()
+}
+
+// inSlots runs each case as a parallel subtest inside the binary's
+// -test.parallel slots, so the rigs hold no more of the NATS pool's servers at
+// once than the binary runs tests, and a neighbour that needs one of the pool's
+// eight servers does not wait for the rigs to end.
+func inSlots(t *testing.T) func(name string, f func(t *testing.T)) {
+	return func(name string, f func(t *testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f(t)
+		})
+	}
 }
 
 var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}

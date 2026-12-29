@@ -363,7 +363,7 @@ func newFakeMoment(t *testing.T, name string, steps ...string) (*rigDaemon, rigW
 }
 
 func testRigMoments(t *testing.T) {
-	run, wait := subtestsAtOnce(t)
+	run := inSlots(t)
 	for _, tc := range []struct {
 		world string
 		at    phase.Phase
@@ -413,11 +413,10 @@ func testRigMoments(t *testing.T) {
 			}
 		})
 	}
-	wait()
 }
 
 func testRigCaseSteps(t *testing.T) {
-	run, wait := subtestsAtOnce(t)
+	run := inSlots(t)
 	for _, tc := range []struct {
 		moment string
 		steps  []string
@@ -449,7 +448,6 @@ func testRigCaseSteps(t *testing.T) {
 			}
 		})
 	}
-	wait()
 }
 
 func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
