@@ -127,7 +127,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		return nil, err
 	}
 	var closeEdit *closeBasisEdit
-	if read.closes {
+	if read.closes && read.fold == nil {
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
 		}
@@ -175,11 +175,14 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
+	if read.fold != nil && before.Status == "done" {
+		return nil, read.fold.verifyRetry(ctx, q, key, call.writer)
+	}
 	decision, err := decidePatchP0(ctx, q, call.writer, before.Project, key, read.p0(), before.Priority, move)
 	if err != nil {
 		return nil, err
 	}
-	if read.closes && input.ExpectedSeq != nil && *input.ExpectedSeq >= int64(before.LastSeq) {
+	if read.closes && read.fold == nil && input.ExpectedSeq != nil && *input.ExpectedSeq >= int64(before.LastSeq) {
 		if settles, err := s.closeSettlesAtCall(ctx, q, key, closeEdit); err != nil || settles != nil {
 			return settles, err
 		}
@@ -219,7 +222,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, nil
 		}
 	}
-	if closing {
+	if closing && read.fold == nil {
 		if checks, err := s.closeChecksAtCall(ctx, q, key, closeEdit); err != nil || checks != nil {
 			return checks, err
 		}
@@ -245,7 +248,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, provenSessions, labels, labelsAfter, reopen, nil)
+	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, provenSessions, labels, labelsAfter, reopen, read.fold)
 	if err != nil {
 		return nil, err
 	}

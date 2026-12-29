@@ -330,6 +330,7 @@ type issueWriteRead struct {
 	parentKey                     string
 	targets                       issueWaitsInput
 	closes                        bool
+	fold                          *issueFold
 }
 
 func (read issueWriteRead) p0() p0Write {
@@ -440,6 +441,9 @@ func readIssueWrite(ctx context.Context, q queryer, call issueWriteCall) (issueW
 		}
 	}
 	read.closes = input.Status != nil && read.status == "done"
+	if read.fold, err = parseIssueFold(input, call.key, read.status); err != nil {
+		return issueWriteRead{}, err
+	}
 	return read, nil
 }
 
@@ -475,11 +479,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
 	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
 	key, parentKey, targets, callerProject := call.key, read.parentKey, read.targets, call.writer.callerProject
-	closes, p0 := read.closes, read.p0()
-	fold, err := parseIssueFold(input, key, status)
-	if err != nil {
-		return issueWriteResult{}, err
-	}
+	closes, p0, fold := read.closes, read.p0(), read.fold
 	var verifiedRead *verifiedCloseCheckRead
 	if closes && fold == nil {
 		if err := probeEqualMove(ctx, pool, call); err != nil {
@@ -906,7 +906,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
 	plan := issueWritePlanOfPatch(call, read, before)
-	plan.steps[0].fold = fold != nil
 	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, fold)
 	if err != nil {
 		return issueWriteResult{}, err

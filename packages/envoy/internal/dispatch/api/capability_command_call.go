@@ -130,6 +130,10 @@ func commandCallOf(command string, given map[string]any) commandCall {
 			}
 		}
 		call.sendLinks()
+		if reason, given := call.arguments["reason"]; given && call.text("folded_into") != "" {
+			call.arguments["fold_reason"] = reason
+			delete(call.arguments, "reason")
+		}
 	case "dispatch_comment":
 		if targets, named := call.arguments["mentions"].([]any); named {
 			call.arguments["mentions"] = eachAs("target", targets)
