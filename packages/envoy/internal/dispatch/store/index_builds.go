@@ -410,7 +410,7 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 			return false, err
 		}
 		return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
-	case errors.Is(err, errIndexBuildBudgetSpent), errors.As(err, &timedOut), ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.DeadlockDetected):
+	case errors.Is(err, errIndexBuildBudgetSpent), errors.As(err, &timedOut), ReadSQLState(err).Is(pgerrcode.QueryCanceled):
 		step.spent = step.budget
 		return recordOwedByTheBudget(ctx, conn, step, build)
 	}
