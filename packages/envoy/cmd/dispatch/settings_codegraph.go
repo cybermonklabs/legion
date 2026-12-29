@@ -41,10 +41,10 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: codegraphSetting + "AUTHORIZATION_ONLY_SOURCES", Required: "no", Description: "JSON object mapping normalized GitHub repository names to numeric repository IDs for authorization-only test enrollment."},
 		{Name: codegraphSetting + "TEST_ONLY", Required: "no", Description: "Set to 1 to limit the role to test chains and the test bucket pair."},
 		{Name: codegraphSetting + "DISCOVERY_ONLY", Required: "no", Description: "Set to 1 to read the named build manager's cluster metadata under the scheduler lease. Requires a manager project, location and cluster. Refuses kubeconfig and builder settings and leaves readiness unavailable."},
-		{Name: codegraphSetting + "BROKER_URL", Required: "when using the source broker", Description: "URL from which the builder obtains a repository-scoped token."},
-		{Name: codegraphSetting + "BROKER_PROFILE", Required: "when using the source broker", Description: "Broker profile for private-source builds and probes."},
+		{Name: codegraphSetting + "BROKER_URL", Required: "when scheduling builder Jobs", Description: "URL from which the builder obtains a repository-scoped token."},
+		{Name: codegraphSetting + "BROKER_PROFILE", Required: "when scheduling builder Jobs", Description: "Broker profile for private-source builds and probes."},
 		{Name: codegraphSetting + "BROKER_EGRESS_LABEL", Required: "no", Description: "Pod label key that grants builder Jobs access to the private-source broker."},
-		{Name: codegraphSetting + "PROBE_WORKERS", Required: "no", Description: "JSON array of worker names, cluster names and pinned compute classes used for source fetch probes."},
+		{Name: codegraphSetting + "PROBE_WORKERS", Required: "when scheduling builder Jobs", Description: "Nonempty JSON array of worker names, cluster names and pinned spot compute classes used for source fetch probes."},
 		{Name: codegraphSetting + "SOURCE_BUNDLE_BUCKET", Required: "when staging source bundles", Description: "Exact name of the dedicated source bucket. Never use a build output bucket."},
 		{Name: codegraphSetting + "SOURCE_BUNDLE_FALLBACK", Required: "no", Description: "Comma-separated private sources to fetch through staged bundles. Unset uses the broker. Enable for a repository only after the live source-bucket deny proof and a failed broker fetch on a real worker."},
 		{Name: codegraphSetting + "PRIVATE_SOURCES", Required: "no", Description: "Comma-separated normalized repositories whose reviewed grants permit the builder to use the broker."},
@@ -109,8 +109,8 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 	config := codegraphConfig{
 		namespace: require("NAMESPACE"), image: require("BUILDER_IMAGE"), serviceAccount: require("BUILDER_SERVICE_ACCOUNT"),
 		googleAccount: require("BUILDER_GOOGLE_ACCOUNT"), queue: require("QUEUE"), spotClass: require("SPOT_CLASS"),
-		onDemandClass: require("ON_DEMAND_CLASS"), brokerURL: get("BROKER_URL"), kubeconfig: get("MANAGER_KUBECONFIG_FILE"),
-		brokerProfile:     get("BROKER_PROFILE"),
+		onDemandClass: require("ON_DEMAND_CLASS"), brokerURL: require("BROKER_URL"), kubeconfig: get("MANAGER_KUBECONFIG_FILE"),
+		brokerProfile:     require("BROKER_PROFILE"),
 		brokerEgressLabel: get("BROKER_EGRESS_LABEL"),
 	}
 	if config.kubeconfig == "" {
@@ -135,18 +135,20 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 		_, err := httpURLSetting(codegraphSetting+"BROKER_URL", "builder broker", config.brokerURL)
 		problems.invalid(codegraphSetting+"BROKER_URL", err)
 	}
-	if (config.brokerURL == "") != (config.brokerProfile == "") {
-		problems.invalid(codegraphSetting+"BROKER_PROFILE", fmt.Errorf("%sBROKER_URL and %sBROKER_PROFILE must be set together", codegraphSetting, codegraphSetting))
-	}
-	if value := get("PROBE_WORKERS"); value != "" {
+	if value := require("PROBE_WORKERS"); value != "" {
 		var err error
 		config.probeWorkers, err = parseCodegraphProbeWorkers(value)
+		if err == nil {
+			for _, worker := range config.probeWorkers {
+				if worker.ComputeClass != config.spotClass {
+					err = fmt.Errorf("probe worker %q must use the configured spot compute class %q", worker.Worker, config.spotClass)
+					break
+				}
+			}
+		}
 		problems.invalid(codegraphSetting+"PROBE_WORKERS", err)
 	}
 	config.privateSources = splitCodegraphSetting(get("PRIVATE_SOURCES"))
-	if len(config.privateSources) != 0 && config.brokerURL == "" {
-		problems.invalid(codegraphSetting+"BROKER_URL", fmt.Errorf("%sBROKER_URL is required for private sources", codegraphSetting))
-	}
 	config.sourceBundleBucket = get("SOURCE_BUNDLE_BUCKET")
 	config.sourceBundleFallback = splitCodegraphSetting(get("SOURCE_BUNDLE_FALLBACK"))
 	if config.sourceBundleBucket != "" || len(config.sourceBundleFallback) > 0 {
@@ -249,6 +251,9 @@ func parseCodegraphProbeWorkers(value string) (map[string]codegraphProbeWorker, 
 	var workers []codegraphProbeWorker
 	if err := json.Unmarshal([]byte(value), &workers); err != nil {
 		return nil, fmt.Errorf("read CodeGraph probe worker inventory: %w", err)
+	}
+	if len(workers) == 0 {
+		return nil, fmt.Errorf("the CodeGraph probe worker inventory is empty")
 	}
 	inventory := make(map[string]codegraphProbeWorker, len(workers))
 	for _, worker := range workers {

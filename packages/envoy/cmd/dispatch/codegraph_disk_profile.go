@@ -2,8 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
-	"slices"
+	"io"
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
@@ -48,7 +49,7 @@ func verifyCodegraphJobDiskProfile(job *batchv1.Job, profile jobspec.DiskProfile
 	container := pod.Containers[0]
 	args := container.Args
 	if len(args) < 5 || args[0] != "build" || jobspec.Kind(args[1]) != profile.Mode || args[2] != "--request" ||
-		!slices.Contains(args[4:], "--required-disk-bytes="+strconv.FormatInt(profile.RequiredBytes, 10)) {
+		!sealedCodegraphDiskFloor(args[4:], profile.RequiredBytes) {
 		return fmt.Errorf("%w: sealed Job %s builder options differ from its measured disk profile", codegraphsched.ErrJobRefused, job.Name)
 	}
 	var input struct {
@@ -74,4 +75,21 @@ func verifyCodegraphJobDiskProfile(job *batchv1.Job, profile jobspec.DiskProfile
 		return fmt.Errorf("%w: sealed Job %s ephemeral storage differs from its measured disk profile", codegraphsched.ErrJobRefused, job.Name)
 	}
 	return nil
+}
+
+func sealedCodegraphDiskFloor(args []string, required int64) bool {
+	flags := flag.NewFlagSet("sealed CodeGraph builder", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.String("test-buckets", "", "")
+	flags.String("production-buckets", "", "")
+	flags.Bool("measurements", false, "")
+	seen := false
+	flags.Func("required-disk-bytes", "", func(value string) error {
+		if seen || value != strconv.FormatInt(required, 10) {
+			return fmt.Errorf("required disk flag must appear once with value %d", required)
+		}
+		seen = true
+		return nil
+	})
+	return flags.Parse(args) == nil && flags.NArg() == 0 && seen
 }

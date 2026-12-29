@@ -99,13 +99,26 @@ func TestCodegraphEnrollmentRefusesSettingsOutsideQualifiedEngineHash(t *testing
 		return nil
 	}
 	const path = "/api/v2/codegraph-engines"
-	engine.Settings["CODEGRAPH_PARSE_TIMEOUT_MS"] = "20000"
-	assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", path, engine, "alice"), http.StatusBadRequest)
+	for _, setting := range []struct{ name, value string }{
+		{"CODEGRAPH_PARSE_TIMEOUT_MS", "20000"},
+		{"CODEGRAPH_AMBIGUOUS_NAME_CEILING", "501"},
+		{"CODEGRAPH_VALUE_REFS", "0"},
+		{"CODEGRAPH_UNKNOWN_SETTING", "1"},
+	} {
+		t.Run(setting.name, func(t *testing.T) {
+			engine.Settings = map[string]string{setting.name: setting.value}
+			assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", path, engine, "alice"), http.StatusBadRequest)
+		})
+	}
 	if count := countRows(t, database, `select count(*) from codegraph_engines where test`); count != 0 {
 		t.Fatalf("mismatched settings enrolled %d engine rows", count)
 	}
-	engine.Settings["CODEGRAPH_PARSE_TIMEOUT_MS"] = "10000"
+	engine.Settings = map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "10000"}
 	assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", path, engine, "alice"), http.StatusNoContent)
+	stored, err := codegraphsched.ReadEngineRegistration(t.Context(), database.Pool, engine.Hash, true)
+	if err != nil || !reflect.DeepEqual(stored.Settings, engine.Settings) {
+		t.Fatalf("verified engine settings = %+v, %v; want %v", stored, err, engine.Settings)
+	}
 }
 
 func TestCodegraphOperatorRoutesRefuseUnauthorizedCallers(t *testing.T) {

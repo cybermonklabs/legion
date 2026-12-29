@@ -218,6 +218,9 @@ func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool
 	if request.Fault.Kind != "" && !request.Test {
 		return nil, fmt.Errorf("%w: fault is only valid on a test Job", codegraphsched.ErrJobRefused)
 	}
+	if dryRun && request.Kind == codegraphsched.KindList && (request.List.Revision <= 0 || len(request.List.Sources) == 0) {
+		return nil, fmt.Errorf("%w: list admission dry run requires a nonempty source feed and a positive revision", codegraphsched.ErrJobRefused)
+	}
 	var brokerURL, brokerProfile string
 	switch request.Kind {
 	case codegraphsched.KindFetchProbe:
@@ -318,8 +321,11 @@ func (b *codegraphBackend) checkAdmission(ctx context.Context) error {
 		request := codegraphsched.JobRequest{
 			Kind: kind, Name: "cgb-admission-" + string(kind), ChainID: "admission-probe", RunID: generation, Attempt: 1, Test: true,
 		}
-		if kind != codegraphsched.KindList {
-			request.Source = codegraphsched.Source{Repo: "github.com/example/admission-probe", DefaultBranch: "main", Test: true}
+		source := codegraphsched.Source{Repo: "github.com/example/admission-probe", RepositoryID: 1, DefaultBranch: "main", Test: true}
+		if kind == codegraphsched.KindList {
+			request.List = codegraphsched.SourceList{Revision: 1, Sources: []codegraphsched.Source{source}}
+		} else {
+			request.Source = source
 			request.Engine = codegraphsched.Engine{Release: "v1.0.0-fork.1", ArchiveSHA256: engineHash, Test: true}
 			request.Target, request.Generation, request.RunSequence = strings.Repeat("1", 40), generation, 1
 		}

@@ -169,7 +169,7 @@ func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attem
 		_, err := tx.Exec(ctx, `update codegraph_chains set last_run_sequence = $3 where test = $1 and chain_id = $2`, request.Test, request.ChainID, fallback.RunSequence)
 		return false, err
 	}
-	if outcome == "refused" || outcome == jobSpecMismatchOutcome || request.Attempt > len(retryWait) {
+	if outcome == "refused" || request.Attempt > len(retryWait) {
 		return true, finishFailedBuild(ctx, tx, attempt, "failed", outcome, now)
 	}
 	return false, deferRun(ctx, tx, attempt, outcome, now)
@@ -192,7 +192,17 @@ func deferRun(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome string
 func finishAuxiliary(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome string, state [2]BucketState, now time.Time) error {
 	request := attempt.request
 	if outcome != "ok" {
-		if outcome == "refused" || outcome == jobSpecMismatchOutcome || outcome == "disabled" || request.Kind == KindFetchProbe || request.Kind == KindBucketGC && request.Attempt > len(retryWait) {
+		switch request.Kind {
+		case KindFetchProbe:
+			if outcome != jobSpecMismatchOutcome || request.Attempt > len(retryWait) {
+				return endRun(ctx, tx, attempt.runID, "failed", outcome, now)
+			}
+		case KindBucketGC:
+			if request.Attempt > len(retryWait) {
+				return endRun(ctx, tx, attempt.runID, "failed", outcome, now)
+			}
+		}
+		if outcome == "refused" || outcome == "disabled" {
 			return endRun(ctx, tx, attempt.runID, "failed", outcome, now)
 		}
 		return deferRun(ctx, tx, attempt, outcome, now)
