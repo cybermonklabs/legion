@@ -63,7 +63,7 @@ describe("the packed @sjawhar/pi-cipher", () => {
     expect(
       Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode
     ).toBe(0);
-  }, 60_000);
+  });
 
   test("the packed manifest declares skills at dist/skills and no extensions or bin", () => {
     const packed: PackedManifest = JSON.parse(

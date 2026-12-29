@@ -707,9 +707,6 @@ _RELEASE_WORKFLOW_DATA = [
     ]
 ]
 
-# The pack content test runs bun pm pack on eight families, applies source mutations, and
-# compares tarballs.  It needs the checkout's node_modules (bun_checkout) and the full import
-# graph that bun build traverses, so it runs from the checkout via tool_step_test.
 # keep
 tool_step_test(
     name = "release_pack_content_test",

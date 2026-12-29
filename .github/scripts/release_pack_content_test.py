@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,11 @@ import unittest
 
 
 SCRIPTS = Path(__file__).resolve().parent
+CHECKOUT = SCRIPTS.parent.parent
+
+
+def _file_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 class PackContentDecisionTest(unittest.TestCase):
@@ -25,9 +31,11 @@ class PackContentDecisionTest(unittest.TestCase):
     For each of the four mutations at today's paths, the test packs every
     family before and after.  Each mutation triggers exactly the families
     whose packed contents changed, and the test-file mutation triggers none.
+
+    All packing and mutation happens inside a private working copy so that
+    concurrent builds never see modified source or missing build artifacts.
     """
 
-    REPO_ROOT = SCRIPTS.parent.parent
     PACK_SCRIPT = SCRIPTS / "release-pack-decision.sh"
 
     # (family, package_dir relative to repo root, npm name, pre_build script or None)
@@ -78,16 +86,142 @@ class PackContentDecisionTest(unittest.TestCase):
         },
     ]
 
+    _STAGE_DIRS = [
+        ".github",
+        "packages/cipher-client",
+        "packages/claude-envoy",
+        "packages/contracts",
+        "packages/envoy-client",
+        "packages/pi-envoy",
+        "packages/pi-legion",
+        "packages/pi-shared",
+        "plugins/claude-code-cipher",
+        "plugins/codex-cipher",
+        "plugins/pi-cipher",
+        "plugins/pi-dispatch",
+        "scripts",
+        "skills",
+    ]
+
+    @staticmethod
+    def _stage_node_modules(source_nm, dest_nm, bun_cache=None):
+        """Re-create a node_modules directory with private symlinks.
+
+        Preserves relative symlink targets so workspace dependencies resolve
+        into the copy and external dependencies resolve through the .bun
+        cache.  bun_cache, when given, is an absolute path to the checkout's
+        .bun directory (used only for the root node_modules).
+        """
+        dest_nm.mkdir(parents=True, exist_ok=True)
+        for entry in source_nm.iterdir():
+            name = entry.name
+            dest = dest_nm / name
+            if name == ".bun" and bun_cache is not None:
+                dest.symlink_to(bun_cache)
+            elif entry.is_symlink():
+                dest.symlink_to(os.readlink(entry))
+            elif entry.is_dir():
+                dest.mkdir(exist_ok=True)
+                for child in entry.iterdir():
+                    if child.is_symlink():
+                        (dest / child.name).symlink_to(os.readlink(child))
+
+    # Only these root-level files are copied into the staging tree.
+    # Anything else (.git, .npmrc, .env, agent pins, sensitive config)
+    # is excluded by not being listed.
+    _ROOT_ALLOW = frozenset({"package.json", "bun.lock", ".bun-version"})
+
+    @classmethod
+    def _stage_working_copy(cls):
+        """Create a private working copy of the checkout.
+
+        Source directories are copied with symlinks=True so that tracked
+        relative symlinks (e.g. packages/claude-envoy/skills/ -> skills/)
+        are preserved as links.  node_modules is excluded everywhere;
+        generated build outputs (dist/, legion/) are excluded only at the
+        top level of each package directory, never deeper (tracked source
+        such as packages/claude-envoy/src/legion/ is preserved).  Only a
+        positive allowlist of root files is copied.
+
+        A private node_modules tree is built at the root and inside each
+        copied workspace: .bun points to the checkout's cache for external
+        dependency payloads, and every other link preserves its relative
+        target so workspace dependencies resolve into the copy's source
+        tree.  Workspace entries not among the copied directories get a
+        copy of their real package.json (not a stub) so bun's workspace
+        validation passes without changing package behaviour.
+        """
+        work = Path(cls._tmpdir.name) / "work"
+        work.mkdir()
+
+        # Build the set of package-top directories where dist/ and legion/
+        # are generated build outputs (not tracked source).
+        package_tops = {str(CHECKOUT / d) for d in cls._STAGE_DIRS
+                        if d.startswith("packages/") or d.startswith("plugins/")}
+
+        def _copy_ignore(directory, contents):
+            ignored = set()
+            if "node_modules" in contents:
+                ignored.add("node_modules")
+            if str(directory) in package_tops:
+                for name in ("dist", "legion"):
+                    if name in contents:
+                        ignored.add(name)
+            return ignored
+
+        # Copy only allowed root-level files (package.json, bun.lock,
+        # .bun-version).  Excludes .git, .npmrc, .env, agent pins, etc.
+        for name in cls._ROOT_ALLOW:
+            src = CHECKOUT / name
+            if src.is_file():
+                shutil.copy2(src, work / name)
+
+        # Copy required source directories.  symlinks=True preserves
+        # tracked relative links (e.g. claude-envoy/skills/ entries
+        # that point to ../../skills/) so pack-skills.sh sees them as
+        # links, not stale copies.
+        for d in cls._STAGE_DIRS:
+            shutil.copytree(
+                CHECKOUT / d, work / d,
+                symlinks=True, ignore=_copy_ignore,
+            )
+
+        # For workspace dirs not among the copied source, copy their real
+        # package.json so bun's workspace validation passes.
+        pkg_data = json.loads((work / "package.json").read_text())
+        for ws in pkg_data.get("workspaces", []):
+            ws_dir = work / ws
+            if not ws_dir.exists():
+                ws_dir.mkdir(parents=True, exist_ok=True)
+                orig = CHECKOUT / ws / "package.json"
+                if orig.exists():
+                    shutil.copy2(orig, ws_dir / "package.json")
+
+        # Stage root node_modules: .bun -> checkout's cache, all other
+        # entries re-created with same relative targets.
+        bun_cache = (CHECKOUT / "node_modules" / ".bun").resolve()
+        cls._stage_node_modules(
+            CHECKOUT / "node_modules", work / "node_modules", bun_cache)
+
+        # Stage nested node_modules inside each copied source directory.
+        for d in cls._STAGE_DIRS:
+            nested = CHECKOUT / d / "node_modules"
+            if nested.is_dir():
+                cls._stage_node_modules(nested, work / d / "node_modules")
+
+        return work
+
     @classmethod
     def setUpClass(cls):
         cls._tmpdir = tempfile.TemporaryDirectory()
+        cls._work = cls._stage_working_copy()
         cls._baselines = {}
         base = Path(cls._tmpdir.name) / "baselines"
         base.mkdir()
         for family, pkg_dir, npm_name, pre_build in cls.FAMILIES:
             dest = base / family
             dest.mkdir()
-            full_pkg = cls.REPO_ROOT / pkg_dir
+            full_pkg = cls._work / pkg_dir
             cls._pack_family(full_pkg, dest, pre_build)
             tarballs = list(dest.glob("*.tgz"))
             assert tarballs, f"no tarball for {family}"
@@ -95,12 +229,6 @@ class PackContentDecisionTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        # Clean dist/ and legion/ left by prepack or pre-build
-        for _, pkg_dir, _, _ in cls.FAMILIES:
-            for artifact in ("dist", "legion"):
-                path = cls.REPO_ROOT / pkg_dir / artifact
-                if path.exists():
-                    shutil.rmtree(path)
         cls._tmpdir.cleanup()
 
     @classmethod
@@ -115,8 +243,8 @@ class PackContentDecisionTest(unittest.TestCase):
             if pre_build:
                 # Run the pre-build script (builds dist/, legion/ or pack-from/)
                 result = subprocess.run(
-                    ["bash", str(cls.REPO_ROOT / pre_build), str(pkg_dir), str(staging)],
-                    capture_output=True, text=True, cwd=str(cls.REPO_ROOT), timeout=180)
+                    ["bash", str(cls._work / pre_build), str(pkg_dir), str(staging)],
+                    capture_output=True, text=True, cwd=str(cls._work), timeout=180)
                 if result.returncode != 0:
                     raise RuntimeError(f"pre-build failed for {pkg_dir}: {result.stderr}")
                 if (staging / "pack-from").is_dir():
@@ -150,7 +278,7 @@ class PackContentDecisionTest(unittest.TestCase):
             cmd.extend(["--pre-build", pre_build])
         cmd.extend(["--previous-tarball", str(baseline_tgz), str(pkg_dir), npm_name])
         result = subprocess.run(
-            cmd, capture_output=True, text=True, cwd=str(self.REPO_ROOT), timeout=180)
+            cmd, capture_output=True, text=True, cwd=str(self._work), timeout=180)
         self.assertEqual(result.returncode, 0,
                          f"decision script failed: {result.stderr}")
         return result.stdout.strip().split("\n")[-1]
@@ -161,15 +289,20 @@ class PackContentDecisionTest(unittest.TestCase):
             with self.subTest(family=family):
                 decision = self._run_decision(
                     self._baselines[family],
-                    self.REPO_ROOT / pkg_dir,
+                    self._work / pkg_dir,
                     npm_name, pre_build)
                 self.assertEqual(decision, "unchanged",
                                  f"{family} should be unchanged when content is identical")
 
     def test_mutations_detect_correct_families(self):
         """Each mutation changes exactly the expected families' packs."""
+        # Record checkout file hashes before any mutation.
+        checkout_hashes = {}
         for mutation in self.MUTATIONS:
-            target = self.REPO_ROOT / mutation["file"]
+            checkout_hashes[mutation["file"]] = _file_hash(CHECKOUT / mutation["file"])
+
+        for mutation in self.MUTATIONS:
+            target = self._work / mutation["file"]
             with self.subTest(mutation=mutation["label"]):
                 # Apply mutation
                 original = target.read_text()
@@ -185,7 +318,7 @@ class PackContentDecisionTest(unittest.TestCase):
                     for family, pkg_dir, npm_name, pre_build in self.FAMILIES:
                         decision = self._run_decision(
                             self._baselines[family],
-                            self.REPO_ROOT / pkg_dir,
+                            self._work / pkg_dir,
                             npm_name, pre_build)
                         if decision == "changed":
                             actual_changed.add(family)
@@ -198,9 +331,17 @@ class PackContentDecisionTest(unittest.TestCase):
                     # Clean dist/ so next mutation starts fresh
                     for _, pkg_dir_rel, _, _ in self.FAMILIES:
                         for artifact in ("dist", "legion"):
-                            path = self.REPO_ROOT / pkg_dir_rel / artifact
+                            path = self._work / pkg_dir_rel / artifact
                             if path.exists():
                                 shutil.rmtree(path)
+
+        # Verify checkout files are byte-identical to their pre-mutation state.
+        for rel, before_hash in checkout_hashes.items():
+            after_hash = _file_hash(CHECKOUT / rel)
+            self.assertEqual(
+                before_hash, after_hash,
+                f"checkout {rel} changed during mutations "
+                f"(sha256 {before_hash[:16]}.. -> {after_hash[:16]}..)")
 
     def test_control_a_path_triggers_would_release_test_file(self):
         """Control (a): with path triggers (the old approach), the test-file
@@ -224,6 +365,93 @@ class PackContentDecisionTest(unittest.TestCase):
                         "family's paths under the old trigger system")
         # Under content-based decisions, the test-file mutation plans NONE
         # (verified by the MUTATIONS test with expected_changed=set())
+
+    def _bun_resolve(self, cwd):
+        """Run bun require.resolve from cwd and return the resolved Path."""
+        script = cwd / ".test-resolve.ts"
+        script.write_text(
+            'const resolved = require.resolve("@legion/pi-shared/legion-phase-ops");\n'
+            'console.log(resolved);\n'
+        )
+        try:
+            result = subprocess.run(
+                ["bun", "run", str(script)],
+                capture_output=True, text=True, cwd=str(cwd), timeout=30)
+            self.assertEqual(result.returncode, 0,
+                             f"bun resolve failed: {result.stderr}")
+            return Path(result.stdout.strip())
+        finally:
+            script.unlink(missing_ok=True)
+
+    def test_bun_negative_control_resolves_outside(self):
+        """Negative control: planting an outside target in the copied
+        tsconfig alias makes bun resolve to the checkout."""
+        pkg_dir = self._work / "packages" / "pi-envoy"
+        tsconfig = pkg_dir / "tsconfig.json"
+        saved = tsconfig.read_text()
+        cfg = json.loads(saved)
+        cfg["compilerOptions"]["paths"]["@legion/pi-shared/*"] = [
+            str(CHECKOUT / "packages" / "pi-shared" / "src" / "*")
+        ]
+        tsconfig.write_text(json.dumps(cfg, indent=2))
+        try:
+            resolved = self._bun_resolve(pkg_dir)
+            self.assertFalse(
+                resolved.is_relative_to(self._work),
+                f"negative control: should resolve outside copy, got {resolved}")
+            self.assertTrue(
+                resolved.is_relative_to(CHECKOUT),
+                f"negative control: should resolve to checkout, got {resolved}")
+        finally:
+            tsconfig.write_text(saved)
+
+    def test_bun_positive_resolves_inside_copy(self):
+        """Bun resolves a workspace import to the private copy."""
+        pkg_dir = self._work / "packages" / "pi-envoy"
+        resolved = self._bun_resolve(pkg_dir)
+        self.assertTrue(
+            resolved.is_relative_to(self._work),
+            f"workspace resolved to {resolved}, expected inside {self._work}")
+        self.assertFalse(
+            resolved.is_relative_to(CHECKOUT),
+            f"workspace resolved to checkout path {resolved}")
+
+    def test_sentinel_checkout_untouched(self):
+        """Sentinel: mutations and builds never touch checkout files."""
+        marker = self._work / ".pack-content-test-sentinel"
+        marker.write_text("sentinel")
+        self.assertFalse(
+            (CHECKOUT / ".pack-content-test-sentinel").exists(),
+            "sentinel marker leaked from working copy to checkout")
+        marker.unlink()
+        for mutation in self.MUTATIONS:
+            checkout_file = CHECKOUT / mutation["file"]
+            content = checkout_file.read_text()
+            self.assertNotIn("MUTATED", content,
+                             f"checkout {mutation['file']} has a mutation marker")
+            self.assertNotIn("mutation marker", content,
+                             f"checkout {mutation['file']} has a mutation marker")
+
+    def test_workspace_links_resolve_inside_copy(self):
+        """Node modules is private; workspace directories are real copies."""
+        nm = self._work / "node_modules"
+        self.assertFalse(nm.is_symlink(),
+                         "root node_modules should be a real directory, not a symlink")
+        bun_cache = nm / ".bun"
+        self.assertTrue(bun_cache.is_symlink(),
+                        ".bun should be a symlink to the checkout's cache")
+        self.assertEqual(
+            str(bun_cache.resolve()),
+            str((CHECKOUT / "node_modules" / ".bun").resolve()),
+            ".bun should point to the checkout's dependency cache")
+        pkg = json.loads((self._work / "package.json").read_text())
+        for ws in pkg.get("workspaces", []):
+            ws_pkg = self._work / ws / "package.json"
+            self.assertTrue(ws_pkg.exists(),
+                            f"workspace {ws} has no package.json in the copy")
+            self.assertFalse(ws_pkg.is_symlink(),
+                             f"{ws}/package.json should be a real copy, not a symlink")
+
 
 if __name__ == "__main__":
     unittest.main()
