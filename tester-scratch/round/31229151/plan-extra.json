@@ -1,0 +1,97 @@
+{
+ "head": "312291510aae20e18e8c488d9d318a7d070eb9e3",
+ "tree": "23b5c67bf4c702c302e359848945533131a0f433",
+ "positive": [
+  {
+   "label": "z1-positive",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "600s"
+   ],
+   "laid": "z1positive"
+  },
+  {
+   "label": "g2-positive",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "600s"
+   ],
+   "laid": "g2positive"
+  },
+  {
+   "label": "joined-cmd-recipient-and-roles",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished",
+    "TestAnAPIProcessAloneListsWhatAnOlderBuildPublished",
+    "TestAStepOnProcessCatchesUpTheRecipientsBeforeItsGateOpens",
+    "TestEachJobStartsOnlyInTheRolesOfItsRow",
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut",
+    "TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished",
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain"
+   ],
+   "args": [
+    "-tags",
+    "testhooks",
+    "-race",
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "joined-role-boot",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestEachRoleBootsAloneOnItsOwnPoolsAndCallers"
+   ],
+   "args": [
+    "-tags",
+    "multiprocess,testhooks",
+    "-timeout",
+    "900s"
+   ]
+  }
+ ],
+ "controls": [
+  {
+   "label": "z1",
+   "mutant": "z1",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/role.go: func handOverKept"
+   ]
+  },
+  {
+   "label": "g2",
+   "mutant": "g2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "600s"
+   ],
+   "edits": [
+    "internal/dispatch/outbox/intents_copy.go: func decideIntentCopy"
+   ]
+  }
+ ]
+}

@@ -563,16 +563,6 @@
    "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
   },
   {
-   "label": "z1",
-   "roots": [
-    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
-   ],
-   "edits": [
-    "internal/dispatch/outbox/role.go: func handOverKept"
-   ],
-   "same_as": "536e62d8981a05621c8c19cc490bc4d9f44821fb"
-  },
-  {
    "label": "k1",
    "roots": [
     "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
@@ -630,16 +620,6 @@
    ],
    "edits": [
     "internal/dispatch/outbox/lease.go: func Outbox.scan"
-   ],
-   "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
-  },
-  {
-   "label": "g2",
-   "roots": [
-    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
-   ],
-   "edits": [
-    "internal/dispatch/outbox/intents_copy.go: func decideIntentCopy"
    ],
    "same_as": "1d6e245b972299516b633d2fd1dd0d8841238f46"
   }
