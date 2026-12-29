@@ -1019,7 +1019,7 @@ func TestEachExpiryNoticeNamesWhyItsCopyEnded(t *testing.T) {
 		cause, mode string
 	}{
 		{"the copy's hour ended", rolenotice.Drop{Reason: rolenotice.Expired}, listenerwire.KeptExpiryCauseExpired, ""},
-		{"the holder does not advertise the copy's mode", rolenotice.Drop{Reason: rolenotice.DeliveryMode, Holder: "ses_h", Mode: "steer"},
+		{"the holder does not advertise the copy's mode", rolenotice.Drop{Reason: rolenotice.DeliveryMode, Holder: true, Mode: "steer"},
 			listenerwire.KeptExpiryCauseDeliveryMode, "steer"},
 		{"a walk took over the claim of a delivery mode drop", rolenotice.Drop{Reason: rolenotice.DeliveryMode}, listenerwire.KeptExpiryCauseDeliveryMode, ""},
 		{"the hub holds a message for another role under the copy's id", rolenotice.Drop{Reason: rolenotice.KeyConflict, Forwarded: true},
