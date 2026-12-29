@@ -237,7 +237,8 @@ func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer
 
 // refuseUnknownLaunchPull decides before the launch is stored. It gives one refusal for a pull request
 // that Dispatch does not know and for one hidden from the daemon: a difference would tell the daemon
-// that the hidden one exists. While no row is withheld from the daemon, any number can launch.
+// that the hidden one exists. An unknown pull request that an import prepared passes, because the plan
+// already gives the daemon its number. While no row is withheld from the daemon, any number can launch.
 func (s *server) refuseUnknownLaunchPull(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, repository string, number int) error {
 	reader, held := viewerFrom(ctx)
 	if number <= 0 || !held || access.SeesEveryRow(reader) {
@@ -248,7 +249,8 @@ func (s *server) refuseUnknownLaunchPull(ctx context.Context, q store.Queryer, w
 		if err != nil {
 			return err
 		}
-		if head.Repository == "" {
+		if p := attempt.PreparedPlacement; head.Repository == "" &&
+			(p == nil || p.PullRequest != number || !strings.EqualFold(p.Repository, repository)) {
 			return errReportStale
 		}
 	}

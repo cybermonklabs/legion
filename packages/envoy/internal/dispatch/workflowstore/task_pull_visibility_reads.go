@@ -195,6 +195,7 @@ func (w *TaskWorkflow) ReadAnswerPullObservations(ctx context.Context, q store.Q
 			return nil, err
 		}
 	}
+	read := make(map[PullReference]bool)
 	var repositories []string
 	var numbers []int
 	for _, p := range observations {
@@ -233,12 +234,22 @@ func (w *TaskWorkflow) ReadAnswerPullObservations(ctx context.Context, q store.Q
 				opening.RepositoryID, opening.PullID = p.RepositoryID, p.PullID
 				p.OpeningPull = &opening
 			}
+			read[p.PullReference.normalized()] = true
 			observations = append(observations, p)
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
 			return nil, err
+		}
+	}
+	// A pull that an import prepared has no head or binding row until Dispatch reads it, and the daemon needs it
+	// back to start the imported task. Once it is read, its branch or its binding row decides.
+	for _, a := range w.Attempts {
+		if p := a.PreparedPlacement; p != nil {
+			if pull := (PullReference{p.Repository, p.PullRequest}); !read[pull.normalized()] {
+				observations = append(observations, PullCutObservation{PullReference: pull, TaskBound: true})
+			}
 		}
 	}
 	if len(repositories) != 0 {
