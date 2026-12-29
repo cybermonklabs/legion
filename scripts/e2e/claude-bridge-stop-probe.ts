@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
-import type { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 
 export function record(path: string, channel: string, line: string, pid?: number) {
   appendFileSync(path, `${JSON.stringify({ ms: Date.now(), channel, pid, line })}\n`);
@@ -36,14 +36,35 @@ async function tap() {
   const key = readFileSync(keyFile, "utf8").trim();
   if (!key) throw new Error("the model key file is empty");
   record(trace, "tap", JSON.stringify({ inbox: process.env.LEGION_CLAUDE_INBOX }));
-  const child = spawn(bunx, ["--package", `@anthropic-ai/claude-code@${pin}`, "claude", ...args], {
-    env: { ...process.env, ANTHROPIC_API_KEY: key },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const stdin = new PassThrough();
+  const input = stdin[Symbol.asyncIterator]();
+  const child = Bun.spawn(
+    [bunx, "--package", `@anthropic-ai/claude-code@${pin}`, "claude", ...args],
+    {
+      env: { ...process.env, ANTHROPIC_API_KEY: key },
+      stdin: new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            const next = await input.next();
+            if (next.done) controller.close();
+            else controller.enqueue(next.value);
+          },
+          cancel() {
+            stdin.destroy();
+          },
+        },
+        { highWaterMark: 0 }
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const stdout = Readable.from(child.stdout, { objectMode: false });
+  const stderr = Readable.from(child.stderr, { objectMode: false });
   record(trace, "tap", JSON.stringify({ launcherPid: child.pid }));
   let pid: number | undefined;
   const redact = (line: string) => line.replaceAll(key, "[model key removed]");
-  readLines(child.stdout, (line, newline) => {
+  readLines(stdout, (line, newline) => {
     try {
       const row = JSON.parse(line);
       const socketPid = Number(/\/(\d+)\.sock$/.exec(row.messaging_socket_path ?? "")?.[1]);
@@ -60,19 +81,22 @@ async function tap() {
     }
     const captured = redact(line);
     record(trace, "claude.out", captured, pid);
-    if (!process.stdout.write(captured + newline)) child.stdout.pause();
+    if (!process.stdout.write(captured + newline)) stdout.pause();
   });
-  process.stdout.on("drain", () => child.stdout.resume());
-  readLines(child.stderr, (line, newline) => process.stderr.write(redact(line) + newline));
+  process.stdout.on("drain", () => stdout.resume());
+  readLines(stderr, (line, newline) => {
+    if (!process.stderr.write(redact(line) + newline)) stderr.pause();
+  });
+  process.stderr.on("drain", () => stderr.resume());
   readLines(process.stdin, (line, newline) => {
     record(trace, "claude.in", redact(line), pid);
-    if (!child.stdin.write(line + newline)) process.stdin.pause();
+    if (!stdin.write(line + newline)) process.stdin.pause();
   });
-  child.stdin.on("drain", () => process.stdin.resume());
-  child.stdin.on("error", (error: NodeJS.ErrnoException) => {
-    if (error.code !== "EPIPE") throw error;
+  stdin.on("drain", () => process.stdin.resume());
+  stdin.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE" && error.name !== "AbortError") throw error;
   });
-  process.stdin.on("end", () => child.stdin.end());
+  process.stdin.on("end", () => stdin.end());
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
       if (pid !== undefined && pid !== child.pid && claudeExecutable(pid))
@@ -80,15 +104,11 @@ async function tap() {
       child.kill(signal);
     });
   }
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  child.once("error", reject);
-  child.once("close", (code) => {
-    record(trace, "tap", JSON.stringify({ exit: code }), pid);
-    process.exitCode = code ?? 1;
-    process.stdin.destroy();
-    resolve();
-  });
-  await promise;
+  await Promise.all([child.exited, finished(stdout), finished(stderr)]);
+  const code = child.exitCode;
+  record(trace, "tap", JSON.stringify({ exit: code }), pid);
+  process.exitCode = code ?? 1;
+  process.stdin.destroy();
 }
 
 function mcp() {

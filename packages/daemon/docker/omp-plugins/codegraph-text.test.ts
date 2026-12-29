@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
-import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
+import { spawnSync } from "node:child_process";
 import {
   closeSync,
   cpSync,
@@ -1138,9 +1137,9 @@ function sql(project: string, statement: string, env: Env) {
 }
 
 async function holdWalReader(project: string, env: Env, work: () => Promise<void>) {
-  const child: ChildProcessWithoutNullStreams = spawn(
-    node,
+  const child = Bun.spawn(
     [
+      node,
       "--disable-warning=ExperimentalWarning",
       "-e",
       `
@@ -1154,31 +1153,53 @@ async function holdWalReader(project: string, env: Env, work: () => Promise<void
   `,
       database(project),
     ],
-    { cwd: project, env: { ...process.env, ...env } }
+    {
+      cwd: project,
+      env: { ...process.env, ...env },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    }
   );
-  let errors = "";
-  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    errors += chunk;
-  });
-  const closed = once(child, "close");
+  const stderr = new Response(child.stderr).text();
+  let startupFailure: string | undefined;
+  let ended: [number, string];
   try {
-    const signal = AbortSignal.timeout(5_000);
-    const ready = once(child.stdout, "data", { signal }).then(([chunk]) => String(chunk));
-    expect(await Promise.race([ready, closed.then(() => errors)]), "SQLite helper ready").toBe(
-      "ready\n"
-    );
-    await work();
-  } finally {
-    child.stdin.end();
+    const stdout = child.stdout.getReader();
     const deadline = AbortSignal.timeout(5_000);
-    const kill = () => child.kill();
+    const { promise: timedOut, resolve } = Promise.withResolvers<undefined>();
+    const onTimeout = () => resolve(undefined);
+    deadline.addEventListener("abort", onTimeout, { once: true });
+    try {
+      const first = await Promise.race([stdout.read(), timedOut]);
+      if (first === undefined) startupFailure = "timed out waiting for readiness";
+      else if (new TextDecoder().decode(first.value) !== "ready\n")
+        startupFailure = "did not report readiness";
+    } finally {
+      deadline.removeEventListener("abort", onTimeout);
+      stdout.releaseLock();
+    }
+    if (startupFailure === undefined) await work();
+  } finally {
+    const deadline = AbortSignal.timeout(5_000);
+    const kill = () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    };
     deadline.addEventListener("abort", kill, { once: true });
     try {
-      const [status] = await closed;
-      expect(status, errors).toBe(0);
+      if (child.exitCode === null && child.signalCode === null) await child.stdin.end();
     } finally {
-      deadline.removeEventListener("abort", kill);
+      ended = await Promise.all([child.exited, stderr]).finally(() =>
+        deadline.removeEventListener("abort", kill)
+      );
     }
+  }
+  const [status, errors] = ended;
+  const { signalCode } = child;
+  if (startupFailure !== undefined || status !== 0 || signalCode !== null) {
+    const ending = signalCode === null ? `exited ${status}` : `was killed by signal ${signalCode}`;
+    const detail = startupFailure === undefined ? ending : `${startupFailure} (${ending})`;
+    throw new Error(`SQLite helper ${detail}\n${errors}`);
   }
 }
 
