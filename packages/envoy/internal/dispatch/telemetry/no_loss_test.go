@@ -88,6 +88,7 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	}
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
+	options.KeepSchema = fixture == restoredPair
 	store := telemetrytest.Start(t, options)
 	applied := store.Migrate(t)
 	migrations, err := telemetry.EmbeddedSchema()
@@ -96,7 +97,7 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	}
 	switch {
 	case fixture == restoredPair && len(applied) != 0:
-		t.Fatalf("this case starts from the replicas restored from the migrated state, but the store applied %d of the %d migrations to them, so it got a reset store: another case in this process took the restore", len(applied), len(migrations))
+		t.Fatalf("this case starts from a migrated pair, restored from the migrated state or, after an earlier case in this process, kept with its rows removed, but the store applied %d of the %d migrations: %v", len(applied), len(migrations), applied)
 	case fixture == liveMigration && len(applied) != len(migrations):
 		t.Fatalf("this case applies every migration to the two live replicas, but the store applied %d of the %d: %v", len(applied), len(migrations), applied)
 	}
