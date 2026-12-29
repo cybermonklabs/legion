@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:exports.bzl", "go_exports")  # keep
+load("//bazel/go:services.bzl", "SERVICES")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 load(":cluster_part_lists.bzl", "CLUSTER_PART_LISTS")  # keep
@@ -261,6 +262,7 @@ go_library(
         "mix_schedule.go",
         "mix_target_pool.go",
         "mix_targets.go",
+        "nats_rtt.go",
         "oidcmint.go",
         "opendocs.go",
         "opendocs_day.go",
@@ -270,6 +272,9 @@ go_library(
         "opendocs_mix.go",
         "opendocs_monitoring.go",
         "opendocs_series.go",
+        "outbox_oldest.go",
+        "outbox_oldest_judge.go",
+        "outbox_proof.go",
         "pacing.go",
         "people.go",
         "pgclock.go",
@@ -346,7 +351,10 @@ go_library(
         "sender_transport.go",
         "server_latency.go",
         "sessions.go",
+        "shared_proof.go",
+        "shared_run.go",
         "sizing.go",
+        "socks5.go",
         "sse.go",
         "standins.go",
         "step_log.go",
@@ -591,6 +599,8 @@ go_test(
         "mix_replay_boundaries_test.go",
         "mix_replay_run_test.go",
         "mix_schedule_test.go",
+        "nats_rtt_network_test.go",
+        "nats_rtt_test.go",
         "oidc_subjects_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
@@ -600,6 +610,10 @@ go_test(
         "opendocs_pick_test.go",
         "opendocs_reading_test.go",
         "opendocs_series_test.go",
+        "outbox_oldest_test.go",
+        "outbox_proof_test.go",
+        "outbox_sampler_render_test.go",
+        "outbox_sampler_test.go",
         "pglog_test.go",
         "pgpoll_test.go",
         "pgstats_test.go",
@@ -625,6 +639,8 @@ go_test(
         "run_test.go",
         "scrape_processes_test.go",
         "scrape_window_test.go",
+        "shared_proof_test.go",
+        "shared_run_test.go",
         "sizing_test.go",
         "step_log_test.go",
         "stubembed_test.go",
@@ -1607,6 +1623,24 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# gazelle:exclude shared_commit_trigger_test.go
+# keep
+go_test(
+    name = "loadtest_shared_commit_trigger_test",
+    size = "small",
+    srcs = ["shared_commit_trigger_test.go"],
+    embed = [":loadtest_lib"],
+    env = {
+        "DISPATCH_TEST_DATABASE_URL": SERVICES["postgres_commit_ts"].env["LEGION_TEST_PG_DSN"],
+    },
+    services = ["postgres_commit_ts"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testpg",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 

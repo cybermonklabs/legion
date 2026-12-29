@@ -23,6 +23,7 @@ var loadgenCommands = []struct {
 	run           func([]string) error
 }{
 	{"proxy", "Add latency to TCP connections to Postgres or the listener", runProxy},
+	{"nats-rtt", "Measure direct Dispatch-to-NATS PING/PONG through its shaping route", runNATSRTT},
 	{"restore", "Restore a dump of production's dispatch database and record it as the copy's source", runRestore},
 	{"dump", "Write a dump of a database dispatch-seed seeded, in the form restore loads", runDump},
 	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},

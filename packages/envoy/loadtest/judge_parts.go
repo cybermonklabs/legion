@@ -29,10 +29,11 @@ const (
 	partAttribution   = "attribution"
 	partBusStream     = "bus_stream"
 	partCILane        = "ci_lane"
+	partSharedProof   = "shared_proof"
 )
 
 var harnessParts = []string{partPodRestarts, partPGStatements, partHubStore, partPRSubscribers,
-	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream, partCILane, partOutbox}
+	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream, partCILane, partOutbox, partSharedProof}
 
 const (
 	podsWindowStartFile = "pods-window-start.json"
@@ -68,6 +69,7 @@ var stepPartFiles = map[string][]string{
 	partBusStream:     {busStreamFile},
 	partCILane:        {ciLaneFile},
 	partOutbox:        {outboxHealthzFile, outboxWatchFile},
+	partSharedProof:   {attributionPassesFile, outboxOldestFile, outboxSamplerFile, natsRTTFile},
 }
 
 const measurePartFormat = "part.%s"
@@ -173,10 +175,10 @@ func unwrittenPartLines(part, reason string) []measure {
 		}
 		return out
 	case partAttribution:
-		return []measure{{ID: measureAttributionPass, Unit: unitCount, State: measureUnmeasured, Reason: reason},
+		return append([]measure{{ID: measureAttributionPass, Unit: unitCount, State: measureUnmeasured, Reason: reason},
 			{ID: measureAttributionLane, Unit: unitCount, State: measureUnmeasured, Reason: reason},
 			{ID: measureAttributionSendP50, Unit: unitSeconds, State: measureUnmeasured, Reason: reason},
-			{ID: measureAttributionCommitToAck, Unit: unitSeconds, State: measureUnmeasured, Reason: reason}}
+			{ID: measureAttributionCommitToAck, Unit: unitSeconds, State: measureUnmeasured, Reason: reason}}, attributionBurstMeasures(nil)...)
 	case partBusStream:
 		return []measure{{ID: measureBusStream, State: measureUnmeasured, Reason: reason}}
 	case partCILane:
@@ -189,7 +191,7 @@ func unwrittenPartLines(part, reason string) []measure {
 		return append(out, measure{ID: measureOutboxUnsentRunMax, Unit: unitSeconds, State: measureUnmeasured, Reason: reason},
 			measure{ID: measureOutboxUnsentOverLine, Unit: unitCount, State: measureUnmeasured, Reason: reason},
 			measure{ID: measureOutboxDump, Unit: unitCount, State: measureUnmeasured, Reason: reason})
-	case partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns:
+	case partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partSharedProof:
 		return []measure{{ID: fmt.Sprintf(measurePartFormat, part), Gated: true, State: measureUnmeasured, Reason: reason}}
 	}
 	return nil

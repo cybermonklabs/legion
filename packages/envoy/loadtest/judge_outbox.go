@@ -58,6 +58,7 @@ type outboxWatchSample struct {
 	Sent          *float64           `json:"sent"`
 	EventsUpdated *float64           `json:"events_updated"`
 	Windows       map[string]float64 `json:"windows"`
+	Series        map[string]float64 `json:"series,omitempty"`
 	Error         string             `json:"error"`
 }
 
@@ -66,6 +67,7 @@ type outboxReading struct {
 	Unsent        outboxUnsentRun     `json:"oldest_unsent"`
 	Windows       []outboxWindowCount `json:"windows"`
 	WindowsReason string              `json:"windows_reason,omitempty"`
+	Samples       []outboxProofSample `json:"destination_reads,omitempty"`
 	Dump          *outboxDumpRecord   `json:"dump,omitempty"`
 }
 
@@ -125,6 +127,12 @@ func readStepOutbox(step string, procs []dispatchProcess, ws, we time.Time) (*ou
 		return nil, err
 	}
 	r := &outboxReading{Healthz: healthz, Unsent: outboxUnsentOf(samples)}
+	r.Samples = outboxProofSamples(procs)
+	for _, s := range samples {
+		if s.Series != nil {
+			r.Samples = append(r.Samples, outboxProofSample{At: time.Unix(s.At, 0).UTC(), Pod: s.Pod, Series: s.Series})
+		}
+	}
 	r.Windows, r.WindowsReason = outboxWindowsOf(procs, ws, we)
 	dump, found, err := readStepFile[outboxDumpRecord](filepath.Join(step, outboxDumpFile), "outbox dump", "an outbox dump", true)
 	if err != nil {

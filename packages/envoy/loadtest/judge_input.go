@@ -291,6 +291,16 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	j.MigrateJobs = migrateJobs.Jobs
 	j.Vectors = vectors
 	j.Outbox = outboxRun
+	j.SharedProof = slices.Contains(sum.Parts, partSharedProof)
+	if j.NATSRTT, _, err = readStepFile[[]natsRTTRecord](filepath.Join(dir, natsRTTFile), "direct NATS RTT", "an array of direct NATS RTT readings", true); err != nil {
+		return j, err
+	}
+	if j.OutboxOldest, err = readOutboxOldest(filepath.Join(dir, outboxOldestFile)); err != nil {
+		return j, err
+	}
+	if j.OutboxSampler, _, err = readStepFile[*outboxSamplerReading](filepath.Join(dir, outboxSamplerFile), "standalone outbox sampler", "sampler provenance", true); err != nil {
+		return j, err
+	}
 	if sum.Mix != nil {
 		j.LiveClient = &sum.Mix.Frames.Client
 		j.AnswerSizes = sum.Mix.AnswerSizes

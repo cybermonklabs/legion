@@ -137,6 +137,7 @@ spec:
             - {name: DISPATCH_FINAL_METRICS_LOG, value: "__DISPATCH_FINAL_METRICS_LOG__"}
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
+            - {name: ENVOY_NATS_SOCKS5_PROXY, value: "__NATS_SOCKS_PROXY__"}
             - name: ENVOY_ALLOW_REMOTE_NATS
               value: "1"
             # One machine id for every Dispatch pod of the run, as production's one hostname for its

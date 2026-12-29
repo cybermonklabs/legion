@@ -46,6 +46,9 @@ begin
     from public.handoffs h
     where h.issue_key = new.issue_key and h.id::text = new.payload->>'handoff_id';
   end if;
+  if found_marker is null and new.type = 'issue.pull_request_attribution_changed' then
+    found_marker := 'loadtest-attribution-commit';
+  end if;
   if found_marker is not null then
     insert into public.loadtest_event_commits (event_id, type, marker) values (new.id, new.type, found_marker);
   end if;

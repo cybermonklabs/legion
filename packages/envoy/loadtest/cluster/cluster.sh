@@ -14,6 +14,8 @@
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-cpu 16] [--dispatch-memory 32Gi] [--runner-cpu 8] [--runner-memory 16Gi] [--attribute-spend]
 #                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--migrate-deadline 1800] [--bus-allow-batched] [--outbox-lane-window N]
+#                 [--nats-rtt D --nats-shaper-image REF@sha256 --nats-production-rtt-ms N --nats-production-source TEXT]
+#                 [--outbox-sampler-image REF@sha256:DIGEST --outbox-sampler-commit SHA]
 #                 [--layout all | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
 #                  [--worker-memory GI] [--worker-pools SETTING=N,...]]
@@ -451,7 +453,7 @@
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
 #                 [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--goroutine-interval D]
-#                 [--production-peak FILE]
+#                 [--production-peak FILE] [--attribution-stage N] [--outbox-proof required]
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -1885,6 +1887,7 @@ valid() {
     seconds) re='^(0|[1-9][0-9]{0,3})$' ;;
     migrate_deadline) re='^[1-9][0-9]{1,4}$' ;;
     embed_latency) re='^[1-9][0-9]{0,4}(ms|s)$' ;;
+    nats_rtt) re='^(0|[1-9][0-9]{0,4})(us|ms|s)$' ;;
     answer_time) [[ $2 == "-sample=$STUB_MERGE_WINDOW_SAMPLE_PATH" || $2 =~ ^-latency=[1-9][0-9]{0,4}(ms|s)$ ]]; return ;;
     words) re='^[^[:space:]"\\|&[:cntrl:]][^"\\|&[:cntrl:]]{0,199}$' ;;
     worker_url) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://stub-merge-window.$NS.svc:$STUB_MERGE_WINDOW_PORT" ]]; return ;;
@@ -2122,6 +2125,8 @@ declare -A PLACEHOLDER_KIND=(
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command [MIGRATE_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [RUNNER_CPU]=cpu [RUNNER_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
+  [NATS_SHAPER_IMAGE]=image [NATS_RTT]=nats_rtt [NATS_SOCKS_PROXY]=dsn_host
+  [OUTBOX_SAMPLER_IMAGE]=image [OUTBOX_SAMPLER_COMMIT]=commit
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
   [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [DISPATCH_FINAL_METRICS_LOG]=one [DISPATCH_OUTBOX_LANE_WINDOW]=lane_window [READY_PATH]=ready_path
@@ -2139,27 +2144,29 @@ unset setting
 
 LABEL_PLACEHOLDERS=" DISPATCH_BUILD PG_COMPUTE_CLASS "
 OPTIONAL_PLACEHOLDERS=" PG_DATA_SNAPSHOT DUMP_BUCKET DUMP_CLAIM DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG DISPATCH_OUTBOX_LANE_WINDOW ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
-OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS "
+OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS NATS_SOCKS_PROXY "
 BILLING_LABEL_MARKER='^([[:blank:]]*)[-A-Za-z0-9_.\/]+: __OMP_SESSION__$'
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|graphqlcosts|nographqlcosts)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|graphqlcosts|nographqlcosts|natsshaper|outboxsampler)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
 
 render_manifest() {
   local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" graphql_costs="" values v
-  local billing_key="" session=""
+  local billing_key="" session="" nats_rtt="" outbox_sampler=""
   shift
   if [ -f "${STATE:-}" ]; then
     values=$(jq -r '(.database // "incluster"), (if .github_fake then .github_fake.latency else "" end),
       (if .stub_embed then .stub_embed | tojson else "" end),
-      (.github_fake.graphql_costs.sha256 // "")' "$STATE") ||
+      (.github_fake.graphql_costs.sha256 // ""), (.nats_shaper.rtt // ""), (.outbox_sampler.image // "")' "$STATE") ||
       die "render: reading the run's database, GitHub fake and stub embedder from state.json failed"
     mapfile -t v <<<"$values"
     mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
+    nats_rtt=${v[4]:-}
+    outbox_sampler=${v[5]:-}
   fi
   manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @graphqlcosts/# @nographqlcosts marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
@@ -2169,12 +2176,14 @@ render_manifest() {
   fi
   [ -n "$fake_latency" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
+  [ -n "$nats_rtt" ] || script+='/^[[:space:]]*# @natsshaper$/,/^[[:space:]]*# @end$/d'$'\n'
+  [ -n "$outbox_sampler" ] || script+='/^[[:space:]]*# @outboxsampler$/,/^[[:space:]]*# @end$/d'$'\n'
   if [ -n "$graphql_costs" ]; then
     script+='/^[[:space:]]*# @nographqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|graphqlcosts|nographqlcosts|end)$/d'$'\n'
+  script+='/^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|graphqlcosts|nographqlcosts|natsshaper|outboxsampler|end)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     case $key in
@@ -2254,6 +2263,9 @@ manifest_values() {
     "DISPATCH_MIGRATE_STEP=\(if .migrate_step == true then "on" else "" end)",
     "DISPATCH_FINAL_METRICS_LOG=\(if .final_metrics_log == true then "1" else "" end)",
     "DISPATCH_OUTBOX_LANE_WINDOW=\(.outbox_lane_window // "")",
+    "NATS_SOCKS_PROXY=\(if .nats_shaper then "127.0.0.1:14222" else "" end)",
+    (if .nats_shaper then "NATS_SHAPER_IMAGE=\(.nats_shaper.image)", "NATS_RTT=\(.nats_shaper.rtt)" else empty end),
+    (if .outbox_sampler then "OUTBOX_SAMPLER_IMAGE=\(.outbox_sampler.image)", "OUTBOX_SAMPLER_COMMIT=\(.outbox_sampler.commit)" else empty end),
     "READY_PATH=\(if .migrate_step == true then "/readyz" else "/healthz" end)",
     ((if .migrate_step == true then $readyz else $healthz end) as $probe
       | "READY_DELAY=\($probe[0])", "READY_PERIOD=\($probe[1])", "READY_TIMEOUT=\($probe[2])"),
@@ -6427,6 +6439,8 @@ UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample id
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
+UP_VALUE_FLAGS+=" nats-rtt nats-shaper-image nats-production-rtt-ms nats-production-source outbox-sampler-image outbox-sampler-commit"
+REPLAY_MIX_VALUE_FLAGS+=" attribution-stage outbox-proof"
 
 layout_opts() {
   local memory=$1 cpu=${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT} role f api worker
@@ -6574,6 +6588,23 @@ up_run() {
   local lane_window=${OPT[outbox-lane-window]:-}
   [ -z "$lane_window" ] || valid lane_window "$lane_window" ||
     die "up: --outbox-lane-window '$lane_window' is not a whole number from 1 to 1000, the range of Dispatch's DISPATCH_OUTBOX_LANE_WINDOW: the server refuses any other value and does not start"
+  if [ -n "${OPT[nats-rtt]+set}" ]; then
+    valid nats_rtt "${OPT[nats-rtt]}" || die "up: --nats-rtt must be a nonnegative whole us, ms or s duration"
+    [[ ${OPT[nats-shaper-image]:-} =~ @sha256:[0-9a-f]{64}$ ]] && valid image "${OPT[nats-shaper-image]}" ||
+      die "up: --nats-rtt needs --nats-shaper-image pinned by digest to this rig's loadtest image"
+    awk -v n="${OPT[nats-production-rtt-ms]:-}" 'BEGIN { exit !(n ~ /^[0-9]+([.][0-9]+)?$/ && n+0 > 0) }' ||
+      die "up: --nats-rtt needs --nats-production-rtt-ms measured on production's direct NATS path"
+    [ -n "${OPT[nats-production-source]:-}" ] && valid words "${OPT[nats-production-source]}" ||
+      die "up: --nats-rtt needs --nats-production-source naming the direct NATS reading and its time"
+  elif [ -n "${OPT[nats-shaper-image]+set}${OPT[nats-production-rtt-ms]+set}${OPT[nats-production-source]+set}" ]; then
+    die "up: the NATS shaping image and production reading belong to --nats-rtt"
+  fi
+  if [ -n "${OPT[outbox-sampler-image]+set}${OPT[outbox-sampler-commit]+set}" ]; then
+    [[ ${OPT[outbox-sampler-image]:-} =~ @sha256:[0-9a-f]{64}$ ]] && valid image "${OPT[outbox-sampler-image]}" ||
+      die "up: --outbox-sampler-image must name a pinned standalone sampler image by sha256 digest"
+    valid commit "${OPT[outbox-sampler-commit]:-}" ||
+      die "up: --outbox-sampler-image needs --outbox-sampler-commit with its full source commit"
+  fi
   [ -n "$commit" ] || die "up: --dispatch-commit is required: the 40-hex commit whose envoy image Dispatch runs"
   valid commit "$commit" || die "up: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   case $major in
@@ -6756,6 +6787,15 @@ up_run() {
   # shellcheck disable=SC2016 # $c, $r and $d are jq's variables
   state_set '.hub_claim_gi = $c | .runner_deadline_seconds = $r | .named_days = $d' \
     --argjson c "$HUB_CLAIM_GI" --argjson r "$(job_pod_deadline "$RUNNER_DEADLINE_SECONDS")" --argjson d "$named_days"
+  if [ -n "${OPT[nats-rtt]+set}" ]; then
+    state_set '.nats_shaper = {rtt: $r, image: $i, production_rtt_ms: $p, production_source: $s}' \
+      --arg r "${OPT[nats-rtt]}" --arg i "${OPT[nats-shaper-image]}" \
+      --argjson p "${OPT[nats-production-rtt-ms]}" --arg s "${OPT[nats-production-source]}"
+  fi
+  if [ -n "${OPT[outbox-sampler-image]+set}" ]; then
+    state_set '.outbox_sampler = {image: $i, commit: $c}' \
+      --arg i "${OPT[outbox-sampler-image]}" --arg c "${OPT[outbox-sampler-commit]}"
+  fi
   run_samples_put
   if [ -n "$GITHUB_FAKE_LATENCY" ]; then
     # shellcheck disable=SC2016 # $l, $i, $c, $k and $w are jq's variables
@@ -7081,6 +7121,11 @@ replay_mix_check_opts() {
     jq -e '.schema == 1 and (.busiest.per_second | type) == "number" and (.sessions.peak | type) == "number"' "${OPT[production-peak]}" >/dev/null 2>&1 ||
       die "$cmd: --production-peak '${OPT[production-peak]}' is not loadgen production-peak's file: schema 1 with busiest.per_second and sessions.peak"
   fi
+  if [ -n "${OPT[attribution-stage]+set}" ]; then
+    [[ ${OPT[attribution-stage]} =~ ^[1-9][0-9]{0,3}$ ]] &&
+      ((OPT[attribution-stage] >= 110 && OPT[attribution-stage] <= 1000)) ||
+      die "$cmd: --attribution-stage must be 110 to 1000 stored pull requests"
+  fi
   if [ -n "$probe" ]; then
     [ "$probe" = both ] || [ "$probe" = one ] ||
       die "$cmd: --probe must be both or one (the access probe)"
@@ -7106,6 +7151,11 @@ replay_mix_check_opts() {
   if [ -n "${OPT[tree-fill-wait]+set}" ]; then
     go_duration_seconds "${OPT[tree-fill-wait]}" >/dev/null ||
       die "$cmd: --tree-fill-wait '${OPT[tree-fill-wait]}' is not a Go duration of 0 or more (for example 90m or 2h30m): how long the run waits for the display tree fill before its window"
+  fi
+  if [ -n "${OPT[outbox-proof]+set}" ]; then
+    [ "${OPT[outbox-proof]}" = required ] || die "$cmd: --outbox-proof takes required"
+    [ -n "${OPT[attribution-stage]:-}" ] && ((OPT[attribution-stage] >= 230)) ||
+      die "$cmd: --outbox-proof required needs --attribution-stage of at least 230"
   fi
   stub_embed_check_opts "$cmd"
   db_readings_check "$cmd"
@@ -7935,8 +7985,28 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json nats-rtt.json outbox-oldest.jsonl outbox-sampler.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
+}
+
+replay_outbox_sampler() {
+  local name=$1 dir=$2 image commit proof pod installed
+  image=$(state '.outbox_sampler.image // empty')
+  commit=$(state '.outbox_sampler.commit // empty')
+  [[ $image =~ @sha256:[0-9a-f]{64}$ ]] && valid image "$image" && valid commit "$commit" ||
+    die "replay-mix $name: --outbox-proof required needs explicit up --outbox-sampler-image and --outbox-sampler-commit"
+  pod=$(kube_read get pod "$RUNNER_POD" -o json) ||
+    die "replay-mix $name: cannot read the standalone sampler's pinned image from the runner pod"
+  installed=$(jq -r '.spec.initContainers[]? | select(.name == "outbox-sampler-install") | .image' <<<"$pod")
+  [ "$installed" = "$image" ] ||
+    die "replay-mix $name: runner pod sampler image '$installed' differs from the explicitly pinned '$image'"
+  proof=$(runner_exec /work/outbox-oldest-sampler -version) ||
+    die "replay-mix $name: installed standalone sampler did not report its source commit"
+  jq -e --arg c "$commit" '.schema == 1 and .api == "outbox.OldestOwed" and .commit == $c' <<<"$proof" >/dev/null ||
+    die "replay-mix $name: standalone sampler binary does not match --outbox-sampler-commit"
+  jq --arg c "$commit" --arg image "$image" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '. + {expected_commit: $c, image: $image, checked_at: $at}' <<<"$proof" >"$dir/outbox-sampler.json"
+  runner_put "$dir/outbox-sampler.json" "/work/steps/$name/outbox-sampler.json"
 }
 
 replay_db_cpu() {
@@ -8146,6 +8216,36 @@ replay_bus_stream() {
   fi
 }
 
+replay_nats_rtt() {
+  local name=$1 dir=$2 phase=$3 config pod targets proxy target result records='[]'
+  [ -n "$(state '.nats_shaper // empty')" ] || return 0
+  config=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json) || config='{"items":[]}'
+  while IFS=$'\t' read -r pod targets proxy; do
+    [ -n "$pod" ] || continue
+    target=${targets%%,*}
+    if result=$(kube_read exec "$pod" -c nats-shaper -- /usr/local/bin/loadgen nats-rtt \
+      -target "$target" -proxy "$proxy" -dispatch-targets "$targets" -dispatch-proxy "$proxy" \
+      -pod "$pod" -phase "$phase" -production-rtt-ms "$(state .nats_shaper.production_rtt_ms)" \
+      -production-source "$(state .nats_shaper.production_source)" -out -) &&
+      jq -e 'type == "object" and .path == "dispatch-to-nats"' <<<"$result" >/dev/null; then
+      records=$(jq -c --argjson r "$result" '. + [$r]' <<<"$records")
+    else
+      records=$(jq -c --arg p "$pod" --arg phase "$phase" \
+        '. + [{pod:$p,phase:$phase,path:"dispatch-to-nats",source:"dispatch-pod",error:"direct RTT probe unavailable"}]' <<<"$records")
+    fi
+  done < <(jq -r '.items[] | select(.metadata.deletionTimestamp == null) |
+    .metadata.name as $pod | [.spec.containers[] | select(.name == "envoy-dispatch") | .env[]] as $env |
+    [$pod, ([$env[] | select(.name == "NATS_URLS") | .value][0] // ""), ([$env[] | select(.name == "ENVOY_NATS_SOCKS5_PROXY") | .value][0] // "")] | @tsv' <<<"$config")
+  [ "$records" != '[]' ] || records='[{"path":"dispatch-to-nats","source":"dispatch-pod","error":"no Dispatch pod route could be read"}]'
+  if [ "$phase" = before ]; then
+    printf '%s\n' "$records" >"$dir/nats-rtt.json"
+  else
+    jq --argjson r "$records" '. + $r' "$dir/nats-rtt.json" >"$dir/nats-rtt.json.new" &&
+      mv -- "$dir/nats-rtt.json.new" "$dir/nats-rtt.json"
+  fi
+  runner_put "$dir/nats-rtt.json" "/work/steps/$name/nats-rtt.json"
+}
+
 OUTBOX_HEALTHZ_FILE=outbox-healthz.json
 OUTBOX_WATCH_FILE=outbox-watch.jsonl
 OUTBOX_WATCH_SECONDS=10
@@ -8172,9 +8272,13 @@ OUTBOX_SERIES_AWK='
   index($1, "envoy_dispatch_outbox_windows_total{") == 1 && number($2) && match($1, /outcome="[a-z_]+"/) {
     windows = windows (windows == "" ? "" : ",") "\"" substr($1, RSTART + 9, RLENGTH - 10) "\":" $2
   }
+  $1 ~ /^envoy_dispatch_outbox_(unsent|unsent_age_seconds|unsent_read_timestamp_seconds|unsent_read_failures_total|publish_round_trip_seconds_(bucket|count|sum))([{]|$)/ && number($2) {
+    key = $1; gsub(/"/, "\\\"", key)
+    series = series (series == "" ? "" : ",") "\"" key "\":" $2
+  }
   END {
-    printf "{\"at\":%s,\"pod\":\"%s\",\"oldest_unsent_seconds\":%s,\"sent\":%s,\"windows\":{%s}}\n", at, pod,
-      (unsent == "" ? "null" : unsent), (sends ? sent : "null"), windows
+    printf "{\"at\":%s,\"pod\":\"%s\",\"oldest_unsent_seconds\":%s,\"sent\":%s,\"windows\":{%s},\"series\":{%s}}\n", at, pod,
+      (unsent == "" ? "null" : unsent), (sends ? sent : "null"), windows, series
   }'
 
 replay_outbox_healthz() {
@@ -8514,6 +8618,10 @@ replay_mix_run() {
   local schedule=${OPT[schedule]:-} schedule_path=""
   [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
   replay_mix_hooks_check
+  if [ -n "${OPT[outbox-proof]:-}" ]; then
+    [ -n "$(state '.outbox_sampler.image // empty')" ] && [ -n "$(state '.outbox_sampler.commit // empty')" ] ||
+      die "replay-mix $name: --outbox-proof required needs explicit up --outbox-sampler-image and --outbox-sampler-commit"
+  fi
   local claim
   claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") || die "replay-mix $name: reading the hub's claim from $STATE failed"
   hub_claim_inputs
@@ -8591,7 +8699,15 @@ replay_mix_run() {
   stub_embed_resolves "replay-mix $name"
   pg_settings_check
   replay_outbox_healthz "$name" "$dir"
+  replay_nats_rtt "$name" "$dir" before
   outbox_watch_start "$name" "$dir"
+  if [ -n "${OPT[outbox-proof]:-}" ]; then
+    replay_outbox_sampler "$name" "$dir"
+    local oldest_script
+    oldest_script=$(printf '%s\nENVOY_ALLOW_REMOTE_NATS=1 /work/outbox-oldest-sampler -expect-commit %s -pg-file "$f" -nats %s -out %s &\nchild=$!\ntrap '\''kill -TERM "$child" 2>/dev/null; wait "$child"'\'' TERM INT\nwait "$child"\n' \
+      "$COPY_DSN_ENV_PREFIX" "$(state .outbox_sampler.commit)" "nats://nats.$NS.svc:4222" "/work/steps/$name/outbox-oldest.jsonl")
+    runner_start "oldest-$name" sh -c "$oldest_script"
+  fi
   file_store_rewrite "$name"
   replay_tree_fill_wait "$name" "$dir" "$duration"
   stub_legion_start "$name" "$rate"
@@ -8621,6 +8737,7 @@ replay_mix_run() {
   endpoints "replay-mix-$name"
   local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,outbox
   [ -z "$probe" ] || probe_args=(-probe "$probe")
+  [ -z "${OPT[outbox-proof]:-}" ] || step_parts+=,shared_proof
   if [ -n "$(state '.github_fake // empty | .latency')" ]; then
     probe_args+=(-github-fake "http://github-fake.$NS.svc:9022")
     step_parts+=,pr_subscribers
@@ -8628,10 +8745,10 @@ replay_mix_run() {
   [ -z "${OPT[rollout-at]:-}" ] || step_parts+=,rollout
   [ -z "${OPT[background-multiple]:-}" ] || step_parts+=,phase
   [ -z "${OPT[webhook-rates]:-}" ] || step_parts+=,webhooks
-  if [ "$copy_source" = seed ]; then
+  if [ "$copy_source" = seed ] || [ -n "${OPT[attribution-stage]+set}" ]; then
     step_parts+=,attribution
-    probe_args+=(-attribution-stage "$ATTRIBUTION_STAGE_ROWS" -attribution-repos "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
-    note "replay-mix $name: the run stages $ATTRIBUTION_STAGE_ROWS stored pull requests for delivery reconcile's next attribution pass as its window opens (loadgen run -attribution-stage)"
+    probe_args+=(-attribution-stage "${OPT[attribution-stage]:-$ATTRIBUTION_STAGE_ROWS}" -attribution-repos "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
+    note "replay-mix $name: the run stages ${OPT[attribution-stage]:-$ATTRIBUTION_STAGE_ROWS} stored pull requests for delivery reconcile's next attribution pass as its window opens (loadgen run -attribution-stage)"
   fi
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
   [ -z "${OPT[create-project]:-}" ] || probe_args+=(-mix-create-project "${OPT[create-project]}")
@@ -8675,7 +8792,9 @@ replay_mix_run() {
   note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
   runner_stop "pg-$name" TERM || note "replay-mix $name: stopping pg-statements returned non-zero; it keeps whatever it wrote"
   replay_background "$name" end
-  [ "$copy_source" != seed ] || attribution_passes_read "$name"
+  if [ -n "${OPT[outbox-proof]:-}" ]; then runner_stop "oldest-$name" TERM || note "replay-mix $name: stopping the bounded oldest reader returned non-zero"; fi
+  if [ "$copy_source" = seed ] || [ -n "${OPT[attribution-stage]+set}" ]; then attribution_passes_read "$name"; fi
+  replay_nats_rtt "$name" "$dir" after
 
   local drain=$((REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL))
   note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"

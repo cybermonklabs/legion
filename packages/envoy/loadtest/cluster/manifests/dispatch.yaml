@@ -84,6 +84,22 @@ spec:
           hostnames: ["__STUB_EMBED_ALIAS__"]
         # @end
       terminationGracePeriodSeconds: __GRACE_SECONDS__
+      # @natsshaper
+      initContainers:
+        - name: nats-shaper
+          image: __NATS_SHAPER_IMAGE__
+          restartPolicy: Always
+          command: [/usr/local/bin/loadgen, proxy]
+          args: [-socks5, -listen, "127.0.0.1:14222", -stats, "127.0.0.1:14223", -rtt, "__NATS_RTT__"]
+          startupProbe:
+            exec:
+              command: [curl, -fsS, "http://127.0.0.1:14223/stats"]
+            periodSeconds: 1
+            failureThreshold: 30
+          resources:
+            requests: {cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi}
+            limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi}
+      # @end
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
@@ -201,6 +217,7 @@ spec:
             - {name: DISPATCH_FINAL_METRICS_LOG, value: "__DISPATCH_FINAL_METRICS_LOG__"}
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
+            - {name: ENVOY_NATS_SOCKS5_PROXY, value: "__NATS_SOCKS_PROXY__"}
             - name: ENVOY_ALLOW_REMOTE_NATS
               value: "1"
             # One machine id for every Dispatch pod of the run, as production's one hostname for its

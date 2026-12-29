@@ -8688,6 +8688,31 @@ FAKE_TIER_DIFFERS="max_wal_size is 32GB, not 1504MB" run_cluster replay-mix --na
   fail "replay-mix opened a window on a Postgres whose settings are not its tier's (exit $RC): $(tail -n 3 "$tmp/out")"
 jq -se 'group_by(.at) | length >= 2 and all(any(.pod == "postgres-0" and .oldest_unsent_seconds == 7 and .events_updated == 5 and .sent == null))' "$run_dir/steps/older/outbox-watch.jsonl" >/dev/null ||
   fail "the outbox watch of a build that serves no age did not read it from the database each round: $(cat "$run_dir/steps/older/outbox-watch.jsonl" 2>/dev/null)"
+local proof_awk proof_record
+proof_awk=$(sed -n "/^OUTBOX_SERIES_AWK='/,/^  }'/p" "$script" | sed "1d;\$s/'\$//")
+proof_record=$(printf '%s\n' \
+  'envoy_dispatch_outbox_unsent{destination="task_dependency"} 2' \
+  'envoy_dispatch_outbox_unsent_age_seconds{destination="task_dependency"} 1.25' \
+  'envoy_dispatch_outbox_unsent_read_timestamp_seconds 1798531200' \
+  'envoy_dispatch_outbox_unsent_read_failures_total 0' \
+  'unrelated_metric 99' | awk -v at=1798531201 -v pod=dispatch-a1 "$proof_awk")
+jq -e '.series["envoy_dispatch_outbox_unsent{destination=\"task_dependency\"}"] == 2 and
+  .series["envoy_dispatch_outbox_unsent_age_seconds{destination=\"task_dependency\"}"] == 1.25 and
+  .series.envoy_dispatch_outbox_unsent_read_timestamp_seconds == 1798531200 and
+  .series.envoy_dispatch_outbox_unsent_read_failures_total == 0 and
+  (.series | has("unrelated_metric") | not) and .sent == null and .oldest_unsent_seconds == null' \
+  <<<"$proof_record" >/dev/null || fail "outbox watch lost fixed-kind evidence or fabricated missing legacy measurements: $proof_record"
+proof_record=$(printf '%s\n' 'unrelated_metric 99' | awk -v at=1798531201 -v pod=dispatch-a1 "$proof_awk")
+jq -e '.series == {} and .oldest_unsent_seconds == null and .sent == null' <<<"$proof_record" >/dev/null ||
+  fail "an old build's absent proof became zero: $proof_record"
+run_cluster replay-mix --namespace "$ns" proof-without-burst --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m --outbox-proof required
+{ ((RC != 0)) && grep -q -- '--outbox-proof required needs --attribution-stage of at least 230' "$tmp/out"; } ||
+  fail "shared proof accepted an unqualified burst input: $(cat "$tmp/out")"
+run_cluster replay-mix --namespace "$ns" proof-without-sampler --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m --attribution-stage 230 --outbox-proof required
+{ ((RC != 0)) && grep -q -- '--outbox-proof required needs explicit up --outbox-sampler-image and --outbox-sampler-commit' "$tmp/out"; } ||
+  fail "shared proof accepted an absent standalone sampler: $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the unchecked replay-mix exited $RC: $(cat "$tmp/out")"
 pass "replay-mix reads each Dispatch pod's /healthz and its log before any load into outbox-healthz.json; at DISPATCH_OUTBOX_LANE_WINDOW 200 it runs on outbox_inbox confirmed and outbox_one_at_a_time false and reads the pods' outbox series from then to Dispatch's stop into outbox-watch.jsonl, and stops before any load, naming what it read, on a pending inbox, outbox_one_at_a_time true, a build without the field or the log's no-fast-batch line; a run given no --outbox-lane-window reports an older build's answer and stops nothing"

@@ -102,6 +102,10 @@ type judgeInput struct {
 	BusStream             *busStreamReading
 	CILane                *ciLaneRecord
 	Outbox                *outboxReading
+	NATSRTT               []natsRTTRecord
+	OutboxOldest           []outboxOldestRead
+	OutboxSampler         *outboxSamplerReading
+	SharedProof           bool
 	NamedChanges          []heldChange
 	LiveClient            *liveClientFrames
 	MigrateJobs           []migrateJobRecord
@@ -241,7 +245,8 @@ func runJudgeMeasures(in judgeInput) []measure {
 
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
-	return withLackedChanges(withSmallAnswers(withStandInAnswers(measures, in.StandIns), in.AnswerSizes), in.NamedChanges)
+	measures = withLackedChanges(withSmallAnswers(withStandInAnswers(measures, in.StandIns), in.AnswerSizes), in.NamedChanges)
+	return append(measures, sharedProofMeasures(in, measures)...)
 }
 
 func keepDeliveryPath(path events.DeliveryPath) func(map[string]string) bool {
@@ -318,6 +323,11 @@ func judgeDiagnostics(in judgeInput) []measure {
 		}
 	}
 	out = append(out, rolePoolMeasures(in.Sizing)...)
+	out = append(out, outboxProofMeasures(in)...)
+	out = append(out, natsRTTMeasures(in.NATSRTT)...)
+	oldestFrom, oldestTo, oldestWhy := busiestOutboxMinute(in)
+	out = append(out, outboxOldestMeasure(in.OutboxOldest, oldestFrom, oldestTo, oldestWhy))
+	out = append(out, outboxSamplerMeasure(in.OutboxSampler))
 	for _, path := range events.DeliveryPaths {
 		out = append(out, liveDeliveryMeasures(in.Window, path)...)
 	}
@@ -999,6 +1009,10 @@ type judgeInputJSON struct {
 	BusStream             *busStreamReading        `json:"bus_stream,omitempty"`
 	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
 	Outbox                *outboxReading           `json:"outbox,omitempty"`
+	NATSRTT               []natsRTTRecord          `json:"nats_rtt,omitempty"`
+	OutboxOldest           []outboxOldestRead       `json:"outbox_oldest,omitempty"`
+	OutboxSampler         *outboxSamplerReading     `json:"outbox_sampler,omitempty"`
+	SharedProof            bool                    `json:"shared_proof,omitempty"`
 	LiveClient            *liveClientFrames        `json:"live_client,omitempty"`
 	MigrateJobs           []migrateJobRecord       `json:"migrate_jobs,omitempty"`
 	Vectors               copyVectorsReading       `json:"vectors"`
@@ -1066,6 +1080,10 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		BusStream:             j.BusStream,
 		CILane:                j.CILane,
 		Outbox:                j.Outbox,
+		NATSRTT:               j.NATSRTT,
+		OutboxOldest:           j.OutboxOldest,
+		OutboxSampler:         j.OutboxSampler,
+		SharedProof:           j.SharedProof,
 		LiveClient:            j.LiveClient,
 		FixturePreparation:    j.FixturePreparation,
 		CopyFill:              j.CopyFill,

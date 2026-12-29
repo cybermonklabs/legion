@@ -33,7 +33,6 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_AZURE_EMBED_KEY_FILE":         "the copy gives its stub embedder's throwaway key as DISPATCH_AZURE_EMBED_KEY from the run's Secret",
 	"NATS_SERVICE_TOKEN_FILE":               "the copy's NATS runs without auth",
 	"NATS_NKEY_SEED_FILE":                   "the copy's NATS runs without auth",
-	"ENVOY_NATS_SOCKS5_PROXY":               "the copy's NATS is a Service of its own namespace, reached through no proxy",
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":      "production's stack sets no queue cap, so production renders none",
 	"DISPATCH_MERGE_WINDOW_CI_GATE":         "production's stack sets no mergeWindowCIGateRepos, so production renders none",
 	"DISPATCH_MERGE_BOT_STACKS":             "production's stack proves no stack route, so production renders none",
@@ -209,6 +208,7 @@ var copyRunShapes = []struct{ name, change string }{
 	{"migrate step", `.migrate_step = true`},
 	{"final metrics log", `.final_metrics_log = true`},
 	{"--outbox-lane-window", `.outbox_lane_window = 1`},
+	{"--nats-rtt", `.nats_shaper = {rtt: "9ms", image: $image, production_rtt_ms: 10, production_source: "production PING/PONG reading"}`},
 }
 
 const copyTestNamespace = "loadtest"
@@ -302,7 +302,7 @@ const (
 )
 
 var copyConditionalSettings = map[string]copyConditional{
-	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window"},
+	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window", "--nats-rtt"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
 	"DISPATCH_MIGRATE_STEP": {[]string{"migrate step"},
 		"only a build whose image carries envoy-dispatch migrate (cluster.sh migrate_probe_result, state.json migrate_step) runs the migrate Job first and its servers with the step on, as production's pod with the migrate step; an older build migrates at boot and gets no line"},
@@ -310,6 +310,8 @@ var copyConditionalSettings = map[string]copyConditional{
 		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json final_metrics_log) gets the line, since a build stops its migrate step on a DISPATCH_* setting it does not define; the head's build lists it, an older --seed-image may not"},
 	"DISPATCH_OUTBOX_LANE_WINDOW": {[]string{"--outbox-lane-window"},
 		"only a run given up --outbox-lane-window N (state.json outbox_lane_window) gets the line, at N, on every Dispatch Deployment and its migrate Job; without the flag the line is left out and the server's default, 200, applies, as in production, which sets none"},
+	"ENVOY_NATS_SOCKS5_PROXY": {[]string{"--nats-rtt"},
+		"only up --nats-rtt sets the loopback shaper; the database-only migrate Job reads the same setting and connects to no NATS server"},
 	"DISPATCH_APP_CLIENT_ID":           {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_ID":                  {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_PEM_B64":             {[]string{"--github-fake"}, whenFake},
@@ -591,6 +593,8 @@ var copyProductionSettings = map[string]otherRendered{
 	"DISPATCH_LISTEN_HOST":    {"0.0.0.0", infraGCP + "974", "0.0.0.0", whyProductions},
 	"NATS_URLS":               {"production's hub in the cluster (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:152; " + infraGCP + "975", "nats://nats.__NAMESPACE__.svc:4222", "the copy's own NATS"},
 	"ENVOY_ALLOW_REMOTE_NATS": {"1", infraGCP + "975", "1", whyProductions},
+	"ENVOY_NATS_SOCKS5_PROXY": {"production's configured SOCKS5 route when one is set", infraGCP + "706-707", "127.0.0.1:14222",
+		"up --nats-rtt sends every Dispatch NATS dial, including discovered servers, through the pinned rig shaper in its own pod"},
 	"ENVOY_MACHINE_ID": {"production's Dispatch hostname, where the stack sets ownReplyInbox (value at source)", infraGCP + "706-707", "__RUN_ID__",
 		"the run's id, one value for every Dispatch pod and migrate Job of the run, as production's one hostname for its whole Deployment; the copy's NATS runs without auth, so the id keys no grant and names only the inbox the outbox's connection takes, under which it sends fast batches"},
 	"DISPATCH_NATIVE_REMOVAL_STEP": {"off", agentInfra + "dispatch/Pulumi.prod.yaml, older than the nativeRemovalStep input; " + infraGCP + "1013-1019",

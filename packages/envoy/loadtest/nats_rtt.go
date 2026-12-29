@@ -1,0 +1,281 @@
+package main
+
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const natsRTTFile = "nats-rtt.json"
+
+type natsRTTRecord struct {
+	Path             string    `json:"path"`
+	Source           string    `json:"source"`
+	Pod              string    `json:"pod"`
+	Phase            string    `json:"phase"`
+	Target           string    `json:"target"`
+	Proxy            string    `json:"proxy"`
+	DispatchTargets  string    `json:"dispatch_targets"`
+	DispatchProxy    string    `json:"dispatch_proxy"`
+	ProductionSource string    `json:"production_source"`
+	ProductionRTTMS  float64   `json:"production_rtt_ms"`
+	AddedRTTMS       float64   `json:"added_rtt_ms"`
+	At               time.Time `json:"at"`
+	SamplesMS        []float64 `json:"samples_ms"`
+	RouteChecked     bool      `json:"route_checked"`
+	Connections      int       `json:"connections"`
+	Error            string    `json:"error,omitempty"`
+}
+
+func natsRTTMeasures(readings []natsRTTRecord) []measure {
+	pods := map[string]bool{}
+	for _, r := range readings {
+		pods[r.Pod] = true
+	}
+	var out []measure
+	for _, phase := range []string{"before", "after"} {
+		m := measure{ID: "outbox.nats_rtt." + phase, Unit: "ms", State: measureUnmeasured, Reason: "no complete direct NATS RTT evidence"}
+		seen, reasons := map[string]bool{}, []string{}
+		worst, missing, failed := 0.0, false, false
+		for i := range readings {
+			r := &readings[i]
+			if r.Phase != phase {
+				continue
+			}
+			if seen[r.Pod] || r.Pod == "" {
+				missing = true
+			}
+			seen[r.Pod] = true
+			proof := natsRTTMeasure(r)
+			reasons = append(reasons, proof.Reason)
+			missing = missing || proof.State == measureUnmeasured
+			failed = failed || proof.State == measureFail
+			if proof.Value != nil {
+				worst = max(worst, *proof.Value)
+			}
+		}
+		if len(seen) > 0 && len(seen) == len(pods) && !missing {
+			m.State, m.Value, m.Limit, m.Comparison = measurePass, &worst, new(0.5), compareAtMost
+			if failed {
+				m.State = measureFail
+			}
+		}
+		m.Reason += "; every observed Dispatch pod needs both phases; " + strings.Join(reasons, "; ")
+		out = append(out, m)
+	}
+	return out
+}
+
+func natsRTTMeasure(r *natsRTTRecord) measure {
+	m := measure{ID: "outbox.nats_rtt", Unit: "ms", State: measureUnmeasured}
+	if r == nil {
+		m.Reason = "no direct Dispatch-to-NATS PING/PONG evidence in " + natsRTTFile
+		return m
+	}
+	m.Reason = fmt.Sprintf("path %s from %s (%s, %s) to %s through %s at %s; production %g ms (%s); added %g ms; %d prior proxy connections; %s",
+		r.Path, r.Source, r.Pod, r.Phase, r.Target, r.Proxy, r.At.UTC().Format(time.RFC3339Nano), r.ProductionRTTMS, r.ProductionSource, r.AddedRTTMS, r.Connections, r.Error)
+	if r.Path != "dispatch-to-nats" || r.Source != "dispatch-pod" || !strings.HasPrefix(r.Target, "nats://") || r.Proxy == "" || !r.RouteChecked || r.DispatchProxy != r.Proxy || !slices.Contains(strings.Split(r.DispatchTargets, ","), r.Target) || r.Connections <= 0 || r.ProductionSource == "" || !(r.ProductionRTTMS > 0) || math.IsInf(r.ProductionRTTMS, 0) || r.At.IsZero() || len(r.SamplesMS) == 0 || r.Error != "" {
+		m.Reason += "; direct route, production measurement, or successful PING/PONG samples unavailable"
+		return m
+	}
+	values := slices.Clone(r.SamplesMS)
+	for _, v := range values {
+		if !(v > 0) || math.IsInf(v, 0) {
+			m.Reason += "; invalid PING/PONG latency"
+			return m
+		}
+	}
+	slices.Sort(values)
+	median := values[len(values)/2]
+	errorMS, tolerance := math.Abs(median-r.ProductionRTTMS), 0.5
+	m.Value, m.Limit, m.Comparison = &errorMS, &tolerance, compareAtMost
+	m.State = measurePass
+	if errorMS > tolerance {
+		m.State = measureFail
+	}
+	m.Reason += fmt.Sprintf("; median %g ms of %d direct NATS PING/PONGs; value is absolute difference from production, matched to the nearest millisecond (0.5 ms tolerance)", median, len(values))
+	return m
+}
+
+func runNATSRTT(args []string) error {
+	fs := newCommandFlagSet("nats-rtt", "-target nats://host:port -out FILE [flags]", "Measure direct NATS PING/PONG from the Dispatch pod network through the configured SOCKS5 route. HTTP listener latency cannot qualify this measurement.")
+	target := fs.String("target", "", "credential-free nats://host:port used by Dispatch")
+	proxy := fs.String("proxy", "", "SOCKS5 host:port read back from Dispatch's ENVOY_NATS_SOCKS5_PROXY")
+	stats := fs.String("stats", "http://127.0.0.1:14223/stats", "loopback shaper stats URL for actual added RTT and successful prior connections")
+	out := fs.String("out", "", "output JSON path, or - for stdout")
+	samples := fs.Int("samples", 20, "number of sequential PING/PONG measurements (1 to 100)")
+	production := fs.Float64("production-rtt-ms", 0, "production's measured direct NATS round trip in milliseconds")
+	source := fs.String("production-source", "", "source and time of production's direct NATS PING/PONG reading")
+	pod := fs.String("pod", "", "Dispatch pod whose network runs this command")
+	phase := fs.String("phase", "", "before or after the measured load")
+	dispatchTargets := fs.String("dispatch-targets", "", "NATS_URLS read back from this pod's envoy-dispatch container")
+	dispatchProxy := fs.String("dispatch-proxy", "", "ENVOY_NATS_SOCKS5_PROXY read back from this pod's envoy-dispatch container")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	u, err := url.Parse(*target)
+	if err != nil || u.Scheme != "nats" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("-target must be a credential-free nats://host:port, the direct NATS path")
+	}
+	if _, _, err := net.SplitHostPort(u.Host); err != nil {
+		return errors.New("-target needs host:port")
+	}
+	if fs.NArg() != 0 || *samples < 1 || *samples > 100 || *out == "" {
+		return errors.New("nats-rtt needs -out and 1 to 100 -samples")
+	}
+	r := natsRTTRecord{Path: "dispatch-to-nats", Source: "dispatch-pod", Pod: *pod, Phase: *phase, Target: *target, Proxy: *proxy, DispatchTargets: *dispatchTargets, DispatchProxy: *dispatchProxy, At: time.Now().UTC(), ProductionRTTMS: *production, ProductionSource: *source,
+		RouteChecked: *proxy != "" && *proxy == *dispatchProxy && slices.Contains(strings.Split(*dispatchTargets, ","), *target)}
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, statsErr := client.Get(*stats)
+	if statsErr != nil {
+		r.Error = "read shaper stats: " + statsErr.Error()
+	} else {
+		var stats struct {
+			Connections int     `json:"connections"`
+			AddedRTTMS  float64 `json:"added_rtt_ms"`
+		}
+		statsErr = json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&stats)
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusOK || statsErr != nil {
+			r.Error = "invalid shaper stats response"
+		} else {
+			r.Connections, r.AddedRTTMS = stats.Connections, stats.AddedRTTMS
+		}
+	}
+	conn, err := dialNATSRoute(u.Host, *proxy)
+	if err != nil {
+		r.Error += "; direct NATS dial: " + err.Error()
+	} else {
+		defer func() { _ = conn.Close() }()
+		reader := bufio.NewReader(conn)
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil || !strings.HasPrefix(line, "INFO ") {
+			r.Error += "; target did not answer with NATS INFO"
+		} else {
+			_, err = io.WriteString(conn, "CONNECT {\"verbose\":false,\"pedantic\":false}\r\n")
+			for range *samples {
+				if err != nil {
+					break
+				}
+				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+				start := time.Now()
+				_, err = io.WriteString(conn, "PING\r\n")
+				for err == nil {
+					line, err = reader.ReadString('\n')
+					if line == "PONG\r\n" {
+						r.SamplesMS = append(r.SamplesMS, float64(time.Since(start))/float64(time.Millisecond))
+						break
+					}
+					if line == "PING\r\n" {
+						_, err = io.WriteString(conn, "PONG\r\n")
+					}
+					if strings.HasPrefix(line, "-ERR") {
+						err = errors.New("NATS refused probe")
+					}
+				}
+			}
+			if err != nil {
+				r.Error += "; PING/PONG: " + err.Error()
+			}
+		}
+	}
+	if *out == "-" {
+		return json.NewEncoder(os.Stdout).Encode(r)
+	}
+	return writeIndentedJSON(*out, r)
+}
+
+func dialNATSRoute(target, proxy string) (net.Conn, error) {
+	address := target
+	if proxy != "" {
+		address = proxy
+	}
+	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if proxy == "" {
+		return conn, nil
+	}
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := socks5Connect(conn, target); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func socks5Connect(conn net.Conn, target string) error {
+	host, portText, err := net.SplitHostPort(target)
+	if err != nil {
+		return err
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port <= 0 || port > 65535 || len(host) > 255 {
+		return errors.New("invalid SOCKS5 destination")
+	}
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
+		return err
+	}
+	var greeting [2]byte
+	if _, err := io.ReadFull(conn, greeting[:]); err != nil {
+		return err
+	}
+	if greeting != [2]byte{5, 0} {
+		return errors.New("SOCKS5 refused no-auth greeting")
+	}
+	request := append([]byte{5, 1, 0, 3, byte(len(host))}, []byte(host)...)
+	request = binary.BigEndian.AppendUint16(request, uint16(port))
+	if _, err := conn.Write(request); err != nil {
+		return err
+	}
+	var reply [4]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return err
+	}
+	if reply[0] != 5 || reply[1] != 0 {
+		return errors.New("SOCKS5 refused connection")
+	}
+	_, err = socks5Address(conn, reply[3])
+	return err
+}
+
+func socks5Address(r io.Reader, kind byte) (string, error) {
+	n := 0
+	switch kind {
+	case 1:
+		n = 4
+	case 4:
+		n = 16
+	case 3:
+		var size [1]byte
+		if _, err := io.ReadFull(r, size[:]); err != nil {
+			return "", err
+		}
+		n = int(size[0])
+	default:
+		return "", errors.New("invalid SOCKS5 address type")
+	}
+	body := make([]byte, n+2)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return "", err
+	}
+	host := string(body[:n])
+	if kind != 3 {
+		host = net.IP(body[:n]).String()
+	}
+	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(body[n:])))), nil
+}

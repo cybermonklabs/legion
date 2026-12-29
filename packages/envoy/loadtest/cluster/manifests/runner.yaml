@@ -26,10 +26,26 @@ spec:
       enableServiceLinks: false
       # The driver holds a connection for each request in flight, all to one address of Dispatch.
       securityContext:
+        # @outboxsampler
+        fsGroup: 10001
+        # @end
         sysctls:
           - {name: net.ipv4.ip_local_port_range, value: "10240 65535"}
       restartPolicy: Never
       terminationGracePeriodSeconds: 5
+      # @outboxsampler
+      initContainers:
+        - name: outbox-sampler-install
+          image: __OUTBOX_SAMPLER_IMAGE__
+          command: [/usr/local/bin/outbox-oldest-sampler]
+          args: [-expect-commit, "__OUTBOX_SAMPLER_COMMIT__", -install, /work/outbox-oldest-sampler]
+          resources:
+            requests: {cpu: 100m, memory: 64Mi, ephemeral-storage: 64Mi}
+            limits: {cpu: 100m, memory: 64Mi, ephemeral-storage: 64Mi}
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      # @end
       containers:
         - name: runner
           image: __RUNNER_IMAGE__

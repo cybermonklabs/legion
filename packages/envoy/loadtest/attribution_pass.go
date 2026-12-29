@@ -38,10 +38,12 @@ const outboxRoundTripMetric = "envoy_dispatch_outbox_publish_round_trip_seconds"
 const outboxSentBatchMessage = "dispatch outbox: sent batch"
 
 type attributionPassesRecord struct {
-	Window   reportWindow        `json:"window"`
-	Staging  *attributionStaging `json:"staging"`
-	Passes   []attributionPass   `json:"passes"`
-	AckLines int                 `json:"ack_lines,omitempty"`
+	Window           reportWindow        `json:"window"`
+	Staging          *attributionStaging  `json:"staging"`
+	Passes           []attributionPass    `json:"passes"`
+	AckLines         int                 `json:"ack_lines,omitempty"`
+	Commits          []attributionCommit  `json:"commits,omitempty"`
+	CommitUnmeasured string              `json:"commit_unmeasured,omitempty"`
 }
 
 type attributionStaging struct {
@@ -217,6 +219,7 @@ func readAttributionPasses(ctx context.Context, q store.Queryer, ws, we time.Tim
 	default:
 		rec.Staging = &s
 	}
+	rec.Commits, rec.CommitUnmeasured = readAttributionCommits(ctx, q, rec.Passes)
 	return rec, nil
 }
 
@@ -410,7 +413,7 @@ func attributionMeasures(in judgeInput) []measure {
 		return nil
 	}
 	largest := r.largest()
-	return []measure{attributionPassLine(*r, largest, in.Copy), attributionLaneLine(largest), attributionSendLine(in.Window), attributionAckLine(*r, largest)}
+	return append([]measure{attributionPassLine(*r, largest, in.Copy), attributionLaneLine(largest), attributionSendLine(in.Window), attributionAckLine(*r, largest)}, attributionBurstMeasures(r)...)
 }
 
 func attributionPassLine(r attributionPassesRecord, largest *attributionPass, c *copyFacts) measure {

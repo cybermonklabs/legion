@@ -6,20 +6,28 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
 func runProxy(args []string) error {
-	fs := newCommandFlagSet("proxy", "[flags]", "Adds round-trip latency to TCP connections to Postgres or the listener.\nWith -stats, serves Postgres wire counts as JSON at /stats.")
+	fs := newCommandFlagSet("proxy", "[flags]", "Adds round-trip latency to TCP connections to Postgres, the listener or NATS.\nWith -socks5, every requested NATS server uses the same shaping route, including discovered servers.\nWith -stats, serves connection counts at /stats and Postgres wire counts outside SOCKS5 mode.")
 	listen := fs.String("listen", "127.0.0.1:15433", "listen address")
 	target := fs.String("target", "127.0.0.1:15432", "target address")
 	rtt := fs.Duration("rtt", time.Millisecond, "added round trip")
 	stats := fs.String("stats", "", "loopback address that serves the wire counts at /stats (empty: no wire parsing)")
+	socks := fs.Bool("socks5", false, "serve SOCKS5 CONNECT rather than one fixed -target; use a loopback listen address")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *rtt < 0 {
+		return fmt.Errorf("-rtt must be nonnegative")
+	}
+	if *socks {
+		return runSOCKS5Shaper(*listen, *stats, *rtt)
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -61,6 +69,48 @@ func runProxy(args []string) error {
 		}
 		go relay(server, client, delay, nil, toServer)
 		go relay(client, server, delay, fromServer, nil)
+	}
+}
+
+func runSOCKS5Shaper(listen, stats string, rtt time.Duration) error {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		return fmt.Errorf("-socks5 needs a loopback -listen address")
+	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ln.Close() }()
+	var connections atomic.Int64
+	if stats != "" {
+		statsLn, err := net.Listen("tcp", stats)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = statsLn.Close() }()
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"connections": connections.Load(), "added_rtt_ms": float64(rtt) / float64(time.Millisecond)})
+		})
+		go func() { _ = http.Serve(statsLn, mux) }()
+	}
+	for {
+		client, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go func() {
+			server, err := acceptSOCKS5(client)
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+			connections.Add(1)
+			go relay(server, client, rtt/2, nil, nil)
+			relay(client, server, rtt/2, nil, nil)
+		}()
 	}
 }
 
