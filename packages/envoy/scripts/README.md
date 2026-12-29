@@ -24,9 +24,6 @@ repeating its first line.
 packages/envoy/scripts/e2e-local.sh
 ```
 
-To use prebuilt `listener`, `natsd` and `fixturebuckets` executables instead of building them,
-pass `--binaries <directory>`.
-
 The run writes its reusable evidence to `packages/envoy/out/e2e/`:
 
 - `envelopes.jsonl` — raw NATS envelope frames
@@ -44,10 +41,6 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
   `bus-down-send-result.txt` — the bus-down 503 body, its headers, and its
   status and `time_total`
 - `bus-down-client-error.json` — the `EnvoySendUnconfirmedError` the real client raised for it
-
-The Bazel test
-`//packages/envoy/scripts:e2e_local` runs in a sandbox with Bazel-built binaries and the
-pinned Bun install. Bazel reuses its result until a declared input changes.
 
 ## database-skips.sh
 

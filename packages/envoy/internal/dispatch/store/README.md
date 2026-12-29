@@ -1,55 +1,6 @@
 # Dispatch store
 
-**Name a new migration for the UTC instant it was created.**
-Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
-Two open pull requests that take the next number can collide without a Git conflict, whereas timestamps from different seconds sort separately.
-Give each migration's own `.up.sql` a header that describes it, as `0129_document_edit_notices.up.sql` does, rather than adding its description here, so concurrent migration authors do not edit one shared section.
-
-Where two open pull requests each add a migration, T1 below T2, and T2 deploys before T1 merges, a deployed database applies T2 then T1, but a fresh database usually applies T1 then T2.
-Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
-
-The apply-order test's `gitfs.Read` batches missing blobs in a partial clone with `git diff-tree`, which ignores `diff.orderFile`; an unreadable order file can make the porcelain `git diff` fail.
-To run that test by hand over other commits, set `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` under `go test`; the head must hold no `.census.sql` file.
-A pull request that leaves a table empty after the test's seed adds an entry to `applyOrderSeedValues` in `apply_order_test.go`, for the table or column that the failure names.
-
-Where a deployment runs the migrate step (`envoy-dispatch migrate` under `DISPATCH_MIGRATE_STEP=on`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
-It ends the pod and not a statement that PostgreSQL already runs: a concurrent index build runs on and holds its lock, and the next Job waits for that lock.
-The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so plan everything that one run does, every pending migration and release pass included, against the deadline less the slowest start of the migrate pod seen on earlier applies.
-A run that outlasts the deadline fails the Job, so the apply fails without rolling the app, and the earlier build serves on.
-Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
-
-Use `public` as the effective migration schema because some migrations qualify names with `public`; creating other objects elsewhere can leave an incompatible schema.
-Set or replace the `search_path` query parameter in `DATABASE_URL` with `public`, or use `search_path=public` in a keyword/value connection string.
-Keep any other startup option that sets `search_path` consistent with it.
-Without a connection override, the login's, the database's or else the server's default decides the path.
-The default `"$user", public` selects the effective user's own schema first when it exists and is usable.
-A session `SET search_path` is not a remedy because the runner resets it.
-Check a fresh connection made as the service login with the same startup options:
-
-```sql
-begin read only;
-set local session_authorization to default;
-set local role to default;
-set local search_path to default;
-select current_user as effective_user, current_setting('search_path') as search_path, current_schema() as migration_schema;
-rollback;
-```
-
-`migration_schema` must be `public`.
-Correcting the connection does not move or remove objects left by an earlier partial migration.
-
 ## Migration guardrails
-
-A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.
-The exception for a removal, a rename or a change of type also names a release ([Rolling releases](#rolling-releases)).
-
-Keep a landed Dispatch migration's statements and `-- pgmigrate:` directive lines unchanged; a replaces line accepts an existing schema and cannot supply a changed statement's effects.
-A concurrent index build must say `IF NOT EXISTS`, because its version is recorded after it: where that record failed, the next run of the migrations builds again and must pass over the valid index.
-For a rename, or an edit of a comment outside a `$$` body, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
-After a duplicate version, keep the version that merged first because a database may already record it; rename the other file under the set's naming rule.
-An editor swap file in `migrations` is embedded, since `all:` takes names that begin with a dot or an underscore, and stops the binary from booting: remove it and rebuild the binary.
-Keep symlinks out of `migrations`: `go build`, which makes the released image, embeds none, so that image never runs the migration, while a Bazel build follows one and embeds its target's text.
-In a checkout, `go test` also refuses a symlink; the Bazel test does not, because Bazel resolves it.
 
 **A rollback run by hand is one transaction.**
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
@@ -125,14 +76,6 @@ alter table issues
 Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
-In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the previous release on the new schema, and that release writes a project and an issue there and reads its main pages.
-The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
-A removal needs that pin at the release that its waiver names, or at a newer one.
-If the pin is older, move it in the same pull request.
-`bazel/dispatch_release_archives.bzl` then still holds the old release's archive, and Bazel builds the new release from Git until the archive step of [`CONTRIBUTING.md`](../../../../../CONTRIBUTING.md) is done for it.
-For a table that no release ever used, the waiver names a release that has already shipped.
-The author of the removal also runs `dispatch_twobuild_previous_test` against the newest release, and names the result on the pull request.
-Neither test uses every table and column, so a pass does not prove that no use is left.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
 After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; a difference between the two stays after it:
@@ -158,69 +101,6 @@ Do not queue a concurrent drop behind an index build of the same table: the drop
 A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
 
-<a name="index-retirement-evidence-scope"></a>
-Use this scope for steps 2 and 3 below and step 1 of [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
-Count every container that runs a build before the applicable release, including containers a controller template or rollback target can start.
-Exclude a container only with positive evidence that it cannot read the index.
-Tie that evidence to its image digest and the command and arguments it runs.
-If the pod sets `command`, use that command with the pod's `args`, if any. Ignore the image's entrypoint and default arguments.
-If the pod sets only `args`, use the image's entrypoint with those arguments.
-If the pod sets neither, use the image's entrypoint and default arguments.
-
-The evidence must show one of these:
-
-- The command cannot run a Dispatch database reader.
-  For example, verify a probe-only script or confirm that the binary's source at that build has no Dispatch store or database dependency.
-  Include every program it starts, even from the same image.
-  Check any script or command text it gets from a mounted file, an environment variable, or a download.
-  For a past pod, check the contents it actually used. For a future pod, check what its template or rollback target would supply.
-  If any of this is unknown, the command does not justify an exclusion.
-- The pod cannot reach the Dispatch database.
-
-A database proxy container, a data source name (DSN) or database variable, or a mounted database secret or credential file is a reason to include a pod.
-Their absence does not prove that the pod lacks access. A process can obtain credentials at runtime, for example through workload identity and Secret Manager.
-Keep unresolved cases in scope. Unknown or contradictory state stops the release.
-
-Retire `embeddings_cosine` only after the release that stops its readers has replaced every earlier process.
-
-The release that drops it deploys in this order:
-
-1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
-
-2. Prove that every process of a build before that release has ended.
-   Bind each container's evidence to its pod's unique identifier (UID) and the container's image digest.
-
-   - In the node logs, find the start of every attempt, from the first start through the pod's termination.
-     For each start, match the runtime's exit record and the kubelet's record of the container's death.
-     All three records must name the same runtime container ID.
-     The last death in the available log does not prove there was no later attempt.
-     If the attempt history is incomplete, use one of the audit records below instead.
-   - In the cluster audit log, find the kubelet status manager's final, successful delete of the same ordinary pod.
-     Match the authenticated identity of the node that ran it (`system:node:<node>`), grace period `0`, and the pod UID as the delete precondition.
-     This proves that every attempt of every container in the pod ended.
-     Exclude mirror pods: the kubelet can delete a mirror with the same fields while its static pod still runs.
-     Use the pod's create record or its owner reference to a ReplicaSet or Job to show that it was an ordinary pod.
-     A complete create record for an ordinary pod has no `kubernetes.io/config.mirror` annotation.
-   - In the Compute Engine audit log, find the final entry of the virtual machine deletion operation (`operation.last=true`).
-     It must report no error and identify by instance ID the virtual machine that ran the pod.
-     A deletion that only began proves nothing. A completed deletion covers every attempt on that instance.
-   - Find the final Compute Engine audit entry (`operation.last=true`) for deletion of the entire managed instance group (`instanceGroupManagers.delete` or `regionInstanceGroupManagers.delete`). It must report no error.
-     Prove that the pod's virtual machine was still a group member at deletion. The complete audit history from group creation through deletion must show no `instanceGroupManagers.abandonInstances` or `regionInstanceGroupManagers.abandonInstances` request naming that instance.
-     Alternatively, match the instance ID, not the name, in a membership read at deletion. It must show the instance present without pending removal (`currentAction` is neither `ABANDONING` nor `DELETING`).
-     Unless the deletion request set `noGracefulShutdown=true`, check each virtual machine's effective graceful shutdown setting at deletion using the template it actually ran, not the group's current template. If enabled or unknown, require that machine's own completed deletion or another listed record.
-     A named-instance deletion request, a resize request, or a Google Kubernetes Engine `DeleteNodePool` request does not count.
-
-   Abandonment leaves a virtual machine running. Abandonment, named-instance deletion, and resize can report `DONE` when work is only scheduled. An abandonment requested before a pod starts can therefore remove its machine later.
-   `DeleteNodePool` logs the request, not the later group deletion's completion. Members can run older templates with different graceful shutdown settings.
-   A member can keep running during graceful shutdown, and Compute Engine does not specify whether group completion waits for it. Completed group deletion deletes every machine still in the group. Once all these checks pass, it proves that every container attempt on those machines has ended.
-
-   A pod delete by any other identity, including a person, the pod garbage collector or a controller, is a deletion request for this check, not proof.
-   A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails can go on serving (`processes.Registration`), and an idle one scans nothing.
-   Do not use a stored pod phase of `Succeeded` in another client's response as proof: it shows what the API server held, not who set the phase or when the containers exited, and a privileged writer can set the phase without runtime evidence.
-   Unknown or contradictory state stops the release.
-
-3. While the release rolls out, no controller template or rollback target names a build before the reader release.
-
 ### Retire the narrow Inbox indexes
 
 **`user_threads_unread` and `user_threads_dismissed` are retired.**
@@ -238,7 +118,7 @@ Deploy the retiring release in this order:
    CREATE INDEX user_threads_dismissed_covering ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)
    ```
 
-   Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process whose build lacks `c964b742` has stopped.
+   Use the shared scope and process-exit evidence to confirm that every process whose build lacks `c964b742` has stopped.
    `legion-envoy` 40.53.0 is the first release that includes that commit.
    No controller template or rollback target may name one of those builds.
 
