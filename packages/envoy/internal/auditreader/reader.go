@@ -1,6 +1,6 @@
 // Package auditreader reads the Envoy hub's JetStream audit events and writes a line for each write
-// of a stream, with whether a maker made it, a heartbeat for each minute, and a line for each gap
-// that it finds.
+// of a stream, with whether a maker made it, a line for each request for a stream that the hub lacks,
+// a heartbeat for each minute, and a line for each gap that it finds.
 // cmd/audit-reader/README.md holds the lines' form.
 package auditreader
 
@@ -424,7 +424,7 @@ func (r *Reader) read(l *link, msg *nats.Msg) {
 	if !ok {
 		return
 	}
-	write, is, err := event.StreamWrite()
+	found, err := event.Finding()
 	l.read(now, event.Time)
 	if l == r.pending && l.confirmed.IsZero() && live && err == nil {
 		l.eligible = now
@@ -451,7 +451,7 @@ func (r *Reader) read(l *link, msg *nats.Msg) {
 		}
 		r.compare(event.ID, now)
 	}
-	r.ledger.event(now, event, write, is, err)
+	r.ledger.event(now, event, found, err)
 }
 
 func (r *Reader) compare(id string, at time.Time) {
