@@ -173,7 +173,7 @@ _gh_read_mark() {
   # A 403 whose own message is one of the six is a refusal only where its answer names a limit:
   # the mark quotes the limit's words, which gh does not print beside a message, so the reader's
   # rule (A) over the mark's words= reads the refusal gh-read.sh read.
-  if _gh_read_own_permission "$2" && limit=$(grep -h -m 1 -E "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY|$_GH_READ_RATE_LIMITED" "$2/err" "$2/out" 2> /dev/null); then
+  if _gh_read_own_permission "$2" && limit=$(grep -h -m 1 -E "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY|$_GH_READ_RATE_LIMITED" "$2/err" 2> /dev/null); then
     limit=${limit%%$'\n'*}
     limit=${limit%$'\r'}
     words=${limit#"${limit%%[![:space:]]*}"}
@@ -773,7 +773,7 @@ _gh_read_class() {
     429) refusal=yes ;;
     422)
       if [ "$(_gh_read_header x-ratelimit-remaining "$2/answer")" = 0 ] || _gh_read_retry_after "$2/answer" > /dev/null ||
-        grep -qE "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY" "$2/err" "$2/out" 2> /dev/null; then
+        grep -qE "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY" "$2/err" 2> /dev/null; then
         refusal=yes
       fi
       ;;
@@ -793,9 +793,9 @@ _gh_read_class() {
     echo primary
   elif _gh_read_retry_after "$2/answer" > /dev/null; then
     echo secondary
-  elif grep -qE "$_GH_READ_SECONDARY" "$2/err" "$2/out" 2> /dev/null; then
+  elif grep -qE "$_GH_READ_SECONDARY" "$2/err" 2> /dev/null; then
     echo secondary
-  elif grep -qE "$_GH_READ_PRIMARY" "$2/err" "$2/out" 2> /dev/null; then
+  elif grep -qE "$_GH_READ_PRIMARY" "$2/err" 2> /dev/null; then
     echo primary
   else
     echo unclassified
@@ -806,7 +806,7 @@ _gh_read_class() {
 # (<dir>/err, <dir>/out) name a rate limit: a limit's words or GraphQL's RATE_LIMITED error, as
 # githubrate's rule reads an answer's messages (body.said).
 _gh_read_names_limit() {
-  grep -qE "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY|$_GH_READ_RATE_LIMITED" "$1/err" "$1/out" 2> /dev/null
+  grep -qE "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY|$_GH_READ_RATE_LIMITED" "$1/err" 2> /dev/null
 }
 
 # _gh_read_own_permission <dir>: whether gh's words for a failed run's answer (<dir>/err) are the
