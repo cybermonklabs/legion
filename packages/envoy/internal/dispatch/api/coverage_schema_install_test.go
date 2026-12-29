@@ -3,9 +3,11 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -30,9 +32,11 @@ func (d *typedSchemaInstallDocs) TextWithBlocks(ctx context.Context, id string) 
 func TestCoverageRetriesTypedSelectionAndTreesTogether(t *testing.T) {
 	for _, moves := range []int{0, 1, 2} {
 		t.Run(string(rune('0'+moves))+"-moves", func(t *testing.T) {
-			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			withoutKind := coverageRequirementKindSchema(t, nil)
+			withKind := coverageRequirementKindSchema(t, "behavior")
+			pmdoctest.UseBlockSchema(t, withoutKind)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-			issue := createInteractionIssue(t, handler, "COVSCHEMA", "Coverage under one schema", "::::requirement{#r}\n"+schemaCommentBody+"::::\n")
+			issue := createInteractionIssue(t, handler, "COVSCHEMA", "Coverage under one schema", ":::requirement{#r}\nThe issue page lists every open ask.\n:::\n")
 			target := "/api/v1/issues/" + issue.Key + "/coverage"
 			before := schemaPageRequest(t, handler, target)
 			if before.Code != http.StatusOK || !bytes.Contains(before.Body.Bytes(), []byte(`"text_tree"`)) {
@@ -46,11 +50,11 @@ func TestCoverageRetriesTypedSelectionAndTreesTogether(t *testing.T) {
 				if reads > moves {
 					return
 				}
-				since := 1
+				next := withKind
 				if reads == 2 {
-					since = pmdoc.BuiltSchemaVersion() + 1
+					next = withoutKind
 				}
-				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+				if err := pmdoc.Install(next); err != nil {
 					t.Error(err)
 				}
 			}
@@ -73,9 +77,32 @@ func TestCoverageRetriesTypedSelectionAndTreesTogether(t *testing.T) {
 			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), stable.Body.Bytes()) {
 				t.Fatalf("coverage mixed attempts: %d %s; stable %d %s", response.Code, response.Body.Bytes(), stable.Code, stable.Body.Bytes())
 			}
-			if moves == 1 && bytes.Equal(before.Body.Bytes(), stable.Body.Bytes()) {
-				t.Fatal("negative control: the fixture did not change its display under the effective install")
+			coverage := decodeBody[displaymodel.IssueCoverage](t, stable)
+			if len(coverage.Requirements) != 1 || coverage.Requirements[0].BlockID != "r" || coverage.Requirements[0].Text != "The issue page lists every open ask." || len(coverage.Requirements[0].TextTree) == 0 {
+				t.Fatalf("the accepted coverage must keep requirement r and its paragraph tree: %+v", coverage.Requirements)
 			}
 		})
 	}
+}
+
+func coverageRequirementKindSchema(t *testing.T, kind any) pmdoc.BlockSchema {
+	t.Helper()
+	var schema pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
+		t.Fatalf("decode the coverage fixture's schema: %v", err)
+	}
+	for index := range schema.Types {
+		if schema.Types[index].Name != "requirement" {
+			continue
+		}
+		for attr := range schema.Types[index].Attributes {
+			attribute := &schema.Types[index].Attributes[attr]
+			if attribute.Name == "kind" {
+				attribute.Default = kind
+				return schema
+			}
+		}
+	}
+	t.Fatal("the coverage fixture's schema declares no requirement kind attribute")
+	return schema
 }

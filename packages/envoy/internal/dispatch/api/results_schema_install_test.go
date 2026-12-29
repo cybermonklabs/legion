@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -16,14 +17,20 @@ import (
 func TestCheckViewsRetryTypedSelectionWithoutPublishingAnOvertakenAnswer(t *testing.T) {
 	for _, moves := range []int{0, 1, 2} {
 		t.Run(string(rune('0'+moves))+"-moves", func(t *testing.T) {
-			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			withoutSubject := checkViewSubjectSchema(t, nil)
+			withSubject := checkViewSubjectSchema(t, "code")
+			pmdoctest.UseBlockSchema(t, withoutSubject)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 			issue := createInteractionIssue(t, handler, "CHECKSCM", "Check selection under one schema", "Spec.\n")
-			verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "::::check{#k surface=\"cli\" run=\"go test\"}\n"+schemaCommentBody+"::::\n")
+			verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ":::check{#k surface=\"cli\" run=\"go test\"}\nThe command verifies the changed code.\n:::\n")
 			target := "/api/v1/issues/" + issue.Key + "/results"
 			before := schemaPageRequest(t, handler, target)
 			if before.Code != http.StatusOK || !bytes.Contains(before.Body.Bytes(), []byte(`"text_tree"`)) {
 				t.Fatalf("check fixture: %d %s", before.Code, before.Body.Bytes())
+			}
+			beforeChecks := decodeBody[issueCheckResults](t, before).Checks
+			if len(beforeChecks) != 1 || beforeChecks[0].BlockID != "k" || beforeChecks[0].Subject != "" {
+				t.Fatalf("the original schema must select k without a subject: %+v", beforeChecks)
 			}
 			reads := 0
 			wrapped := &typedSchemaInstallDocs{API: served.deps.Docs, artifact: verification.Artifact.ID}
@@ -33,11 +40,11 @@ func TestCheckViewsRetryTypedSelectionWithoutPublishingAnOvertakenAnswer(t *test
 				if reads > moves {
 					return
 				}
-				since := 1
+				next := withSubject
 				if reads == 2 {
-					since = pmdoc.BuiltSchemaVersion() + 1
+					next = withoutSubject
 				}
-				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+				if err := pmdoc.Install(next); err != nil {
 					t.Error(err)
 				}
 			}
@@ -60,8 +67,41 @@ func TestCheckViewsRetryTypedSelectionWithoutPublishingAnOvertakenAnswer(t *test
 			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), stable.Body.Bytes()) {
 				t.Fatalf("checks mixed attempts: %d %s; stable %d %s", response.Code, response.Body.Bytes(), stable.Code, stable.Body.Bytes())
 			}
+			stableChecks := decodeBody[issueCheckResults](t, stable).Checks
+			wantSubject := ""
+			if moves == 1 {
+				wantSubject = "code"
+			}
+			if len(stableChecks) != 1 || stableChecks[0].BlockID != "k" || stableChecks[0].Subject != wantSubject || len(stableChecks[0].TextTree) == 0 {
+				t.Fatalf("the accepted schema must select k with subject %q and its tree: %+v", wantSubject, stableChecks)
+			}
+			if moves == 1 && bytes.Equal(before.Body.Bytes(), stable.Body.Bytes()) {
+				t.Fatal("negative control: the effective check-schema install changed no typed check output")
+			}
 		})
 	}
+}
+
+func checkViewSubjectSchema(t *testing.T, subject any) pmdoc.BlockSchema {
+	t.Helper()
+	var schema pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
+		t.Fatalf("decode the check fixture's schema: %v", err)
+	}
+	for index := range schema.Types {
+		if schema.Types[index].Name != "check" {
+			continue
+		}
+		for attr := range schema.Types[index].Attributes {
+			attribute := &schema.Types[index].Attributes[attr]
+			if attribute.Name == "subject" {
+				attribute.Default = subject
+				return schema
+			}
+		}
+	}
+	t.Fatal("the check fixture's schema declares no subject attribute")
+	return schema
 }
 
 type schemaInstallCIEvidence struct {
