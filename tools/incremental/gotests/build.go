@@ -64,12 +64,12 @@ func (f flags) options(keep string) analysis.Options {
 // own. It writes nothing outside work and the go command's cache.
 //
 // It notes in b each declaration that the rewriter left without a mark.
-func build(ctx context.Context, b *analysis.Binary, rewriter, root, work string, f flags) (string, error) {
+func build(ctx context.Context, b *analysed, rewriter, root, work string, f flags) (string, error) {
 	replace := map[string]string{}
 	if err := installHook(ctx, root, work, replace); err != nil {
 		return "", err
 	}
-	if err := rewriteAll(ctx, b, rewriter, work, replace); err != nil {
+	if err := rewriteAll(ctx, b.Binary, rewriter, work, replace); err != nil {
 		return "", err
 	}
 	data, err := json.Marshal(map[string]any{"Replace": replace})
@@ -82,7 +82,11 @@ func build(ctx context.Context, b *analysis.Binary, rewriter, root, work string,
 	}
 	binary := filepath.Join(work, "recorded.test")
 	args := append([]string{"test", "-c", "-vet=off", "-o", binary, "-overlay", overlay}, f.args()...)
-	if _, err := command(ctx, root, "go", append(args, b.Path)...); err != nil {
+	env, err := b.compiler.apart(b.settings)
+	if err != nil {
+		return "", err
+	}
+	if _, err := commandWith(ctx, env, root, "go", append(args, b.Path)...); err != nil {
 		return "", fmt.Errorf("the recorded test binary of %s does not build: %w", b.Path, err)
 	}
 	return binary, nil
@@ -95,8 +99,13 @@ func endWithUs() *syscall.SysProcAttr { return &syscall.SysProcAttr{Pdeathsig: s
 // command gives what a program printed on its standard output. The go command says on its standard error
 // what it downloads, so that stands in the error alone.
 func command(ctx context.Context, dir, name string, args ...string) (string, error) {
+	return commandWith(ctx, nil, dir, name, args...)
+}
+
+// commandWith is the same with these variables beside those of this process.
+func commandWith(ctx context.Context, env []string, dir, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir, cmd.SysProcAttr = dir, endWithUs()
+	cmd.Dir, cmd.SysProcAttr, cmd.Env = dir, endWithUs(), append(os.Environ(), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

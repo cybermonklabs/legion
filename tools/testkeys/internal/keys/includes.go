@@ -27,12 +27,12 @@ var asmReadsFile = regexp.MustCompile(`\.inc(?:bin|lude)\b`)
 
 var generated = map[string]bool{"go_asm.h": true, "_cgo_export.h": true}
 
-// preamble is the C code of a cgo file: the comment before its import of "C", without the #cgo
+// Preamble is the C code of a cgo file: the comment before its import of "C", without the #cgo
 // lines, which the build carries in its own flags. It is a function of the file's bytes and of
 // this tool's build and of nothing else: no path, no setting of the go command, no file beside
 // it. The parser is given one fixed name for that reason, and a caller that wants the file's
 // name in an error puts it there.
-func preamble(src []byte) ([]byte, error) {
+func Preamble(src []byte) ([]byte, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), "cgo.go", src, parser.ImportsOnly|parser.ParseComments)
 	if err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ type preambleRecord struct {
 	Text   []byte `json:"text"`
 }
 
-// storedPreamble is preamble, made once for one file's bytes and kept under them. Nothing the C
+// storedPreamble is Preamble, made once for one file's bytes and kept under them. Nothing the C
 // compiler says is kept: the compiler is asked on every run, so a header that changes, appears or
 // shadows another reaches the key through a dependency list made now. What is kept is this, which
 // cannot go stale, since its key holds the only thing it is made from.
@@ -95,7 +95,7 @@ func (r *run) storedPreamble(ctx context.Context, src []byte) ([]byte, error) {
 	if r.readRecord(ctx, key, &rec) && rec.Format == preambleFormat {
 		return rec.Text, nil
 	}
-	text, err := preamble(src)
+	text, err := Preamble(src)
 	if err != nil {
 		return nil, err
 	}
@@ -153,28 +153,35 @@ func (r *run) reads(ctx context.Context, c *compiler, pkg *golist.Package, file 
 	if len(args) == 0 {
 		return nil, errors.New("the go command names no compiler for it")
 	}
-	name := file
+	var text []byte
 	if filepath.Ext(file) == ".go" {
 		src, err := os.ReadFile(file)
 		if err != nil {
 			return nil, err
 		}
-		if src, err = r.storedPreamble(ctx, src); err != nil {
+		if text, err = r.storedPreamble(ctx, src); err != nil {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(file), err)
 		}
+	}
+	return Includes(slices.Concat(args, []string{"-I", pkg.Dir}, c.bin.GCCFlags, flags), language, file, text)
+}
+
+// Includes lists what the compiler reads for a source file besides that file. command is the compiler with its flags. Of a Go
+// file it compiles text, which is its Preamble.
+func Includes(command []string, language, file string, text []byte) ([]string, error) {
+	name := file
+	if filepath.Ext(file) == ".go" {
 		dir, err := os.MkdirTemp("", "testkeys-")
 		if err != nil {
 			return nil, err
 		}
 		defer os.RemoveAll(dir)
 		name = filepath.Join(dir, "preamble.c")
-		if err := os.WriteFile(name, src, 0o644); err != nil {
+		if err := os.WriteFile(name, text, 0o644); err != nil {
 			return nil, err
 		}
 	}
-	args = append(args, "-M", "-MG", "-MT", "reads", "-I", pkg.Dir)
-	args = append(append(args, c.bin.GCCFlags...), flags...)
-	cmd := exec.Command(args[0], append(args[1:], "-x", language, name)...)
+	cmd := exec.Command(command[0], slices.Concat(command[1:], []string{"-M", "-MG", "-MT", "reads", "-x", language, name})...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -320,6 +327,7 @@ func (r *run) preprocess(ctx context.Context) error {
 			case within(read, u.st.pkg.Root):
 				u.st.reads = append(u.st.reads, read)
 			case slices.ContainsFunc(c.system, func(dir string) bool { return within(read, dir) }):
+				u.st.pkg.Reads = append(u.st.pkg.Reads, read)
 			default:
 				info, err := os.Stat(read)
 				var b []byte
@@ -332,6 +340,7 @@ func (r *run) preprocess(ctx context.Context) error {
 				}
 				r.headers[read] = hashBytes(b)
 				u.st.outside = append(u.st.outside, read)
+				u.st.pkg.Reads = append(u.st.pkg.Reads, read)
 			}
 			seen[u.st][read] = true
 		}

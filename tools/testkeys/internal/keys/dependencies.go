@@ -178,7 +178,7 @@ func (l *links) read(pkg *golist.Package, files []string) error {
 			if !slices.Contains(pkg.CgoFiles, name) {
 				continue
 			}
-			if src, err = preamble(src); err != nil {
+			if src, err = Preamble(src); err != nil {
 				return fmt.Errorf("%s: %w", filepath.Base(name), err)
 			}
 		} else {

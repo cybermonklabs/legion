@@ -207,3 +207,12 @@ func Read(path string) (*Binary, error) {
 	}
 	return &b, nil
 }
+
+// Preamble is the C code that stands in a Go file.
+func Preamble(src []byte) ([]byte, error) { return keys.Preamble(src) }
+
+// Includes lists what the C compiler reads for a source file besides that file. command is the compiler with its flags. Of a Go
+// file it compiles text, which is its Preamble.
+func Includes(command []string, language, file string, text []byte) ([]string, error) {
+	return keys.Includes(command, language, file, text)
+}

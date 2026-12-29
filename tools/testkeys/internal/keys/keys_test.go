@@ -996,21 +996,21 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 func TestThePreambleOfACgoFileIsAFunctionOfItsBytesAlone(t *testing.T) {
 	t.Parallel()
 	const src = "package third\n\n/*\n#include \"one.h\"\nstatic int three(void) { return 3; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.three()) }\n"
-	first, err := preamble([]byte(src))
+	first, err := Preamble([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(first), "#include \"one.h\"") {
 		t.Fatalf("the preamble holds no include: %q", first)
 	}
-	again, err := preamble([]byte(src))
+	again, err := Preamble([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(again) != string(first) {
 		t.Errorf("the same bytes gave %q and then %q", first, again)
 	}
-	other, err := preamble([]byte(strings.Replace(src, "return 3;", "return 4;", 1)))
+	other, err := Preamble([]byte(strings.Replace(src, "return 3;", "return 4;", 1)))
 	if err != nil {
 		t.Fatal(err)
 	}

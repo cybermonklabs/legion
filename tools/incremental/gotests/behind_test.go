@@ -263,7 +263,7 @@ func TestTheVersionChangesWithWhatMakesARecord(t *testing.T) {
 func TestAnAnalysisThatSearchedTheRepositoryRestsOnItsNames(t *testing.T) {
 	root := project(t)
 	for _, searched := range []string{"", root} {
-		rests, _, err := restsOn(t.Context(), root, &analysis.Binary{Repository: searched})
+		rests, _, err := restsOn(t.Context(), root, &analysis.Binary{Repository: searched}, map[string]string{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -375,7 +375,7 @@ func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
 	if !a.holds(t.Context(), root) {
 		t.Error("git status counts as an edit")
 	}
-	if err := compiles(t.Context(), root, ".", flags{}); err != nil {
+	if err := compiles(t.Context(), root, ".", flags{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !a.holds(t.Context(), root) {

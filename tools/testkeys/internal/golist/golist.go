@@ -39,6 +39,9 @@ import (
 // module's directory, and CPPFlags, CFlags and CXXFlags are those that the package's #cgo lines
 // add.
 //
+// Reads are the files outside the module that the C compiler reads for a package from another module, its own headers among
+// them. The analysis of the binary finds them.
+//
 // Unknown says why the package cannot be analysed as the binary compiles it: it is Own and
 // compiles code that is not Go, or its C code is built with a flag that can bring in a file or a
 // library from outside its module.
@@ -62,6 +65,7 @@ type Package struct {
 	CPPFlags  []string
 	CFlags    []string
 	CXXFlags  []string
+	Reads     []string
 	Unknown   string
 }
 
@@ -307,7 +311,7 @@ func outsideFlag(pkg *Package, p *listed, env map[string]string) string {
 	}
 	for _, flag := range flags {
 		dir, isDir := includeDir(flag, p.Dir)
-		if isDir && p.Module != nil && strings.HasPrefix(dir+string(filepath.Separator), p.Module.Dir+string(filepath.Separator)) || selfContained.MatchString(flag) {
+		if isDir && p.Module != nil && strings.HasPrefix(dir+string(filepath.Separator), p.Module.Dir+string(filepath.Separator)) || selfContained.MatchString(flag) && !strings.HasPrefix(flag, "-fuse-ld=") {
 			continue
 		}
 		return pkg.Path + " builds its C code with " + flag + ", which can bring in what is outside its module"

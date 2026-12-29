@@ -92,7 +92,7 @@ func prepare(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(work)
-	built, err := build(context.Background(), b.Binary, program, root, work, f)
+	built, err := build(context.Background(), b, program, root, work, f)
 	if err != nil {
 		return err
 	}
@@ -103,6 +103,11 @@ func prepare(args []string) error {
 		if same, err = b.same(context.Background(), root, *keep, f); err != nil {
 			return err
 		}
+	}
+	if changed, err := b.compiler.doubted(context.Background(), root, b.settings); err != nil {
+		return err
+	} else if changed != "" {
+		return errors.New(changed)
 	}
 	if !same {
 		return errors.New("a file that the binary is built from changed while it was built")

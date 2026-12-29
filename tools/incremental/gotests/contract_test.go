@@ -14,25 +14,57 @@ import (
 // the name does not, a path can no longer be opened, another reason why a file is missing, a whole path into another
 // checkout, and a change that is taken back while a run goes on.
 
-// compiler makes the C compiler that CC names: it says this version, and defines WORD for all that it compiles.
-type compiler struct{ file, version, word string }
-
-// script is this compiler as a program. Then is what it does once it has linked a test binary.
-func (c compiler) script(then string) string {
-	return fmt.Sprintf(`#!/bin/sh
-case " $* " in *' -### '*) echo "our cc version %s" >&2 ;; esac
-%s -DWORD=%s "$@"
-code=$?
-case " $* " in *"/project.test "*) %s ;; esac
-exit $code
-`, c.version, realCompiler, c.word, then+" :")
-}
+// madeCompiler makes the C compiler that CC names: it says this version, and defines WORD for all that it compiles.
+type madeCompiler struct{ file, version, word string }
 
 const realCompiler = "/usr/bin/cc"
 
-func (c compiler) put(h *host) {
+// starter is that compiler, a program that starts the real one. Then is what it does once it has linked a test binary.
+const starter = `#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int main(int n, char **given) {
+	int links = 0, how = 0;
+	char **args = calloc(n + 2, sizeof *args);
+	args[0] = REAL;
+	args[1] = "-DWORD=" WORD_OF;
+	for (int i = 1; i < n; i++) {
+		size_t long_is = strlen(given[i]), name = strlen("/project.test");
+		if (strcmp(given[i], "-###") == 0) fprintf(stderr, "our cc version " VERSION_OF "\n");
+		if (long_is > name && strcmp(given[i] + long_is - name, "/project.test") == 0) links = 1;
+		args[i + 1] = given[i];
+	}
+	pid_t child = fork();
+	if (child == 0) {
+		execv(args[0], args);
+		_exit(127);
+	}
+	waitpid(child, &how, 0);
+	if (links && system(THEN) != 0) return 126;
+	return WIFEXITED(how) ? WEXITSTATUS(how) : 125;
+}
+`
+
+// put makes the program at that file, as another file in place of an older one, since one that runs cannot be written to.
+func (c madeCompiler) put(h *host, file, then string) {
 	h.t.Helper()
-	h.program(c.file, c.script(""))
+	source := filepath.Join(h.t.TempDir(), "starter.c")
+	if err := os.WriteFile(source, []byte(starter), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	args := []string{"-o", file + ".new", source}
+	for name, text := range map[string]string{"REAL": realCompiler, "VERSION_OF": c.version, "WORD_OF": c.word, "THEN": then + ":"} {
+		args = append(args, fmt.Sprintf("-D%s=%q", name, text))
+	}
+	if out, err := exec.Command(realCompiler, args...).CombinedOutput(); err != nil {
+		h.t.Fatalf("%v\n%s", err, out)
+	}
+	if err := os.Rename(file+".new", file); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 // program writes a program as another file in place of an older one, since one that runs cannot be written to.
@@ -56,10 +88,10 @@ func needsCompiler(t *testing.T) {
 const returnsWord = "static int count(void) { return WORD; }\n"
 
 // withCompiler gives the host this compiler, and the module of withC, whose function returns the compiler's word.
-func withCompiler(c *compiler, version, word string) func(*host) {
+func withCompiler(c *madeCompiler, version, word string) func(*host) {
 	return func(h *host) {
-		*c = compiler{filepath.Join(h.t.TempDir(), "cc"), version, word}
-		c.put(h)
+		*c = madeCompiler{filepath.Join(h.t.TempDir(), "cc"), version, word}
+		c.put(h, c.file, "")
 		h.env = append(h.env, "CC="+c.file)
 		withC(returnsWord)(h)
 	}
@@ -68,7 +100,7 @@ func withCompiler(c *compiler, version, word string) func(*host) {
 // Number 34: the compiler behind CC is another program, and the text of CC is the same.
 func TestDoubtAnotherCompilerBehindTheSameName(t *testing.T) {
 	needsCompiler(t)
-	var cc compiler
+	var cc madeCompiler
 	doubt{
 		files: foreign,
 		env:   []string{"CGO_ENABLED=1"},
@@ -76,14 +108,14 @@ func TestDoubtAnotherCompilerBehindTheSameName(t *testing.T) {
 		test:  "TestForeign",
 		again: true,
 		sees:  editing("p_test.go", "want = 2", "want = 1 << 20"),
-		miss:  func(h *host) { compiler{cc.file, "1.1", "1"}.put(h) },
+		miss:  func(h *host) { madeCompiler{cc.file, "1.1", "1"}.put(h, cc.file, "") },
 	}.run(t)
 }
 
 // The same where only Go's own packages hold C: the analysis then rests on a list of files that is complete.
 func TestDoubtACompilerOfGosOwnPackagesThatFails(t *testing.T) {
 	needsCompiler(t)
-	var cc compiler
+	var cc madeCompiler
 	doubt{
 		files: map[string]string{"p_test.go": "package project\n\nimport (\n\t\"net\"\n\t\"testing\"\n)\n\nfunc TestForeign(t *testing.T) {\n\tif net.ParseIP(\"::1\") == nil {\n\t\tt.Fatal(1)\n\t}\n}\n"},
 		env:   []string{"CGO_ENABLED=1"},
@@ -134,12 +166,12 @@ func TestDoubtACompilerThatComes(t *testing.T) {
 // its older result, and only one that begins from nothing gives the new one. The test runs here all the same.
 func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 	needsCompiler(t)
-	var cc compiler
+	var cc madeCompiler
 	w := watch(t, foreign)
 	w.env = append(w.env, "CGO_ENABLED=1")
 	withCompiler(&cc, "1.2", "2")(w.host)
 	w.settled()
-	compiler{cc.file, "1.2", "1"}.put(w.host)
+	madeCompiler{cc.file, "1.2", "1"}.put(w.host, cc.file, "")
 	w.expect("another compiler that says the same version", "TestForeign")
 	was := w.goTest("TestForeign")
 	w.env = append(w.env, "GOCACHE="+t.TempDir())
@@ -316,25 +348,25 @@ func TestACompilerThatIsAnotherOneOnlyWhileTheTestIsBuilt(t *testing.T) {
 		again bool
 	}{{"until the run has ended", false}, {"until the binary is linked", true}} {
 		t.Run(way.name, func(t *testing.T) {
-			var first compiler
+			var first madeCompiler
 			h := only(t, foreign)
 			h.env = append(h.env, "CGO_ENABLED=1")
 			withCompiler(&first, "1.1", "1")(h)
 			arm, done := h.meanwhile()
 			engine, store := program(t), t.TempDir()
 			back, then := filepath.Join(t.TempDir(), "back"), ""
-			h.program(back, first.script(""))
+			first.put(h, back, "")
 			if way.again {
 				then = fmt.Sprintf("cp -p '%s' '%s.back' && mv '%s.back' '%s';", back, first.file, first.file, first.file)
 			}
-			other := compiler{first.file, "1.2", "2"}
-			h.program(back+".other", other.script(then))
+			other := madeCompiler{first.file, "1.2", "2"}
+			other.put(h, back+".other", then)
 			arm(fmt.Sprintf("cp -p '%s.other' '%s.new' && mv '%s.new' '%s'", back, first.file, first.file, first.file))
 			lines, said, err := h.try("run", engine, store)
 			if err != nil || !done() || !strings.HasPrefix(lines[0], "ran ") {
 				t.Fatalf("the test did not pass with the other compiler (it was there: %t): %v\n%s\n%s", done(), err, strings.Join(lines, "\n"), said)
 			}
-			first.put(h)
+			first.put(h, first.file, "")
 			if now := h.goTest("TestForeign"); now != "FAIL" {
 				t.Fatalf("with the first compiler go test says %s, want FAIL", now)
 			}

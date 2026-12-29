@@ -83,6 +83,13 @@ func main() {
 		}
 		os.Exit(code)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "parent" {
+		if err := showParent(); err != nil {
+			fmt.Fprintln(os.Stderr, "gotests:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "prepare" {
 		if err := prepare(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "gotests:", err)
@@ -255,11 +262,14 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	if err != nil {
 		return err
 	}
-	binary, err := build(ctx, b.Binary, p.rewriter, p.root, work, p.flags)
+	binary, err := build(ctx, b, p.rewriter, p.root, work, p.flags)
 	if err != nil {
 		return err
 	}
-	changed := ""
+	changed, err := b.compiler.doubted(ctx, p.root, b.settings)
+	if err != nil {
+		return err
+	}
 	if same, err := b.same(ctx, p.root, p.keep, p.flags); err != nil {
 		return err
 	} else if !same {

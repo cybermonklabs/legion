@@ -31,6 +31,9 @@ type analysed struct {
 	rests      []question
 	complete   any
 	stamps     map[string]stamp
+	// settings are those of the go command that builds it, and compiler is what compiles the C in it, or nil.
+	settings map[string]string
+	compiler *compiler
 }
 
 // tick is more than the step in which a file's time moves on.
@@ -64,7 +67,7 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 		return nil, err
 	}
 	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", name, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
-	a := &analysed{Binary: b}
+	a := &analysed{Binary: b, settings: set}
 	for _, p := range b.Packages {
 		if p.Path == b.Path {
 			a.place, a.dir = p.Dir, within(root, p.Dir)
@@ -78,12 +81,32 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	if b.Entry, err = readsEntry(b.Packages); err != nil {
 		return nil, err
 	}
-	refused := compiles(ctx, root, b.Path, f)
+	var hidden error
+	if a.compiler, hidden = compilerOf(ctx, root, keep, b, set, f); hidden != nil {
+		b.Unknown = cmp.Or(b.Unknown, hidden.Error())
+	}
+	env, err := a.compiler.apart(set)
+	if err != nil {
+		return nil, err
+	}
+	refused := compiles(ctx, root, b.Path, f, env)
 	if refused != nil {
 		b.Unknown = cmp.Or(b.Unknown, refused.Error())
 	}
-	if a.rests, a.complete, err = restsOn(ctx, root, b); err != nil {
+	if a.rests, a.complete, err = restsOn(ctx, root, b, set); err != nil {
 		return nil, err
+	}
+	if a.compiler != nil {
+		line := "C compiler " + a.compiler.digest()
+		b.Settings, b.Build = append(b.Settings, line), digest(b.Build, line)
+		for _, q := range a.compiler.Rests {
+			if !slices.Contains(a.rests, q) {
+				a.rests = append(a.rests, q)
+			}
+		}
+	}
+	if hidden != nil {
+		a.complete = hidden.Error()
 	}
 	if a.complete != true {
 		return a, nil
@@ -118,8 +141,8 @@ var ofTests = regexp.MustCompile(`(^|[\s'"])--?(bench\w*|cover\w*|cpu|exec|failf
 // compiles says why the compiler refuses the test binary. It refuses more than go/types does, such as a //go:embed where
 // embed is not imported, and then go test runs no test at all. The go command keeps each package that it compiled. It is not
 // to ask git for the state of the tree, which writes a lock file into .git.
-func compiles(ctx context.Context, root, path string, f flags) error {
-	_, err := command(ctx, root, "go", append(append([]string{"list", "-test", "-export", "-buildvcs=false", "-f", `{{""}}`}, f.args()...), path)...)
+func compiles(ctx context.Context, root, path string, f flags, env []string) error {
+	_, err := commandWith(ctx, env, root, "go", append(append([]string{"list", "-test", "-export", "-buildvcs=false", "-f", `{{""}}`}, f.args()...), path)...)
 	return err
 }
 
@@ -169,6 +192,10 @@ func stampOf(info os.FileInfo) stamp {
 		return stamp{}
 	}
 	return stamp{device: uint64(st.Dev), inode: st.Ino, size: st.Size, changed: time.Unix(st.Ctim.Unix())}
+}
+
+func (s stamp) String() string {
+	return fmt.Sprint(s.device, " ", s.inode, " ", s.size, " ", s.changed.UnixNano())
 }
 
 // stamps gives a stamp for each file and directory of these questions, and for what a link at that place
@@ -279,7 +306,7 @@ var elsewhere = []string{"HOME", "XDG_CONFIG_HOME"}
 // not. A file that a build constraint leaves out is on it, because an edit can bring it in, and so is
 // the directory of each package, because a new file can. The files of the module cache and of the standard
 // library are fixed by the sums of go.sum and by the version of Go.
-func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []question, complete any, err error) {
+func restsOn(ctx context.Context, root string, b *analysis.Binary, settings map[string]string) (rests []question, complete any, err error) {
 	seen := map[question]bool{}
 	add := func(kind, name string) {
 		q := question{kind: kind, of: within(root, name)}
@@ -291,9 +318,6 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []ques
 	complete = true
 	for _, p := range b.Packages {
 		if !p.Own {
-			if len(p.CgoFiles) > 0 && !p.Std {
-				complete = p.Path + " compiles C, and the headers that its compiler finds are not listed"
-			}
 			continue
 		}
 		// A go.mod in any directory up to the module's root takes the package out of the module.
@@ -336,10 +360,6 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []ques
 	if os.Getenv("GOWORK") == "" {
 		upwards("go.work")
 	}
-	settings, err := settingsOf(ctx, root)
-	if err != nil {
-		return nil, nil, err
-	}
 	if strings.Contains(settings["GOFLAGS"], "-modfile") {
 		complete = "GOFLAGS names a module file of its own, which is not listed"
 	}
@@ -360,6 +380,10 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []ques
 	}
 	slices.SortFunc(rests, func(x, y question) int { return strings.Compare(x.kind+" "+x.of, y.kind+" "+y.of) })
 	rests = append(rests, question{kind: "program", of: "go"})
+	// Where this program is not there, the go command leaves out all files with C.
+	if cc := strings.Fields(settings["CC"]); len(cc) > 0 {
+		rests = append(rests, question{kind: "program", of: cc[0]})
+	}
 	if b.Repository != "" {
 		rests = append(rests, own(kindNames, b.Repository))
 	}

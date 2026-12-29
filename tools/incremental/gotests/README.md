@@ -44,6 +44,20 @@ That function is known by its symbol, so a binary without symbols that has a con
 
 A test whose package compiles C code of the repository itself is never kept, because the analysis follows Go code alone.
 
+### The compiler
+
+The go command knows a C compiler only by the version that it says, and it looks at no header outside a module.
+So how a binary with C code is built also says which programs the compiler is made of and which headers it reads, all by their content (`compiler.go`).
+When one of them changes, each test of such a binary runs.
+
+The go command's cache can still hold what another compiler of the same version made.
+Where the plug-in finds that, it adds a define that no code reads, `GOTESTS_COMPILER_<digest>` in `CGO_CPPFLAGS`, and the go command compiles all C code of the binary again.
+In every other build there is no such define, so the objects are those of `go test`.
+What another build put into the cache counts as right, as it does for `go test`: after a compiler is replaced by another one that says the same version, an object of the old one stays in use until `go clean -cache`.
+
+A compiler that is a script makes each test of such a binary run each time, and the plug-in names the script: what a script runs and reads stands in its text alone.
+A program that starts the compiler, as `ccache` does, is followed to the one that it starts.
+
 ## A test that takes another way each time
 
 A test that goes by the clock, by chance or by which goroutine is first does not use the same code in each run.
