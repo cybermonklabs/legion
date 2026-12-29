@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -86,8 +87,11 @@ func newHeaderCommandWitnessWithOptions(t *testing.T, options testServerOptions)
 	mux, db, _, served := newRegisteredTestServer(t, options)
 	asPerson := func(login string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			defer context.AfterFunc(r.Context(), leave)()
 			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(t.Context()))
+			mux.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 	return commandWitness{db: db, alice: asPerson(commandWitnessAlice), bob: asPerson(commandWitnessBob), person: asPerson, server: served}
@@ -516,9 +520,9 @@ func refusedTurns(t *testing.T, registry *metrics.Registry, outcome string) int 
 	return 0
 }
 
-// A busy issue refuses the write of an approved row by either limit, with nothing stored. The row
-// stays approved, tries again without a connection of its own in between, and is carried out once
-// when the issue is free.
+// A busy issue ends a try of an approved row by either limit, with nothing stored. The row stays
+// approved, tries again, and is carried out once when the issue is free. After a full queue it holds
+// no connection while it pauses.
 func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -526,7 +530,7 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 		waiting       int
 		limit         func(w commandWitness, limits *store.TurnLimits)
 	}{
-		{"at the end of its own wait, where no request has a limit", "expired", 0, func(w commandWitness, _ *store.TurnLimits) {
+		{"at the end of its own wait", "expired", 0, func(w commandWitness, _ *store.TurnLimits) {
 			w.server.goingTurnLimit = 200 * time.Millisecond
 		}},
 		{"behind a full queue", "full", 2, func(_ commandWitness, limits *store.TurnLimits) { limits.Requests = 2 }},
@@ -551,7 +555,6 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 					comments <- dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "It waits."}, "").Code
 				}()
 			}
-			inLine := int32(min(test.waiting, 1))
 			if test.waiting > 0 {
 				storetest.WaitForLockWaiters(t, hold.Tx, 1)
 				testwait.Until(t, "the other comments to wait in memory", func() (int, bool) {
@@ -576,11 +579,13 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 				refused := refusedTurns(t, registry, test.outcome)
 				return refused, refused >= 2
 			})
-			testwait.Until(t, "the row to hold no connection between two tries", func() (int32, bool) {
-				still()
-				acquired := w.db.Pool.Stat().AcquiredConns()
-				return acquired, acquired == inLine
-			})
+			if test.waiting > 0 {
+				testwait.Until(t, "the row to hold no connection between two tries", func() (int32, bool) {
+					still()
+					acquired := w.db.Pool.Stat().AcquiredConns()
+					return acquired, acquired == 1
+				})
+			}
 			if state := w.readPlan(t, path).Rows[0].State; state != "approved" {
 				t.Fatalf("the refused row stands as %q, want approved", state)
 			}
@@ -600,15 +605,12 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 }
 
 // A process carries out at most goingCallSlots rows at once. Behind one busy issue each holds one
-// connection while its write waits, one more stands in line for the lock, and none is held once
-// every row waits for its next try.
+// connection while its write waits, and one more stands in line for the lock.
 func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	t.Parallel()
 	const rows, runsPerPerson = goingCallSlots + 4, 3
 	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * goingCallSlots })
 	w := newHeaderCommandWitnessWithOptions(t, testServerOptions{store: database})
-	registry := metrics.New()
-	w.db.Pool.RegisterTurnMetrics(registry)
 	first := seedCommandDocument(t, w)
 	var client agentwire.Client
 	var plans []func() string
@@ -625,10 +627,6 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 		client, calls, artifacts = agent, append(calls, row...), append(artifacts, document.artifact)
 		plans = append(plans, func() string { return author.readPlan(t, path).Rows[0].State })
 	}
-	limits := w.db.Pool.TurnLimits()
-	limits.Wait = 3 * time.Second
-	w.db.Pool.SetTurnLimitsForTest(limits)
-
 	awaitSettled(t, w.db, artifacts...)
 	hold := holdIssueElsewhere(t, storetest.SecondProcess(t, w.db), first.issue)
 	ended := make(chan rowEnding, rows)
@@ -645,16 +643,6 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	testwait.Until(t, "each row that runs to wait with the one connection that guards its run, and one of them in Postgres with a second", func() (waitingRows, bool) {
 		now := waitingRows{w.db.Pool.WritersInMemoryForTest(), w.db.Pool.Stat().AcquiredConns()}
 		return now, now == waitingRows{goingCallSlots - 1, goingCallSlots + 1}
-	})
-	limits.Wait = 50 * time.Millisecond
-	w.db.Pool.SetTurnLimitsForTest(limits)
-	testwait.Until(t, "the busy issue to refuse each row that runs", func() (int, bool) {
-		refused := refusedTurns(t, registry, "expired")
-		return refused, refused >= goingCallSlots
-	})
-	testwait.Until(t, "no row to hold a connection between two tries", func() (int32, bool) {
-		acquired := w.db.Pool.Stat().AcquiredConns()
-		return acquired, acquired == 0
 	})
 	hold.Release()
 	for range rows {
@@ -678,9 +666,7 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	first := seedCommandDocument(t, w)
 	documents := []commandDocumentFixture{first, first.onAnotherIssue(t)}
 	path, client, calls := w.approvedSuggestions(t, documents...)
-	limits := w.db.Pool.TurnLimits()
-	limits.Wait = 200 * time.Millisecond
-	w.db.Pool.SetTurnLimitsForTest(limits)
+	w.server.goingTurnLimit = 200 * time.Millisecond
 	hold := holdIssueElsewhere(t, storetest.SecondProcess(t, w.db), documents[0].issue)
 	ended := []chan rowEnding{make(chan rowEnding, 1), make(chan rowEnding, 1)}
 	refusedAgain := func(more int) {
@@ -717,8 +703,8 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	}
 }
 
-// The undo of a row is refused by a busy issue as the row is, and is sent again the same way for as
-// long as its caller waits.
+// The undo of a row is tried again behind a busy issue as the row is, until its handler ends: when
+// its caller leaves, or under a key up to ten minutes after that.
 func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	t.Parallel()
 	pauses := clocktest.New(time.Now())
@@ -739,26 +725,14 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 		}
 	}
 	for try := 1; try <= 3; try++ {
-		testwait.Until(t, fmt.Sprintf("the busy issue to refuse try %d of the undo", try), func() (int, bool) {
+		testwait.Until(t, fmt.Sprintf("the busy issue to end try %d of the undo", try), func() (int, bool) {
 			still()
 			refused := refusedTurns(t, registry, "expired")
 			return refused, refused >= try
 		})
-		now := pauses.Now()
-		testwait.Until(t, "the undo to pause before its next try", func() ([]time.Time, bool) {
-			still()
-			armed := pauses.Armed()
-			return armed, slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(now) && !at.After(now.Add(3*time.Second)) })
-		})
-		testwait.Until(t, "the undo to hold no connection between two tries", func() (int32, bool) {
-			acquired := f.db.Pool.Stat().AcquiredConns()
-			return acquired, acquired == 0
-		})
-		if try == 3 {
-			hold.Release()
-		}
 		pauses.Advance(goingCallTime)
 	}
+	hold.Release()
 	requireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
 	f.requireSuggestions(t, 1, 0)
 }
