@@ -12,8 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/eventline"
 )
 
 var fixtureConns sync.Map
@@ -54,7 +52,8 @@ func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamCon
 	if !ok {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, mode)
+	owner := clientOwning(conn)
+	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, mode)
 }
 
 func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {
@@ -81,9 +80,7 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		if err != nil {
 			return jetstream.StreamConfig{}, namedOn(ctx, conn, err)
 		}
-		config, err := servedStreamConfig(answer.Data)
-		eventline.APIError("ServedStreamConfig", "STREAM.INFO", err)
-		return config, err
+		return servedStreamConfig(answer.Data)
 	})
 }
 

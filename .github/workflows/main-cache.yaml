@@ -552,7 +552,7 @@ jobs:
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
             "--repository_cache=$BAZEL_REPOSITORY_CACHE"
-            --jobs=64)
+            --jobs=100)
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
@@ -579,14 +579,20 @@ jobs:
           if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
+            # The Go workspace guard is a medium test, which the small tests' size filter leaves out.
+            if grep -qxE '(@{0,2}//bazel/go:check_go_work_sum|//\.\.\.)' "$selected"; then
+              phases=(test-build test guard build)
+            fi
           fi
           result=0
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
-              # This build has no event file, because bazel test builds a failed part again and reports it.
               ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only --test_tag_filters=-manual \
-                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env || status=$?
+                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+                --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
+              # bazel test repeats this build's events, except a failure that does not come back.
+              if [[ $status == 0 ]]; then rm -f -- "$BEP_DIR/test-build.json"; fi
               # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
               rm -f -- "$RUNNER_TEMP/ci-build-and-test/build.exit"
             elif [[ $phase == build ]]; then
@@ -594,6 +600,12 @@ jobs:
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
+            elif [[ $phase == guard ]]; then
+              # The deadline inventory reads only a command that starts with bazel.
+              export ci_bazel_phase=guard
+              bazel test "${bazel_flags[@]}" //bazel/go:check_go_work_sum --build_tests_only --test_tag_filters=-manual \
+                --test_timeout=60,300,900,4200 --build_event_json_file="$BEP_DIR/go-work-sum-bep.json" || status=$?
+              unset ci_bazel_phase
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
@@ -623,6 +635,11 @@ jobs:
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+          # Bazel can outlive the step above, and the clean-up below can make it report false failures.
+          # So the record of a stopped command counts only the events that are in its file now.
+          for events in test-build bep build; do
+            stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
+          done
           df -B1 /
 
       - name: Stop isolated test Docker
@@ -667,7 +684,7 @@ jobs:
           from urllib.parse import unquote, urlsplit
 
           dest = Path(os.environ['BEP_DIR'])
-          testlogs = Path(os.environ['TESTLOGS']).resolve()
+          outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
           reports = {'test.log', 'test.xml'}
           cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
 
@@ -676,26 +693,34 @@ jobs:
               if not match:
                   return False
               digest, size = match.groups()
-              cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
               report.parent.mkdir(parents=True, exist_ok=True)
               partial = report.with_suffix('.part')
-              try:
-                  cache.request('GET', f'/cas/{digest}')
-                  with cache.getresponse() as response:
-                      if response.status != 200:
-                          print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
-                          return False
-                      with partial.open('wb') as output:
-                          shutil.copyfileobj(response, output)
-                  with partial.open('rb') as output:
-                      actual = hashlib.file_digest(output, 'sha256').hexdigest()
-                  if partial.stat().st_size != int(size) or actual != digest:
-                      raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
-                  partial.replace(report)
-                  return True
-              finally:
-                  cache.close()
-                  partial.unlink(missing_ok=True)
+              for retry in (True, False):
+                  cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+                  try:
+                      try:
+                          cache.request('GET', f'/cas/{digest}')
+                          response = cache.getresponse()
+                      except TimeoutError as error:
+                          if not retry:
+                              error.add_note(f'Bazel cache timed out fetching {report.relative_to(dest)} ({digest})')
+                              raise
+                          continue
+                      with response:
+                          if response.status != 200:
+                              print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
+                              return False
+                          with partial.open('wb') as output:
+                              shutil.copyfileobj(response, output)
+                      with partial.open('rb') as output:
+                          actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                      if partial.stat().st_size != int(size) or actual != digest:
+                          raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                      partial.replace(report)
+                      return True
+                  finally:
+                      cache.close()
+                      partial.unlink(missing_ok=True)
 
           def report_key(identity):
               return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))
@@ -733,9 +758,7 @@ jobs:
               if (not label.startswith('//') or not sep or not target
                   or relative.is_absolute() or '..' in relative.parts):
                   return
-              logs = (testlogs / relative).resolve()
-              if not logs.is_relative_to(testlogs):
-                  return
+              logs = ('testlogs', *relative.parts)
               failed_attempt = label in failed or result.get('status') != 'PASSED'
               root = dest / ('failed-tests' if failed_attempt else 'test-reports')
               run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
@@ -756,7 +779,8 @@ jobs:
                   copied = False
                   if parsed.scheme == 'file' and not parsed.netloc:
                       source = Path(unquote(parsed.path)).resolve()
-                      if source.is_relative_to(logs) and source.is_file():
+                      # A test that sets its own build options has its logs in another configuration's folder.
+                      if source.is_relative_to(outputs) and source.relative_to(outputs).parts[1:len(logs) + 1] == logs and source.is_file():
                           report.parent.mkdir(parents=True, exist_ok=True)
                           shutil.copyfile(source, report)
                           copied = True
@@ -772,6 +796,25 @@ jobs:
               xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
           (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')
           PY
+
+      - name: Check for slow test cases
+        if: always()
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" ]]; then
+            echo 'No test phase ran, so this step times no case.'
+            exit 0
+          fi
+          # The base's script judges, so a change cannot edit the script that judges it.
+          script=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/slow_tests.py)
+          if [[ -z "$script" ]]; then
+            echo '::notice::The comparison base has no bazel/slow_tests.py, so this step times no case.'
+            exit 0
+          fi
+          git show "$LEGION_BASE_SHA:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
+          python3 -I "$RUNNER_TEMP/slow_tests.py" cases --bep "$RUNNER_TEMP/bazel-bep/bep.json" \
+            --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
       - name: Check for runner out-of-memory kills
         if: always()

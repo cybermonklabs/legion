@@ -1,13 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,7 +14,10 @@ function makeTree(name: string): string {
   const dir = mkdtempSync(join(tmpdir(), `sleep-rule-regression-${name}-`));
   mkdirSync(join(dir, "packages", "test-fixtures", "sleep-rule"), { recursive: true });
   for (const file of RULE_FILES) {
-    copyFileSync(join(RULE_DIR, file), join(dir, "packages", "test-fixtures", "sleep-rule", file));
+    writeFileSync(
+      join(dir, "packages", "test-fixtures", "sleep-rule", file),
+      readFileSync(join(RULE_DIR, file))
+    );
   }
   symlinkSync(FIXTURES_NM, join(dir, "node_modules"));
   return dir;

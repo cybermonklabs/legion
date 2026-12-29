@@ -369,6 +369,8 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.Zero(t, code, out)
 		require.Equal(t, login.username, owner("dispatch"))
 		require.Equal(t, "vector", r.sql(t, "dispatch", "SELECT extname FROM pg_extension WHERE extname = 'vector'"))
+		require.Equal(t, "f", r.sql(t, "postgres", "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'dispatch_reader'"),
+			"the bootstrap makes the read role, which cannot log in")
 		require.Equal(t, "public", r.sql(t, "dispatch", "SELECT extnamespace::regnamespace FROM pg_extension WHERE extname = 'vector'"))
 		require.NotContains(t, out, "pg_textsearch", "the server offers it and does not load it")
 		acl := r.sql(t, "postgres", "SELECT datacl::text FROM pg_database WHERE datname = 'dispatch'")

@@ -68,6 +68,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	})
 	if hasIntakes {
+		projections := delivery.NewProjectionTimer(state.met)
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
@@ -75,11 +76,24 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopIntakes := func() {}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		if runner.allows(jobDeliveryIntakes) {
-			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
+			stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+				Connect:      connectIntake,
+				Pool:         database.Pool,
+				Leases:       leases.deliveryIntakes,
+				GitHub:       appCtx.GitHub(),
+				Broker:       broker,
+				SettingsWake: settingsWake,
+				Pushes:       appCtx.Architecture(),
+				Attributor:   attributor,
+				WindowRepos:  boot.MergeWindowRepos,
+				WindowCI:     state.windowRecords,
+				Cancels:      boot.MergeGroupCancels,
+				Projections:  projections,
+			},
 				takeDeadline,
 				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
 				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
-				delivery.WithIntakeLimits(state.intakeLimits))
+			)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				cancel()
@@ -110,7 +124,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			connectCIIntake := func(name string) (*bus.Client, error) {
 				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
 			}
-			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
+			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID, Projections: projections}
 			stop, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, leases.ciIntake, state.met, window)
 			if err != nil {
 				slog.Error("dispatch: connect the CI intake to NATS", "error", err)

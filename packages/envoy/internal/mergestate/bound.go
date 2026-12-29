@@ -3,13 +3,11 @@ package mergestate
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -98,16 +96,5 @@ func Open(ctx context.Context, client Connection, replicas int) error {
 	if err != nil {
 		return err
 	}
-	info, err := client.JS().StreamInfo("KV_"+bus.MergeStateBucket, nats.Context(ctx))
-	eventline.APIError("Open", "STREAM.INFO", err)
-	if err != nil {
-		return fmt.Errorf("read merge-state retention: %w", err)
-	}
-	if info.Config.MaxAge != 0 {
-		config := info.Config
-		config.MaxAge = 0
-		_, err = client.JS().UpdateStream(&config, nats.Context(ctx))
-		eventline.APIError("Open", "STREAM.UPDATE", err)
-	}
-	return err
+	return bus.ClearKeyValueMaxAge(ctx, client.Connection(), client.JS(), bus.MergeStateBucket)
 }

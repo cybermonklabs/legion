@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -115,9 +114,13 @@ type CIIntake struct {
 	epoch     atomic.Int64
 	gone      atomic.Bool
 	replaying bool
-	backoff   time.Duration
-	working   sync.WaitGroup
-	open      ciOpenMessages
+	// replayAfter is when the replay may try a batch again after a try failed
+	// (ciIntakeTuning.replayRetryPause); zero after a try that did not fail.
+	replayAfter time.Time
+	backoff     time.Duration
+	working     sync.WaitGroup
+	open        ciOpenMessages
+	openHeads   openHeadMarks
 
 	heldMu  sync.Mutex
 	held    map[uint64]bool
@@ -138,6 +141,7 @@ func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, lea
 	intake := &CIIntake{
 		tuning: tuning, nats: client, pool: pool, leases: leases, registry: registry, holder: uuid.New(),
 		stream: stream, durable: durable, positionKey: positionKey, held: map[uint64]bool{}, pending: map[uint64][]func(cievents.HeldMessage){},
+		openHeads: openHeadMarks{pool: pool, log: tuning.log.With("durable", durable), intake: "dispatch ci intake"},
 	}
 	if durable == bus.DispatchCIDurable {
 		intake.replayer = cievents.NewReplayer(registry, intake.publishReplay)
@@ -153,8 +157,10 @@ func ciIntakeWindowFailures(met *metrics.Registry) *metrics.Counter {
 // Run binds the durable and delivers from it while this process holds its hold, until ctx ends: it
 // tries every bindEvery, waiting for a durable the hub does not hold yet, and stands by while
 // another process holds the hold. Once ctx ends it waits, up to the stop's budget, for the held
-// work it started, under the hold, before it releases it (awaitHeldWork).
+// work it started, under the hold, before it releases it (awaitHeldWork). It returns once the
+// marking its bind started has ended (openHeadMarks), so no marking outlives the caller's pool.
 func (c *CIIntake) Run(ctx context.Context) {
+	defer c.openHeads.running.Wait()
 	for {
 		hold := c.bind(ctx)
 		if hold == nil {
@@ -228,16 +234,6 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.releaseNow(hold)
 		return nil
 	}
-	if c.replayer != nil {
-		marking, cancelMark := context.WithTimeout(ctx, takeOverCallTimeout)
-		err = cievents.MarkOpenHeadsOwed(marking, c.pool)
-		cancelMark()
-		if err != nil {
-			c.tuning.log.Error("dispatch ci intake: mark the open heads owed", "error", err)
-			c.releaseNow(hold)
-			return nil
-		}
-	}
 	c.gone.Store(false)
 	if err := c.watch(ctx); err != nil {
 		c.tuning.log.Error("dispatch ci intake: the bind's watch", "error", err)
@@ -257,6 +253,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	}
 	c.replaying = true
 	c.metrics.bound.Set(1)
+	c.openHeads.start(ctx, hold)
 	return hold
 }
 
@@ -266,6 +263,12 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		return err
 	}
 	if c.stream != bus.Stream {
+		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
+		_, err = c.nats.CIStreamInfo(bounded, c.stream)
+		cancel()
+		if err != nil {
+			return err
+		}
 		if !state.Exists {
 			return errCIDurableGone
 		}
@@ -393,11 +396,8 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
-		if hook := c.tuning.afterFetch.Load(); hook != nil {
-			(*hook)(delivering, len(messages), err)
-		}
 		if delivering.Err() != nil {
-			c.handBack(messages)
+			handBack(messages)
 			return
 		}
 		failed := err != nil
@@ -415,13 +415,13 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				if delivering.Err() == nil {
 					c.tuning.log.Error("dispatch ci intake: check the durable and the stream", "error", err)
 				}
-				c.handBack(messages)
+				handBack(messages)
 				c.pause(delivering)
 				return
 			}
 			stale = false
 			if c.epoch.Load() != epoch {
-				c.handBack(messages)
+				handBack(messages)
 				messages = nil
 				lastConsumerSeq = 0
 			}
@@ -441,7 +441,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 			}
 			c.checkParked(delivering, len(messages) > 0)
 		}
-		if c.replaying && delivering.Err() == nil {
+		if c.replaying && delivering.Err() == nil && !c.tuning.now().Before(c.replayAfter) {
 			c.replayBatch(delivering)
 		}
 		if hook := c.tuning.fetched.Load(); hook != nil {
@@ -453,45 +453,10 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	}
 }
 
-func (c *CIIntake) handBack(messages []bus.CIMessage) {
+func handBack(messages []bus.CIMessage) {
 	for _, msg := range messages {
-		_ = c.nak(msg)
+		_ = msg.Nak()
 	}
-}
-
-func (c *CIIntake) handBackOpen(messages []bus.CIMessage) {
-	for _, msg := range messages {
-		_ = c.nak(msg)
-		c.open.settled(msg.StreamSeq, settledHandedBack)
-	}
-}
-
-func (c *CIIntake) ack(msg bus.CIMessage, outcome eventline.AckOutcome) error {
-	if err := msg.Ack(); err != nil {
-		return err
-	}
-	c.writeAnswer(msg, outcome)
-	return nil
-}
-
-func (c *CIIntake) nak(msg bus.CIMessage) error {
-	if err := msg.Nak(); err != nil {
-		return err
-	}
-	c.writeAnswer(msg, eventline.AckNak)
-	return nil
-}
-
-func (c *CIIntake) nakWithDelay(msg bus.CIMessage, delay time.Duration) error {
-	if err := msg.NakWithDelay(delay); err != nil {
-		return err
-	}
-	c.writeAnswer(msg, eventline.AckNak)
-	return nil
-}
-
-func (c *CIIntake) writeAnswer(msg bus.CIMessage, outcome eventline.AckOutcome) {
-	eventline.NewDurableAck(c.durable, msg.Subject, msg.Metadata(), outcome).Write()
 }
 
 func (c *CIIntake) pause(ctx context.Context) {
@@ -518,14 +483,20 @@ func (c *CIIntake) checkParked(ctx context.Context, starts bool) {
 	}
 }
 
+// replayBatch replays one batch of the due parked rows. A batch that fails, as one a row's lock
+// conflict rolls back, is tried again after the next fetch that comes no sooner than
+// replayRetryPause after the failure: a fetch that brings messages returns at once, so without the
+// pause a row that conflicts on every try would roll a batch back after every fetch.
 func (c *CIIntake) replayBatch(ctx context.Context) {
 	outcome, err := c.replayer.Batch(ctx, c.pool, c.tuning.now())
 	if err != nil {
 		if ctx.Err() == nil {
-			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err)
+			c.replayAfter = c.tuning.now().Add(c.tuning.replayRetryPause)
+			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err, "next_try_after", c.replayAfter)
 		}
 		return
 	}
+	c.replayAfter = time.Time{}
 	if outcome.Rows < cievents.ReplayBatchSize {
 		c.replaying = false
 		c.checkParked(ctx, true)
@@ -575,10 +546,16 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 		inFlight[msg.StreamSeq] = msg.Published
 	}
 	c.open.fetched(inFlight)
-	if err := c.recordFetch(ctx, epoch, newestSeq, newest, oldest); err != nil {
+	if err := recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest); err != nil {
 		c.tuning.log.Error("dispatch ci intake: record the fetch", "error", err)
-		c.handBackOpen(batch)
-		c.handBackOpen(alone)
+		for _, msg := range batch {
+			_ = msg.Nak()
+			c.open.settled(msg.StreamSeq, settledHandedBack)
+		}
+		for _, msg := range alone {
+			_ = msg.Nak()
+			c.open.settled(msg.StreamSeq, settledHandedBack)
+		}
 		c.pause(ctx)
 		return
 	}
@@ -590,25 +567,18 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 	}
 }
 
-func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	if hook := c.tuning.beforeFetchRecord.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
-			return err
-		}
-	}
-	return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
-}
-
 func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMessage, alone bool) {
 	began := time.Now()
 	raws := make([]cievents.Raw, len(messages))
 	var newestSeq uint64
 	var newest time.Time
+	now := c.tuning.now()
 	for i, msg := range messages {
 		seq := msg.StreamSeq
 		raws[i] = cievents.Raw{
 			Stream: c.stream, Subject: msg.Subject, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
-			CanHold: c.canHold,
+			CanHold:          c.canHold,
+			ParkLockConflict: alone && now.Sub(msg.Published) >= ciConflictParkAge,
 			Hold: func(id, effect string, work func(cievents.HeldMessage)) {
 				c.registerHold(seq, func(h cievents.HeldMessage) { work(c.claimSettled(h, id, effect)) })
 			},
@@ -624,7 +594,10 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 		if ctx.Err() == nil {
 			c.tuning.log.Error("dispatch ci intake: a batch failed; it is handed back", "messages", len(messages), "error", err)
 		}
-		c.handBackOpen(messages)
+		for _, msg := range messages {
+			_ = msg.Nak()
+			c.open.settled(msg.StreamSeq, settledHandedBack)
+		}
 		c.pause(ctx)
 		return
 	}
@@ -671,7 +644,11 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 			return nil, err
 		}
 	}
-	return results, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	c.window.Projections.committed(ciProjectionEvent, projectionCheckStatesOwed, oldestOwing(raws, results), time.Now())
+	return results, nil
 }
 
 const ciRefused = "dispatch ci intake: refused a message outside the CI subjects"
@@ -710,22 +687,13 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 		c.startHold(msg, result.Kind)
 	case cievents.HandBackLater:
 		c.forgetPending(msg.StreamSeq)
-		_ = c.nakWithDelay(msg, c.tuning.retryLaterDelay)
+		_ = msg.NakWithDelay(c.tuning.retryLaterDelay)
 		c.open.settled(msg.StreamSeq, settledHandedBack)
 	default:
 		c.forgetPending(msg.StreamSeq)
-		_ = c.ack(msg, ciAckOutcome(result))
+		_ = msg.Ack()
 		c.open.settled(msg.StreamSeq, settledAcknowledged)
 	}
-}
-
-func ciAckOutcome(result cievents.Result) eventline.AckOutcome {
-	switch {
-	case result.Parked == cievents.ParkedPoison, result.Parked == cievents.ParkedUndecodable,
-		result.Refused == cievents.RefusedSubject, result.Refused == cievents.RefusedReceipt:
-		return eventline.AckGiveUp
-	}
-	return eventline.AckAck
 }
 
 func (c *CIIntake) canHold() bool {
@@ -759,7 +727,7 @@ func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 		Ack: func() error {
 			defer end()
 			c.open.released(msg.StreamSeq, false)
-			err := c.ack(msg, eventline.AckAck)
+			err := msg.Ack()
 			if err == nil {
 				counted.Do(func() { c.metrics.applied.Inc([2]string{"kind", kind}) })
 			}
@@ -768,7 +736,7 @@ func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 		NakWithDelay: func(delay time.Duration) error {
 			defer end()
 			c.open.released(msg.StreamSeq, true)
-			return c.nakWithDelay(msg, delay)
+			return msg.NakWithDelay(delay)
 		},
 		InProgress: msg.InProgress,
 		StreamSeq:  msg.StreamSeq,

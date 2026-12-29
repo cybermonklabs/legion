@@ -21,7 +21,7 @@ func TestAPublishAtOwnerLockProtocolZeroIsRefused(t *testing.T) {
 		t.Fatalf("publish with this build's owner-lock protocol: %v", err)
 	}
 
-	const refusal = "dashboard_builds refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
+	const refusal = "dashboard_builds refuses owner-lock protocol 0; use legion-envoy-v51.5.9 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
 	const insert = `insert into dashboard_builds (build, entry, commit) values ($1, $2, $3)`
 	for _, row := range []struct {
 		name, build, sql string

@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -416,7 +418,7 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx, roles.All)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay) to end once the test's lifetime ended", background.Wait)
 	})
@@ -466,13 +468,13 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 
 type testPeople struct {
 	*peoplestore.PgPeopleStore
-	database *store.Store
+	pool *store.Pool
 }
 
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
-	database := storetest.Open(t)
-	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil), database: database}
+	pool := storetest.Open(t).Pool
+	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
 }
 
 type currentSessions struct{}
@@ -511,18 +513,18 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 	return pool
 }
 
-func signInRouter(t *testing.T, boot bootConfig, people testPeople) http.Handler {
+func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
 	return signInRouterOn(t, boot, people, nil)
 }
 
-func signInRouterOn(t *testing.T, boot bootConfig, people testPeople, cache *identity.Cache) http.Handler {
+func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
 	t.Helper()
 	flow := signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t)))
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: people.database, IdentityCache: cache})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
 }
 
 func startSignIn(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
@@ -587,7 +589,7 @@ func ageConfirmation(t *testing.T, people testPeople, email string) {
 	if err != nil || !found || membership.RefreshToken == "" {
 		t.Fatalf("the membership of %s: %+v, found %t, %v; want a refresh token", email, membership, found, err)
 	}
-	if _, err := people.database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, email); err != nil {
+	if _, err := people.pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, email); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -616,14 +618,14 @@ const localNATS = "nats://127.0.0.1:1"
 
 var settingReaderCases = map[string]func(t *testing.T){}
 
-func declareSettingReaderCases(cases map[string]func(t *testing.T)) map[string]func(t *testing.T) {
+func declareSettingReaderCases(cases map[string]func(t *testing.T)) bool {
 	for name, test := range cases {
 		if _, found := settingReaderCases[name]; found {
 			panic("duplicate reader test for " + name)
 		}
 		settingReaderCases[name] = test
 	}
-	return cases
+	return true
 }
 
 func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, error) {
@@ -633,24 +635,8 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 
 //nolint:paralleltest
 func TestSettingsReachTheirReaders(t *testing.T) {
-	remaining := maps.Clone(settingReaderCases)
-	for _, cases := range []map[string]func(*testing.T){
-		authSettingReaderCases,
-		identitySettingReaderCases,
-		localSettingReaderCases,
-		projectSettingReaderCases,
-	} {
-		for name := range cases {
-			delete(remaining, name)
-		}
-	}
-	runSettingReaderCases(t, remaining)
-}
-
-func runSettingReaderCases(t *testing.T, cases map[string]func(*testing.T)) {
-	t.Helper()
-	for _, name := range slices.Sorted(maps.Keys(cases)) {
-		t.Run(name, cases[name])
+	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
+		t.Run(name, settingReaderCases[name])
 	}
 }
 
@@ -779,9 +765,8 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 			t.Errorf("unset: Dispatch refused its start without naming %q:\n%s", named, output)
 		}
 	}
-	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"},
-	})
+	withFallback := dispatchOptions{Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"}}
+	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
 	served.waitHealthy(t)
 	var owner string
 	if err := database.Pool.QueryRow(ctx, `select owner from projects where key = 'STRAY'`).Scan(&owner); err != nil || owner != "operator@example.com" {
@@ -805,6 +790,17 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
 			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",
 			appended, actor, payload, records, recordOwner, want)
+	}
+	const granted = events.CommittedMetric + `{type="project.access_changed"}`
+	if count := metricSample(t, string(served.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 1 {
+		t.Errorf("the boot that granted STRAY an owner counted %v under %s, want 1", count, granted)
+	}
+	served.Terminate(t)
+	served.WaitExit(t, "SIGTERM")
+	again := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
+	again.waitHealthy(t)
+	if count := metricSample(t, string(again.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 0 {
+		t.Errorf("a boot with no ownerless project counted %v under %s, want none", count, granted)
 	}
 }
 
@@ -903,6 +899,7 @@ func answersSharedToken(response *httptest.ResponseRecorder) bool {
 func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 	var logged cmdtest.LockedBuffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	t.Cleanup(accesslog.SetOutput(&logged))
 	previousTokenLines := func() []map[string]any {
 		t.Helper()
 		var lines []map[string]any

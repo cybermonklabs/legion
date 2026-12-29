@@ -334,7 +334,7 @@ poll_sleep=
 deadline=$((SECONDS + 30))
 while ((SECONDS < deadline)); do
   for pid in "$job" $(pgrep -P "$job" || true); do
-    poll_sleep=$(pgrep -P "$pid" -x sleep) && break 2
+    poll_sleep=$(pgrep -P "$pid" -x sleep | sort -un) && [[ -n "$poll_sleep" ]] && break 2
   done
   sleep 0.1
 done
@@ -342,7 +342,7 @@ if [[ -z "$poll_sleep" ]]; then
   tree=()
   descendants() {
     local pid=$1 child
-    for child in $(pgrep -P "$pid" || true); do
+    for child in $(pgrep -P "$pid" | sort -un || true); do
       descendants "$child"
       tree+=("$child")
     done
@@ -367,7 +367,7 @@ if [[ -z "$poll_sleep" ]]; then
   ((${#alive[@]} == 0)) || left=" (and the give-up left process(es) ${alive[*]} running)"
   fail "UNKNOWN: the deployer reached no poll within 30 s, so its stop was not judged$left; its output: $(<"$root/poll.out")"
 fi
-deployer=$(ps -o ppid= -p "$poll_sleep" | tr -d ' ')
+deployer=$(ps -o ppid= -p "$poll_sleep" | sort -un | tr -d ' ')
 kill -TERM "$deployer"
 stopped=false
 termed=$SECONDS

@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -35,16 +34,17 @@ func (s *heldState) State(ctx context.Context, _ pgx.Tx) (api.State, []supervise
 	return api.State{}, nil, ctx.Err()
 }
 
-func (s *heldState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	return s.State(ctx, tx)
+func (s *heldState) Record(ctx context.Context, tx pgx.Tx, _ string) (api.State, error) {
+	state, _, err := s.State(ctx, tx)
+	return state, err
 }
 
-func (s *heldState) ObservedState(ctx context.Context, _ pgx.Tx) (api.State, []supervise.Claim, error) {
+func (s *heldState) ObservedState(ctx context.Context, _ pgx.Tx) (api.State, error) {
 	if !s.held.Load() {
-		return api.State{}, nil, nil
+		return api.State{}, nil
 	}
 	<-ctx.Done()
-	return api.State{}, nil, ctx.Err()
+	return api.State{}, ctx.Err()
 }
 
 func (*heldState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  If Dispatch cannot read CI, it keeps the last published check state and retries. The results
+  routes still report the failure when read. A new run reference produces an event even when
+  its verdict stays the same. A reset of the event log publishes no state again.
+
+  The merge window rereads a result that depends on CI, unless it can tell that the CI records
+  behind it did not change. Before it merges a pull request whose checks depend on CI, the bot
+  reads that evidence again. After a failed read of an issue's results, the window tries again by
+  itself: 5 seconds after the pass ends at first, and at most a minute, or once a longer hold on
+  new check tokens ends.
+time: 2026-12-24T23:34:43Z
+custom:
+  Issue: INFRA-9939

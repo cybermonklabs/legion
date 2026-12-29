@@ -14,7 +14,7 @@ import (
 
 var movedStores = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_interests",
-	"KV_envoy_role_leases", "KV_envoy_context_records", "ENVOY_CI_EVENTS",
+	"KV_envoy_role_leases", "KV_envoy_context_records", "KV_envoy_session_marks", "ENVOY_CI_EVENTS",
 }
 
 func moveSourceRows(store string) []string {
@@ -88,16 +88,19 @@ func TestTheMovedStoreRowsAreHeldOnly(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)
 	grants["Operator(paused)"] = natsgrant.Operator("paused")
-	for name, grant := range grants {
-		if heldOperator(name) {
-			continue
-		}
-		for _, store := range movedStores {
+	for _, store := range movedStores {
+		t.Run(store, func(t *testing.T) {
+			t.Parallel()
 			rows := slices.Concat(natsgrant.MoveSourceRows(store), natsgrant.MoveDestinationRows(store), natsgrant.GlobalSourceMoveRows([]string{store}))
-			for _, row := range rows {
-				require.False(t, serverPublishes(grant, literal(row)), "%s publishes %s's move row %q", name, store, row)
+			for name, grant := range grants {
+				if heldOperator(name) {
+					continue
+				}
+				for _, row := range rows {
+					require.False(t, serverPublishes(grant, literal(row)), "%s publishes %s's move row %q", name, store, row)
+				}
 			}
-		}
+		})
 	}
 }
 

@@ -48,8 +48,8 @@ package api
 // confirmation refuses of the issue. `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record`
 // serve each issue that holds a record with `podReleaseRecords`, the same view, read in the state's
 // own snapshot. A caller below this entry's contract is served every issue without it: this
-// entry's row of `bands` (withoutPodReleaseRecords), which follows the contract the caller states,
-// else its pod's highest. The skew: a client older than this entry never calls the routes; a daemon
+// entry's row of `bands` (withoutPodReleaseRecords), which follows the contract the caller states.
+// The skew: a client older than this entry never calls the routes; a daemon
 // older than it answers each route 404 `no route`, and the `legion` tool's confirm_pod_release says
 // that the daemon does not know the operation and recorded nothing. The records are the tables of
 // migration `20261207034849_workspace_no_reader`, which is no part of this number.

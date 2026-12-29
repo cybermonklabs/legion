@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -351,7 +352,7 @@ func TestAListenerDecidesTheDeletesItsCallsFinishFromItsConsumerNamingsStart(t *
 	finished := newFinishedDeletes(ctx, rig.deps.consumers, rig.deps.sessions)
 	t.Cleanup(finished.running.Wait)
 	converted := func(err error) { t.Errorf("the fresh naming mode stopped the listener: %v", err) }
-	if err := startConsumerNaming(false, rig.deps.consumers.consumers, finished, rig.deps.client, metrics.New(), rig.harness.config.logger, converted); err != nil {
+	if err := startConsumerNaming(config.Service{}, rig.deps.consumers.consumers, finished, rig.deps.client, metrics.New(), rig.harness.config.logger, converted); err != nil {
 		t.Fatalf("start the consumer naming: %v", err)
 	}
 	const lapsing = "ses_finished_after_naming"
@@ -382,7 +383,7 @@ func TestAFloorReadThatFinishesALapsedSessionsDeleteWritesOneLapsedLine(t *testi
 	finished := newFinishedDeletes(ctx, rig.deps.consumers, rig.deps.sessions)
 	t.Cleanup(finished.running.Wait)
 	converted := func(err error) { t.Errorf("the fresh naming mode stopped the listener: %v", err) }
-	if err := startConsumerNaming(false, rig.deps.consumers.consumers, finished, rig.deps.client, metrics.New(), rig.harness.config.logger, converted); err != nil {
+	if err := startConsumerNaming(config.Service{}, rig.deps.consumers.consumers, finished, rig.deps.client, metrics.New(), rig.harness.config.logger, converted); err != nil {
 		t.Fatalf("start the consumer naming: %v", err)
 	}
 	const lapsing = "ses_finished_by_floor_read"

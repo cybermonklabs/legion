@@ -102,7 +102,6 @@ func (r *recordsRig) startEdge(t *testing.T, machine, replica string) *recordsLi
 		EnvBrokerAccountTokenFile + "=" + r.account,
 		EnvPublicURL + "=" + listenerBrokerOrigin,
 		"ENVOY_INSTANCE_ID=" + replica,
-		config.RelayLogEnvVar + "=1",
 	}})
 	return startRecordsListener(t, started, machine, replica)
 }

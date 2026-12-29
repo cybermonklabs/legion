@@ -1,4 +1,4 @@
-import { TradeRetryingError } from "@legion/cipher-client/token-errors";
+import { isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
   AcceptedMessageDelivery,
   AcceptSuggestionResponse,
@@ -161,10 +161,12 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
+  ArtifactV2,
   IssueTreeRead,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
+  PageOfArtifactV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -183,6 +185,7 @@ import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
+import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
@@ -218,6 +221,20 @@ export interface AcceptedCommentDelivery {
   readonly accepted_at?: string;
 }
 
+export interface DirectReplyInput {
+  readonly actor: Actor;
+  readonly attempt: number;
+  readonly body: string;
+}
+
+export interface DirectReplyRead {
+  readonly id: string;
+  readonly body: string;
+  readonly reply_to: string | null;
+  readonly answers?: string | null;
+  readonly duplicate?: boolean;
+}
+
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -227,6 +244,7 @@ type RefusalMember = "candidates" | "changed" | "current" | "hint" | "issues" | 
 type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceErrorShape[Member] } & {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
   readonly deleteCount: DispatchServiceErrorShape["delete_count"];
+  readonly queryKey: string | undefined;
 };
 
 export class DispatchServiceError extends Error {
@@ -239,6 +257,7 @@ export class DispatchServiceError extends Error {
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
+  readonly queryKey: string | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -261,6 +280,7 @@ export class DispatchServiceError extends Error {
     this.changed = details.changed;
     this.unguardedBlocks = details.unguardedBlocks;
     this.deleteCount = details.deleteCount;
+    this.queryKey = details.queryKey;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -458,8 +478,8 @@ export class DispatchAnswerNotKeptError extends Error {
   }
 }
 
-function asErrorShape(value: unknown): DispatchServiceErrorShape {
-  return typeof value === "object" && value !== null ? (value as DispatchServiceErrorShape) : {};
+function asErrorShape(value: unknown): DispatchServiceErrorShape & { readonly key?: unknown } {
+  return typeof value === "object" && value !== null ? value : {};
 }
 
 function isJson(response: Response): boolean {
@@ -508,6 +528,26 @@ export class DispatchNoRouteError extends DispatchServiceError {
   }
 }
 
+export function refusedForGood(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    !(error instanceof DispatchNoRouteError || isNoRoute(error)) &&
+    error.status !== 401 &&
+    !outage(error.status)
+  );
+}
+
+export function signInNotAccepted(error: unknown): boolean {
+  const last = error instanceof DispatchWriteUnsettledError ? error.last : error;
+  if (last instanceof AirlockRefusedError || last instanceof AirlockTunnelRefusedError) {
+    return last.status !== 0 && !outage(last.status);
+  }
+  return last instanceof DispatchServiceError
+    ? last.status === 401 || !(last.fromDispatch || outage(last.status))
+    : isFinalRefusal(last);
+}
+
 export class DispatchUnreachableError extends Error {
   readonly code: string | undefined;
 
@@ -519,6 +559,55 @@ export class DispatchUnreachableError extends Error {
     super(message);
     this.code = /^[A-Z][A-Z0-9_]*$/.test(failure) ? failure : undefined;
   }
+}
+
+const PROJECT_DOCUMENT_PAGE = 200;
+
+const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
+
+const PROJECT_DOCUMENT_READINGS = 3;
+
+export class ProjectDocumentsMovedError extends Error {
+  override readonly name = "ProjectDocumentsMovedError";
+
+  constructor(project: string) {
+    super(
+      `The list of project ${project}'s documents changed during each of ${PROJECT_DOCUMENT_READINGS} readings, ` +
+        "so this command did not read all of it. Run the command again."
+    );
+  }
+}
+
+async function readProjectDocumentPages(
+  readPage: (offset: number, signal: AbortSignal) => Promise<PageOfArtifactV2>
+): Promise<ArtifactV2[] | undefined> {
+  const others = new AbortController();
+  const first = await readPage(0, others.signal);
+  const step = PROJECT_DOCUMENT_PAGE - 1;
+  const planned = Math.ceil(first.total / step);
+  const pages = [first];
+  while (pages.length < planned || pages.at(-1)?.items?.length === PROJECT_DOCUMENT_PAGE) {
+    const left = Math.max(planned - pages.length, 1);
+    const offsets = Array.from(
+      { length: Math.min(left, PROJECT_DOCUMENT_PAGES_AT_ONCE) },
+      (_, ahead) => (pages.length + ahead) * step
+    );
+    try {
+      pages.push(...(await Promise.all(offsets.map((offset) => readPage(offset, others.signal)))));
+    } catch (error) {
+      others.abort();
+      throw error;
+    }
+  }
+  const documents: ArtifactV2[] = [];
+  for (const [index, page] of pages.entries()) {
+    const items = page.items ?? [];
+    const short = index < pages.length - 1 && items.length < PROJECT_DOCUMENT_PAGE;
+    const apart = index > 0 && items[0]?.id !== documents.at(-1)?.id;
+    if (short || apart || page.total !== first.total) return undefined;
+    documents.push(...(index === 0 ? items : items.slice(1)));
+  }
+  return documents;
 }
 
 export interface AsOfRead {
@@ -535,6 +624,12 @@ export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
 export interface ArtifactListOptions {
   readonly includeDeleted?: boolean;
+}
+
+export type DocumentArtifact = Artifact | (ArtifactV2 & { readonly versions?: never });
+
+export interface ProjectDocumentListOptions extends ArtifactListOptions {
+  readonly reference?: string | undefined;
 }
 
 export class AnswerCut implements AsOfRead {
@@ -699,6 +794,7 @@ function requestSignal(signal: AbortSignal | undefined, deadlineMs: number): Abo
 export interface DispatchWriteRetry {
   readonly pausesMs: readonly number[];
   readonly withinMs: number;
+  readonly queueFullWithinMs: number;
   readonly silenceMs: number;
   readonly inFlightPauseMs: number;
   readonly inFlightWithinMs: number;
@@ -713,6 +809,7 @@ export interface DispatchWriteRetry {
 export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
   pausesMs: [1_000, 2_000, 4_000, 8_000],
   withinMs: 30_000,
+  queueFullWithinMs: 48_000,
   silenceMs: 20_000,
   inFlightPauseMs: 3_000,
   inFlightWithinMs: 55_000,
@@ -758,10 +855,18 @@ interface EncodedBody {
   readonly type: string;
 }
 
+interface ReadRepeat {
+  spent: boolean;
+}
+
 interface SentRequest {
   readonly answer: Response;
+  readonly presentations: readonly Readonly<Record<string, string>>[];
+}
+
+interface OneSend {
+  readonly answer: Response;
   readonly presented: Readonly<Record<string, string>>;
-  readonly earlierPresentations: readonly Readonly<Record<string, string>>[];
 }
 
 const STREAMED_BODY_MIN = 1 << 20;
@@ -892,6 +997,7 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     mismatches: shape.mismatches,
     unguardedBlocks: shape.unguarded_blocks,
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
+    queryKey: typeof shape.key === "string" ? shape.key : undefined,
   };
 }
 
@@ -953,6 +1059,10 @@ interface WriteAttempt {
 }
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
+
+function canHoldBody(status: number): boolean {
+  return status >= 200 && status <= 599 && !NULL_BODY_STATUSES.has(status);
+}
 
 async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAnswer> {
   if (NULL_BODY_STATUSES.has(response.status)) {
@@ -1227,6 +1337,11 @@ function tunnelRefusal(error: unknown): AirlockTunnelRefusedError | undefined {
       });
 }
 
+function connectionBroke(error: unknown): boolean {
+  if (error instanceof DispatchUnreachableError) return !error.reachedNothing;
+  return fetchFailed(error) && !(error instanceof AirlockTunnelRefusedError);
+}
+
 export class AirlockRefusedError extends Error {
   override readonly name = "AirlockRefusedError";
 
@@ -1334,6 +1449,8 @@ export type IssueNeedsMember = "needs_add" | "needs_remove";
 export class DispatchClient {
   readonly #baseUrl: string;
   readonly #resolvedIssues = new Map<string, Promise<string>>();
+  readonly #olderServerDocuments = new Map<string, readonly Artifact[]>();
+  #referenceRefused = false;
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
   #extendable: boolean;
@@ -1502,6 +1619,61 @@ export class DispatchClient {
       },
       read
     );
+  }
+
+  async listProjectDocuments(
+    project: string,
+    { reference, includeDeleted = false }: ProjectDocumentListOptions = {}
+  ): Promise<readonly DocumentArtifact[]> {
+    if (reference !== undefined && !this.#referenceRefused) {
+      try {
+        return await this.#projectDocuments(project, includeDeleted, reference);
+      } catch (error) {
+        if (
+          !(error instanceof DispatchServiceError) ||
+          error.status !== 400 ||
+          error.code !== "QUERY_KEY_UNKNOWN" ||
+          error.queryKey !== "reference"
+        ) {
+          throw error;
+        }
+        this.#referenceRefused = true;
+      }
+    }
+    if (!this.#referenceRefused) return await this.#projectDocuments(project, includeDeleted);
+    const list = `${project} ${includeDeleted}`;
+    const documents =
+      this.#olderServerDocuments.get(list) ??
+      (await this.listProjectArtifacts(project, true, {}, { includeDeleted }));
+    this.#olderServerDocuments.set(list, documents);
+    return reference === undefined
+      ? documents
+      : documents.filter(({ id, slug, name }) => [id, slug, name].includes(reference));
+  }
+
+  async #projectDocuments(
+    project: string,
+    includeDeleted: boolean,
+    reference?: string
+  ): Promise<readonly ArtifactV2[]> {
+    for (let reading = 1; reading <= PROJECT_DOCUMENT_READINGS; reading++) {
+      const documents = await readProjectDocumentPages((offset, signal) =>
+        this.#read<PageOfArtifactV2>(
+          ["api", "v2", "projects", project, "artifacts"],
+          {
+            issue: "none",
+            ...(reference === undefined ? {} : { reference }),
+            ...(includeDeleted ? { include_deleted: "true" } : {}),
+            limit: PROJECT_DOCUMENT_PAGE,
+            offset,
+          },
+          {},
+          signal
+        )
+      );
+      if (documents !== undefined) return documents;
+    }
+    throw new ProjectDocumentsMovedError(project);
   }
 
   async projectArtifact(
@@ -2154,6 +2326,20 @@ export class DispatchClient {
     );
   }
 
+  async directReply(
+    id: string,
+    input: DirectReplyInput,
+    options: { readonly followUp?: boolean } = {}
+  ): Promise<WithWriteRecipients<DirectReplyRead>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "direct-replies"],
+      WRITE_ROWS.directReply,
+      input,
+      { query: options.followUp === true ? { follow_up: "true" } : undefined }
+    );
+  }
+
   async messageReply(
     id: string,
     input: MessageReplyInput,
@@ -2389,8 +2575,18 @@ export class DispatchClient {
       undefined,
       read.asOf
     );
+    const repeat: ReadRepeat = { spent: false };
     return this.#noRoute(async () => {
-      const { answer: response } = await this.#send(method, url, writes, undefined, "*/*");
+      const { answer: response } = await this.#send(
+        method,
+        url,
+        writes,
+        undefined,
+        "*/*",
+        undefined,
+        undefined,
+        repeat
+      );
       return this.#answerAtCut(url, response, read, async () => {
         if (!response.ok) return this.#response<never>(method, url, response, writes);
         return {
@@ -2999,6 +3195,7 @@ export class DispatchClient {
     const url = this.#url(path, query, read.asOf);
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
+    const repeat: ReadRepeat | undefined = writes ? undefined : { spent: false };
     return this.#noRoute(async () => {
       const { answer: response } = await this.#send(
         method,
@@ -3007,7 +3204,8 @@ export class DispatchClient {
         encoded,
         undefined,
         signal,
-        headers
+        headers,
+        repeat
       );
       return this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
@@ -3168,7 +3366,8 @@ export class DispatchClient {
           "application/json",
           undefined,
           undefined,
-          false
+          false,
+          []
         ));
       } catch {
         throw new Error(
@@ -3180,18 +3379,15 @@ export class DispatchClient {
       if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
       return { status: response.status, payload: { message, status: response.status } };
     }
-    const {
-      answer: response,
-      presented,
-      earlierPresentations,
-    } = await this.#send(
+    const { answer: response, presentations } = await this.#send(
       method,
       url,
       writes,
       encoded,
       undefined,
       undefined,
-      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined
+      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined,
+      writes ? undefined : { spent: false }
     );
     if (!response.ok) {
       return {
@@ -3199,14 +3395,7 @@ export class DispatchClient {
         payload: await this.#response(method, url, response, writes),
       };
     }
-    const answer = await this.#routeAnswer(
-      method,
-      url,
-      response,
-      presented,
-      earlierPresentations,
-      writes
-    );
+    const answer = await this.#routeAnswer(method, url, response, presentations, writes);
     this.#answeredAtCut(url, response, read);
     return answer;
   }
@@ -3215,18 +3404,19 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     url: string,
     response: Response,
-    presented: Readonly<Record<string, string>>,
-    earlierPresentations: readonly Readonly<Record<string, string>>[],
+    presentations: readonly Readonly<Record<string, string>>[],
     writes: boolean
   ): Promise<RouteAnswer> {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const credentials = new Set(this.#sent.with(this.token));
-    for (const headers of [presented, ...earlierPresentations]) {
+    for (const headers of presentations) {
       for (const [name, value] of Object.entries(headers)) {
         const header = name.toLowerCase();
         if (header !== "authorization" && header !== "dpop") continue;
         const credential = value.trim();
-        if (credential !== "") credentials.add(credential);
+        if (credential === "") continue;
+        credentials.add(credential);
+        if (header === "authorization") credentials.add(credential.replace(/^\S+\s+/, ""));
       }
     }
     const raw = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -3260,23 +3450,25 @@ export class DispatchClient {
     body?: EncodedBody,
     accept = "application/json",
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    repeat?: ReadRepeat
   ): Promise<SentRequest> {
-    const earlierPresentations: Readonly<Record<string, string>>[] = [];
+    const presentations: Readonly<Record<string, string>>[] = [];
+    const once = (): Promise<OneSend> =>
+      this.#sendOnce(method, url, body, accept, signal, headers, writes, presentations, repeat);
     let toldStale = false;
     let current: SentRequest;
     for (let attempt = 1; ; attempt++) {
-      let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
+      let sent = await once();
       if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
         toldStale = true;
         this.#credential.stale(undefined, sent.presented);
-        earlierPresentations.push(sent.presented);
-        sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
+        sent = await once();
       }
       const { answer } = sent;
       const refusal = await refusalToWaitOut(method, answer);
       if (refusal === undefined) {
-        current = { ...sent, earlierPresentations };
+        current = { answer, presentations };
         break;
       }
       const asked = retryAfterMs(answer.headers);
@@ -3317,7 +3509,6 @@ export class DispatchClient {
         }
         throw error;
       }
-      earlierPresentations.push(sent.presented);
     }
     if (!writes || !mayHaveReachedServer(current.answer.status)) return current;
     const refusal: unknown = await this.#response(method, url, current.answer, writes).catch(
@@ -3334,16 +3525,12 @@ export class DispatchClient {
     throw refusal;
   }
 
-  async #sendOnce(
+  async #present(
     method: string,
     url: string,
-    body: EncodedBody | undefined,
-    accept: string,
-    signal: AbortSignal | undefined,
-    headers: Readonly<Record<string, string>> | undefined,
-    writes: boolean
-  ): Promise<Pick<SentRequest, "answer" | "presented">> {
-    const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+    limit: AbortSignal,
+    presentations: Readonly<Record<string, string>>[]
+  ): Promise<Readonly<Record<string, string>>> {
     const presented = await this.#credential.headers(
       method,
       url,
@@ -3351,11 +3538,31 @@ export class DispatchClient {
       this.#credentialSignal(limit)
     );
     this.#sent.note(presented);
+    presentations.push(presented);
+    return presented;
+  }
+
+  async #sendOnce(
+    method: string,
+    url: string,
+    body: EncodedBody | undefined,
+    accept: string,
+    signal: AbortSignal | undefined,
+    headers: Readonly<Record<string, string>> | undefined,
+    writes: boolean,
+    presentations: Readonly<Record<string, string>>[],
+    repeat?: ReadRepeat
+  ): Promise<OneSend> {
+    const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const requested = {
       Accept: accept,
       ...(body === undefined ? {} : { "Content-Type": body.type }),
       ...headers,
     };
+    if (repeat !== undefined) {
+      return this.#readAnswer(method, url, body, requested, limit, presentations, repeat);
+    }
+    const presented = await this.#present(method, url, limit, presentations);
     const request = (): string =>
       `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
     let answer: Response;
@@ -3385,9 +3592,7 @@ export class DispatchClient {
       );
     }
     const { status, statusText, headers: answerHeaders } = answer;
-    if (!writes || NULL_BODY_STATUSES.has(status) || status < 200 || status > 599) {
-      return { answer, presented };
-    }
+    if (!writes || !canHoldBody(status)) return { answer, presented };
     let bytes: ArrayBuffer;
     try {
       bytes = await answer.arrayBuffer();
@@ -3406,6 +3611,54 @@ export class DispatchClient {
       answer: new Response(bytes, { status, statusText, headers: answerHeaders }),
       presented,
     };
+  }
+
+  #readAnswer(
+    method: string,
+    url: string,
+    body: EncodedBody | undefined,
+    requested: Readonly<Record<string, string>>,
+    limit: AbortSignal,
+    presentations: Readonly<Record<string, string>>[],
+    repeat: ReadRepeat
+  ): Promise<OneSend> {
+    let sent = false;
+    const endsBeforeSilence = this.#deadlineAt - performance.now() <= READ_SILENCE_MS;
+    const ask = async ({ signal, moved }: Ask) => {
+      const bound = AbortSignal.any([limit, signal]);
+      const presented = await this.#present(method, url, bound, presentations);
+      sent = true;
+      moved();
+      const answer = await this.#fetch(url, {
+        method,
+        headers: requestHeaders(requested, presented, this.#userAgent),
+        signal: bound,
+        ...(body === undefined ? {} : { body: body.content }),
+        keepalive: false,
+      });
+      moved();
+      const { status, statusText, headers, body: stream } = answer;
+      if (stream === null || !canHoldBody(status)) return { answer, presented };
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of stream) {
+        moved();
+        chunks.push(chunk);
+      }
+      const whole = new Response(Buffer.concat(chunks), { status, statusText, headers });
+      return { answer: whole, presented };
+    };
+    return firstWholeAnswer({
+      ask,
+      armSilence: endsBeforeSilence ? () => () => {} : (this.writeRetry.armSilence ?? armTimer),
+      broke: (error) => sent && !limit.aborted && connectionBroke(error),
+      cancelled: (error) => stoppedEvent(limit, false, error) === "cancelled",
+      final: ({ answer }) => !outage(answer.status),
+      takeSecond: () => {
+        const left = !repeat.spent;
+        repeat.spent = true;
+        return left;
+      },
+    });
   }
 
   async #sendWrite(
@@ -3433,6 +3686,7 @@ export class DispatchClient {
     const {
       pausesMs,
       withinMs,
+      queueFullWithinMs,
       silenceMs,
       inFlightPauseMs,
       inFlightWithinMs,
@@ -3640,6 +3894,9 @@ export class DispatchClient {
           } else if (inFlight) {
             scheduled = inFlightPace;
             latest = lastAsk;
+          } else if (last.answer?.code === "EDIT_QUEUE_FULL") {
+            scheduled = pausesMs[paced - 1] ?? pausesMs.at(-1);
+            latest = Math.min(this.#madeAt + queueFullWithinMs, lastAsk);
           } else {
             scheduled = pausesMs[paced - 1];
             latest = Math.min(started + withinMs, lastAsk);

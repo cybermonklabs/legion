@@ -119,6 +119,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_POD_VIEW_EVICTIONS":                {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
 	"DISPATCH_POD_VIEW_OOM_KILLS":                {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
 	"DISPATCH_POD_VIEW_DISK_VOLUME":              {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_GUEST_DISK_USED":          {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project", "DISPATCH_POD_VIEW_DISK_VOLUME": "work"}},
+	"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL":         {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project", "DISPATCH_POD_VIEW_DISK_VOLUME": "work"}},
 	"DISPATCH_POD_VIEW_SPEND_TABLE":              {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
 	"DISPATCH_POD_VIEW_CALLS_TABLE":              {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
 	"DISPATCH_LARGE_FILE_STORAGE":                {"invalid-secret \x1b[2J", nil},
@@ -156,6 +158,7 @@ var configCheckCases = map[string]configCheckCase{
 	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
 	"ENVOY_NATS_SOCKS5_PROXY":                    {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
 	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
+	"ENVOY_STREAMS_OPERATOR_MADE":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_WORKER_URL":           {"https://user:secret@worker.example", nil},
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":           {"invalid-secret", nil},
@@ -250,7 +253,9 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD":       {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        {"invalid-secret", nil},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":   {"invalid-secret", nil},
+	"DISPATCH_TEST_DB_SIZE_RETRY":                {"61s", nil},
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE":          {"invalid-secret", nil},
+	"DISPATCH_TEST_STORE_DELIVERY_LIMIT":         {"invalid-secret", nil},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":         {"invalid-secret", nil},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":          {"invalid-secret", nil},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":      {"invalid-secret", nil},
@@ -332,7 +337,6 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	t.Parallel()
 	for name, tc := range configCheckCases {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			env := map[string]string{"DISPATCH_TEST_HOOKS": "1", name: tc.value}
 			maps.Copy(env, tc.also)
 			out, errOut := requireConfigCheck(t, env, 1, name+":")

@@ -179,6 +179,7 @@ func newAnswersRig(t *testing.T) *answersRig {
 		"s-role-holder": {title: "role holder", capabilities: steer},
 		"s-stopped":     {title: "stopped", capabilities: steer, registry: readAsBeforeStopped, answer: readAsBeforeAnswersStopped},
 		"s-btw-only":    {title: "btw only", capabilities: []string{"btw"}},
+		"s-refuses":     {title: "refuses", capabilities: steer, answer: readAsBeforeModeRefused},
 	}, map[string]string{"mention-holder": "s-role-holder"})
 	database := storetest.Open(t)
 	notices := newNoticeHub(database)

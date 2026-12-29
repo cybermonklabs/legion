@@ -2,6 +2,7 @@ package cmdtest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -276,8 +277,12 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 			name, args = nice, append([]string{"-n", "19", "go"}, args...)
 		}
 	}
-	ctx, cancel := testwait.MainContext()
-	defer cancel()
+	ctx := context.Background()
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	procgroup.Prepare(cmd)

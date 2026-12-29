@@ -111,9 +111,10 @@ func (kv *deregistrationFaults) hold(key string) (arrived <-chan struct{}, relea
 // whether the caller's own request had ended by then (callerContext), and changes no result: a
 // stop whose caller hung up while its delete waited writes deleted, with caller_gone true. An
 // answer the API's layer gives before the route's handler runs, a refused credential, a host it
-// does not serve and a body that is not JSON, is no deregistration and writes none. The answers
-// the live test does not stage (l-v-listener-lines) are staged here: a lost race, a delete the bus
-// does not answer, callers that hang up, and the API layer's refusals.
+// does not serve and a body that is not JSON, is no deregistration and writes none, and neither is
+// the route's 405 to another method than DELETE. The answers the live line test does not stage are
+// staged here: a lost race, a delete the bus does not answer, callers that hang up, the API
+// layer's refusals and a GET.
 //
 // Controls, each failing its rows: a 5xx's line written with the result the route set (the
 // unavailable rows write deleted); callerContext answering the request's own context (the hung-up
@@ -212,7 +213,7 @@ func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
 		serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_lost_race?client_instance_id=4f1c2a9e8b7d6c5a"),
 		http.StatusOK, bySession("kept_lost_race", false))
 	wrote("a GET", serve(ctx, http.MethodGet, "/v1/sessions/ses_dereg_present"),
-		http.StatusMethodNotAllowed, bySession("refused", false))
+		http.StatusMethodNotAllowed)
 	wrote("a stop whose moment is no number", serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present?if_not_registered_after=soon"),
 		http.StatusBadRequest, bySession("refused", false))
 	admitted := request(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present", nil)
@@ -258,10 +259,6 @@ func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
 	notJSON := request(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present", strings.NewReader("ses_dereg_present"))
 	notJSON.Header.Set("Content-Type", "text/plain")
 	wrote("a stop whose body is not JSON", answer(open, notJSON), http.StatusUnsupportedMediaType)
-	ended, end := context.WithCancel(ctx)
-	end()
-	wrote("a GET whose request ended before it arrived", serve(ended, http.MethodGet, "/v1/sessions/ses_dereg_present"),
-		http.StatusMethodNotAllowed, bySession("refused", true))
 	putSessionForInstance(t, sessions, "ses_dereg_late_hang_up", "")
 	if _, err := sessions.Get("ses_dereg_late_hang_up"); err != nil {
 		t.Fatalf("read ses_dereg_late_hang_up from the cache: %v", err)

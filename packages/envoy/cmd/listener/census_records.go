@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -46,31 +45,33 @@ func listenerCensusProcessRecordInterval() time.Duration {
 
 type censusRecords struct {
 	handler      slog.Handler
-	process      *metrics.ProcessIdentity
+	lifetime     string
+	start        time.Time
 	replica      string
+	issued       atomic.Uint64
 	pairings     atomic.Uint64
 	hooks        censusRecordHooks
 	stop, ticked chan struct{}
 }
 
-func newCensusRecords(logger *logging.Logger, process *metrics.ProcessIdentity, replica string, interval time.Duration) *censusRecords {
-	c := &censusRecords{handler: logger.Slog().Handler(), process: process, replica: replica, hooks: startCensusRecordHooks(logger),
+func newCensusRecords(logger *logging.Logger, lifetime string, start time.Time, replica string, interval time.Duration) *censusRecords {
+	c := &censusRecords{handler: logger.Slog().Handler(), lifetime: lifetime, start: start.UTC(), replica: replica, hooks: startCensusRecordHooks(logger),
 		stop: make(chan struct{}), ticked: make(chan struct{})}
 	go c.tick(interval)
 	return c
 }
 
 func (c *censusRecords) write(kind string, attrs ...slog.Attr) {
-	stamp := c.process.Issue()
+	number := c.issued.Add(1)
 	now := time.Now()
 	record := slog.NewRecord(now, slog.LevelInfo, censusRecordMessage, 0)
 	record.AddAttrs(
-		logging.TS(now),
+		slog.String("ts", now.UTC().Format(time.RFC3339Nano)),
 		slog.String("kind", kind),
-		slog.Uint64("record_seq", stamp.Sequence()),
+		slog.Uint64("record_seq", number),
 		slog.String("replica", c.replica),
-		slog.String("lifetime_id", stamp.Lifetime()),
-		slog.String("lifetime_start", stamp.Start().Format(time.RFC3339Nano)),
+		slog.String("lifetime_id", c.lifetime),
+		slog.String("lifetime_start", c.start.Format(time.RFC3339Nano)),
 	)
 	record.AddAttrs(attrs...)
 	eventline.Hand(c.handler, record)
@@ -160,7 +161,7 @@ func (c *censusRecords) registration(note *registrationNote, returned bool) {
 		attrs = append(attrs, slog.String("refusal_code", note.refusalCode))
 	}
 	if len(note.refusalFields) > 0 {
-		attrs = append(attrs, slog.Any("refusal_fields", note.refusalFields))
+		attrs = append(attrs, slog.String("refusal_fields", strings.Join(note.refusalFields, ",")))
 	}
 	if !note.decoded {
 		attrs = append(attrs, slog.String("body", censusBodyUndecoded))

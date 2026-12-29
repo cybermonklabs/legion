@@ -87,7 +87,7 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 		t.Fatalf("the NATS server reported no loopback client address:\n%s", log)
 	}
 	hub.uri = "nats://" + address[1]
-	conn, err := natsgo.Connect(hub.uri, natsgo.Timeout(time.Second))
+	conn, err := testnats.AwaitConnectSeed(t, hub.uri, "")
 	if conn != nil {
 		conn.Close()
 	}
@@ -174,7 +174,7 @@ func (r *edgeLiveRig) startShared(t *testing.T) *listenerProcess {
 
 func (r *edgeLiveRig) connect(t *testing.T, name string) *natsgo.Conn {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, r.uri, r.seeds[name])
+	conn, err := testnats.AwaitConnectSeed(t, r.uri, r.seeds[name])
 	if err != nil {
 		t.Fatalf("connect as the %s user: %v", name, err)
 	}

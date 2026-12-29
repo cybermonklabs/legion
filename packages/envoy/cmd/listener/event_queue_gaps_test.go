@@ -69,12 +69,15 @@ func TestTheGapFilesNameEveryNumberTheFullQueueDropped(t *testing.T) {
 
 	lines := l.keptLines(t)
 	var keptInHold []string
+	droppedLines, droppedRecords := 3, 3
 	for i := 1; i <= 3; i++ {
 		if slices.ContainsFunc(lines, startOf(i)) {
 			keptInHold = append(keptInHold, "the start line of "+session(i))
+			droppedLines--
 		}
 		if slices.ContainsFunc(lines, recordOf(i)) {
 			keptInHold = append(keptInHold, "the record of "+session(i))
+			droppedRecords--
 		}
 	}
 	if len(keptInHold) > 1 {
@@ -82,10 +85,10 @@ func TestTheGapFilesNameEveryNumberTheFullQueueDropped(t *testing.T) {
 	}
 	in := copyOf(t, start, lines)
 	t.Run("line_gaps.sql names the lines the queue dropped", func(t *testing.T) {
-		requireGapsNameTheDropped(t, "line_gaps.sql", in, lines, isEventLine, keptLine.number, 2)
+		requireGapsNameTheDropped(t, "line_gaps.sql", in, lines, isEventLine, keptLine.number, droppedLines)
 	})
 	t.Run("record_gaps_tails.sql names the records the queue dropped", func(t *testing.T) {
-		requireGapsNameTheDropped(t, "record_gaps_tails.sql", in, lines, keptLine.record, keptLine.seq, 2)
+		requireGapsNameTheDropped(t, "record_gaps_tails.sql", in, lines, keptLine.record, keptLine.seq, droppedRecords)
 	})
 }
 

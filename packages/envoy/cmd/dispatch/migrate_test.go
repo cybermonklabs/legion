@@ -448,7 +448,6 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 	t.Parallel()
 	for _, seeded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("seeded=%t", seeded), func(t *testing.T) {
-			t.Parallel()
 			var db *store.Store
 			var dsn string
 			if seeded {
@@ -526,21 +525,8 @@ func holdReleaseAssetLock(t *testing.T, db *store.Store) func() {
 func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *testing.T) {
 	t.Parallel()
 	const documents = store.VersionCountFillBatch + 2
-	open := func() *store.Store {
-		return storetest.OpenBuilt(t, storetest.Built{
-			Key: "migrate fill past its first committed batch",
-			Build: func(ctx context.Context, dsn string) error {
-				database, err := store.Open(ctx, dsn)
-				if err != nil {
-					return err
-				}
-				defer database.Pool.Close()
-				seedReleaseFill(t, database, documents)
-				return nil
-			},
-		})
-	}
-	resumed := open()
+	resumed := storetest.Open(t)
+	seedReleaseFill(t, resumed, documents)
 	ctx := testwait.Context(t)
 	tx, err := resumed.Pool.Begin(ctx)
 	if err != nil {
@@ -564,7 +550,8 @@ func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *test
 		t.Fatal(err)
 	}
 	releaseResult(t, env, 0, "", "migrate")
-	whole := open()
+	whole := storetest.Open(t)
+	seedReleaseFill(t, whole, documents)
 	env["DATABASE_URL"] = whole.Pool.Config().ConnString()
 	releaseResult(t, env, 0, "", "migrate")
 	for _, sql := range []string{
