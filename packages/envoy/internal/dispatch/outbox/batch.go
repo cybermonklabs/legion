@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
@@ -55,9 +56,9 @@ const ownerTopicKey = "owner"
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
 // events in order within each family. Each notifications.agent.<session> subject is one family,
 // whichever route reaches it: the issue's session route, an author or follower route, a previous
-// claimant's notice. Dispatch's form of a session's copy (dispatchFormSession) is that session's
-// family too, read before the owner's topic family though it is under notifications.dispatch., so
-// it joins its session's chain and holds back no owner's chain. Every other subject under
+// claimant's notice. Every other form of that subject (subjectnames.OldForm), Dispatch's form
+// included, is that session's family too, read before the owner's topic family, so it joins its
+// session's chain and holds back no owner's chain. Every other subject under
 // notifications.dispatch. belongs to that owner's topic family, including both forms of an
 // issue's subject, except a task dependency wake, which goes to an issue that does not own the
 // event and so is a family of its own. A role route's key is its holder's (destination.key). The
@@ -66,13 +67,14 @@ const ownerTopicKey = "owner"
 // every key, where a send to any other key holds back that key alone (planChains,
 // chainSend.after).
 func destinationKey(subject string) string {
-	if key, ok := dispatchFormKey(subject); ok {
-		return key
-	}
-	if strings.HasPrefix(subject, dispatchTopicPrefix) && !strings.HasSuffix(subject, "."+report.TaskDependencyChangedEvent) {
+	return recordedKeyLane(subjectnames.OldForm(subject))
+}
+
+func recordedKeyLane(key string) string {
+	if strings.HasPrefix(key, dispatchTopicPrefix) && !strings.HasSuffix(key, "."+report.TaskDependencyChangedEvent) {
 		return ownerTopicKey
 	}
-	return subject
+	return key
 }
 
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
@@ -96,7 +98,8 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item contracts.Envelope
+	item          contracts.Envelope
+	reachesNobody bool
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -439,8 +442,8 @@ func planChains(events []*batchEvent) []*chain {
 				}
 				hold.named[dest.key()] = struct{}{}
 			}
-			for subject := range event.delivered {
-				hold.named[destinationKey(subject)] = struct{}{}
+			for key := range event.delivered {
+				hold.named[recordedKeyLane(key)] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}
@@ -608,7 +611,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer, send.published = sender.PublishAsync(routed), plainSendKind(routed.Topic)
+			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -900,4 +903,12 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 // follows_thread, from which the recipient's card says why it got the comment.
 func followerFrame(frame string) string {
 	return strings.TrimSuffix(frame, "}") + `,"follows_thread":true}`
+}
+
+func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+	old := item
+	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
+		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+	}
+	return sender.PublishAsync(item)
 }

@@ -287,7 +287,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	ci := makeCIStateBucket(t, natsURL)
 	if brokerRead {
 		for i, head := range []string{subjectHead, github.broker.peer} {
-			if err := ci.Record(t.Context(), contracts.CIObservation{
+			if _, err := ci.Record(t.Context(), contracts.CIObservation{
 				Owner: windowOffOwner, Repo: windowOffName, Number: fmt.Sprint(7 + i), SHA: head,
 				AppID: "15368", CheckName: "gate", CheckRunID: uint64(7001 + i*2),
 				Status: "completed", Conclusion: "success", ObservedAt: github.broker.at, CompletedAt: github.broker.at,
@@ -295,7 +295,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 				t.Fatalf("record the passing gate for pull #%d: %v", 7+i, err)
 			}
 		}
-	} else if err := ci.Record(t.Context(), contracts.CIObservation{
+	} else if _, err := ci.Record(t.Context(), contracts.CIObservation{
 		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",
 		CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: time.Now().Format(time.RFC3339),
 	}); err != nil {

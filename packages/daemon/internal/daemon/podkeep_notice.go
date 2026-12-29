@@ -86,7 +86,7 @@ func podMadeList(waiters []podWaiter) string {
 func podWaitLimitHeldWords(issue, pod string, waiters []podWaiter, limit podUpdateLimit, number int) string {
 	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
 		"The project's %s (%d) holds back that round now. The daemon opens the round at a later sweep, when the limit lets it. "+
-		"The round asks each role to push before replacing the pod. "+
+		"The round asks each role to save its own work before replacing the pod. "+
 		"You are told this once.",
 		podWaitLead(issue, pod, waiters), limit, number)
 }

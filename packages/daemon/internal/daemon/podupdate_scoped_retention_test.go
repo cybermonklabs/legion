@@ -1361,7 +1361,8 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 			if uid, read := actual.IssuePod(podUpdateIssue); !read || uid != podUpdatePod || actual.IssuePodProcess(podUpdateIssue, uid) != runtime.IssuePodProcessUnavailable {
 				t.Fatalf("fixture needs the exact original API Pod to be present but unavailable: UID=%q read=%t", uid, read)
 			}
-			if volume := actual.IssueVolumeRecovery(podUpdateIssue, *before.UpdateOpenedAt); !volume.Kept || (volume.BlockedBy != "") == tc.selection {
+			volume := actual.IssueVolumeRecovery(podUpdateIssue, *before.UpdateOpenedAt)
+			if !volume.Kept || (volume.BlockedBy != "") == tc.selection {
 				t.Fatalf("fixture volume recovery does not match its conflict: %+v", volume)
 			}
 			if tc.refuseOnce {
@@ -1417,8 +1418,9 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 					t.Errorf("want one durable report before ending the unavailable round, got %q", messages)
 				} else {
 					assertScopedOriginalCheckoutFacts(t, messages[0])
-					if !strings.Contains(messages[0], string(token)) || !strings.Contains(messages[0], podUpdateRound) || !strings.Contains(strings.ToLower(messages[0]), "unavailable") {
-						t.Errorf("the report does not identify the unanswered role in the unavailable original pod: %s", messages[0])
+					assertNoticeFacts(t, messages[0], "unavailable", before.UpdateRound, string(token), podUpdateOldWorkspace)
+					if !tc.selection {
+						assertNoticeFacts(t, messages[0], volume.BlockedBy)
 					}
 				}
 				if got := rig.storedRound(role); got != "" {
@@ -1449,7 +1451,12 @@ func TestScopedBlockedReplacementReplayNamesTheOriginalCheckoutAfterRepositoryCo
 	}
 	name := sandbox.SandboxName(rig.tokens[role])
 	cluster := newIssueSandboxAPI(scopedRoundSandbox(name, podUpdateIssue, opened.Add(-time.Minute)))
+	disk := cluster.diskID(name)
 	actual := scopedRoundDiskRuntime(t, rig.st, cluster, "2Gi")
+	volume := actual.IssueVolumeRecovery(podUpdateIssue, *opened)
+	if disk == "" || !volume.Kept || volume.BlockedBy == "" {
+		t.Fatalf("fixture needs an original retained disk that blocks recovery: disk=%q recovery=%+v", disk, volume)
+	}
 	rig.s.runtime = actual
 	if _, ok := rig.s.recordRoundReplacement(rig.ctx, podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: roundBreakingDrift,
 		by: viaIssue, openedAt: opened, repository: ghrepo.MustParse(podUpdateRepo)}); !ok {
@@ -1463,6 +1470,15 @@ func TestScopedBlockedReplacementReplayNamesTheOriginalCheckoutAfterRepositoryCo
 		t.Fatalf("the replacement replay did not report the blocked original checkout: %+v", line)
 	}
 	assertScopedOriginalCheckoutFacts(t, fmt.Sprint(line["recoveryGuidance"]))
+	if line["pod"] != podUpdatePod || line["round"] != podUpdateRound || line["recoveryBlocked"] != volume.BlockedBy {
+		t.Errorf("replay found the wrong pod, round or block: %+v, want %s, %s and %q", line, podUpdatePod, podUpdateRound, volume.BlockedBy)
+	}
+	if _, reported := line["workspaceReadError"]; reported {
+		t.Errorf("the replay reported a workspace read it did not need: %+v", line)
+	}
+	if got := cluster.diskID(name); got != disk || len(rig.replacements()) != 0 {
+		t.Fatalf("blocked replay changed the disk or attempted replacement: disk=%q, want %q, calls=%+v", got, disk, rig.replacements())
+	}
 	cluster.requireServed(t)
 }
 
@@ -1480,25 +1496,13 @@ func scopedReplacementOutcome(t *testing.T, rig *podUpdateRig) map[string]any {
 
 func assertScopedOriginalCheckoutFacts(t *testing.T, message string) {
 	t.Helper()
-	oldPath, err := sandbox.WorkspaceDir(ghrepo.MustParse(podUpdateRepo), podUpdateIssue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, guidance := range []string{
-		"When you can access the retained volume",
-		"read that work at `" + oldPath + "`",
-		"issue branch in the workspace of `" + podUpdateCorrectedRepo + "`",
-		"push the issue branch",
-		"read the issue branch of the repository `" + podUpdateRepo + "`",
-	} {
-		if !strings.Contains(message, guidance) {
-			t.Errorf("the blocked report must give conditional recovery guidance %q: %s", guidance, message)
+	assertNoticeFacts(t, message, "`"+podUpdateRepo+"`", podUpdateOldWorkspace, "When you can access the retained volume",
+		"read that work at `"+podUpdateOldWorkspace+"`", "separate checkout and a new recovery branch",
+		"repository, full ref and exact commit", "assigned branch from the repository `"+podUpdateRepo+"`",
+		"Fetch any recovery ref separately", "`"+podUpdateCorrectedRepo+"`")
+	for _, falsePromise := range []string{"The daemon starts each role again", "The next pod of this issue mounts the volume"} {
+		if strings.Contains(message, falsePromise) {
+			t.Errorf("the blocked recovery report promises %q: %s", falsePromise, message)
 		}
-	}
-	if !strings.Contains(message, oldPath) || !strings.Contains(message, podUpdateCorrectedRepo) ||
-		!strings.Contains(message, "issue branch of the repository `"+podUpdateRepo+"`") ||
-		strings.Contains(message, "The daemon starts each role again") || strings.Contains(message, "The next pod of this issue mounts the volume") {
-		t.Errorf("the blocked report must locate retained work at %s and pushed work on %s's issue branch after correction to %s, without implying automatic restart: %s",
-			oldPath, podUpdateRepo, podUpdateCorrectedRepo, message)
 	}
 }

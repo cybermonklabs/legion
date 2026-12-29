@@ -153,7 +153,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				}
 			case callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
 				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession, callerPrivacyStore, callerReportSession, callerWorkflowWaitSession,
-				callerReportDaemon:
+				callerReportDaemon, callerNamedSession:
 				if admitted && !outsideRoster {
 					probeRoute.Caller = callerRule{Kind: callerSignedIn}
 				}

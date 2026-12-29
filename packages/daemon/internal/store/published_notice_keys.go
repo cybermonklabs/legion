@@ -11,6 +11,8 @@ import (
 
 const publishedNoticeKeySource = "outbox-notice-published"
 
+const PublishedNoticeKeyRetention = 7 * 24 * time.Hour
+
 func KeepPublishedNoticeKey(ctx context.Context, pool TxPool, key string) error {
 	return KeepPublishedNotice(ctx, pool, key, nil)
 }
@@ -23,7 +25,7 @@ func KeepPublishedNoticeKey(ctx context.Context, pool TxPool, key string) error 
 func KeepPublishedNotice(ctx context.Context, pool TxPool, key string, offered []byte) error {
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < now() - make_interval(secs => $2)`,
-			publishedNoticeKeySource, PublishedControllerNoticeRetention.Seconds()); err != nil {
+			publishedNoticeKeySource, PublishedNoticeKeyRetention.Seconds()); err != nil {
 			return fmt.Errorf("delete the published notice keys past their retention: %w", err)
 		}
 		statement := `insert into processed_events (source, event_id) values ($1, $2)
@@ -83,7 +85,7 @@ func PublishedNoticeKeyKept(ctx context.Context, pool TxPool, key string) (bool,
 		var kept bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
 			where source = $1 and event_id = $2 and processed_at >= now() - make_interval(secs => $3))`,
-			publishedNoticeKeySource, key, PublishedControllerNoticeRetention.Seconds()).Scan(&kept); err != nil {
+			publishedNoticeKeySource, key, PublishedNoticeKeyRetention.Seconds()).Scan(&kept); err != nil {
 			return false, fmt.Errorf("read whether the notice key %s was published: %w", key, err)
 		}
 		return kept, nil

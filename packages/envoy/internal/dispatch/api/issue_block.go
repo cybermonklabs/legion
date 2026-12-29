@@ -36,7 +36,7 @@ const (
 
 type issueFactRead struct {
 	places, first, second, optional, id, number, holds, also string
-	from                                                     string
+	order, from                                              string
 	repeats                                                  bool
 }
 
@@ -51,9 +51,9 @@ var issueFactReads = [issueFactCount]issueFactRead{
 		from: `listed k join artifacts a on a.is_primary and a.issue_key = k.key`,
 	},
 	issueFactBlocker: {
-		places: `k.place order by k.place, l.target_key`, first: `l.target_key order by k.place, l.target_key`,
+		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
 		holds: `cardinality(issue_unmet_blockers(jsonb_build_object(l.target_key, ` +
-			store.IssueBlockerFact("t", "t", "k.key") + `))) > 0 order by k.place, l.target_key`,
+			store.IssueBlockerFact("t", "t", "k.key") + `))) > 0`,
 		from: `listed k join page_links l on l.issue_key = k.key
 			left join page_targets t on t.key = l.target_key`,
 	},
@@ -83,8 +83,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 		from: `issue_components ic where ic.issue_key in (select component_owner from listed)`,
 	},
 	issueFactOwnerComponent: {
-		first: `m.issue_key order by m.issue_key collate "C", m.component_id`, second: `m.component_id order by m.issue_key collate "C", m.component_id`,
-		holds: `x.id is not null order by m.issue_key collate "C", m.component_id`,
+		first: `m.issue_key`, second: `m.component_id`, holds: `x.id is not null`, order: ` order by m.issue_key collate "C", m.component_id`,
 		from: `issue_component_members m ` + issueComponentsModelJoin + `
 			where m.issue_key in (select component_owner from listed)`,
 	},
@@ -115,7 +114,7 @@ var issueFactsQuery = func() string {
 				query += `, null::` + column.kind + `[]`
 				continue
 			}
-			query += `, array_agg(` + column.value + `)`
+			query += `, array_agg(` + column.value + read.order + `)`
 		}
 		query += `
 	from ` + read.from

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -119,7 +120,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
 	}
-	decoded, err := decodeMessage(given.Subject, g.spec.Project, given.Payload, g.spec.RankWatch)
+	decoded, err := g.decode(given)
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
@@ -149,6 +150,17 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
 	return replayed
+}
+
+func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
+	var headers nats.Header
+	if given.Headers != nil {
+		var err error
+		if headers, err = nats.DecodeHeadersMsg(given.Headers); err != nil {
+			return decodedMessage{}, fmt.Errorf("read the headers stored with the message on %s: %w", given.Subject, err)
+		}
+	}
+	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.spec.RankWatch)
 }
 
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {

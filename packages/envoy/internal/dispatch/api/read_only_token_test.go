@@ -47,6 +47,9 @@ func (token readOnlyWalkToken) presenting(t *testing.T, caller *brokerCaller, me
 func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route apiRoute) *http.Request {
 	t.Helper()
 	request := token.presenting(t, caller, route.Method, readOnlyProbePath(route.Pattern), routeProbePayload(route))
+	if slices.Contains(PatternWildcards(route.Pattern), "session_id") {
+		request.SetPathValue("session_id", routeProbePath("{session_id}"))
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
@@ -209,6 +212,10 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 		}
 		if route.Caller.Kind == callerReportDaemon {
 			// The walk's narrowed broker tokens lack the daemon's legion-status scope.
+			return readWalkRuleRefusal
+		}
+	case callerNamedSession:
+		if !token.personal {
 			return readWalkRuleRefusal
 		}
 	}

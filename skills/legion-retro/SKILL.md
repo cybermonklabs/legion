@@ -18,6 +18,7 @@ Use the delivery and revision in the task brief. Do not edit the working copy, m
 Only the assigned merger may integrate the base during the merge.
 The retro is a task with no phase.
 For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
+Outside the retro, a worker can save its own work on a new recovery branch from a separate copy without moving the reviewed head.
 
 ## Steps
 
@@ -64,7 +65,7 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
    ```
 
 8. **Update required path lines.** Read the pull request template, contributing guide, agent guide and workflow that reads the body. If the repository requires lines based on changed paths, follow `skill://legion-retro/references/update-body.md`. Write only when the pull request's current head is the assigned `<head>`. Otherwise leave the body unchanged.
-9. **Complete the retro.** Apply [Before you complete](#before-you-complete). Call `handoff_complete` with a two-sentence `summary` for the architect. If the task has a `Task report identity:` line, copy its JSON unchanged into `task_report`. Send no `verdict`, `report` or `failed_tasks`. Rate how well the plan's tasks and assigned roles fit the work:
+9. **Complete the retro.** Confirm that each defect was recorded or sent to the architect at the affected revision. Confirm that you posted the comment or explain in the summary why there was nothing to record. Follow `skill://legion-retro/references/before-you-complete.md`. Call `handoff_complete` with a two-sentence `summary` for the architect. If the task has a `Task report identity:` line, copy its JSON unchanged into `task_report`. Send no `verdict`, `report` or `failed_tasks`. Rate how well the plan's tasks and assigned roles fit the work:
    - `plan_rating`: 1 (the plan hindered the work) to 5 (the plan fit the work).
    - `plan_reason`: one nonblank sentence of at most 2,000 characters. Cite the tasks or reports behind the rating.
    Send both fields together. Omit them only if the tool accepts neither. If the tool or daemon refuses the rating, correct it and try again.
@@ -73,29 +74,3 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
 
 If a read fails or Dispatch or GitHub refuses a write, stop before completion. The close race in step 6 uses that step's alternate route.
 Send the command and its output to the architect's topic on your `Legion addressing` line.
-
-## Before you complete
-
-- Each defect is recorded or sent to the architect at the affected revision.
-- The comment is posted, or your summary says there was nothing to record.
-- You did not move or push the branch.
-
-If any check below fails or evidence is missing, follow [When the retro stops](#when-the-retro-stops).
-Never move the checkout.
-
-1. **Identify the revision.** Without a pull request, set `<revision>` to `<head>` and go to step 3.
-   Otherwise read the current pull request head from GitHub as `<revision>`.
-   If it equals `<head>`, go to step 3.
-2. **Verify each update.** Stop unless your task says “the merger merges its pull request beside this retro”.
-   - Trace every push from `<head>` to `<revision>` using the assigned merger's records or direct confirmation from that merger.
-     Match the task, pull request, previous head, new head, base branch and base tip at each push.
-   - Require exactly two parents per update: the previous head first and that base tip second.
-     Run `git show --remerge-diff --format= --no-ext-diff --no-textconv <new-head>` in the backing Git repository for each update.
-     Require success with no diff.
-   - Name `<head>` and `<revision>` in the summary.
-     Keep the assessment, checks and plan rating on `<head>`, the original assignment revision. Never transfer a pass to the integration commit.
-3. **Check the working copy.** Use the directory on the task's `Working copy:` line as `<copy>`.
-   Use `$LEGION_WORKSPACE` if the line names none.
-   Require `@` to be `<revision>` or its direct child with no other parent.
-   `jj -R "<copy>" diff --from <revision> --to @ --name-only` must succeed and list no paths: the working copy has no edits from your retro.
-4. **Confirm stability.** If there is a pull request, read its head again and require it to equal `<revision>`.

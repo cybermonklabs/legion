@@ -34,6 +34,7 @@
 
 1. Count each pull-request return for a tester failure or reviewer request for changes once. After the third return, no fourth round starts: use the joint repair below.
 2. The planner, tester and reviewer use the architect's diagnosis to find the cause on Envoy. The architect fills in if the plan has no planner task. Together they write and record one repair plan that covers every finding.
+   You can diagnose the problem on a recovery branch.
 3. The implementer, tester and reviewer work through the plan together on Envoy in one pass. Fix each defect found in the pass inside it, without returning the work. The pass ends when the same commit has the tester's pass, the reviewer's approval and passing required checks. Send defects found after the pass to the architect.
 
 #### Checks and pushes
@@ -49,7 +50,19 @@
   Diagnose a failed required CI job, a conflict, or a staging failure the merge bot attributes to the change.
 - **Verification checks.** For a pull request, use the Verification checks that name its branch in `branches`. If none name it, use the checks without `branches`.
 - **Base merge.** A conflict stops pull-request CI. Merge the base into the working branch only for a conflict or an up-to-date rule. A base merge alone does not restart a task. The role that makes the merge runs again at the merge head each check the merge can reach, carries the other passes with their earlier head and reason, and records the results for its assigned merge or implementation task. A base merge alone is no reason to remove a queue entry, and a queued head takes one only for a conflict. The merger takes an entry out only when its head must change, when `git merge-tree` shows it conflicts with the base's tip, or to enter it again as the merging task directs. An architect takes one out to close its pull request.
-- **One push per round.** Batch fixes. Push nothing just to restart CI. Use the remerge diff to see what you changed in a base merge. Skip local pre-push checks when your edits are all ordinary comments or prose, unless the repository's guidance names a check for them. Directives, executable examples, generated files, code, config, test data and prose a build or test reads do not qualify. Otherwise pass affected checks locally, except checks the pod cannot run or that fail only there. List those exceptions in the pull request body.
+- **One delivery push per round.** Batch fixes. Push nothing just to restart CI. Use the remerge diff to see what you changed in a base merge. Skip local pre-push checks when your edits are all ordinary comments or prose, unless the repository's guidance names a check for them. Directives, executable examples, generated files, code, config, test data and prose a build or test reads do not qualify. Otherwise pass affected checks locally, except checks the pod cannot run or that fail only there. List those exceptions in the pull request body.
+
+- **Recovery push.** When you cannot safely save work you want to keep on the assigned branch and have permission to push a recovery branch, save it before your turn ends. Use a separate checkout from a commit already pushed to the task's repository. Apply only your own changes. Leave the assigned copy, inherited edits and existing refs alone. Keep the task's permissions and approvals. Use your own credentials and the normal push hooks.
+  Confirm that `origin` has one push destination and that it is the task's repository. Choose a new branch outside `legion/`. Run `git push --porcelain --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>: origin <commit>:refs/heads/<branch>`. Check that Git reports `*` for a new ref. If the ref already exists, including when Git reports it up to date, choose another name.
+  Record the repository, full ref `refs/heads/<branch>` and exact commit on the Dispatch task. A delegated worker gives these details to its caller to record. Verify that the remote ref points to the recorded commit. If `$LEGION_WORKSPACE` has the same origin, fetch the exact ref there with `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch 'exact:<branch>'`.
+  A later workspace read can clear the hold when that ref reaches the unchanged original commit and no other work remains.
+  You may discard your own unpublished work that you choose to abandon.
+  Before removing the original unpublished changes you want to keep, compare them with the verified, recorded recovery commit and confirm it fully preserves them.
+  For a Jujutsu change with no bookmark or descendants, use `jj -R <original-workspace> abandon -r <original-commit>` after checking that exact commit.
+  Leave mixed, inherited or uncertain work in place and report it to the architect, who decides.
+  The hold ends when a later read finds no unpushed work.
+  After replacement, fetch that ref separately from the recorded repository and check the exact commit. Keep the recovery branch out of the pull request, review and handoff.
+
 - **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching or polling. It sleeps only in a rate-limit wait under **GitHub App budget** and in the shell wait for a claimed copy under **CI reads**. Its caller waits for CI on Envoy.
 
 ### Working with Legion
@@ -164,7 +177,7 @@
   1. If your brief gives a working-copy command, run it before fetching the branch. If it shows `<revision>`, resolve it as the brief says. Use its `--base` and `--merged-head` command for a next change.
   2. If Legion does not support the brief's command, use its fallback.
      For a next change, follow the remedy it prints. Switch to a newer Legion binary if it tells you to.
-     If the fallback fails without a remedy, report the error to the architect and follow “Manual branch recovery” below.
+     If the preparation command or its fallback fails without a remedy, report the error to the architect and follow “Manual branch recovery” below.
      For a new issue branch with no `--from` support, run `git ls-remote --exit-code --heads origin refs/heads/<branch>`.
      Exit 0 means the branch exists. Exit 2 means you must create it with `gh api --method POST repos/<owner>/<repo>/git/refs -f ref=refs/heads/<branch> -f sha=<revision>`.
      For any other exit, report the error and follow “Manual branch recovery”.
@@ -172,9 +185,9 @@
   4. Compare the local bookmark, the fetched head and every parent of `@`.
      Use `exactly(heads(@- | bookmarks(exact:"<branch>") | remote_bookmarks(exact:"<branch>", exact:"origin")), 1)` for `<start>`.
      It selects the sole newest comparable head and retains local commits when they are ahead.
-     On a fetch or selection refusal, preserve the assigned branch and its unpushed work, including edits inside `@`.
+     A fetch or selection refusal stops delivery commits and merges. Preserve the assigned branch and its unpushed work, including edits inside `@`.
      Give the architect the output, known branch heads and every parent of `@`. Say which heads you could not verify.
-     Follow “Manual branch recovery”. Never automatically merge competing histories or force a push.
+     Follow “Manual branch recovery” and use “Recovery push” to save your own work if needed and permitted. Never automatically merge competing histories or force a delivery push.
   5. Inspect the inherited working-copy commit with `jj -R <workspace> log -r @ --no-graph -T 'empty'`. If it prints `true`, start a new change with `jj -R <workspace> new '<start>'`.
   6. If it prints `false`, read `jj -R <workspace> diff -r @`. If every edit is yours, run `jj -R <workspace> rebase -r @ -d '<start>'`, then `jj -R <workspace> new`, then `jj -R <workspace> squash --from @- --into @`. Resolve any conflicts in the new `@`. Reposition only this unpublished work, never pushed commits.
   7. Otherwise, or if authorship is uncertain, run `jj -R <workspace> new '<start>'` to set the inherited edits aside. Never describe or split the working-copy commit you inherited. Commit only your own paths from the new change.
@@ -182,6 +195,6 @@
 
 - **Manual branch recovery.** If the assigned branch cannot be prepared safely, continue only if you have authority to work locally and can verify the base and every required input revision. If either is unknown, stop recovery and tell the architect what is missing.
   Create your own branch from the verified base in a separate checkout. Use the exact input revisions and apply only your own edits. Keep the assigned branch, its checkout and inherited edits intact.
-  Record the actual repository, checkout path, branch and commit on the task. If the assignment authorizes a push to preserve the work, use the normal hooks and branch protections and record the full pushed head.
+  Record the actual repository, checkout path, branch and commit on the task. If the assignment authorizes a push to preserve the work, follow “Recovery push”.
   If the recorded assignment cannot deliver that exact branch and checkout, tell the architect what prevents delivery through the ordinary task thread. Keep evidence there. Do not submit a linked result, complete the task, create a pull request as a workaround or reuse a report identity for the recovery branch.
   When instructed to resume, read the task record and verify the recorded revisions. Deliver only through the checkout, branch and report identity of the new or resumed assignment.

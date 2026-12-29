@@ -53,6 +53,6 @@ Use the change in production as its user reaches it. Confirm that the deployment
 - **Protected merge refusal.** If a bound task asks you to identify failed inputs after a refusal, use the assigned merger's direct report. Check that its head matches the refused head. A CI failure notice alone is not that report. Verify which unmerged inputs failed. Name only those inputs in your test report.
 
 - For failures and flaky tests, use `skill://systematic-debugging`.
-- To show a behavior defect, use `skill://test-driven-development`. Use an existing test if it shows the defect. Otherwise, add or extend a failing test.
+- To show a behavior defect, use `skill://test-driven-development`. Use an existing test if it shows the defect. Otherwise, add or extend a failing test. You may reproduce the failure on a recovery branch while keeping the head under test fixed.
 - Before a pass, use `skill://verification-before-completion`. Use the evidence at the assigned revision.
 - For browser flows, use `skill://ce-dogfood`. Put its report on the issue in Dispatch.

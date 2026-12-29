@@ -41,6 +41,8 @@ type markedNotice struct {
 
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
+const noticeBehindRecheck = time.Second
+
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
@@ -269,11 +271,12 @@ func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, a
 			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
 				architect, row.ID, earlier))
 		}
-		if now := r.now().UTC(); due.After(now) {
-			return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
-				architect, row.ID, earlier, due.Format(time.RFC3339)))
+		if soon := r.now().UTC().Add(noticeBehindRecheck); due.Before(soon) {
+			return wait.Routine(wait.Until(soon, fmt.Sprintf("%s's notice row %d waits behind its row %d, which is due now",
+				architect, row.ID, earlier)))
 		}
-		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
+		return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
+			architect, row.ID, earlier, due.Format(time.RFC3339)))
 	}
 	return nil
 }

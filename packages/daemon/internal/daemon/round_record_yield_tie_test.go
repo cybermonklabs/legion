@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -20,7 +21,9 @@ func TestYieldingToASandboxDeletionPreservesTheLaunchIntent(t *testing.T) {
 			t.Parallel()
 			rig := podlessKeptVolumeRound(t)
 			taken := withPodTaken(rig, "launch-volume-1")
-			replace := podReplacement{issue: podUpdateIssue, pod: podUpdatePod, round: podUpdateRound, reasons: roundBreakingDrift, by: viaIssue}
+			taken.Repository = "acme/launch"
+			replace := podReplacement{issue: podUpdateIssue, pod: podUpdatePod, round: podUpdateRound,
+				reasons: roundBreakingDrift, by: viaIssue, repository: ghrepo.MustParse("acme/round")}
 			var round store.PodReplacement
 			recordRound := func() {
 				recorded, ok := rig.s.recordRoundReplacement(rig.ctx, replace)
@@ -54,7 +57,7 @@ func TestYieldingToASandboxDeletionPreservesTheLaunchIntent(t *testing.T) {
 			if err := json.Unmarshal(standing[0].Record, &held); err != nil {
 				t.Fatal(err)
 			}
-			if held.Claim != taken.Claim || held.Why != taken.Why ||
+			if held.Claim != taken.Claim || held.Why != taken.Why || held.Repository != taken.Repository ||
 				standing[0].PodUID != taken.PodUID || standing[0].Act != taken.Act || !standing[0].WithPod {
 				t.Errorf("launch record changed after yield: %+v", held)
 			}
@@ -62,6 +65,9 @@ func TestYieldingToASandboxDeletionPreservesTheLaunchIntent(t *testing.T) {
 			rig.s.tellLaunchTook(rig.ctx, taken)
 			if pending := rig.replacementRecords(); pending != 0 {
 				t.Fatalf("pending replacements after launch confirmation = %d, want none", pending)
+			}
+			if messages := rig.messages(); len(messages) != 0 {
+				t.Errorf("the yielded round sent another departure report: %q", messages)
 			}
 		})
 	}

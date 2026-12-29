@@ -18,7 +18,7 @@ in your cluster, from one published worker image, and every agent of that issue 
 | A host for the daemon | Agent Sandbox pods reach the API (`port`, 13370 by default) and the TCP worker stream (`worker_stream_port`, the API port plus one). |
 | Postgres | Two databases: one for the daemon's record (`postgres_dsn`, or `LEGION_POSTGRES_DSN` in its environment), and one for the agents' conversations, which every pod reaches directly (`runtime.kubernetes.session_store`, required, with its key: `postgres` with `session_dsn_secret`, or `cloudsql-iam` with `session_database`; an issue pod's disk is deleted with the pod, so a conversation kept on it would die with it). The second may be another database of the same server; its login needs `USAGE, CREATE ON SCHEMA public`, since Oh My Pi creates its own two tables there. |
 | [Dispatch](/legion/dispatch/) | Its URL and a bearer token for Legion's agents, and, for the issues that name no repository, the project's default repository, set in Dispatch ([below](#the-projects-repositories)). |
-| The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch's issue events from Envoy's notification stream on NATS, and reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
+| The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch events, Envoy wake reports and notices of unread role messages from Envoy's notification stream on NATS. It reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
 | Three GitHub Apps | An **implement** App (the identity of the implementer, the merger and each role of the type implementation that an issue's plan defines), a **review** App (every other role's) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
 | The worker image | `ghcr.io/cybermonklabs/legion-worker`, pinned by digest. |
 | A model route | An Oh My Pi provider file and settings overlay, and the credential they read ([below](#the-model-route)). |
@@ -1182,12 +1182,13 @@ What each part is for:
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
-  `legion-go-<project>-dispatch`, `-wake`, the five more that `scoped_nats_intake` opens
-  and the hand-off consumer `legion-go-<token>-answers`, `<token>` the project's letters and digits
-  in lower case: `fixed` (the default) keeps those names,
-  and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
-  `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
-  empty string or any other value is refused. Set `fresh` once the operator's
+  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five more that `scoped_nats_intake` opens
+  and the hand-off consumer `legion-go-<token>-answers`, where `<token>` is the project's letters
+  and digits in lower case.
+  `fixed` (the default) keeps those names.
+  `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's `intake_consumers` table selects.
+  An absent key or one with no value (null) uses the default. The loader refuses an empty string or any other value.
+  Set `fresh` once the operator's
   consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its next NATS
   reconnect, once the cutover has marked its project's store done, and one on `fresh` refuses to
   open its consumers until then. On `fresh`, each consumer's calls go on a NATS connection of its
@@ -1198,7 +1199,9 @@ What each part is for:
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
   the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
-  `daemon/-/-` with `scoped_nats_intake: true`. A scoped daemon reads public Dispatch events and the shared wake. It reads private intake only for its account's exchange projects.
+  `daemon/-/-` with `scoped_nats_intake: true`.
+  A scoped daemon reads public Dispatch events, the shared wake and the notices Envoy stores for it.
+  It reads private intake only for its account's exchange projects.
   The scoped grant does not let the daemon delete either name of its project wake consumer.
   The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
@@ -1403,7 +1406,7 @@ What each part is for:
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
 
-  The runtime stages a settings file for each Oh My Pi issue role launch and lists it last, after the operator, role, and experiment overlays.
+  The runtime stages a settings file for each Oh My Pi issue role launch and lists it last, after the operator, role, experiment and memory overlays.
   It sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding earlier values.
   This also applies in a kept pod.
   The controller keeps its configured settings.
@@ -1949,6 +1952,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
   consumer legion-go-WIDGETS-wake: 0 waiting
+  consumer legion-go-WIDGETS-kept: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
@@ -2210,13 +2214,16 @@ Closing the terminal leaves the project without one, and the daemon logs
   after a boot onto a new plugin contract.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
-  `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events) and
-  `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
-  many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
-  events the daemon will acknowledge without acting on included, and how long ago the oldest of
-  them was stored (`oldest unknown` when that message is not known). A message is handled
-  once the daemon acknowledged it, or terminated it once it gave the message up; a message put
-  back to retry is not.
+  `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
+  `legion-go-<project>-wake` (the Envoy listener's wake reports) and `legion-go-<project>-kept`
+  (the notices Envoy stores for the project's daemon on `notifications.envoy.kept.daemon.<project>.>`).
+  [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what the
+  notices carry and what the daemon does with each.
+  With `scoped_nats_intake` there is a line for each of the five more consumers the daemon opens.
+  Each line counts waiting messages, including messages delivered and awaiting acknowledgement,
+  messages awaiting delivery and events the daemon will acknowledge without acting on.
+  It also gives the age of the oldest waiting message (`oldest unknown` when that message is not known).
+  The daemon handles a message when it acknowledges it or terminates it after giving it up.
   `STALLED: none handled for <d>` ends the line when messages wait and the daemon has handled
   none of that consumer's for 60 seconds, since the last it handled (named) or, before the first,
   since the daemon started. `unavailable: <reason>` names what NATS did not answer in time (two
@@ -2305,7 +2312,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
-  `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
+  `consumers` (one entry for each durable consumer that has a `consumer` line, in the order of those
+  lines: its `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
   stream time of the oldest waiting message and its age in whole seconds, never an estimate: both
   are null when nothing waits or that message is not known; `lastHandledAt`, null before the first;
   `stalled`; and `unavailable`, present only when a NATS read failed or the oldest waiting message

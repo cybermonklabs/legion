@@ -744,15 +744,27 @@ func (s *supervision) roundReplaced(ctx context.Context, replace podReplacement,
 		line = append(line, "diskRecovery", "unknown")
 	} else {
 		recovery := s.issueVolumeRecovery(issue, *opened)
+		moved := repositoryMove{}
+		if !replace.repository.IsZero() {
+			moved = s.roundMove(ctx, issue, replace.repository)
+		}
 		switch {
 		case recovery.BlockedBy != "":
-			moved := s.roundMove(ctx, issue, replace.repository)
+			if moved == (repositoryMove{}) {
+				moved = repositoryMove{from: replace.repository, to: replace.repository}
+			}
 			line = append(line, "keptVolume", true, "diskRecovery", "blocked", "recoveryBlocked", recovery.BlockedBy,
-				"recoveryGuidance", keptDiskLocation(issue, "Unpushed work from the former workspace", moved)+" "+pushedWorkLocation(moved))
+				"recoveryGuidance", keptDiskLocation(issue, "Any unpushed work from the former workspace", moved)+" "+pushedWorkLocation(moved))
 		case recovery.Kept:
 			line = append(line, "keptVolume", true, "diskRecovery", "kept")
+			if !replace.repository.IsZero() {
+				line = append(line, "recoveryGuidance", keptDiskMessage(issue, "Any unpushed work from the former workspace", moved)+" "+pushedWorkMessage(moved))
+			}
 		default:
 			line = append(line, "diskRecovery", "gone")
+			if !replace.repository.IsZero() {
+				line = append(line, "recoveryGuidance", pushedWorkMessage(moved))
+			}
 		}
 	}
 	if !replace.repository.IsZero() {
@@ -775,7 +787,7 @@ func (s *supervision) roundReplaced(ctx context.Context, replace podReplacement,
 		s.log.Info("supervise: the record of this update round's replacement is finished, and the round was over already", line...)
 		return finish, true
 	default:
-		s.log.Info("supervise: the pod of this update round is replaced and the round is over", line...)
+		s.log.Info(podUpdateReplacedLine, line...)
 	}
 	s.endPodUpdates(issue, members, round)
 	return finish, true
@@ -1554,13 +1566,17 @@ func (s *supervision) tellPodWent(ctx context.Context, issue string, group []sup
 		s.log.Warn("supervise: the pod of an open update round is gone; recovery is blocked and the issue keeps its volume",
 			"issue", issue, "round", round, "pod", pod, "unanswered", namesOf(lost), "reason", recovery.BlockedBy)
 	case recovery.Kept:
-		s.log.Warn("supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it",
+		s.log.Warn(podWentKeptOnVolumeLine,
 			"issue", issue, "round", round, "pod", pod, "lost", namesOf(lost))
 	default:
 		s.log.Warn(podWentLostLine,
 			"issue", issue, "round", round, "pod", pod, "lost", namesOf(lost))
 	}
-	moved := s.roundMove(ctx, issue, roundRepository(group, round))
+	built := roundRepository(group, round)
+	moved := s.roundMove(ctx, issue, built)
+	if (recovery.BlockedBy != "" || departure.diskBlocked != "" || departure.mismatch != nil) && moved == (repositoryMove{}) {
+		moved = repositoryMove{from: built, to: built}
+	}
 	written, err := s.plan.writeOnIssue(ctx, issue, record.MessagePost{Body: podWentMessage(issue, round, reasons, lost, recovery, moved, departure)})
 	switch {
 	case err != nil:
@@ -1574,16 +1590,20 @@ func (s *supervision) tellPodWent(ctx context.Context, issue string, group []sup
 	return true
 }
 
-func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, group []supervise.Claim, round, pod, over string, departure podDeparture) {
+func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, group []supervise.Claim, round, observedPod, over string, departure podDeparture) {
 	if launch, replaced := s.launchReplaced(issue, round); replaced {
 		s.endRoundALaunchReplaced(ctx, issue, group, round, launch)
 		return
 	}
+	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	unanswered := unansweredRoundWorkers(group, round)
 	if len(unanswered) > 0 && !s.tellPodWent(ctx, issue, group, round, pod, unanswered, departure) {
 		return
 	}
 	attrs := []any{"issue", issue, "round", round, "pod", pod, "reasons", s.roundTerms(group, round), "unansweredMembers", namesOf(unanswered)}
+	if observedPod != pod {
+		attrs = append(attrs, "observedPod", observedPod)
+	}
 	if recovery := s.roundVolumeRecovery(issue, group, round); recovery.Kept {
 		attrs = append(attrs, "keptVolume", true)
 	}
@@ -1595,9 +1615,11 @@ func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, gr
 }
 
 const (
-	podWentOverLine     = "supervise: the pod this issue's update round was opened over is gone; the round is over"
-	podNotThereOverLine = "supervise: the pod of this issue's update round is not there; the round is over"
-	podWentLostLine     = "supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed"
+	podWentOverLine         = "supervise: the pod this issue's update round was opened over is gone; the round is over"
+	podNotThereOverLine     = "supervise: the pod of this issue's update round is not there; the round is over"
+	podWentLostLine         = "supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed"
+	podWentKeptOnVolumeLine = "supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it"
+	podUpdateReplacedLine   = "supervise: the pod of this update round is replaced and the round is over"
 )
 
 func (s *supervision) roundVolumeRecovery(issue string, group []supervise.Claim, round string) runtime.IssueVolumeRecovery {
@@ -2674,40 +2696,41 @@ func blockedVolumeRestart(reason string) string {
 func keptDiskLocation(issue, unpushed string, moved repositoryMove) string {
 	if !moved.from.IsZero() {
 		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
-			location := fmt.Sprintf("%[3]s is on that volume, in the workspace of `%[1]s` at `%[2]s`. When you can access the retained volume, read that work at `%[2]s`", moved.from, old, unpushed)
-			if moved.unread() {
-				return location + ". If the issue uses a different repository, put that work on its issue branch and push the issue branch."
-			}
-			return location + fmt.Sprintf(", put it on the issue branch in the workspace of `%s`, and push the issue branch.", moved.to)
+			return fmt.Sprintf("%[3]s is on that volume, in the workspace of `%[1]s` at `%[2]s`. When you can access the retained volume, read that work at `%[2]s`. ", moved.from, old, unpushed) +
+				saveOldWork
 		}
 	}
 	return unpushed + " is on that volume."
 }
 
 func pushedWorkLocation(moved repositoryMove) string {
-	pushed := fmt.Sprintf("Work that each role pushed is on the issue branch of the repository `%[1]s`. To see it, read the issue branch of the repository `%[1]s`.", moved.from)
+	if moved.from.IsZero() {
+		return "To find pushed work, fetch each task's assigned branch from its original repository. " + recoveryRefSource
+	}
+	pushed := fmt.Sprintf("To find pushed work, fetch each task's assigned branch from the repository `%s`. %s", moved.from, recoveryRefSource)
 	if moved.unread() {
 		return pushed + " The daemon could not read the repository that this issue's record holds now."
+	}
+	if moved.from == moved.to {
+		return pushed
 	}
 	return pushed + fmt.Sprintf(" The issue now records the repository `%s`.", moved.to)
 }
 
+const recoveryRefSource = "Fetch any recovery ref separately from the repository recorded with it on the Dispatch task."
+
 func pushedWorkMessage(moved repositoryMove) string {
 	switch {
 	case moved == (repositoryMove{}):
-		return "Each role must read its issue branch at origin to see the work that it pushed."
+		return "To find pushed work, fetch each task's assigned branch at origin. " + recoveryRefSource
 	case moved.unread():
-		return fmt.Sprintf("Work that each role pushed before the pod went "+
-			"is on the issue branch of the repository `%[1]s`. "+
-			"The daemon could not read the repository that this issue's record holds now. "+
+		return fmt.Sprintf("The daemon could not read the repository that this issue's record holds now. "+
 			"It does not know which repository is origin in the new pod. "+
-			"To see that work, each role must read the issue branch of the repository `%[1]s`.",
+			"To find pushed work, fetch each task's assigned branch from the repository `%s`. "+recoveryRefSource,
 			moved.from)
 	}
-	return fmt.Sprintf("Work that each role pushed before the pod went "+
-		"is on the issue branch of the repository `%[1]s`. "+
-		"In the new pod, origin is the repository `%[2]s`. "+
-		"To see that work, each role must read the issue branch of the repository `%[1]s`.",
+	return fmt.Sprintf("In the new pod, origin is the repository `%[2]s`. "+
+		"To find pushed work, fetch each task's assigned branch from the repository `%[1]s`. "+recoveryRefSource,
 		moved.from, moved.to)
 }
 
@@ -2730,6 +2753,11 @@ func (s *supervision) roundMove(ctx context.Context, issue string, built ghrepo.
 	return repositoryMove{from: built, to: recorded}
 }
 
+const saveOldWork = "Have each role resolve only its own unpublished work. Push deliverable work to the assigned branch when safe and permitted. " +
+	"To keep work that cannot safely go there, use a separate checkout and a new recovery branch. Record its repository, full ref and exact commit on the Dispatch task. " +
+	"Verify that the ref names the recorded commit before removing any original changes. Each role can discard its own unwanted unpublished work. " +
+	"Leave mixed, inherited or uncertain work in place and report it to the architect."
+
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 	if moved != (repositoryMove{}) {
 		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
@@ -2739,8 +2767,7 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 					"The next pod of this issue mounts the volume. "+
 					"If that pod makes a workspace of a different repository, "+
 					"read that work at `%[2]s` in that pod. "+
-					"Put that work on the issue branch in the new workspace. "+
-					"Then push the issue branch.",
+					saveOldWork,
 					moved.from, old, unpushed)
 			}
 			return fmt.Sprintf("This issue moved from the repository `%[1]s` "+
@@ -2752,8 +2779,7 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 				"Every role works in that new workspace. "+
 				"No role works in the workspace of `%[1]s` again. "+
 				"To keep that work, read it at `%[3]s` in the next pod. "+
-				"Put that work on the issue branch in the new workspace. "+
-				"Then push the issue branch.",
+				saveOldWork,
 				moved.from, moved.to, old, unpushed)
 		}
 	}

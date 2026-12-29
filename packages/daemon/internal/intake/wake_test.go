@@ -154,6 +154,21 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 	}
 }
 
+func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
+	t.Parallel()
+	if legionWakeSubject != "notifications.legion.wake" {
+		t.Fatalf("the wake subject is %q, want notifications.legion.wake", legionWakeSubject)
+	}
+	if got := WakeConsumerName("CAPTURE"); got != "legion-go-CAPTURE-wake" {
+		t.Fatalf("the wake durable is %q, want legion-go-CAPTURE-wake", got)
+	}
+	for _, other := range []string{dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), keptConsumerName("CAPTURE")} {
+		if other == WakeConsumerName("CAPTURE") {
+			t.Fatalf("the wake durable shares the name %q with another consumer", other)
+		}
+	}
+}
+
 func TestAListenerReportDatedInTheFutureIsReadAsNow(t *testing.T) {
 	t.Parallel()
 	const year9999 = 253370764800000

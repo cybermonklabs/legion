@@ -582,6 +582,34 @@ func TestADispatchIssueDeployedEventIsNoFact(t *testing.T) {
 	}
 }
 
+func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	want := fixedNames(spec.Project)
+	if got := lagNames(consumers.Lag(testwait.Context(t))); !slices.Equal(got, want) {
+		t.Fatalf("the boot's consumers = %q, want %q", got, want)
+	}
+	var opened []string
+	names := stream.ConsumerNames(testwait.Context(t))
+	for name := range names.Name() {
+		opened = append(opened, name)
+	}
+	if err := names.Err(); err != nil {
+		t.Fatalf("list the stream's durables: %v", err)
+	}
+	slices.Sort(opened)
+	slices.Sort(want)
+	if !slices.Equal(opened, want) {
+		t.Fatalf("the stream's durables = %q, want %q: none carries notifications.dispatch.server.started", opened, want)
+	}
+}
+
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

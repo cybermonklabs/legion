@@ -1468,9 +1468,9 @@ the controller's `fresh_session` are among such starts.
 
 ## A pull request merged but its task still waits
 
-The daemon may miss GitHub's close delivery.
-A report from the merger or a push to the pull request's base branch makes the daemon read GitHub and record the merge.
-If neither arrives, the issue's architect owns the wait for the merge result.
+The merger checks the pull request on GitHub and reports its merged head, merge commit and base.
+Dispatch records that delivery and the daemon reads it from Dispatch.
+Until the delivery is recorded, the issue's architect owns the wait for the merge result.
 It declares that wait with the events that end it and a deadline, and at the deadline the daemon tells that architect.
 The architect asks the merger to check that pull request on GitHub.
 The controller gets no list of overdue merges: its tick sends it nothing.
@@ -2117,14 +2117,14 @@ These arrive as comments on the Dispatch issue:
   A pull request a person already merged needs no second merge.
   The issue still runs its ordinary remaining task steps before `verifying`, then waits for
   [the close conditions](/legion/legion/concepts/#the-close).
-- **An implementer's completion refused `HANDOFF_NO_PULL_REQUEST`.** The implementer's completion
-  of implementing reads GitHub, as the implement App, for the open pull request on the issue's
-  branch, `legion/<KEY>`. For ordinary PR-based task work, a completion moves the issue on only
-  on a pull request open at the completion's commit, or its own pull request recorded merged.
-  One the daemon has not recorded yet (its opened webhook lost or still waiting) is recorded there
-  and the completion moves the issue on. An own pull request merged before `merging` keeps the
-  ordinary remaining task steps. With no eligible own pull request, the completion is refused
-  and nothing is recorded. Use the matching remedy:
+- **An implementer's completion refused `HANDOFF_NO_PULL_REQUEST`.** Check the task's pull request
+  in Dispatch.
+  The refusal names a pull request that closed without merging or one that merged at a commit
+  other than the one the implementer reported.
+  With no pull request recorded yet, the daemon can record the completion and hold the task
+  until Dispatch records its pull request.
+  An own pull request merged before `merging` keeps the ordinary remaining task steps.
+  Use the matching remedy.
 
   - For repository work, open a new pull request and complete on it.
   - For a next change after a retained predecessor merge, with no own pull request and only an
@@ -2133,26 +2133,9 @@ These arrive as comments on the Dispatch issue:
     Follow the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
     This route does not accept `handoff_complete` without a pull request.
 
-  With the open pull request at another head, the completion is refused too, and nothing
-  is recorded; the refusal names that head and the completion's commit, and the way on for each of
-  the two cases below. The `legion` tool holds an implementing round's report `head` to `@-`, which
-  `legion/<KEY>@origin` carries, so the completion's commit is on the branch already. When the
-  pull request's head holds it, a newer commit is on the branch: the implementer stands on it
-  (`jj git fetch`, then, if it succeeds, `jj new 'exactly(remote_bookmarks(exact:"legion/<KEY>", exact:"origin"), 1)'`) and completes there with a report whose
-  `head` names it. When the completion's commit is newer, GitHub did not move the pull request onto
-  the push: the implementer carries it with an empty commit
-  (`jj new --no-edit --insert-after @- -m '<KEY>: carry the pull request to the pushed commit'`),
-  pushes it and completes at that new `@-`. When the record holds the issue's pull request closed
-  without merging, the refusal adds
-  `pull request #<n> is closed; your architect was told and decides this issue's phase.`: the
-  close already told the architect, and a pull request closed without merging never moves an
-  issue on. When
-  GitHub cannot be read (the token mint or the read fails), the completion is applied unread and
-  the daemon logs a warning, `api: read the open pull request on a completing implementer's
-  branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
-  by its opened, a reopen or a push of that commit. A merge recorded after such a completion moves
-  nothing: it tells the architect `pr-merged`, and the implementer's next completion moves the
-  issue on it.
+  When the refusal names a closed pull request, the architect decides whether the work should
+  continue. To continue, open a pull request from the task's branch to its base and complete again.
+  When it names a different merged head, check the delivered revision before you complete at that head.
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
   issue left the phase and came back, as when a request for changes ended a review round the
@@ -2219,16 +2202,9 @@ An approved head that is behind can advance to the merger. If GitHub reports a r
 or the repository requires an up-to-date head, the merger updates the branch. A clean base
 merge preserves the approval. GitHub still enforces the repository's rules.
 
-The pull request's state as the daemon sees it:
-
-```sh
-legion state --config legion.yaml --json | jq '.issues["<KEY>"].pullRequest'
-```
-
-The daemon reads the checks GitHub reports and judges none of them, so no state there holds work
-back and no state there moves it. Read on GitHub what the base branch requires and what the head's
-checks say: that pair is what decides whether the pull request can merge, and the merger waits on
-GitHub for it.
+Read Dispatch's workflow snapshot for the pull request's state and recorded checks.
+The merger checks the base branch's requirements and the head's checks on GitHub.
+GitHub decides whether the pull request can merge.
 
 ## A repository change is not applied yet
 
@@ -2356,9 +2332,9 @@ it, then look at what the row `waitsOn` names is doing.
 
 ## Intake events wait
 
-A Dispatch status change, or a wake report of the Envoy listener, reaches the
-daemon as a message on the `ENVOY_NOTIFICATIONS` stream and waits there until the daemon's durable
-consumer for it gets to it. `legion state` shows how far behind each consumer is on
+A Dispatch event, an Envoy wake report or a stored notice of an unread role message waits on the
+`ENVOY_NOTIFICATIONS` stream until the daemon's durable consumer reaches it.
+`legion state` shows how far behind each consumer is on
 its `consumer` lines ([Running Legion](/legion/legion/running-legion/#observe)), and `--json`
 under `consumers`:
 
@@ -2406,7 +2382,7 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   `the age of the oldest waiting message is not known: …` is no failure of NATS: `waiting` and
   `stalled` are right, and the daemon is still to receive the oldest of those messages. After a
   restart it ends once JetStream delivers again what the daemon before had put back: within five
-  minutes, or once a longer wait that GitHub's rate limit named is over. While the daemon works
+  minutes, or after a longer retry delay. While the daemon works
   through a backlog, a reading taken between two messages can show it too: read again. When it
   stays, the daemon takes no messages from that consumer: read its `STALLED` entry and the daemon's
   log.
@@ -2431,15 +2407,16 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
 
 ## A message the intake gave up
 
-The daemon takes each Dispatch event and each wake report of the Envoy listener
-as a message of one of its two durable consumers ([Intake events wait](#intake-events-wait)).
+The daemon takes Dispatch events, Envoy wake reports and stored notices of unread role messages
+through its durable intake consumers ([Intake events wait](#intake-events-wait)).
+
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
-minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure
+minutes. When a retry calls for a longer wait, the daemon waits that long. Each failure
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. Eleven name a step of the handling. A Dispatch event takes the first five
+the step that failed. A Dispatch event takes these five steps
 before every other step, for its read-back
 ([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)):
 
@@ -2457,28 +2434,20 @@ before every other step, for its read-back
   the event, and the database did not take the delete of the message's recorded failure, which
   the daemon makes before it drops the message.
 
-The next five are the reads and preparations the daemon makes before the event's database
-transaction, and the last is that transaction:
-
-- `read whether the pull request is recorded`
-- `prepare the issue's repository`
-- `prepare the review's issue`
-- `restore the review's truncated body`
-- `read the reviewer's repository permission`
-- `retryable intake processing failure`
+The daemon then logs the preparation that failed, `prepare the issue's repository` or `prepare
+the review's issue`, or `retryable intake processing failure` for a failure in the transaction.
 
 Three more name a write of the record itself, which failed, so the message waits for its next
 delivery rather than being given up: `record the give-up of a message that does not decode`,
 `a message that does not decode has no metadata to record it under` and `give up a message whose
 delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
-that handling's own line from the eleven above.
+the warning for the step that failed.
 
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.
 
-The daemon gives the message up, and stops taking it, for one of six reasons, which the record
-keeps:
+The record names one of these reasons for giving up a message.
 
 - **`bound`**: JetStream has delivered the message 21 times, and its first failure is at least an
   hour old. With the waits above, both are true at the 21st delivery, about 64 minutes after the
@@ -2493,13 +2462,6 @@ keeps:
   message within a few minutes. Its record keeps the error `the consumer moved past it without
   delivering it again`, so the error of its handling is in the earlier failure warnings (those
   that carry `retry_in` and `delivered`) with the same `stream_seq`.
-- **`gone`**: a review of a pull request the daemon did not record yet was kept, and when a path
-  recorded the pull request, GitHub answered the read of the review's body or of its author's
-  permission with 404 or 410. The recording gives the review up and records the pull request. The
-  record holds the review's message as the stream stored it, and its error names GitHub's answer;
-  the give-up line carries `answer` (the status) and `pull_request`. A replay reads GitHub again:
-  it applies the review once GitHub answers the read, and fails, leaving the record open, while
-  GitHub still answers 404 or 410. Discard the record if the review stays gone.
 
 A message given up is terminated: JetStream does not deliver it again, and its consumer counts it
 as handled and moves past it. The daemon writes one error line, `intake: a message was given up`,
@@ -2544,15 +2506,17 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    the first 300 characters of its `lastError` ([Running Legion](/legion/legion/running-legion/#observe)).
    The controller reads the counts in `read_state`'s summary, as
    `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
-2. **Find the cause in the last error.** The subject names the event:
-   `notifications.dispatch.issue.<KEY>.…` is an event of that issue, and
-   `notifications.github.<owner>.<repo>.…` an event of that repository. Search the daemon's log
-   for the give-up line with `record=<id>`. The controller's tools show no record's error: a replay
-   of one record by its id answers `failed` with the error, and leaves the record as it was.
-3. **Have the cause removed.** A cause outside the daemon, such as the database out of reach, a
-   Dispatch or GitHub outage, or GitHub's rate limit, needs no change to Legion: go on once it has
-   cleared. A defect in the daemon needs a fix that runs in the daemon:
-   hand the defect over as an issue for Legion.
+2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<KEY>.…`.
+   A wake report uses `notifications.legion.wake`.
+   A notice about a message to a role uses `notifications.envoy.kept.daemon.<PROJECT>.<role>`.
+   To decode that notice, the daemon needs its `Nats-Msg-Id` header and a role-lane exception
+   as a JSON object with fields of the expected types.
+   Search the daemon's log for the give-up line with `record=<id>`.
+   The controller can see the error by replaying the record by id. A replay that returns `failed`
+   leaves the record as it was. [Notice body and handling](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)
+3. **Clear the cause.** If the database or Dispatch is unavailable, continue once it answers again.
+   Retry after a rate limit clears.
+   If the daemon caused the failure, hand the defect over as an issue for Legion.
 4. **Replay once the fix runs in the daemon.** A replay applies the stored message through the
    handling a live delivery takes, and publishes nothing to the stream. It judges the fact against
    the records as they stand now: however late the replay comes, a fact older than what an issue
@@ -2566,13 +2530,12 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    legion intake replay --config legion.yaml --operator-token-file operator-token --consumer legion-go-WIDGETS-dispatch --through-seq 48213
    ```
 
-   Read the outcome of each record. `applied` (its fact applied now), `already applied` (the
-   daemon had applied the same fact before, so nothing changed) and `no fact` (the message holds
-   nothing the daemon acts on now, such as an event of a repository it no longer hears, or a
-   Dispatch event that Dispatch does not store) each close
-   the record. `failed`, with its error, leaves the record as it was. One call takes at most 100
-   records, the lowest stream sequences first, and `remaining` counts the open records of the
-   selection left after it: make the same call again. A record that fails stays open and comes
+   Read the outcome of each record. Outcomes of `applied`, `already applied` and `no fact` close
+   the record. A Dispatch event that Dispatch does not store is one example of `no fact`.
+   `failed` leaves the record open with its error. A replay from the retired GitHub consumer
+   fails with an unsupported durable subject.
+   One call takes at most 100 records, the lowest stream sequences first, and `remaining` counts
+   the open records left after it. Run the same call again. A record that fails stays open and comes
    first again at the next call, so once 100 records keep failing, no bulk call reaches the
    records after them. Discard those that can never apply, or replay a record after them by its
    id.
@@ -2702,17 +2665,18 @@ A person can end the repeated line with an edit or move that writes the issue's 
   consume events with one grant missing, so search the log for this line after a NATS change.
 - **`intake: an earlier release's durable consumer's delete was not answered in time, …`** (a
   warning with `consumer`, `subject`, `bound` and `error`). Once its consumers are open, each
-  start deletes the consumers the daemon's earlier releases made for its project, today
-  `legion-go-<project>-dispatch-server`, and waits `bound` for each answer. When the
-  `NATS refused the daemon a permission` line names the same `subject`, the daemon's NATS user
-  lacks the grant for that delete, and the consumer stays on the stream; with no such line, NATS
-  was only slow, and may still delete it. The daemon starts either way. Give the user that delete,
+  start requests deletion of `legion-go-<project>-dispatch-server`.
+  With unscoped intake it also requests deletion of `legion-go-<project>-github`.
+  It waits `bound` for each answer.
+  When the `NATS refused the daemon a permission` line names the same `subject`, the daemon's NATS
+  user lacks the grant for that delete and the consumer stays on the stream.
+  With no such line, the request timed out and NATS may still delete the consumer.
+  The daemon starts either way. Give the user that delete,
   with the denies that a hub does not add to such a user
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
-  deletes the consumer. A daemon that connects with a service token through the NATS auth service
+  deletes the consumer. A daemon that connects with a service token on a `daemon/-/*` entry
   gets the auth service's daemon grant (`natsgrant.Daemon()`) whole, which holds no consumer
-  delete: on such a daemon both lines are expected at every start, and no grant an operator sets
-  can remove them until that grant holds the delete for each project. Search its log for refusals
+  delete. Expect both lines for those deletes at each start. Search its log for refusals
   of other subjects. `intake: an earlier release's durable consumer could not be deleted, …`
   is a delete that failed with another error, which the line's `error` names.
 - **`intake: a durable consumer is behind its stream; every event it has not reached yet waits for
@@ -2726,10 +2690,10 @@ A person can end the repeated line with an edit or move that writes the issue's 
   ([Intake events wait](#intake-events-wait)); a
   second delivery of an event that had already applied writes `an intake fact was delivered again
   and dropped as already applied` ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
-  Every event that consumer has not reached waits: on the Dispatch consumer a status change, on
-  the wake consumer a wake report. `legion state`'s `consumer` lines
-  (`consumers` in `--json`) show how many wait and how old the oldest is now, and whether the
-  consumer has stalled ([Intake events wait](#intake-events-wait)).
+  The Dispatch consumer can hold a status change, the wake consumer a wake report and the kept
+  consumer a notice of an unread role message.
+  `legion state` shows the count, the age of the oldest waiting message and whether the consumer
+  has stalled ([Intake events wait](#intake-events-wait)).
 - **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted` and `released`).
   One admission pass committed: the read of the project's live records that releases the slots no issue needs any more, admits the waiting line while slots are free and judges the admission block.
   A pass holds the fact lock that every fact takes, so while passes are long and close together every consumer waits behind them.
@@ -2749,12 +2713,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
   The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
   While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
-- **A head got no `CI settled` message.** The Envoy listener and the daemon each write a line
-  that says where the settlement stopped. Each line names the head and the generation, and the
-  publish line and the drop lines also name the snapshot, so a drop line matches the publish line
-  of the same settlement. Each line is written once for each record state or settlement while the
-  listener or the daemon runs, and again after a restart of it, or once the daemon has kept 4,096
-  dropped settlements since: each remembers in memory what it logged.
+- **A head got no `CI settled` message.** Check the head's CI state in Dispatch.
+  The Envoy listener's logs show whether it published a settlement for that head.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished, `suites` names each check suite that holds it,
@@ -2776,42 +2736,11 @@ A person can end the repeated line with an edit or move that writes the issue's 
     as it does when the run is re-run.
   - Dispatch's own CI record is separate from the listener's record. [CI repair](/legion/dispatch/server/ci-repair/) reads an object only when a retained receipt names its lost copy. If the broker still has the copy, repair leaves it to the normal intake.
   - The listener writes `checks settlement published` for each settlement it publishes.
-  - The daemon writes one line for each checks settlement it drops before it applies it:
-    `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the
-    field in `reason`, and the `sha`, `generation` and `snapshot` of the payload where each
-    reads), `workflow: a checks settlement was dropped: no pull request is recorded
-    for it` (only for a settlement the daemon applies with no stream position), `workflow: a checks
-    settlement stands for no head the record holds` (with `recorded_head` and `head_run_open`), and
-    `workflow: a checks settlement of the head was not applied` (with `classification`, `stale` or
-    `conflict`). A settlement of a pull request the daemon does not record yet is kept, not
-    dropped: when the pull request is recorded, the daemon applies it and writes `intake: a pull
-    request was recorded, and the facts kept for it applied in stream order`, with the counts
-    `applied` and `older`. A settlement of a pull request no path records within the stream's
-    MaxAge (72 hours where the stream's MaxAge is 0) is deleted, and the deletion pass writes
-    `intake: kept facts of pull requests no path recorded were deleted after their bound` with the
-    count `deleted`. The daemon gives up a
-    settlement envelope that it cannot decode at all, such as one whose source is not `github`, at
-    its first delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the
-    message in its database and writes the error line `intake: a message was given up`, with the
-    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps`. While a
-    controller is registered, the `intake-gave-up` notice also counts it. A settlement delivered
-    again after it applied writes no line.
 
-  A published settlement with no new `CI settled` message, no drop line and no give-up line is one
-  of four things:
-
-  - The daemon applied it, and the line it would tell is the line it already told for that head,
-    so it tells nobody again. The earlier `CI settled` message of that head stands for it.
-
-  - The daemon applied it on a tree that lingers after its root left the workflow, where the
-    daemon tells nobody.
-
-  - The daemon applied it, and the role it would tell had no live session: the role message ends `outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold`, unless a project pause holds it for a role that pause stopped, when it waits for the role to come back.
-
-  - In every other case, it was lost between the listener and the daemon.
-
-  No line at all for a finished head means that no event of that head reached the listener's
-  record.
+  Legion reads `checks` and `ci_failures` from the issue's workflow snapshot in Dispatch.
+  If Dispatch has the updated checks and the task still waits, check the Dispatch consumer's lag
+  ([Intake events wait](#intake-events-wait)).
+  For a failed Dispatch event, see [A message the intake gave up](#a-message-the-intake-gave-up).
 - **`an intake handler outran its limit and was cut`** (a warning with `consumer`, `event_id`,
   `fact` and `limit`). One message's handling ran past `limit`, the handler limit
   `worker_rpc_timeout_seconds` derives for this deployment, so the daemon cancelled the
@@ -2935,19 +2864,16 @@ A person can end the repeated line with an edit or move that writes the issue's 
   `replay` in place of `delivery_seq`). Intake was handed a fact it had already applied, so it ran
   no handler and wrote no record: it acknowledged the message or, on a replay, closed the give-up
   as `already applied`. `delivered`, `subject` and `replay` say where the second reading of the
-  fact came from, and there are six. A line with `replay=<record id>` is a replay of a message the
+  fact came from. A line with `replay=<record id>` is a replay of a message the
   intake gave up ([A message the intake gave up](#a-message-the-intake-gave-up)), and its
   `delivered` is the count the record kept. A `delivered` above 1 on a line with no `replay` is a
-  JetStream redelivery of the same message. A `delivered` of 1 is a second reading of one fact, in
-  one of four ways: the listener publishes a review or comment that mentions the trigger on each of its mention
-  topics beside its own, one fact under one dedupe key; a durable consumer created again at the
-  last message it applied is delivered that message once more (the `intake: a missing durable
-  consumer is created at the last message it applied` entry below); the listener publishes a
-  GitHub delivery again, which the fact's dedupe key drops, where the stream's own duplicate
-  window did not refuse it first, so either the redelivery was asked for more than 72 hours
-  after the delivery it repeats or the envelope carried no message id; and where
-  `repository_renames` has the daemon hear one repository under two names, the copy published
-  under the other name reaches the same durable, with the same fact and a subject of its own.
+  JetStream redelivery of the same message. A `delivered` of 1 is a second reading of one fact.
+  For example, the listener can publish a review or comment on each of its mention topics under
+  one dedupe key. A durable consumer created again at the last message it applied also reads that
+  message once more (see `intake: a missing durable consumer is created at the last message it
+  applied` below).
+  A stored role notice is a duplicate when the daemon has already applied its `Nats-Msg-Id`.
+  [Notice identifiers](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)
   A `delivered` of 0 is no reading of a drop at all: the daemon's read of the message's
   metadata failed, so the line carries five fields, with an empty `consumer` and no sequences.
   The line asks nothing of an operator on its own. Two numbers are read from these lines. Their
@@ -3004,8 +2930,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line
   with `consumer` and `start`), on the fixed names, the default. One of the daemon's durable
-  consumers was gone when the daemon opened it, at boot or when the project's repositories changed
-  (deleted by hand, or its stream recreated), and the daemon created it again starting at the
+  consumers was gone when the daemon opened it, for example after the stream was recreated,
+  and the daemon created it again starting at the
   stream time of the last message it applied, so the messages published while it was missing are
   delivered; the one at `start`, applied already, is dropped as a duplicate. Nothing to do. A
   consumer the daemon has no applied message recorded for starts at the next message instead, with
@@ -3017,13 +2943,12 @@ A person can end the repeated line with an edit or move that writes the issue's 
   Only an applied event, or one the daemon gave up, moves that position, not one the daemon
   acknowledged without acting on, so on a quiet project the consumer may have handled every event
   between `start` and `stream_first` before it went missing. Any it had not reached may have been
-  missed: the daemon applied none of them, and nothing replays them, so an issue one of them would
-  have moved waits for its next event, or for the daemon's own read of its pull request at that
-  issue's next handoff.
+  missed. An issue one of them would have moved waits for its next Dispatch event or for the
+  daemon to reconcile the issue from Dispatch.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github`,
-  `-wake` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept` and
+  the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

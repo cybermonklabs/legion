@@ -70,7 +70,7 @@ func answersEveryBrowserItsRule(route apiRoute) bool {
 func refusesEveryBrowserLate(rule callerRule) bool {
 	switch rule.Kind {
 	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove, callerSessionMoveConsumer, callerBoxSession,
-		callerProvenSession, callerPrivacyStore, callerWorkflowWaitSession:
+		callerProvenSession, callerPrivacyStore, callerNamedSession, callerWorkflowWaitSession:
 		return true
 	}
 	return false

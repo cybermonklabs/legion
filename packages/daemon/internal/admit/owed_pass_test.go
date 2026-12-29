@@ -267,6 +267,36 @@ func TestARankOrderRunsItsOwnPass(t *testing.T) {
 	}
 }
 
+func TestAKeptNoticeOwesItsAdmissionPass(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission, reads := passCounted(t, 1)
+	reads.Store = publishingStore()
+	seedRewritten(t, pool)
+	oweOnePass(t, pool, admission)
+	seedWaiting(t, pool, inventoryRoot, "A")
+	seedNoRankRoute(t, pool)
+	reads.live = 0
+
+	applyUnsettled(t, pool, intake.KeptNoticeSource, "the-kept-notice", intake.KeptNotice{ID: "the-kept-notice"},
+		rewriteIssue{rewritten}, admission)
+
+	if reads.live != 0 || holdsSlot(t, pool, inventoryRoot) {
+		t.Fatalf("the stored notice read %d live sets and %s holds a slot: want neither until the owed pass", reads.live, inventoryRoot)
+	}
+	if owed, paid := owedCounts(admission); owed != 2 || paid != 0 {
+		t.Fatalf("the stored notice left %d owed and %d paid passes, want 2 owed and none paid", owed, paid)
+	}
+	_, _, last := admission.OwedPasses()
+	applyOwedPass(t, pool, admission, last.Began)
+	if !holdsSlot(t, pool, inventoryRoot) {
+		t.Fatalf("the owed pass left %s waiting with a free slot", inventoryRoot)
+	}
+	if owed, paid := owedCounts(admission); owed != 2 || paid != 2 {
+		t.Fatalf("after the owed pass, %d owed and %d paid passes, want both 2", owed, paid)
+	}
+}
+
 func TestAReachedStopOwesItsAdmissionPass(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-102"

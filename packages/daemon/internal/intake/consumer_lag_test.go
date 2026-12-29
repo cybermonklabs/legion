@@ -53,11 +53,14 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	awaitWaiting(t, stream, wake, 3)
 
 	lags := consumers.Lag(ctx)
-	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, wake}) {
-		t.Fatalf("Lag names %q, want the Dispatch and listener wake consumers", names)
+	kept := keptConsumerName(spec.Project)
+	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, wake, kept}) {
+		t.Fatalf("Lag names %q, want the Dispatch, listener wake and stored notice consumers", names)
 	}
-	if lag := lagNamed(t, lags, dispatch); lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
-		t.Errorf("%s = %+v, want nothing waiting and nothing unavailable", lag.Name, lag)
+	for _, name := range []string{dispatch, kept} {
+		if lag := lagNamed(t, lags, name); lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
+			t.Errorf("%s = %+v, want nothing waiting and nothing unavailable", lag.Name, lag)
+		}
 	}
 	got := lagNamed(t, lags, wake)
 	if got.Waiting != 3 || !got.OldestAt.Equal(stored[0]) || got.OldestAge != clock.Now().Sub(stored[0]) || got.Stalled || !got.LastHandledAt.IsZero() || got.Unavailable != "" {
@@ -133,8 +136,8 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		standIn.info, standIn.getMsg = refused, nil
 		defer func() { standIn.info = nil }()
 		lags := consumers.Lag(ctx)
-		if len(lags) != 2 {
-			t.Fatalf("Lag = %+v, want both consumers", lags)
+		if names := lagNames(lags); !slices.Equal(names, []string{dispatchConsumerName(spec.Project), wake, keptConsumerName(spec.Project)}) {
+			t.Fatalf("Lag = %+v, want the Dispatch, listener wake and stored notice consumers", lags)
 		}
 		for _, lag := range lags {
 			if lag.Waiting != 0 || lag.Stalled || !lag.OldestAt.IsZero() || lag.Unavailable != "read the consumer's info: "+refused.Error() {
@@ -248,20 +251,24 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	for number := 1; number <= 3; number++ {
 		publish(t, admin, legionWakeSubject, nativeWakeEnvelope(t, fmt.Sprintf("wake-%d", number)))
 	}
+	notice := expiredKeptNotice()
+	publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
 	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
 	awaitWaiting(t, stream, WakeConsumerName(spec.Project), 3)
+	awaitWaiting(t, stream, keptConsumerName(spec.Project), 1)
 	clock.Advance(consumerStallAfter + time.Second)
 
 	started := clock.Now()
 	oldest, whole := started.Add(consumerOldestBound), started.Add(consumerLagBound)
 	lags := answerOnceArmed(t, clock, "Lag",
 		fmt.Sprintf("every consumer's read armed at once at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
-		[]time.Time{oldest, oldest, whole, whole},
+		[]time.Time{oldest, oldest, oldest, whole, whole, whole},
 		func() []ConsumerLag { return consumers.Lag(ctx) })
 	refused := "read the oldest waiting message: " + context.DeadlineExceeded.Error()
 	want := []ConsumerLag{
 		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 		{Name: WakeConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
+		{Name: keptConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 	}
 	if !slices.Equal(lags, want) {
 		t.Fatalf("Lag with the stored-message get refused =\n%+v\nwant\n%+v", lags, want)
@@ -371,6 +378,9 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 	var waiting uint64
 	if testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		count, err := ConsumerWaiting(requests, consumer)
+		if requests.Err() != nil {
+			return false
+		}
 		if err != nil {
 			t.Fatal(err)
 		}

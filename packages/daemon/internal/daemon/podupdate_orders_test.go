@@ -502,8 +502,11 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 	if named != "" {
 		namedRoles = []claim.Role{implementer}
 	}
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Errorf("the issue received an unexpected message after the round: %q", messages)
+	confirmedReplacement := end == endBySweep || end == endThroughAProcess || end == endAtALaunch || end == endByIssue
+	if confirmedReplacement {
+		if messages := rig.messages(); len(messages) != 0 {
+			t.Errorf("the issue received an unexpected departure report after a confirmed replacement: %q", messages)
+		}
 	}
 	replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
 	switch end {

@@ -357,8 +357,8 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	if line["physical"] != current {
 		t.Fatalf("the ERROR line names %v, want the current %s whose dial failed", line["physical"], current)
 	}
-	if names := consumerNames(t, stream); len(names) != 2 {
-		t.Fatalf("the stream holds %v, want the first boot's two consumers and nothing created", names)
+	if names := consumerNames(t, stream); len(names) != len(fixedNames(spec.Project)) {
+		t.Fatalf("the stream holds %v, want the first boot's consumers and nothing created", names)
 	}
 }
 
@@ -403,6 +403,159 @@ func TestADialEndsWithItsContext(t *testing.T) {
 	oneErrorLine(t, logs, dispatchConsumerName(spec.Project), operationConnect)
 	conn := testwait.Receive(t, "the late connection", late)
 	testwait.Eventually(t, "the late connection closed", func() bool { return conn != nil && conn.IsClosed() })
+}
+
+func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
+	t.Parallel()
+	t.Run("boots, a rank filter change and a missing current", func(t *testing.T) {
+		pool := migratedPool(t)
+		cutover(t, pool, consumernames.CutoverDone)
+		js, stream, _ := freshJetStream(t)
+		calls := watchConsumerCalls(t, js.Conn())
+		spec := freshSpec(t, &lockedBuffer{}, js)
+		dispatch := dispatchConsumerName(spec.Project)
+
+		openIntake(t, js, pool, spec)
+		consumers := openIntake(t, js, pool, spec)
+		if err := consumers.SetRankProjects(context.Background(), []string{"ACME"}); err != nil {
+			t.Fatalf("SetRankProjects: %v", err)
+		}
+		gone := currentName(t, pool, dispatch)
+		if err := stream.DeleteConsumer(context.Background(), gone); err != nil {
+			t.Fatalf("delete %s outside the daemon: %v", gone, err)
+		}
+		openIntake(t, js, pool, spec)
+		if again := currentName(t, pool, dispatch); again == gone || !isFresh(dispatch, again) {
+			t.Fatalf("the boot after %s went selected %s, want another fresh name", gone, again)
+		}
+		calls.noNameCreatedTwice(t, spec.Project)
+		if deleted := calls.deletedBeyondEarlier(t, spec.Project); !slices.Equal(deleted, []string{gone}) {
+			t.Fatalf("the server was sent deletes of %v beyond the earlier releases' consumers, want only the test's own of %s", deleted, gone)
+		}
+	})
+	t.Run("two daemons booting at once", func(t *testing.T) {
+		pool := migratedPool(t)
+		cutover(t, pool, consumernames.CutoverDone)
+		js, stream, _ := freshJetStream(t)
+		calls := watchConsumerCalls(t, js.Conn())
+		spec := freshSpec(t, &lockedBuffer{}, js)
+
+		var boots sync.WaitGroup
+		errs := make([]error, 2)
+		for i := range errs {
+			boots.Go(func() { _, errs[i] = OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec) })
+		}
+		testwait.Returns(t, "the two boots to end", boots.Wait)
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("daemon %d: OpenConsumers = %v", i+1, err)
+			}
+		}
+		var currents []string
+		for _, logical := range fixedNames(spec.Project) {
+			currents = append(currents, currentName(t, pool, logical))
+		}
+		slices.Sort(currents)
+		if names := consumerNames(t, stream); !slices.Equal(names, currents) {
+			t.Fatalf("the stream holds %v, want the currents %v and nothing else", names, currents)
+		}
+		calls.noNameCreatedTwice(t, spec.Project)
+		if deleted := calls.deletedBeyondEarlier(t, spec.Project); len(deleted) != 0 {
+			t.Fatalf("the daemons sent deletes of %v beyond the earlier releases' consumers, want none: the daemon deletes none of its own names", deleted)
+		}
+	})
+}
+
+func TestAFailedFreshRankFilterChangeKeepsTheConsumerRunReads(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	consumers := openIntake(t, js, pool, spec)
+	stop := runConsumers(t, consumers, writeHandler("dispatch", nil))
+	defer stop()
+	current := currentName(t, pool, dispatchConsumerName(spec.Project))
+	want := slices.Clone(consumers.dispatchTopics)
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := consumers.SetRankProjects(canceled, []string{"ACME"}); err == nil {
+		t.Fatal("SetRankProjects on a cancelled context reported no failure")
+	}
+	if got := consumers.dispatchTopics; !slices.Equal(got, want) {
+		t.Fatalf("the dispatch filters after a failed change = %v, want %v", got, want)
+	}
+	event := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, current, event)
+	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"dispatch"}) {
+		t.Fatalf("handlers after the failed filter change = %v, want one from the original consumer", got)
+	}
+}
+
+//nolint:paralleltest // it requires every consumer's Lag and failure-sweep read answered within consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
+func TestEveryReaderFindsTheCurrentName(t *testing.T) {
+	pool := migratedPool(t)
+	js, stream, _ := freshJetStream(t)
+	fixedSpec := consumerSpec(&lockedBuffer{})
+	openIntake(t, js, pool, fixedSpec)
+	for _, name := range fixedNames(fixedSpec.Project) {
+		if err := stream.DeleteConsumer(context.Background(), name); err != nil {
+			t.Fatalf("delete the fixed name %s, as the cutover's convert does: %v", name, err)
+		}
+	}
+	cutover(t, pool, consumernames.CutoverDone)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	consumers := openIntake(t, js, pool, spec)
+	kept := keptConsumerName(spec.Project)
+	ctx := context.Background()
+
+	notice := expiredKeptNotice()
+	waiting := publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
+	position, err := consumers.DispatchPosition(ctx)
+	if err != nil {
+		t.Fatalf("DispatchPosition: %v", err)
+	}
+	if !position.Idle {
+		t.Fatalf("DispatchPosition = %+v, want the Dispatch consumer idle: nothing was published on its filter", position)
+	}
+	current := currentName(t, pool, kept)
+	awaitWaiting(t, stream, current, 1)
+	lags := consumers.Lag(ctx)
+	var names []string
+	for _, lag := range lags {
+		names = append(names, lag.Name)
+		if lag.Unavailable != "" {
+			t.Fatalf("Lag of %s is unavailable: %s", lag.Name, lag.Unavailable)
+		}
+	}
+	if want := fixedNames(spec.Project); !slices.Equal(names, want) {
+		t.Fatalf("Lag names %v, want the logical names %v", names, want)
+	}
+	if lag := lagNamed(t, lags, kept); lag.Waiting != 1 {
+		t.Fatalf("Lag of %s waits %d, want the one message published", kept, lag.Waiting)
+	}
+
+	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+		t.Fatalf("SetRankProjects: %v", err)
+	}
+	dispatch := currentName(t, pool, dispatchConsumerName(spec.Project))
+	if info := heldInfo(t, stream, dispatch); info == nil || !slices.Contains(info.Config.FilterSubjects, projectEventSubject("ACME", "project.updated")) {
+		t.Fatalf("%s, the Dispatch current, did not take the added ACME rank filter", dispatch)
+	}
+	recorder := &keptNoticeRecorder{}
+	stop := runConsumers(t, consumers, recorder)
+	defer stop()
+	assertAcknowledgedThrough(t, stream, current, waiting)
+	if got := recorder.recorded(); len(got) != 1 || got[0].ID != notice.id {
+		t.Fatalf("notices applied through the current = %+v, want only %s", got, notice.id)
+	}
+	for _, name := range fixedNames(spec.Project) {
+		if heldInfo(t, stream, name) != nil {
+			t.Fatalf("the fixed name %s exists again: a reader made it", name)
+		}
+	}
 }
 
 func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
