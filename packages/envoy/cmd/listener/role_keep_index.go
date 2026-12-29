@@ -28,8 +28,11 @@ type keptLaneIndex struct {
 	// retired is set where a pass keeps the index for the drains while it carries names: the index
 	// takes no search progress until it is published again.
 	retired bool
-	// gen counts the index's publishes. A view carries the generation it was read at, and a note of
-	// search progress counts only with the generation of the index that stands.
+	// gen moves where the index is cleared or retired, or published for another stream or on another
+	// leader's reads. A view carries the generation it was read at, and a note of search progress
+	// counts only with the generation of the index that stands. A pass publishes twice under one
+	// leader, before it hands the roles over and with its state, and the drains it started read
+	// across the second publish: a note of theirs rests on that leader's disk, as the index does.
 	gen uint64
 }
 
@@ -121,7 +124,9 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, base, through uint64, through
 		x.found = nil
 	}
 	applyFound(&copied, x.found)
-	x.gen++
+	if !x.published || x.retired || x.stream != stream || !x.leader.Is(leader) {
+		x.gen++
+	}
 	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.leader, x.retired = true, stream, base, through, throughAt, copied, leader, false
 }
 
