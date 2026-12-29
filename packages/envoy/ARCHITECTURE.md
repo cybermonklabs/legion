@@ -247,6 +247,7 @@ The three share one module, which pins their dependency versions, and one image;
   The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read.
   GitHub reads finish before Dispatch opens the transaction that stores a default branch and its finalized-event corrections.
   The repository lock and correction writes share that transaction's 15-second deadline.
+  A plan that binds pull requests takes their repositories' shared locks in a fixed order before the pull request and issue-owner locks, since a default-branch correction takes its repository's exclusive lock before correcting the issues' events.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
