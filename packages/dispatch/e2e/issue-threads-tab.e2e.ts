@@ -588,6 +588,59 @@ test("every Threads row stays in the accessibility tree while it is held, a row 
   }
 });
 
+async function rowsMoveAfterJump(page: Page, share: number): Promise<number> {
+  return page.evaluate(async (part) => {
+    const scroller = document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+    if (scroller === null) return Number.NaN;
+    scroller.scrollTop = part * (scroller.scrollHeight - scroller.clientHeight);
+    let named: HTMLElement | undefined;
+    let first = 0;
+    let most = 0;
+    for (let frame = 0; frame < 30; frame += 1) {
+      await new Promise((drawn) => requestAnimationFrame(drawn));
+      if (named === undefined) {
+        const top = scroller.getBoundingClientRect().top;
+        named = [...scroller.querySelectorAll<HTMLElement>("[data-inbox-row]")].find(
+          (each) => each.getBoundingClientRect().top >= top
+        );
+        first = named?.getBoundingClientRect().top ?? Number.NaN;
+        continue;
+      }
+      most = Math.max(most, Math.abs(named.getBoundingClientRect().top - first));
+    }
+    return Math.round(most);
+  }, share);
+}
+
+// SLOW(>=2s): it seeds 50 threads.
+test("with the browser's scroll anchoring off, a jump to the end or the middle of the Threads list onto rows never drawn leaves the rows on the screen in place", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(50);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await page.addStyleTag({
+      content:
+        "[data-issue-threads-scroller], [data-issue-threads-scroller] * { overflow-anchor: none !important; }",
+    });
+    expect(await rowsMoveAfterJump(page, 1), "after the jump to the end").toBe(0);
+
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await page.addStyleTag({
+      content:
+        "[data-issue-threads-scroller], [data-issue-threads-scroller] * { overflow-anchor: none !important; }",
+    });
+    expect(await rowsMoveAfterJump(page, 0.45), "after the jump to the middle").toBe(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds 52 threads, more than one page of the list.
 test("on a phone Back returns to the list's place and to the row that was opened, or to the list when that row is not drawn, and a failed Show more says so beside the button", async ({
   browser,
