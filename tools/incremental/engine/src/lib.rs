@@ -18,6 +18,7 @@ pub mod plan;
 pub mod plugin;
 pub mod profile;
 pub mod reads;
+pub mod say;
 pub mod start;
 pub mod store;
 pub mod today;
@@ -50,6 +51,7 @@ impl std::error::Error for Error {}
 
 /// Says on what an operation failed.
 pub trait On<T> {
+    /// The same, or an error that begins with `what`.
     fn on(self, what: impl fmt::Display) -> Result<T>;
 }
 

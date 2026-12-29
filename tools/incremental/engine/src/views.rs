@@ -391,6 +391,11 @@ impl Keys {
         Self { groups, of_kind, filter }
     }
 
+    /// The keys again, each group in order.
+    pub fn into_groups(self) -> Vec<Group> {
+        self.groups
+    }
+
     /// The first of these keys that is among those used.
     pub fn first_of(&self, keys: &[Group]) -> Option<(u64, u64)> {
         for (kinds, names) in keys {

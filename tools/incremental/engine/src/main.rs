@@ -3,8 +3,9 @@
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
-use incremental::message::{Answer, Load, Observer, Question, Why};
+use incremental::message::Load;
 use incremental::plugin::{Plugin, Program};
+use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
@@ -423,53 +424,7 @@ fn report(ends: &BTreeMap<String, End>, made_by: &MadeBy, given: &BTreeMap<Strin
         });
         let then: Vec<String> = then.collect();
         let from = if then.is_empty() { String::new() } else { format!("from {}: ", then.join(", ")) };
-        match end {
-            End::Kept(by) => println!("kept      {unit}: {from}{}", seen(*by)),
-            End::Restored(by) => println!("restored  {unit}: {from}{}", seen(*by)),
-            End::Ran(why, None) => println!("ran       {unit}: {}", because(why)),
-            End::Ran(why, Some(word)) => println!("ran       {unit} ({word}): {}", because(why)),
-            End::Failed(why, word) => println!("failed    {unit}: {word}; it ran, because {}", because(why)),
-            End::CannotRun(why) => println!("no run    {unit}: {why}"),
-            End::Unplaced(word) => println!("failed    {unit}: {word}"),
-        }
-    }
-}
-
-fn seen(by: Observer) -> &'static str {
-    match by {
-        Observer::Engine => "nothing that it used changed; the engine saw its run",
-        Observer::PlugIn => "nothing that it used changed; the plug-in vouches that this is all",
-    }
-}
-
-fn because(why: &Why) -> String {
-    // A fact of the machine is a list of short values, and which of them moved is what a reader needs to see.
-    let is_whole =
-        |question: &Question| matches!(question, Question::Variables(()) | Question::Arguments(()) | Question::Host(_));
-    let short = |question: &Question, answer: &Answer, text: &Option<String>| match (text, answer) {
-        (Some(text), _) => text.clone(),
-        (_, Answer::Found(text)) if text.chars().count() > 20 && !is_whole(question) => {
-            text.chars().take(12).chain("…".chars()).collect()
-        }
-        (_, Answer::Found(text)) => text.clone(),
-        (_, Answer::Absent) => "nothing".to_owned(),
-        (_, Answer::Unknown) => "not known".to_owned(),
-    };
-    match why {
-        Why::NoRecord => "it has no record".to_owned(),
-        Why::Excluded(why) => format!("its record is not used: {why}"),
-        Why::Changed { question, then, now, then_text, now_text } => {
-            let (then, now) = (short(question, then, then_text), short(question, now, now_text));
-            format!("{} was {then}, and is {now}", serde_json::to_string(question).unwrap_or_default())
-        }
-        Why::Used { question, then, now, key } => {
-            let (then, now) = (short(question, then, &None), short(question, now, &None));
-            let key =
-                key.map_or_else(String::new, |(kind, name)| format!(" under the key {kind:x}/{name:x}, which it used"));
-            let question = serde_json::to_string(question).unwrap_or_default();
-            format!("{question} was {then}, and is {now}, and gives something else{key}")
-        }
-        Why::OutputLost(name) => format!("its output {name} is gone, and the store does not have it"),
+        println!("{}", line(unit, end, &from));
     }
 }
 
@@ -551,21 +506,5 @@ fn main() -> ExitCode {
             eprintln!("incremental: {error}");
             ExitCode::from(2)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::because;
-    use incremental::message::{Answer, Question, Why};
-
-    #[test]
-    fn a_fact_of_the_machine_that_changed_is_shown_whole() {
-        let (then, now) = ("-1 -1, 8192 8192, -1 -1, nice 0", "-1 -1, 8192 8192, -1 -1, nice 5");
-        let found = |text: &str| Answer::Found(text.to_owned());
-        let question = Question::Host("limits".to_owned());
-        let why = Why::Changed { question, then: found(then), now: found(now), then_text: None, now_text: None };
-        let said = because(&why);
-        assert!(said.contains(then) && said.contains(now), "{said}");
     }
 }

@@ -797,8 +797,10 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Keeps looks in [`Engine::hold`] from now on: the engine starts every unit itself, so it knows when one may write.
+    /// Keeps looks in [`Engine::hold`] from now on: the engine starts every unit itself, so it knows when one may write. Those
+    /// that an earlier run of this engine kept end here: somebody can have edited a file since.
     pub fn share_looks(&self) {
+        self.world.moved();
         self.world.share_looks();
     }
 
