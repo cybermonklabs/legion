@@ -907,6 +907,8 @@ var PersonCredentialForTest = personCredential
 
 type PersonNodeForTest = PersonNode
 
+const PersonNodeTitleRunesForTest = personNodeTitleRunes
+
 type PersonNodesForTest = PersonNodes
 
 const PointerAppendForTest = PointerAppend

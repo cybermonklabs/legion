@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
@@ -393,16 +392,18 @@ func (s *Server) hydrateComments(ctx context.Context, q Queryer, who model.Actor
 }
 
 func projectStatusComments(ctx context.Context, comments []model.Comment) {
-	if !ViewerHidesRows(ctx) {
-		return
-	}
-	sees := ProjectSeen(ctx)
 	for i := range comments {
-		comment := &comments[i]
-		if contracts.IsDispatchStatusCommentActor(comment.Author.Kind, comment.Author.ID) {
-			comment.Body, _ = contracts.RedactDispatchStatusComment(comment.Body, sees)
-		}
+		comments[i].Body = ShownCommentBody(ctx, comments[i].Author, comments[i].Body)
 	}
+}
+
+// ShownCommentBody returns the comment text visible to the request's viewer.
+func ShownCommentBody(ctx context.Context, author model.Actor, body string) string {
+	viewer, held := ViewerFrom(ctx)
+	if !held {
+		return body
+	}
+	return refs.ShownCommentBody(viewer, author, body)
 }
 
 func MentionCut(ctx context.Context) *time.Time {

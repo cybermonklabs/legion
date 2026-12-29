@@ -544,15 +544,9 @@ func SearchStatementsMeaningSeveralJoinedUntilForTest(v *searchStatements) strin
 	return v.meaningSeveralJoinedUntil
 }
 
-var SearchStatusCommentAuthorSQLForTest = searchStatusCommentAuthorSQL
-
-var SearchStatusCommentBodySQLForTest = searchStatusCommentBodySQL
-
 var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
 
 var SearchStatusFilterForTest = searchStatusFilter
-
-var SearchStatusProjectedBodySQLForTest = searchStatusProjectedBodySQL
 
 const SearchStepBM25ReadForTest = searchStepBM25Read
 

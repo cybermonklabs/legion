@@ -216,8 +216,6 @@ var PastAnswerServeForTest = (*PastAnswer).Serve
 
 const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
-const PersonNodeTitleRunesForTest = personNodeTitleRunes
-
 var PreparedArtifactUploadForTest = preparedArtifactUpload
 
 const PriorityLevelsForTest = priorityLevels

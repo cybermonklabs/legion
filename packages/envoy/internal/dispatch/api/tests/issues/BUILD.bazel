@@ -225,6 +225,7 @@ go_test(
         "statement_timing_test.go",
         "status_change_comment_visibility_test.go",
         "status_change_test.go",
+        "status_comment_names_test.go",
         "steps_commits_test.go",
         "steps_models_test.go",
         "steps_pull_request_test.go",

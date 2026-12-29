@@ -242,37 +242,29 @@ func (s *Server) goingTokenCaller(ctx context.Context, q Queryer, grant GoingGra
 	if grant.Token == nil {
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
-	var owner, name string
-	var scopes []string
-	var revokedAt *time.Time
-	var expired bool
+	token := identity.KeptToken{ID: *grant.Token}
 	err := q.QueryRow(ctx, `
 		with current_token as materialized (
-			select owner, name, scopes, revoked_at, expires_at
+			select owner, name, scopes, projects, revoked_at, expires_at
 			from agent_tokens
 			where id = $1::uuid`+lock+`
 		)
-		select owner, name, scopes, revoked_at, expires_at <= clock_timestamp()
+		select owner, name, scopes, projects, revoked_at is not null, expires_at, expires_at <= clock_timestamp()
 		from current_token
-	`, *grant.Token).Scan(&owner, &name, &scopes, &revokedAt, &expired)
+	`, token.ID).Scan(&token.Owner, &token.Name, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &token.Expired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	if err != nil {
 		return ResolvedCaller{}, fmt.Errorf("read the run's agent token: %w", err)
 	}
-	if revokedAt != nil || model.CanonicalLogin(owner) != grant.Login {
+	if token.Revoked || model.CanonicalLogin(token.Owner) != grant.Login {
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
-	if expired {
+	if token.Expired {
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenExpired}
 	}
-	person := model.Actor{
-		Kind:       "user",
-		ID:         grant.Login,
-		Credential: &model.Credential{Scopes: scopes, TokenID: *grant.Token, TokenName: name},
-		Proven:     true,
-	}
+	person := model.Actor{Kind: "user", ID: grant.Login, Credential: personalTokenCredential(token), Proven: true}
 	return GoingBarCaller(person, true, run), nil
 }
 

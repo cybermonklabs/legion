@@ -32,9 +32,13 @@ const GoingGrantSessionEndedForTest = goingGrantSessionEnded
 
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
+var GoingKeepLinkWordsForTest = goingKeepLinkWords
+
 const GoingReplyFrameForTest = goingReplyFrame
 
 type GoingRosterForTest = goingRoster
+
+var GoingVisibilityActorForTest = goingVisibilityActor
 
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}

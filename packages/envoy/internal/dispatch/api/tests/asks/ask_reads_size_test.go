@@ -425,7 +425,7 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	if err != nil {
 		b.t.Fatalf("query personal replies for %s: %v", call.reader, err)
 	}
-	rows, answered, err := api.ServerScanMyReplyRowsForTest(s, replyRows)
+	rows, answered, err := api.ServerScanMyReplyRowsForTest(s, ctx, replyRows)
 	replyRows.Close()
 	if err != nil {
 		b.t.Fatalf("read personal replies for %s: %v", call.reader, err)

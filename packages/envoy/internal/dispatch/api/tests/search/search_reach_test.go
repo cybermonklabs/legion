@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -179,7 +180,7 @@ select count(*) from ` + source
 			fixture.embedder.Vectors["quokka"], fixture.embedder.Identity())
 		statement := core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 		var raw []byte
-		planStatement := strings.Replace(statement, core.SearchStatusCommentBodySQLForTest("c.body", "c.author", core.SearchViewerForTest), "c.body", 1)
+		planStatement := strings.Replace(statement, refs.StatusCommentBodySQL("c.body", "c.author", core.SearchViewerForTest), "c.body", 1)
 		if planStatement == statement {
 			t.Fatal("the exact-scope EXPLAIN did not replace the status-comment rendering")
 		}
