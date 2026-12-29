@@ -1237,6 +1237,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		sum.Sessions.ActiveError = activeErr.Error()
 	}
 	writeJSONFile(filepath.Join(cfg.out, "summary.json"), sum, 0o644, lg)
+	writeJSONFile(filepath.Join(cfg.out, "search-pool.json"), sum.Requests, 0o644, lg)
 	end := readPGClock(context.Background(), cfg.ep.pg)
 	logPGClock(lg, "end", end)
 	meta.PGClock.End = &end
