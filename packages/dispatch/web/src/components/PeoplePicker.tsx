@@ -17,6 +17,7 @@ type OwnedByPicker =
   | "createLabel"
   | "emptyMessage"
   | "error"
+  | "loadingMessage"
   | "onCreate"
   | "options"
   | "searchLabel"
@@ -58,8 +59,9 @@ export function PeoplePicker({
     canCreate: (text: string) =>
       offered(text) && (typed?.accepts !== "address" || ADDRESS.test(text)),
     createLabel: typed?.label,
-    emptyMessage: people.isPending ? "Loading people…" : emptyMessage,
+    emptyMessage,
     error: people.isError ? "Could not load the people list." : null,
+    loadingMessage: people.isPending ? "Loading people…" : undefined,
     options: list.open ? rows((people.data ?? []).map(({ login }) => login)).filter(offered) : [],
     searchLabel: "Search people",
     wholeWords: true,

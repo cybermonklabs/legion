@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
@@ -74,6 +74,29 @@ test("the people are read once the list opens, and it says so until they come", 
     expect(screen.getByTestId("picked").textContent).toBe("ann@example.com");
     expect(screen.getByRole("button", { name: "Owner" })).toHaveFocus();
   } finally {
+    view.unmount();
+    listUsers.mockRestore();
+  }
+});
+
+test("while the people are read, the list says so beside the row that takes a typed address", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ login: string }[]>();
+  const listUsers = spyOn(api, "listUsers").mockReturnValue(answer.promise);
+  const view = renderPicker(<Several typed={{ accepts: "address", label: named }} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Members" }));
+    const list = screen.getByRole("listbox", { name: "Members options" });
+    const search = screen.getByRole("combobox", { name: "Search people" });
+    await user.type(search, "bea@example.com");
+    expect(rows(list)).toEqual(["+Add bea@example.com"]);
+    expect(within(list).getByText("Loading people…")).toBeInTheDocument();
+    answer.resolve([{ login: "ann@example.com" }]);
+    await waitFor(() => expect(within(list).queryByText("Loading people…")).toBeNull());
+    expect(rows(list)).toEqual(["+Add bea@example.com"]);
+    expect(within(list).queryByText("Nobody matches that.")).toBeNull();
+  } finally {
+    answer.resolve([]);
     view.unmount();
     listUsers.mockRestore();
   }
