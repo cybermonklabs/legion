@@ -2,7 +2,7 @@
 
 Activity joins issue, session, and delivery evidence so an operator can see what happened in a selected scope and time window.
 The browser and agent clients share a checked JSON contract.
-The service holds the store credential and checks the caller before it sends assets or reads data.
+The service holds the store credential and, for the Experiment page's own record of each experiment, an MLflow credential; it checks the caller before it sends assets or reads data.
 The [Activity component note](../../.dispatch/architecture/activity.md) records the package boundary.
 
 ## Boundaries
@@ -10,6 +10,7 @@ The [Activity component note](../../.dispatch/architecture/activity.md) records 
 Source readers bind query parameters and decode store rows.
 The reader uses one store identity according to deployment configuration.
 A caller's scope is a filter within that identity's data, not a grant to use a different identity.
+The writer's record step reads MLflow with one more identity of its own (`ACTIVITY_MLFLOW_*`), only for the Experiment page's record of each experiment; no caller's request reads MLflow.
 All preview callers must be authorized for the team reader's visibility.
 
 The SQLite read model separates source latency from user requests.

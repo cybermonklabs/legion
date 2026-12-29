@@ -27,6 +27,11 @@ import {
   hour,
   mergesNotRead,
   reasons,
+  recordMetricKeys,
+  recordNoReading,
+  recordRepository,
+  recordRunId,
+  recordRunName,
   repo,
   repositoryId,
   runKey,
@@ -107,6 +112,7 @@ const feeds: Record<string, readonly SourceName[]> = {
   "roles Most tool time": ["calls"],
   "section Tool time by kind of call": ["calls"],
   "section Merges by day": ["merges"],
+  "section The experiment's own record": ["record"],
   "section Graded output": ["grades"],
   "section How these numbers are made": [],
 };
@@ -1955,4 +1961,70 @@ test("a list refused at a bound shows the server's reason", async () => {
   } finally {
     spy.mockRestore();
   }
+});
+
+function recordPanel(experiment: Experiment) {
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const panel = view.container.querySelector("[aria-labelledby='experiment-record']");
+  const headers = [...(panel?.querySelectorAll("thead th") ?? [])];
+  const shown = {
+    headers: headers.map((th) => th.textContent ?? ""),
+    breaks: headers.map((th) => th.querySelectorAll("wbr").length),
+    rows: [...(panel?.querySelectorAll("tbody tr") ?? [])].map((tr) =>
+      [...tr.children].map((cell) => cell.textContent ?? "")
+    ),
+    text: panel?.textContent ?? "",
+  };
+  view.unmount();
+  return shown;
+}
+
+test("the record shows each reading as recorded, a 0 as 0 and a value it does not hold as absent", () => {
+  const { headers, rows, text } = recordPanel(fixture());
+  // The time and the step, then one column for each metric of the shared cases, in their order.
+  expect(headers.slice(2)).toEqual(recordMetricKeys);
+  expect(headers).toHaveLength(2 + recordMetricKeys.length);
+  expect(rows).toEqual([
+    ["21 Dec, 09:00:00.000", "11", "0", "12", "—", "—", "—", "—"],
+    ["21 Dec, 12:00:00.000", "17", "—", "—", "—", "31", "—", "480"],
+  ]);
+  expect(text).toContain(recordRunName);
+  expect(text).toContain(recordRunId);
+  expect(text).toContain(recordRepository);
+});
+
+test("a metric's column header can break after each dot of its name, so a narrow table wraps it", () => {
+  const { headers, breaks } = recordPanel(fixture());
+  expect(breaks.slice(2)).toEqual(headers.slice(2).map((name) => name.split(".").length - 1));
+});
+
+test("an unknown record that names its run shows its reason and the run, and no reading value", () => {
+  const { rows, text } = recordPanel(fixture({ recordUnknown: true }));
+  expect(rows).toEqual([]);
+  expect(text).toContain(recordNoReading);
+  expect(text).toContain(recordRunId);
+  expect(text.replaceAll(recordRunId, "")).not.toMatch(/\d/);
+});
+
+test("the record's reason shows beside the record only, with the time of the kept read, also while that read is recent", () => {
+  const reason = "the fixture's MLflow read was refused";
+  const readAt = new Date(Date.now() - 3 * 60_000);
+  const experiment = fixture();
+  experiment.sources.record = {
+    ...experiment.sources.record,
+    observedAt: readAt.toISOString(),
+    reason,
+  };
+  const shown = besides(experiment);
+  const clock = [readAt.getUTCHours(), readAt.getUTCMinutes()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+  expect([...shown].filter(([, text]) => text.includes(reason)).map(([part]) => part)).toEqual(
+    fedBy("record")
+  );
+  const note = shown
+    .get("section The experiment's own record")
+    ?.split("\n")
+    .find((line) => line.includes(reason));
+  expect(note).toContain(clock);
 });

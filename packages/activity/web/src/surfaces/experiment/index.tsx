@@ -34,6 +34,7 @@ import {
   useNow,
 } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { RecordPanel, recordHeading } from "./record";
 import { sourceAge } from "./source-age";
 
 const parts: readonly { key: keyof TimeParts; label: string; fill: string }[] = [
@@ -136,8 +137,8 @@ const sourceLabels: Record<keyof Experiment["sources"], string> = {
   calls: "Tool and model calls",
   merges: "Merges",
   grades: "Grades",
+  record: recordHeading,
 };
-
 const kindLabels: Record<MergeKind, string> = {
   proof: "Adds a proof",
   proofChange: "Changes a proof",
@@ -522,7 +523,7 @@ function SessionCoverage({ coverage }: { coverage: readonly Coverage[] }) {
 }
 
 export function ExperimentPage({ experiment }: { experiment: Experiment }) {
-  const { delivered, graded, total, roles, receipt, perProof, cost, tools } = experiment;
+  const { delivered, graded, record, total, roles, receipt, perProof, cost, tools } = experiment;
   const gradeMeasures = graded.measures;
   const scopedGrades = graded.scoped === true;
   const gradeSource = experiment.sources.grades;
@@ -881,6 +882,15 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           </section>
         )}
       </section>
+
+      <RecordPanel
+        record={record}
+        source={experiment.sources.record}
+        ageLimitSeconds={receipt.ageLimitSeconds}
+        now={now}
+        className={panel}
+        headingClassName={heading}
+      />
 
       <section className={panel} aria-labelledby="experiment-graded">
         <h3 id="experiment-graded" className={heading}>

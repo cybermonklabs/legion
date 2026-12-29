@@ -3,13 +3,15 @@ import { type Model, openModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { iso, withSelection } from "../../selection";
+import caseFile from "../../sources/mlflow-record-cases.json";
 import type { StoreReader } from "../../sources/store";
-import type { Experiment } from "./contract";
+import { type Experiment, experimentSchema } from "./contract";
 import { migrations } from "./index";
 import { mergeFactsSurface } from "./merges";
 import { merge, modified } from "./merges.fixture";
 import { experimentMessageRefresh, messageHoursSql } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment } from "./read";
+import { withExperimentSelection } from "./window";
 
 export const hour = 3_600_000;
 export const at = (isoTime: string) => Date.parse(isoTime);
@@ -17,6 +19,14 @@ export const fixtureProject = "FIXTURE";
 const configured: ExperimentConfiguration = { project: fixtureProject };
 
 export const day = { from: at("2026-12-26T00:00:00Z"), to: at("2026-12-27T00:00:00Z") };
+
+/**
+ * The record's six metrics, from the shared cases' expected record, not from this package's
+ * code. The parse refuses a name the answer would refuse.
+ */
+export const caseMetrics = experimentSchema.shape.record.shape.metrics.parse(
+  caseFile.cases[0]?.record.metrics
+);
 
 /**
  * An in-memory read model of one generation `g` over `span`, with four members of `forest-exp-a`
@@ -139,6 +149,63 @@ export function mergesRead(model: Model) {
   );
 }
 
+/**
+ * A record of an experiment, as the record refresh step stores it. `answerReason` is why the last
+ * good read's record is unknown; it is `reason` by default when `failure` is "answer".
+ */
+export interface StoredRecord {
+  experiment?: string;
+  recordExperiment?: string;
+  runId?: string | null;
+  runName?: string | null;
+  repository?: string | null;
+  readings?: ReadonlyArray<{ at: number; step: number; values: Record<string, number> }>;
+  observedAt?: number | null;
+  failedAt?: number | null;
+  reason?: string | null;
+  failure?: "read" | "answer" | null;
+  answerReason?: string | null;
+}
+
+/** Stores a record of `forest-exp-a`, read at `day.to + hour`, with the given parts replaced. */
+export function recordStored(model: Model, record: StoredRecord = {}) {
+  const {
+    experiment = "forest-exp-a",
+    recordExperiment = "a-run",
+    runId = "5e0b7c3d9a1f42d8b6c0e7a9d3f15b84",
+    runName = "A run",
+    repository = "fixture-orchard/pear-lab",
+    readings = [],
+    observedAt = day.to + hour,
+    failedAt = null,
+    reason = null,
+    failure = null,
+    answerReason = failure === "answer" ? reason : null,
+  } = record;
+  model.db.run("INSERT OR REPLACE INTO experiment_record_runs VALUES (?, ?, ?, ?, ?)", [
+    experiment,
+    recordExperiment,
+    runId,
+    runName,
+    repository,
+  ]);
+  for (const reading of readings)
+    for (const [metric, value] of Object.entries(reading.values))
+      model.db.run("INSERT INTO experiment_record_readings VALUES (?, ?, ?, ?, ?)", [
+        experiment,
+        reading.at,
+        reading.step,
+        metric,
+        value,
+      ]);
+  model.db.run(
+    `INSERT OR REPLACE INTO experiment_record_status
+       (experiment, observed_at, failed_at, reason, failure, answer_reason)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [experiment, observedAt, failedAt, reason, failure, answerReason]
+  );
+}
+
 export function proofMerged(model: Model, number: number, mergedAt: number) {
   merge(model.db, number, mergedAt, [modified("F/Proof.lean", 1, 0)], {
     experiment: "forest-exp-a",
@@ -160,6 +227,19 @@ export const read = (
       window: { from: iso(window.from), to: iso(window.to) },
     },
     (selected) => readExperiment(model.db, selected, configured)
+  );
+
+/**
+ * The Experiment item read of `ids` over an exact window, as the route reads it: the stored rows
+ * come from the millisecond envelope of `window`, and the read keeps the window's exact bounds.
+ */
+export const readExact = (
+  model: Model,
+  window: { from: string; to: string },
+  ids: string[] = ["forest-exp-a"]
+) =>
+  withExperimentSelection(model, { scope: { kind: "experiments", ids }, window }, (selected) =>
+    readExperiment(model.db, selected, configured)
   );
 
 export const costHour = (

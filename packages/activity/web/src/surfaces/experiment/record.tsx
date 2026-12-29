@@ -1,0 +1,147 @@
+import { Fragment, type ReactNode } from "react";
+import {
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../../../../dispatch/web/src/theme/shell-classes";
+import type { Experiment } from "../../../../server/surfaces/experiment/contract";
+import { sourceAge } from "./source-age";
+
+export const recordHeading = "The experiment's own record";
+
+type ExperimentRecord = Experiment["record"];
+
+/** A reading's time to the millisecond, as recorded. */
+const readingTime = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  fractionalSecondDigits: 3,
+  timeZone: "UTC",
+});
+const cell = "px-2 py-1";
+
+/** A metric's name with a line break allowed after each dot, so a narrow column wraps it there. */
+function MetricName({ name }: { name: string }) {
+  const parts = name.split(".");
+  const shown: ReactNode[] = [];
+  let offset = 0;
+  for (const part of parts.slice(0, -1)) {
+    offset += part.length + 1;
+    shown.push(
+      <Fragment key={offset}>
+        {part}.<wbr />
+      </Fragment>
+    );
+  }
+  shown.push(parts.at(-1));
+  return shown;
+}
+
+/**
+ * One run of the experiment's own record: the run it names, its repository for audit, and each
+ * reading in the window. Values and steps are printed as recorded, so no rounding or grouping
+ * changes them, and a value the record does not hold stays absent.
+ */
+function RecordRun({
+  run,
+  metrics,
+}: {
+  run: ExperimentRecord["runs"][number];
+  metrics: ExperimentRecord["metrics"];
+}) {
+  const reason = run.reason ?? "the record holds no reading of this run";
+  const unknown = `Unknown: ${reason}${reason.endsWith(".") ? "" : "."}`;
+  return (
+    <section className="mt-3 min-w-0 overflow-x-auto" aria-label={`Record of ${run.experiment}`}>
+      <h4 className="text-sm font-medium">{run.experiment}</h4>
+      <p className={`text-xs ${textMutedOnSurface}`}>
+        {run.runName === null && run.runId === null
+          ? "The record names no single run."
+          : `Run ${run.runName ?? "without a name"} ${run.runId ?? ""}`.trim()}
+      </p>
+      {run.repository !== null && (
+        <p className={`mb-2 text-xs ${textMutedOnSurface}`}>
+          Repository {run.repository}, shown for audit: it selects nothing on this page.
+        </p>
+      )}
+      {run.readings.length === 0 ? (
+        <p className={textSecondaryOnSurface}>{unknown}</p>
+      ) : (
+        <table className="w-full text-sm tabular-nums">
+          <thead>
+            <tr className={`text-xs ${textMutedOnSurface}`}>
+              <th className={`${cell} whitespace-nowrap text-start align-bottom font-medium`}>
+                Time (UTC)
+              </th>
+              <th className={`${cell} text-end align-bottom font-medium`}>Step</th>
+              {metrics.map((metric) => (
+                <th key={metric} className={`${cell} text-end align-bottom font-medium`}>
+                  <MetricName name={metric} />
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {run.readings.map((reading) => (
+              <tr key={`${reading.at}\u0000${reading.step}`}>
+                <td className={`${cell} whitespace-nowrap`}>
+                  {readingTime.format(new Date(reading.at))}
+                </td>
+                <td className={`${cell} text-end`}>{String(reading.step)}</td>
+                {metrics.map((metric) => {
+                  const value = reading.values[metric];
+                  return (
+                    <td key={metric} className={`${cell} text-end`}>
+                      {value === undefined ? "—" : String(value)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+/**
+ * The experiment's own record beside the merges: what the experiment records of itself, each run
+ * of the selected experiments, and the age of the read it comes from. A failed read keeps the
+ * last good record, so its reason shows with that read's time whatever its age.
+ */
+export function RecordPanel({
+  record,
+  source,
+  ageLimitSeconds,
+  now,
+  className,
+  headingClassName,
+}: {
+  record: ExperimentRecord;
+  source: Experiment["sources"]["record"];
+  ageLimitSeconds: number | undefined;
+  now: number;
+  className: string;
+  headingClassName: string;
+}) {
+  const age = sourceAge(source, ageLimitSeconds, now, recordHeading, { timeWithReason: true });
+  return (
+    <section className={className} aria-labelledby="experiment-record">
+      <h3 id="experiment-record" className={headingClassName}>
+        {recordHeading}
+      </h3>
+      {age !== null && <p className={`mb-3 text-xs ${textMutedOnSurface}`}>{age}</p>}
+      <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+        The experiment writes this record itself. The values are shown as recorded, and no figure on
+        this page is made from them. A dash is a value the record does not hold at that time. This
+        is not the CI grade, and it marks no merge.
+      </p>
+      {record.runs.map((run) => (
+        <RecordRun key={run.experiment} run={run} metrics={record.metrics} />
+      ))}
+    </section>
+  );
+}

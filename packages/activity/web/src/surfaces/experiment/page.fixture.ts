@@ -1,3 +1,4 @@
+import caseFile from "../../../../server/sources/mlflow-record-cases.json";
 import { type Experiment, experimentSchema } from "../../../../server/surfaces/experiment/contract";
 
 export const reasons = {
@@ -5,6 +6,7 @@ export const reasons = {
   calls: "the calls read did not finish",
   merges: "the merges read did not finish",
   grades: "the grades read did not finish",
+  record: "the record read did not finish",
 } as const;
 export type SourceName = keyof typeof reasons;
 export const sourceNames = Object.keys(reasons) as SourceName[];
@@ -14,6 +16,14 @@ export const coverageDetail = "the classifier has not read some sessions of box-
 export const repo = "acme/linux-exp-wren-one";
 export const repositoryId = 731104;
 export const runKey = "wren-one";
+export const recordRunId = "5e0b7c3d9a1f42d8b6c0e7a9d3f15b84";
+export const recordRunName = "Wren one";
+export const recordRepository = "fixture-orchard/pear-lab";
+export const recordNoReading = "the fixture's run holds no reading in this window";
+/** The record's six metrics, from the shared cases' expected record, not from the page's code. */
+export const recordMetricKeys = experimentSchema.shape.record.shape.metrics.parse(
+  caseFile.cases[0]?.record.metrics
+);
 
 export const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 export const sha = (digit: string) => digit.repeat(40);
@@ -34,6 +44,7 @@ export function fixture({
   toolsState = "costed",
   unreadHosts = [],
   commits = [],
+  recordUnknown = false,
 }: {
   old?: SourceName | null;
   neverRead?: SourceName | null;
@@ -46,6 +57,7 @@ export function fixture({
   toolsState?: Experiment["tools"]["state"];
   unreadHosts?: string[];
   commits?: Experiment["delivered"]["commits"];
+  recordUnknown?: boolean;
 } = {}) {
   const proofs = noProofs ? 0 : 9;
   const countsKnown = !kindsUnknown && !mergesUnknown;
@@ -89,6 +101,34 @@ export function fixture({
       pointsAdded: null,
       coversWindow: false,
       reason: gradesUnavailable,
+    },
+    record: {
+      metrics: recordMetricKeys,
+      runs: [
+        {
+          experiment: "wren-one",
+          runId: recordRunId,
+          runName: recordRunName,
+          repository: recordRepository,
+          readings: recordUnknown
+            ? []
+            : [
+                {
+                  at: "2026-12-21T09:00:00.000Z",
+                  step: 11,
+                  values: { "checked.points": 0, "total.points": 12 },
+                },
+                {
+                  at: "2026-12-21T12:00:00.000Z",
+                  step: 17,
+                  values: { "checked.built.proofs": 31, "total.functions": 480 },
+                },
+              ],
+          reason: recordUnknown ? recordNoReading : null,
+          version: recordUnknown ? null : "2026-12-21T12:00:00.000Z",
+        },
+      ],
+      reason: recordUnknown ? recordNoReading : null,
     },
     delivered: mergesUnknown
       ? {
@@ -259,6 +299,12 @@ export function fixture({
       calls: { observedAt: ago(2), reason: reasons.calls },
       merges: { observedAt: ago(2), reason: reasons.merges },
       grades: { observedAt: ago(2), reason: reasons.grades },
+      // The record's reason shows whenever it is set, so a fresh record here has none.
+      record: {
+        observedAt: ago(2),
+        version: recordUnknown ? null : "2026-12-21T12:00:00.000Z",
+        reason: old === "record" || neverRead === "record" ? reasons.record : null,
+      },
     },
     notes: ["The grades of this experiment are unknown: its grader did not run."],
   };
