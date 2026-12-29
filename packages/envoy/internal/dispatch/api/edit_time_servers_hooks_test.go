@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -107,6 +109,40 @@ func listenInSilence(t *testing.T, database *store.Store) <-chan roomQuestion {
 	return questions
 }
 
+func runCancelableDocumentRoomSync(t *testing.T, database *store.Store, documentService *docs.Service) {
+	t.Helper()
+	hub := &pglisten.Hub{Owner: "dispatch test", Dial: documentListenerDial(database, documentService)}
+	run := documentService.RegisterRoomSync(hub)
+	listening := make(chan struct{}, 1)
+	hub.OnConnected(func() {
+		select {
+		case listening <- struct{}{}:
+		default:
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	running.Add(2)
+	go func() {
+		defer running.Done()
+		run(ctx)
+	}()
+	go func() {
+		defer running.Done()
+		hub.Run(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			running.Wait()
+		}()
+		testwait.ReceiveInCleanup(t, "the document service's room sync and its listener hub to stop", ended)
+	})
+	testwait.Receive(t, "the document service's listener hub to listen", listening)
+}
+
 type editAnswer struct {
 	edit timedEdit
 	err  error
@@ -135,21 +171,24 @@ func requireEditRefused(t *testing.T, what string, err error, code apicode.Code)
 
 func TestAnEditAsksTheOtherServersBeforeItsLock(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
-	rig := newServerEditRig(t, storetest.Open(t), func(options *testServerOptions) { options.documentClock, options.settle = fake, 0 })
-	document := rig.upload(t, "asked.md", "# Asked\n\nThe first place.\n\nThe second place.\n")
-	guard := rig.guard(t, document, rig.blockWith(t, document, "The second place."))
-	runDocumentRoomSync(t, rig.database, rig.documents)
-	questions := listenInSilence(t, rig.database)
 	for _, test := range []struct {
-		name string
-		edit editRequest
-		text string
+		name        string
+		edit        editRequest
+		text        string
+		conditional bool
 	}{
-		{"without a precondition", editRequest{ops: replaces("The first place.", "The first place again.")}, "The first place again."},
-		{"with a precondition", editRequest{ops: replaces("The second place.", "The second place again."), guard: guard}, "The second place again."},
+		{"without a precondition", editRequest{ops: replaces("The first place.", "The first place again.")}, "The first place again.", false},
+		{"with a precondition", editRequest{ops: replaces("The second place.", "The second place again.")}, "The second place again.", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			fake := clocktest.New(time.Now())
+			rig := newServerEditRig(t, storetest.Open(t), func(options *testServerOptions) { options.documentClock, options.settle = fake, 0 })
+			document := rig.upload(t, "asked.md", "# Asked\n\nThe first place.\n\nThe second place.\n")
+			if test.conditional {
+				test.edit.guard = rig.guard(t, document, rig.blockWith(t, document, "The second place."))
+			}
+			runDocumentRoomSync(t, rig.database, rig.documents)
+			questions := listenInSilence(t, rig.database)
 			answered := rig.sends(t, document, test.edit)
 			var heard []roomQuestion
 			for range 3 {
@@ -188,7 +227,20 @@ func openHeldPage(t *testing.T) *heldPage {
 	runDocumentRoomSync(t, rig.database, rig.documents)
 	runDocumentRoomSync(t, rig.database, rig.second.documents)
 	page := connectBrowserPeer(t, rig.second.documents, document.id)
-	testcleanup.Add(t, page.close)
+	testcleanup.Add(t, func() {
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		payload, err := json.Marshal(map[string]string{"id": uuid.NewString(), "s": rig.documents.ProcessID(), "room": document.id, "kind": "flush"})
+		if err != nil {
+			t.Errorf("encode the cleanup flush of the held room: %v", err)
+		} else if _, err := rig.database.Pool.Exec(ctx, "select pg_notify('dispatch_doc_query', $1)", string(payload)); err != nil {
+			t.Errorf("release the held room's persistence: %v", err)
+		}
+		if err := rig.second.documents.IdleForTest(ctx); err != nil {
+			t.Errorf("drain the held room before closing its page: %v", err)
+		}
+		page.closeAndWait(t)
+	})
 	return &heldPage{rig: rig, document: document, page: page}
 }
 
@@ -346,7 +398,7 @@ func TestACanceledRoomQuestionReleasesTheEditsTurn(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			rig := newServerEditRig(t, storetest.Open(t), func(options *testServerOptions) { options.documentClock, options.settle = fake, 0 })
 			document := rig.upload(t, "canceled.md", "# Canceled\n\nThe document.\n")
-			runDocumentRoomSync(t, rig.database, rig.documents)
+			runCancelableDocumentRoomSync(t, rig.database, rig.documents)
 			questions := listenInSilence(t, rig.database)
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
@@ -364,15 +416,26 @@ func TestACanceledRoomQuestionReleasesTheEditsTurn(t *testing.T) {
 			if err := testwait.Receive(t, "the canceled question's error", answered); !errors.Is(err, context.Canceled) {
 				t.Fatalf("the canceled question returned %v, want context.Canceled", err)
 			}
+			nextCtx, stopNext := context.WithCancel(testwait.Context(t))
+			nextEnded := make(chan struct{})
+			defer func() {
+				stopNext()
+				testwait.ReceiveInCleanup(t, "the next edit's preparation to stop", nextEnded)
+			}()
 			go func() {
-				_, release, err := rig.documents.LoadBeforeLock(testwait.Context(t), document.id, conditional)
+				defer close(nextEnded)
+				_, release, err := rig.documents.LoadBeforeLock(nextCtx, document.id, conditional)
 				if err == nil {
 					release()
 				}
 				answered <- err
 			}()
+			select {
+			case <-questions:
+			case err := <-answered:
+				t.Fatalf("the next edit did not take the released turn: %v", err)
+			}
 			fake.AwaitArmedAt(t, "the next edit's question after it takes the released turn", fake.Now().Add(roomQuestionWait))
-			testwait.Receive(t, "the next edit's question", questions)
 			fake.Advance(roomQuestionWait)
 			if err := testwait.Receive(t, "the next edit's prepared document", answered); err != nil {
 				t.Fatal(err)

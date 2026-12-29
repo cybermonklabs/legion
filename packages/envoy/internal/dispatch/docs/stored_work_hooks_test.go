@@ -60,7 +60,7 @@ func TestCountStoredWorkReportsEachDecode(t *testing.T) {
 			t.Fatal(err)
 		}
 		counted := storedWorkOf(t)
-		if lost, err := service.lostAtStoredHead(context.Background(), rooms, &liveWrite{artifactID: artifactID, loss: &lossCheck{}}, false); err != nil || len(lost) != 0 {
+		if lost, err := service.lostAtStoredHead(context.Background(), rooms, &liveWrite{artifactID: artifactID, loss: &lossCheck{}}, false, nil); err != nil || len(lost) != 0 {
 			t.Fatalf("judge the published write: lost %v, %v", lost, err)
 		}
 		if want := []StoredWork{{Kind: StoredDecode, Bytes: stored}}; !slices.Equal(counted(), want) {
@@ -69,9 +69,10 @@ func TestCountStoredWorkReportsEachDecode(t *testing.T) {
 	})
 	t.Run("the decode cap", func(t *testing.T) {
 		fork := newDocumentCopy()
+		fragment := fork.GetXmlFragment(fragmentName)
 		fork.Transact(func(transaction *crdt.Transaction) {
 			paragraph := crdt.NewYXmlElement("paragraph")
-			fork.GetXmlFragment(fragmentName).InsertElement(transaction, 0, paragraph)
+			fragment.InsertElement(transaction, 0, paragraph)
 			text := crdt.NewYXmlText()
 			paragraph.InsertText(transaction, 0, text)
 			text.Insert(transaction, 0, strings.Repeat("a", maxUpdateItems), nil)
