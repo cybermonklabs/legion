@@ -1067,9 +1067,11 @@ type Config struct {
 	EnvoyAccountTokenFile string
 	// BROKER_ENVOY_WAKE_LANE: brokerwake, the one value it takes, has the broker publish each such
 	// notice itself, on notifications.envoy.brokerwake.<session>, in place of a send through
-	// BROKER_ENVOY_URL. Set it only where the hub's notification stream stores that lane and the
-	// hub lets the broker's account publish there: the broker cannot look at the stream, and a
-	// notice that no stream stores is sent again until it is 72 hours old and then given up. Unset,
+	// BROKER_ENVOY_URL. Set it only where every listener of the stack puts that subject in the
+	// filter of each session's consumer, the hub's notification stream stores the lane and the hub
+	// lets the broker's account publish there. The broker can look at none of these. Under an older
+	// listener a notice counts as sent and no session gets it, and one that no stream stores is sent
+	// again until it is 72 hours old and then given up. Unset,
 	// each notice goes through BROKER_ENVOY_URL. A notice keeps the way it was first sent, so a
 	// change of this setting moves later notices alone. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeOnLane bool
