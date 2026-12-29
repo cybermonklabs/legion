@@ -408,6 +408,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     gapPending = false;
     gapRestored = false;
     gapDisplayQueued = false;
+    pendingKeys.clear();
     ++gapGeneration;
     troubled.clear();
   };

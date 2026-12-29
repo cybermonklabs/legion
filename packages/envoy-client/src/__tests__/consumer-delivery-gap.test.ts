@@ -903,4 +903,56 @@ describe("keyed gaps", () => {
       expect(seen).toHaveLength(3);
     });
   }
+
+  for (const outcome of ["accepted", "rejected"] as const) {
+    test(`old keyed write ${outcome} after stream replacement does not change new stream state`, async () => {
+      const old = Promise.withResolvers<void>();
+      const shown: ConsumerGapNotice[] = [];
+      const delivery = createConsumerDelivery({
+        sessionID: SESSION,
+        host: {
+          deliver: () => undefined,
+          gap: (n) => {
+            shown.push(n);
+            if (shown.length === 1) return old.promise;
+          },
+          log: () => undefined,
+        },
+        publish: () => undefined,
+        ledger: { delivered: () => false, liveFailed: async () => false },
+        persist: () => true,
+        now: () => AT,
+      });
+      delivery.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+      delivery.registration();
+      delivery.answered(answer(true, FIRST));
+      await turn();
+
+      delivery.registration();
+      delivery.answered({
+        ...answer(true),
+        stream_id: "new-stream",
+        consumer_start: 1,
+      });
+      await turn();
+      delivery.gapDisplayed();
+      expect(shown).toHaveLength(2);
+      const good = JSON.parse(JSON.stringify(delivery.snapshot()));
+      expect(good.resume.stream_id).toBe("new-stream");
+
+      if (outcome === "accepted") old.resolve();
+      else old.reject(new Error("prior stream"));
+      await turn();
+      expect(JSON.parse(JSON.stringify(delivery.snapshot()))).toEqual(good);
+
+      delivery.registration();
+      delivery.answered({
+        ...answer(false),
+        stream_id: "new-stream",
+        consumer_start: 1,
+      });
+      await turn();
+      expect(shown).toHaveLength(2);
+    });
+  }
 });
