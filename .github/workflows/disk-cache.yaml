@@ -30,6 +30,8 @@
 name: Bazel disk cache
 
 on:
+  push:
+    branches: ['scratch/disk-cache-ab-2']
   workflow_dispatch:
     inputs:
       restore:
@@ -58,7 +60,7 @@ jobs:
       BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
       BAZEL_DISK_CACHE: /tmp/legion-bazel/disk-cache
       BAZEL_DISK_CACHE_BYTES: '25000000000'
-      BAZEL_DISK_CACHE_TARGETS: ${{ inputs.targets || '//...' }}
+      BAZEL_DISK_CACHE_TARGETS: ${{ inputs.targets || '//packages/envoy/internal/dispatch/...' }}
     steps:
       - name: Free disk space
         run: |
@@ -240,12 +242,14 @@ jobs:
             "$BAZEL_DISK_CACHE" "$BAZEL_DISK_CACHE_BYTES"
           du -s -B1 "$BAZEL_DISK_CACHE"
 
-      - name: Save the disk cache
-        if: always() && steps.cut.conclusion == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.BAZEL_DISK_CACHE }}
-          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+      # No save step on this scratch branch. The measurement is the cut's own report above:
+      # disk-cache-prune.py prints "cache bytes: X before, Y after" and du prints the bytes on
+      # disk, both before any save. At 13:00Z on 2026-12-29 the repository held
+      # active_caches_size_in_bytes 57,149,837,583, about 7 GB over the 50 GB an organisation
+      # repository may keep, so saving the roughly 11 GB this build writes would have evicted
+      # about 18 GB of other work's entries in least-recently-used order to make room. There is
+      # no warm arm reading this entry. disk-cache.yaml on feat/bazel-disk-cache keeps its save
+      # step; this file differs only on this branch.
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
