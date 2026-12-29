@@ -435,7 +435,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var turn *store.TurnRefusedError
 	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, s.visibleTurnRefusal(r, turn))
+		refuseFullQueue(w, r, turn)
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
