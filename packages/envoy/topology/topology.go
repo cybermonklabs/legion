@@ -1,8 +1,9 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). A serving program makes three of them for itself where the
-// hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the webhook listener the CI events
-// stream with ClickHouse's durable and the merge-state bucket, and Dispatch the webhook redelivery
-// bucket. Each call to Declared returns fresh values that callers may change.
+// source of its settings (Declared). A serving program makes four of them for itself where the
+// hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the listener its state bucket, the
+// webhook listener the CI events stream with ClickHouse's durable and the merge-state bucket, and
+// Dispatch the webhook redelivery bucket. Each call to Declared returns fresh values that callers
+// may change.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
 // natsgrant.
@@ -55,6 +56,10 @@ const (
 	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
 	PresenceBucket = "envoy_presence"
 )
+
+// ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
+// listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
+const ListenerStateMaxAge = 20 * time.Minute
 
 const measureSubjects = "envoy-measure.>"
 
@@ -158,7 +163,7 @@ func Declared() []Store {
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
 				History:  1,
-				TTL:      20 * time.Minute,
+				TTL:      ListenerStateMaxAge,
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
