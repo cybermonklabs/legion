@@ -700,7 +700,7 @@ test("a lifecycle event rereads an unfurl after its earlier read settles", async
     </QueryClientProvider>
   );
   try {
-    expect(githubRest.mock.calls).toEqual([[path]]);
+    expect(githubRest.mock.calls).toEqual([[path, { headers: { "Cache-Control": "no-cache" } }]]);
     const { socket, sub } = openFeed();
     receive(socket, eventFrame(sub, pullRequestEvents[1]));
     await advance(1_200);

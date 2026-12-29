@@ -263,13 +263,13 @@ function watchRecovery(client: QueryClient, query: Query): () => void {
     else onFocus();
   };
   window.addEventListener("focus", onFocus);
-  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("visibilitychange", onVisibility);
   schedule();
   return () => {
     stop();
     clearTimer();
     window.removeEventListener("focus", onFocus);
-    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("visibilitychange", onVisibility);
   };
 }
 

@@ -45,7 +45,9 @@ for (const { value, address } of GITHUB_ADDRESSES) {
       expect(within(drawn).getByText(`${address.owner}/${address.name}`)).toBeDefined();
       await within(drawn).findByText(answer(path));
       expect(drawn.getAttribute("title")).toBe(`${reference}: ${answer(path)}`);
-      expect(githubRest.mock.calls).toEqual([[path]]);
+      expect(githubRest.mock.calls).toEqual(address.kind === "pull"
+        ? [[path, { headers: { "Cache-Control": "no-cache" } }]]
+        : [[path]]);
     } finally {
       view.unmount();
       githubRest.mockRestore();

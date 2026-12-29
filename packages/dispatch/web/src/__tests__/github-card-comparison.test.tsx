@@ -32,7 +32,7 @@ type ResidualMinutes = (typeof residualMinutes)[number];
 
 type Check = 'empty' | 'pending' | 'success' | 'failure';
 type PullState = 'open' | 'merged' | 'closed';
-type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | `residual-${ResidualMinutes}`;
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'remount-after-notice' | `residual-${ResidualMinutes}`;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
 type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number };
@@ -167,11 +167,11 @@ function tally(hits: readonly Hit[]) {
   };
 }
 
-const cases: readonly Timing[] = [
+const cases: Timing[] = [
   'control', 'early-ci-fails', 'ci-without-dispatch-event', 'head-lag', 'finalization-lag',
   'merge-without-finalized', 'failed-pull-read', 'failed-check-read', 'age', 'busy-ci',
   'settled-idle', 'never-settles', 'visible-focus', 'warm-mount', 'burst-ci', 'whole-with-unrecorded-failure',
-  'two-cards', 'hidden', 'rapid-ci', 'old-head-event', 'age-reopen', 'rate-limit',
+  'two-cards', 'hidden', 'rapid-ci', 'old-head-event', 'age-reopen', 'rate-limit', 'remount-after-notice',
   'residual-1', 'residual-3', 'residual-6', 'residual-10', 'residual-15', 'residual-30',
 ];
 
@@ -194,11 +194,12 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
   const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
   focusManager.setFocused(true);
-  const view = render(<QueryClientProvider client={client}><Feed>
-    <div data-testid="link"><GitHubLink link={{ kind: 'github_pr', url: URL }} /></div>
+  const cards = (mounted: boolean) => <QueryClientProvider client={client}><Feed>
+    {mounted && <div data-testid="link"><GitHubLink link={{ kind: 'github_pr', url: URL }} /></div>}
     {name === 'two-cards' && <GitHubLink link={{ kind: 'github_pr', url: URL }} />}
     {mountUnfurl(name) && <div data-testid="unfurl"><Unfurl body={URL} /></div>}
-  </Feed></QueryClientProvider>);
+  </Feed></QueryClientProvider>;
+  const view = render(cards(true));
   const inspect = (): CardObservation => ({
     link: view.getByTestId('link').textContent,
     state: ['open', 'closed', 'merged'].find((word) => Array.from(view.getByTestId('link').querySelectorAll('span')).some((span) => span.textContent === word)) ?? 'absent',
@@ -339,6 +340,16 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         await at(17_000);
         fake.updatePull(B, 'open');
         break;
+      case 'remount-after-notice':
+        await at(1_000);
+        view.rerender(cards(false));
+        fake.updatePull(A, 'merged');
+        notice(A, 'merged');
+        await at(12_000);
+        view.rerender(cards(true));
+        await at(14_000);
+        intermediate = inspect();
+        break;
       case 'age-reopen':
         await at(2_000);
         fake.result(A, 'failure');
@@ -368,7 +379,10 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       case 'hidden':
         await at(1_000);
         Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
-        act(() => document.dispatchEvent(new Event('visibilitychange')));
+        act(() => {
+          focusManager.setFocused(false);
+          window.dispatchEvent(new Event('visibilitychange'));
+        });
         break;
       case 'two-cards':
         break;
@@ -414,7 +428,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         await at(appear);
         expect(inspect().checks).toBe('pending');
         expect(fake.checks.get(A)).toMatchObject({ state: 'pending', whole: false });
-        lastListBeforeFailure = fake.hits.findLast((hit) => hit.path.includes('/check-runs?'))?.at;
+        lastListBeforeFailure = [...fake.hits].reverse().find((hit) => hit.path.includes('/check-runs?'))?.at;
         if (lastListBeforeFailure !== undefined) lastListBeforeFailure -= started;
         fake.missingFailure = true;
         residualAppearance = appear - 12_000;
@@ -439,6 +453,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     expect(sockets.latest()).toBe(socket);
     expect(socket.readyState).toBe(1);
     const ten = tally(fake.hits);
+    if (name === 'rapid-ci') await at(VISIBLE_WINDOW + 10_500);
     const end = inspect();
     let hour: ReturnType<typeof tally> | undefined;
     if (['never-settles', 'two-cards', 'hidden'].includes(name)) {
@@ -449,7 +464,10 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       if (name === 'hidden' && filterNotices) {
         fake.result(A, 'failure');
         Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
-        act(() => document.dispatchEvent(new Event('visibilitychange')));
+        act(() => {
+          focusManager.setFocused(true);
+          window.dispatchEvent(new Event('visibilitychange'));
+        });
         await tick(1_000, 100);
         expect(inspect().checks).toBe('failure');
         expect(tally(fake.hits).lists - hour.lists).toBe(2);
@@ -466,8 +484,10 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         .toEqual({ upstreamWithinBase: true, chargedWithinBase: true });
       if (filterNotices) expect(frames).toBe(2);
     }
-    if (name === 'warm-mount' || name === 'visible-focus') expect(end.state).toBe('merged');
+    if (name === 'warm-mount' || name === 'visible-focus' || name === 'remount-after-notice') expect(end.state).toBe('merged');
+    if (!baseline && name === 'remount-after-notice') expect(intermediate?.state).toBe('merged');
     if (name === 'old-head-event') expect(end.observedHead).toBe('b');
+    if (name === 'rapid-ci') expect(end.checks).toBe('success');
     if (name === 'rate-limit') expect(end.checks).toBe('failure');
     if (!baseline && name === 'whole-with-unrecorded-failure') expect(end.checks).toBe('failure');
     if (!baseline && name === 'age-reopen') expect(intermediate?.checks).toBe('failure');

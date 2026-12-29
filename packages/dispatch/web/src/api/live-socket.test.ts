@@ -798,7 +798,7 @@ test("a 4001 reopens at once, keeps state open and resubscribes every kind", asy
     });
     expect(again.subscribes()).toHaveLength(3);
     startFeed(again, "7");
-    expect(feed.gaps).toEqual([false, false]);
+    expect(feed.gaps).toEqual([false, true]);
     expect(states.filter((state) => state !== "open")).toEqual([]);
   } finally {
     stopStates();

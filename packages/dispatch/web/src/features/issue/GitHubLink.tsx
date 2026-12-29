@@ -1,5 +1,5 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api, isFinalGitHubProxyError } from "../../api/client";
@@ -7,6 +7,7 @@ import {
   acceptGitHubPull,
   acceptVerifiedWhole,
   githubRetryAt,
+  pullAnswerNeedsRevalidation,
   takeGitHubGap,
   wholeHeadToVerify,
   useGitHubRecovery,
@@ -175,6 +176,7 @@ export function isPullRequestLink(link: ExternalLink): boolean {
 
 export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const tooltips = useTooltips();
+  const client = useQueryClient();
   const page = usePageWords();
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
@@ -184,6 +186,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     ...GITHUB,
     enabled: address !== undefined,
     queryKey: referenceKey,
+    refetchOnMount: (query) => pullAnswerNeedsRevalidation(client, query.queryKey) ? "always" : true,
     queryFn: async (context) => {
       const response = await readGitHubQuery(
         context,
@@ -215,6 +218,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     ...GITHUB,
     enabled: headSHA !== undefined,
     queryKey: checksKey,
+    refetchOnMount: (query) => pullAnswerNeedsRevalidation(client, query.queryKey) ? "always" : true,
     queryFn: async ({ client, queryKey }) => {
       const previous = client.getQueryState<{ kept: boolean }>(queryKey);
       const revalidate =

@@ -77,7 +77,9 @@ for (const { value, address } of GITHUB_ADDRESSES) {
       const card = within(view.container).getByRole("link");
       expect(card.getAttribute("href")).toBe(value.trim());
       await within(card).findByText(answer(path));
-      expect(githubRest.mock.calls).toEqual([[path]]);
+      expect(githubRest.mock.calls).toEqual(address.kind === "pull"
+        ? [[path, { headers: { "Cache-Control": "no-cache" } }]]
+        : [[path]]);
     } finally {
       view.unmount();
       githubRest.mockRestore();
