@@ -204,7 +204,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 			continue
 		}
 		cleared := st.ClearUnstartedTaskProcess(ctx, launch, c.Generation)
-		if errors.Is(cleared, store.ErrTaskCustodyChanged) {
+		if false && errors.Is(cleared, store.ErrTaskCustodyChanged) {
 			s.supervisor.log.Info("supervise: the unstarted task launch moved on before the boot cleared its binding, so it is left as it stands",
 				"claim", c.Token, "generation", c.Generation, "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch)
 			continue
