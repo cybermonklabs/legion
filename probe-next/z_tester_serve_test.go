@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -64,6 +65,7 @@ type zKept struct {
 
 type zTrace struct {
 	longest float64
+	held    zKept
 	slow    zKept
 	mu      sync.Mutex
 	sent    []zSent
@@ -370,6 +372,36 @@ func TestTesterServe(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(plans)
 	})
+	mux.HandleFunc("GET /_statement", func(w http.ResponseWriter, _ *http.Request) {
+		trace.mu.Lock()
+		longest := trace.longest
+		trace.held = trace.slow
+		trace.longest, trace.slow = 0, zKept{}
+		held := trace.held
+		trace.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ms": longest, "sql": held.sql, "args": len(held.args)})
+	})
+	mux.HandleFunc("POST /_run", func(w http.ResponseWriter, r *http.Request) {
+		var asked struct {
+			SQL      string
+			Settings []string
+			Times    int
+			Plan     bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		trace.mu.Lock()
+		args := trace.held.args
+		trace.mu.Unlock()
+		took, sum, count, plan, err := zRuns(r.Context(), database, asked.SQL, args, asked.Settings, asked.Times, asked.Plan)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ms": took, "sha": sum, "rows": count, "plan": plan})
+	})
 	mux.HandleFunc("GET /_slow", func(w http.ResponseWriter, r *http.Request) {
 		trace.mu.Lock()
 		longest, slow := trace.longest, trace.slow
@@ -544,4 +576,51 @@ func zKeepPlaces(t *testing.T, w *zzWorld, database *store.Store) {
 	if err := os.WriteFile(os.Getenv("Z_PLACES"), text, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// zRuns runs one statement with the arguments of the server's own, once to warm it and then times
+// more, and gives each time, the hash of its rows as they came, their number, and its plan.
+func zRuns(ctx context.Context, database *store.Store, sql string, args []any, settings []string, times int, explain bool) ([]float64, string, int, json.RawMessage, error) {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return nil, "", 0, nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return nil, "", 0, nil, fmt.Errorf("%s: %w", setting, err)
+		}
+	}
+	var took []float64
+	var sum string
+	var count int
+	for turn := range times + 1 {
+		began, hash, seen := time.Now(), sha256.New(), 0
+		rows, err := tx.Query(ctx, sql, args...)
+		if err != nil {
+			return nil, "", 0, nil, err
+		}
+		for rows.Next() {
+			seen++
+			for _, value := range rows.RawValues() {
+				fmt.Fprintf(hash, "%d:", len(value))
+				hash.Write(value)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, "", 0, nil, err
+		}
+		if turn > 0 {
+			took = append(took, float64(time.Since(began).Microseconds())/1000)
+		}
+		sum, count = fmt.Sprintf("%x", hash.Sum(nil))[:16], seen
+	}
+	var plan []byte
+	if explain {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+sql, args...).Scan(&plan); err != nil {
+			return nil, "", 0, nil, err
+		}
+	}
+	return took, sum, count, plan, nil
 }
