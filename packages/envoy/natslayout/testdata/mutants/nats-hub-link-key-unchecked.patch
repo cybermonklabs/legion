@@ -1,0 +1,15 @@
+# nats-hub-link-key-unchecked: CloseHub writes any text as the public key, a seed too.
+# package: ./natslayout/
+# must fail: TestOnlyAPublicUserKeyLinksTheHubs
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -52,9 +52,6 @@
+ // It refuses a file that holds one of these already, and one that lets a client in past the auth
+ // service. OpenHub gives conf back, byte for byte. nats-server takes neither change by a reload.
+ func CloseHub(conf, linkKey string) (string, error) {
+-	if !nkeys.IsValidPublicUserKey(linkKey) {
+-		return "", errHubLinkKey
+-	}
+ 	hub, err := readHubFile(conf)
+ 	if err != nil {
+ 		return "", err

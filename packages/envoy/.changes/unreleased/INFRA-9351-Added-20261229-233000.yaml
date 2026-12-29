@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  In Go, `natslayout` writes the link between an old hub and a new one for the move of the stores.
+  `CloseHub` turns the new hub's `auth.conf` closed: the tag `closed`, a listener for the old hub's leaf
+  connection on port 7422, the account `HUB_LINK` and the crossings of the mirrors of
+  `ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS`. `OpenHub` takes all four out again, byte for byte.
+  `LinkOldHub` and `UnlinkOldHub` do the same with the old hub's mapping of `$JS.OLD.API.>` and its
+  connection to the new hub, whose seed stays in the environment variable `NATS_HUB_LINK_SEED`.
+  Each refuses a file that holds only a part, and `CloseHub` one that lets a client in past the auth
+  service. `HubLinkKey` reads the link's public key from a closed file. `OldHubAPI` and `MirrorDelivery`
+  are the names that a mirror's `external` takes. The new hub takes both changes by a restart. The old
+  hub opens and closes the connection by a reload, and keeps the mapped name until it restarts.
+time: 2026-12-29T23:30:00Z
+custom:
+    Issue: INFRA-9351

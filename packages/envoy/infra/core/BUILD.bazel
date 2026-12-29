@@ -10,6 +10,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_default_live_test.go
 # gazelle:exclude layout_family_nonwriter_live_test.go
 # gazelle:exclude layout_fanout_live_test.go
+# gazelle:exclude layout_hub_link_live_test.go
 # gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
@@ -248,6 +249,7 @@ go_test(
         "layout_family_nonwriter_live_test.go",
         "layout_fanout_live_test.go",
         "layout_helpers_test.go",
+        "layout_hub_link_live_test.go",
         "layout_listener_own_keys_live_test.go",
         "layout_live_test.go",
         "layout_reader_census_live_test.go",

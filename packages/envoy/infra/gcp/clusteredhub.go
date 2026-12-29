@@ -108,6 +108,7 @@ type ClusteredNatsHubArgs struct {
 	AccountLayoutEdgeMachines []string                            `pulumi:"accountLayoutEdgeMachines,optional"`
 	HeldRender                bool                                `pulumi:"heldRender,optional"`
 	RouteAuthorization        *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
+	HubLink                   *ClusteredHubLinkArgs               `pulumi:"hubLink,optional"`
 	Listener                  *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
 	Tailnet                   *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
 	TailnetAuthKey            pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`

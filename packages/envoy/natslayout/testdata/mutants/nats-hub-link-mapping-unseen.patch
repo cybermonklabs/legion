@@ -1,0 +1,14 @@
+# nats-hub-link-mapping-unseen: a file that holds the mapping alone passes as not linked.
+# package: ./natslayout/
+# must fail: TestAHalfLinkedOldHubPassesAsNeither/the_mapping_alone
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -276,7 +276,7 @@
+ 
+ func (h *hubFile) linkedParts() (held, lacking []string) {
+ 	return sortParts(
+-		hubFilePart{"the mapping of " + OldHubAPI, h.holdsAny("mappings", "maps")},
++		hubFilePart{"the mapping of " + OldHubAPI, h.holdsAny("mappings", "maps") && h.holdsAny("leafnodes")},
+ 		hubFilePart{"the connection to the new hub", h.holdsAny("leafnodes", "leaf")},
+ 	)
+ }

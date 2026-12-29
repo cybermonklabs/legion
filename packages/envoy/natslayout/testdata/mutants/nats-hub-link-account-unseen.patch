@@ -1,0 +1,21 @@
+# nats-hub-link-account-unseen: a file that holds the account HUB LINK alone passes as open.
+# package: ./natslayout/
+# must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/with_the_account_HUB_LINK_alone
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -251,7 +251,6 @@
+ // closedParts are the additions of CloseHub that the file holds in any form, and those that it lacks.
+ func (h *hubFile) closedParts() (held, lacking []string) {
+ 	accounts, _ := h.root["accounts"].(map[string]any)
+-	_, account := accounts[HubLinkAccount]
+ 	crossings := false
+ 	for _, fields := range accounts {
+ 		rows, _ := lowerFields(fields)["imports"].([]any)
+@@ -260,7 +259,6 @@
+ 	return sortParts(
+ 		hubFilePart{"the tag " + ClosedHubTag, ClosedFromTags(h.tags())},
+ 		hubFilePart{"the listener of the link", h.holdsAny("leafnodes", "leaf")},
+-		hubFilePart{"the account " + HubLinkAccount, account},
+ 		hubFilePart{"the crossings of the link", crossings},
+ 	)
+ }
