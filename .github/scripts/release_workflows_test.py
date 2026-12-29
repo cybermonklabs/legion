@@ -2250,26 +2250,46 @@ esac
         bin_dir = workspace / "bin"
         bin_dir.mkdir()
         (bin_dir / "gh").write_text(
-            '#!/usr/bin/env bash\n'
-            'printf \'{"tag_name":"pi-envoy-v1.0.0","draft":false,"prerelease":false}\\n\'\n')
+            '#!/usr/bin/env bash\nprintf "public\\n"\n')
         (bin_dir / "gh").chmod(0o755)
+        npm_calls = workspace / "npm-calls.log"
         (bin_dir / "npm").write_text(
             '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" >> "' + str(npm_calls) + '"\n'
             'printf \'{"error":{"code":"E404"}}\\n\'\n'
             'exit 1\n')
         (bin_dir / "npm").chmod(0o755)
-        result = subprocess.run(
-            ["bash", str(SCRIPTS / "release-plan.sh"),
-             "pi-envoy-v", "packages/pi-envoy", str(notes),
-             "--npm", "@sjawhar/pi-envoy",
-             "--content-decision", "changed"],
-            capture_output=True, text=True, cwd=str(repo),
-            env=git_env | {"GITHUB_REPOSITORY": "example/project",
-                           "PATH": f"{bin_dir}:{os.environ['PATH']}"})
-        self.assertNotEqual(result.returncode, 0,
-                             f"expected failure for E404 with prior release: {result.stdout}")
-        self.assertIn("E404", result.stderr)
-        self.assertIn("prior release", result.stderr)
+        for decision in ("changed", "unchanged"):
+            with self.subTest(decision=decision):
+                npm_calls.unlink(missing_ok=True)
+                notes.unlink(missing_ok=True)
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "release-plan.sh"),
+                     "pi-envoy-v", "packages/pi-envoy", str(notes),
+                     "--npm", "@sjawhar/pi-envoy",
+                     "--content-decision", decision],
+                    capture_output=True, text=True, cwd=str(repo),
+                    env=git_env | {"GITHUB_REPOSITORY": "example/project",
+                                   "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+                output = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+                if decision == "unchanged":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.get("skip"), "true",
+                                     f"unchanged with prior tag must skip: {result.stdout}")
+                    self.assertFalse(npm_calls.exists(),
+                                     "npm must not be called for an unchanged decision")
+                else:
+                    self.assertNotEqual(result.returncode, 0,
+                                         f"expected failure for E404 with prior release: {result.stdout}")
+                    self.assertIn("E404", result.stderr)
+                    self.assertIn("prior release", result.stderr)
+                    self.assertTrue(npm_calls.exists(),
+                                     "npm view must be reached before the E404 failure")
+                    logged = npm_calls.read_text().strip().splitlines()
+                    self.assertEqual(
+                        logged,
+                        ["view --json --prefer-online @sjawhar/pi-envoy version"],
+                        f"npm stub called with wrong args: {logged}")
 
     def test_erroneous_pack_decision_rejected(self):
         """A content decision that is not exactly 'changed' or 'unchanged'
@@ -2313,7 +2333,6 @@ esac
                     continue
                 self.assertNotEqual(result.returncode, 0,
                                      f"bad decision {bad!r} accepted: {result.stdout}")
-
 
 if __name__ == "__main__":
     unittest.main()
