@@ -55,6 +55,8 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 
 const displacedMidTurn = "the process was displaced mid-turn, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over"
 
+const noProcessRecorded = "no process the claim records"
+
 var ErrPodReplacementStale = errors.New("the claim no longer records the process or the round the pod replacement read")
 
 type PodReplacementHold struct {

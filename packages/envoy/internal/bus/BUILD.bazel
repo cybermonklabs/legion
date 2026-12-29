@@ -456,3 +456,9 @@ filegroup(
     srcs = ["testdata/private-stream-subjects.json"],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["nats.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

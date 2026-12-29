@@ -47,12 +47,10 @@
 ["TestACommitWhoseReplyComesAfterTheCancelRunsItsHooks"]	300
 ["TestACommitWithNoCancelWaitsForItsReply"]	300
 ["TestAConfirmationClearsOnlyTheOpeningItsPromptCarried"]	300
-["TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn"]	300
 ["TestAConfirmationNeverLowersAToldVersion"]	300
 ["TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent"]	300
 ["TestAConfirmationRaisesWhatItsNewsToldInItsOwnTransaction"]	300
 ["TestAConfirmationRaisesWhatItsPromptCarriedAndNotWhatTheTaskSaysNow"]	300
-["TestAConfirmationsUseRecordsItsNewestDecisionInEitherSaveOrder"]	300
 ["TestAContextEndedBeforeTheCommitCommitsNothing"]	300
 ["TestAControllerClaimWithoutTheFactLockKeepsTheCallersClass"]	300
 ["TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn"]	300
@@ -62,10 +60,6 @@
 ["TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades"]	300
 ["TestADatabaseTodaysMainMigratedTakesTheClaimSessionsMigrationBelowItsNewest"]	300
 ["TestADecisionPutBackKeepsItsReviewsSequenceDocumentAndVersion"]	300
-["TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody"]	300
-["TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork"]	300
-["TestADeclineWritesItsRowAndItsMessageOnce"]	300
-["TestADeclinesNoticeIsLoggedOnlyOnceItsTransactionCommits"]	300
 ["TestADeletedClaimTakesItsCapabilityReportWithIt"]	300
 ["TestADeliveryCarriesTheFactThatItNamesItsReviewRound"]	300
 ["TestADeliveryCarriesTheLookIDItsTaskGives"]	300
@@ -83,7 +77,6 @@
 ["TestADsnThatNamesTheIdleBoundKeepsItsValue"]	300
 ["TestAFactGateWaiterWhoseContextEndsHoldsNothing"]	300
 ["TestAFailedClaimCarriesItsCause"]	300
-["TestAFailedReadInAnotherPodKeepsNoWork"]	300
 ["TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits"]	300
 ["TestAGateOfOneDocumentSurvivesTheUpgrade"]	300
 ["TestAGoneSchemaReadsAsNoLegacyClaims"]	300
@@ -107,17 +100,14 @@
 ["TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder"]	300
 ["TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration"]	300
 ["TestALaterCallOverwritesEveryFieldOfTheStepRecord"]	300
-["TestALaterNoReaderReadOfAnObservedPodIsItsLastRead"]	300
 ["TestALaunchRowOfTheReleaseBeforeNamesNoProfile"]	300
 ["TestALaunchRowTakesTheProfileOfItsOwnLaunch"]	300
 ["TestALeakCheckRefusedClaimCarriesItsCause"]	300
-["TestALeftPodCloseDeclineRecordsWithNoMark"]	300
 ["TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision"]	300
 ["TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState"]	300
 ["TestALongSessionsWholeRowWriteStaysHOT"]	300
 ["TestALongStatementSurvivesTheIdleBound"]	300
 ["TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault"]	300
-["TestAMergeReadHasOneDatabaseWideSlot"]	300
 ["TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn"]	300
 ["TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn"]	300
 ["TestANilInFlightTracksNoOperations"]	300
@@ -155,8 +145,6 @@
 ["TestARePutDeliveryKeepsThePhaseItWasQueuedFor"]	300
 ["TestAReadOnlyTransactionReadsNoID"]	300
 ["TestAReadOnlyTransactionRefusesEveryWrite"]	300
-["TestAReadSavedAfterANewerNoReaderCheckCannotMoveThatCheckBack"]	300
-["TestAReadThatBeganBeforeAnObservedPodsFirstReadIsNotItsLastRead"]	300
 ["TestARefusedTakeOfAProjectClosesItsSession"]	300
 ["TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt"]	300
 ["TestARelaunchRecordsItsEndedWorkOnTheClaimRow"]	300
@@ -168,7 +156,6 @@
 ["TestAReleaseThatWritesNothingNeverWaitsForTheFactLock"]	300
 ["TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot"]	300
 ["TestAReleaseWhoseClaimWriteIsRefusedFreesNoName"]	300
-["TestAReopenClearsTheArchitectsEndOfTheRecordAlone"]	300
 ["TestAReservationThatCommitsFirstRefusesAWaitingStart"]	300
 ["TestAResumeEndsThePauseAndWhatItStillWaitedOn"]	300
 ["TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal"]	300
@@ -209,10 +196,8 @@
 ["TestATransactionOnAClosedScopeIsItsOwn"]	300
 ["TestATransactionOnAnotherPoolInsideAnOpenOneIsRefused"]	300
 ["TestATransactionOpenedInsideAnOpenOneJoinsIt"]	300
-["TestATurnThatStartsAsAConfirmationIsTakenEndsIt"]	300
 ["TestATurnsStartMovesTheTurnAndKeepsTheCallTheRecordNames"]	300
 ["TestAWaitAChangesRequestAnsweredTakesItsVersionIn20261112215432"]	300
-["TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt"]	300
 ["TestAWorkInvalidationCanClearACompletionDuringPause"]	300
 ["TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix"]	300
 ["TestAWorkerStartedInsideABodyJoinsNothing"]	300
@@ -233,7 +218,6 @@
 ["TestAnIssuePredating20261112012123WasNeverCorrected"]	300
 ["TestAnIssueRecordsItsReleaseForAWaitWith20261111214351"]	300
 ["TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses"]	300
-["TestAnOlderNoReaderReadSavedLastKeepsTheNewerReadsCheckAndWork"]	300
 ["TestAnOlderServerGivesTheHoldNoIdleBoundAndAWarning"]	300
 ["TestAnOpenPodRoundStartsItsClockAndItsAskAgainAt20261113110610"]	300
 ["TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion"]	300
@@ -262,7 +246,6 @@
 ["TestCleanupStepsTakeTheSerializerBeforeTheirRows"]	300
 ["TestCloseFencesADelayedRootClaimUntilAFreshAdmission"]	300
 ["TestCommitScopedIsTrueOnlyWithinTransact"]	300
-["TestCompletionMigrationsApplyAfterALaterMainMigration"]	300
 ["TestConfirmLaunchWritesOnlyItsOwnGenerationsRowOnce"]	300
 ["TestControllerIsPerProject"]	300
 ["TestControllerMintRegisterAndRotate"]	300
@@ -302,8 +285,6 @@
 ["TestMalformedWorkflowCloseCannotSelectOperatorAuthority"]	300
 ["TestMarkDeliveryRanIsFencedOnTheDeliveryID"]	300
 ["TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal"]	300
-["TestMergeReadSlotMarksItsCallerAndReturnsItsConnection"]	300
-["TestMergeReadSlotReleasesTwiceWithoutPanic"]	300
 ["TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames"]	300
 ["TestMergedIntoIssueBaseMigrationAndWayBack"]	300
 ["TestMessageWakePacingUpgradeAndWayBack"]	300
@@ -337,12 +318,9 @@
 ["TestMigrationReleasedAgentMessages"]	300
 ["TestMigrationStepWaitLeavesEveryTaskWaitingForNothing"]	300
 ["TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind"]	300
-["TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue"]	300
-["TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRows"]	300
 ["TestMigrationTimeoutSendsPostgresCancelRequest"]	300
 ["TestMigrationWaitedStarts"]	300
 ["TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites"]	300
-["TestNoReaderObservationQueuesEachRecipientAtomically"]	300
 ["TestOnCommitPanicsOutsideATransaction"]	300
 ["TestOnlyTheRunWhoseLeaseAQueueMarkedMakesTheRowDueAgain"]	300
 ["TestOpenNamesTheUnreachableAddressAndNotThePassword"]	300
@@ -350,7 +328,6 @@
 ["TestOpenOfASpilledDSNPrintsNoPartOfThePassword"]	300
 ["TestOutboxLifecyclePauseIndexesUpgradeWayBackAndRollForward"]	300
 ["TestOutboxPartialIndexesWayBack"]	300
-["TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections"]	300
 ["TestParkedDecisionsArriveWith20261101163106AndGoWithTheirIssue"]	300
 ["TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables"]	300
 ["TestPodReplacementPreparationUpgradeAndWayBackRequireResolution"]	300
@@ -394,7 +371,6 @@
 ["TestTheAgentResumeGenerationsWayBackLeavesTheStoreAsBeforeTheMigration"]	300
 ["TestTheAnswerSpendIsKeptByProjectAndUTCDay"]	300
 ["TestTheAppliedSequenceComesAtZeroAndItsWayBackLetsItComeAgain"]	300
-["TestTheArchitectIsToldOnceForEachKeptPod"]	300
 ["TestTheArchitectUpgradeSettlesEveryRootArchitectWith20261113182000"]	300
 ["TestTheAskAndClaimMirrorsArriveWith0056"]	300
 ["TestTheAssignmentColumnsArriveEmptyWith0067"]	300
@@ -457,7 +433,6 @@
 ["TestTheDeliveryGenerationBackfillsFromTheIssuesRun"]	300
 ["TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheDesignGateStatesWayBackLeavesWhatTheReleaseBeforeReads"]	300
-["TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent"]	300
 ["TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed"]	300
 ["TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047"]	300
 ["TestTheDisksOfAnIssuesPodsArriveWith20261124182040"]	300
@@ -471,19 +446,15 @@
 ["TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook"]	300
 ["TestTheFirstClaimHoldsASessionId"]	300
 ["TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes"]	300
-["TestTheFirstPodReleaseConfirmationSurvivesEitherRequestSaveOrder"]	300
 ["TestTheFirstTimestampedMigrationWidensTheVersionColumn"]	300
 ["TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot"]	300
 ["TestTheFleetAlertLinesMigrationAddsItsTableToADatabaseMainsMigrationsMade"]	300
 ["TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes"]	300
-["TestTheForwardMergeCarryWayBackLeavesRowsTheReleaseBeforeDecodes"]	300
-["TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemovesReadsDatabaseWide"]	300
 ["TestTheGateBasisArrivesWith20261114064234"]	300
 ["TestTheGatesReviewMarksArriveWith0055"]	300
 ["TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain"]	300
 ["TestTheGatewayClassReadIsTheRecordsStartsNow"]	300
 ["TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero"]	300
-["TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice"]	300
 ["TestTheGenerationWayBackLeavesStateChangesTheReleaseBeforeDecodes"]	300
 ["TestTheGrantClaimOfAnUnstorableKeyIsNoClaim"]	300
 ["TestTheHeldForMigrationMovesCyberPolicyOutOfTheCauseColumns"]	300
@@ -494,8 +465,8 @@
 ["TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot"]	300
 ["TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery"]	300
 ["TestTheIdleViewReadsEachRunningStep"]	300
-["TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak"]	300
 ["TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows"]	300
+["TestTheIdleViewReadsTheTurnStartAndTheRunningHoldStreak"]	300
 ["TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack"]	300
 ["TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep"]	300
@@ -506,7 +477,6 @@
 ["TestTheLaunchTotalsMigrationLeavesEveryRowReadable"]	300
 ["TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheLegacyReviewerRunsMigrationKeepsClaimsAndRejectsRowsWithoutReviewerEntries"]	300
-["TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision"]	300
 ["TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt"]	300
 ["TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration"]	300
 ["TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead"]	300
@@ -517,7 +487,6 @@
 ["TestTheMemoryDrawIsCopiedIntoTheAssignmentsBy20261111045636"]	300
 ["TestTheMergeCommitAndTheProductionCheckArriveWith0049"]	300
 ["TestTheMergeHoldsRowsGoAndTheCheckRefusesTheirKind"]	300
-["TestTheMergeReadSlotCountsInItsCallersClass"]	300
 ["TestTheMigrationAddsVerifyingAndKeepsEveryRow"]	300
 ["TestTheMigrationBackfillDeclaresNothingOld"]	300
 ["TestTheMigrationClearsTheStartFailureOfAClaimWhoseAgentIsUp"]	300
@@ -574,6 +543,14 @@
 ["TestTheProjectPauseRecordsWith20261115194357"]	300
 ["TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheProjectReleaseMigrationAppliesOverTodaysRows"]	300
+["TestThePublishedNoticePayloadGoesUpBackAndUpAgain"]	300
+["TestThePublishedNoticePayloadMigrationAppliesBesideWritersThatKeepWriting"]	300
+["TestThePublishedNoticePayloadMigrationGivesUpWhenItsBudgetIsSpent"]	300
+["TestThePublishedNoticePayloadMigrationWaitsOutAWriterWithinItsBudget"]	300
+["TestThePublishedNoticePayloadWayBackRefusesAQueuedCopy"]	300
+["TestThePublishedNoticePayloadWayBackRefusesAnUnexpiredProof"]	300
+["TestThePublishedNoticePayloadWayBackRunsOnAnEmptyStore"]	300
+["TestThePublishedNoticePayloadWayBackRunsOnceTheProofAndTheCopyHaveSettled"]	300
 ["TestThePullRequestsByTaskWayBackKeepsTheRowOfEachIssuesMerge"]	300
 ["TestTheQueuedWaitingForSlotNoticeIsGoneAfter20261109060737"]	300
 ["TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode"]	300
@@ -601,7 +578,6 @@
 ["TestTheRunRetroReadsKeepEachNewEndCause"]	300
 ["TestTheRunnerReleasesItsSharedGateBeforeItAsksForTheExclusiveGate"]	300
 ["TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMark"]	300
-["TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack"]	300
 ["TestTheSchemaRefusesAControllerClaimOnAnIssueAndAWorkflowClaimOnNone"]	300
 ["TestTheServingCheckLookColumnsArriveEmptyWith20261105231916"]	300
 ["TestTheServingRunBackfillsForARelaunchingClaim"]	300
@@ -659,7 +635,6 @@
 ["TestTheWayBackOfDoneByChecks"]	300
 ["TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks"]	300
 ["TestTheWayBackOfPhaseWorkRevision"]	300
-["TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence"]	300
 ["TestTheWayBackOfPublishedControllerNotices"]	300
 ["TestTheWayBackOfTheCheckOfEachMergeRestoresTheKeyByIssue"]	300
 ["TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes"]	300
@@ -684,6 +659,4 @@
 ["TestTxRollsBackWhatTheFunctionWroteBeforeFailing"]	300
 ["TestWakePlaceMigrationRollsBackAndForwards"]	300
 ["TestWhatAClaimsDeathWasChargedRoundTrips"]	300
-["TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod"]	300
 ["TestWorkspaceReleaseMigrationWayBack"]	300
-["TestWorkspaceReleaseRecordsOfAProjectAreEachIssuesOwn"]	300

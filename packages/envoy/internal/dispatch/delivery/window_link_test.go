@@ -37,6 +37,9 @@ func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count i
 	}
 }
 
+// seedReadHead stores repo#number's head row as a complete read stores it, with GitHub's ids of
+// the pull request (withTestHeadIDs), the ones linkTestPull answers for it: every read and event
+// that writes a read row carries them.
 func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, issue string) {
 	t.Helper()
 	read := time.Now()
@@ -46,7 +49,7 @@ func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	if issue != "" {
 		head.IssueKey, head.AttributionSource, head.Title = &issue, string(sourceTitleBody), issue+": the work"
 	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(head)); err != nil {
 		t.Fatalf("seed the head row of %s#%d: %v", repo, number, err)
 	}
 }
@@ -233,13 +236,23 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	}
 }
 
+// linkTestPull is GitHub's REST read of acme/widgets#number with its ids, as GitHub always
+// answers it: the pull request's own (testPullRequestID) and its base repository's
+// (windowRESTBase), the id seedProjectRepository records for the project.
 func linkTestPull(number int, title string) map[string]any {
 	return map[string]any{
-		"number": number, "title": title, "body": "", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-		"state": "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
+		"id": testPullRequestID("acme/widgets", number), "number": number, "title": title, "body": "",
+		"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		"state":    "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
 		"head": map[string]any{"ref": fmt.Sprintf("branch-%d", number), "sha": fmt.Sprintf("head-%d", number), "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base": map[string]any{"ref": "main"},
+		"base": windowRESTBase("main"),
 	}
+}
+
+// windowRESTBase is the base of a REST read of an acme/widgets pull request on ref: the ref and
+// the base repository with GitHub's id of it (testRepositoryID).
+func windowRESTBase(ref string) map[string]any {
+	return map[string]any{"ref": ref, "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}}
 }
 
 func windowRESTReads(fake *windowTestGitHub) map[string]int {
@@ -462,13 +475,13 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			seedReadyPull(t, ctx, pool, 20, "LINK-3")
 			seedReadyPull(t, ctx, pool, 30, "LINK-2")
 			const updated = "2026-03-01T00:00:00Z"
-			payload := map[string]string{
+			payload := withTestIDs(map[string]string{
 				"kind": "pr", "action": "edited", "repo": "acme/widgets", "number": "20",
 				"title": "LINK-3: the work", "body": "", "head_ref": "branch-20",
 				"head_repo": "acme/widgets", "head_sha": "head-20", "base_ref": "main",
 				"state": "open", "merged": "false", "url": "https://github.com/acme/widgets/pull/20",
 				"updated_at": updated,
-			}
+			}, "acme/widgets", 20)
 			fake.mu.Lock()
 			fake.rest[20] = linkTestPull(20, payload["title"])
 			fake.rest[20]["updated_at"] = updated
@@ -591,13 +604,13 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	intake := newIntake(tuningFor(t), nil, pool, nil, r.github, events.NewBroker(), nil, r.attributor)
 	done := make(chan error, 1)
 	go func() {
-		_, err := intake.recordPullRequestHead(ctx, map[string]string{
+		_, err := intake.recordPullRequestHead(ctx, withTestIDs(map[string]string{
 			"kind": "pr", "action": "edited", "repo": "acme/widgets", "number": "20",
 			"title": "LINK-3: the work", "body": "", "head_ref": "branch-20",
 			"head_repo": "acme/widgets", "head_sha": "head-20", "base_ref": "main",
 			"state": "open", "merged": "false", "url": "https://github.com/acme/widgets/pull/20",
 			"updated_at": "2026-03-01T00:00:00Z",
-		}, 20)
+		}, "acme/widgets", 20), 20)
 		done <- err
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)
@@ -673,10 +686,10 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 			fake.handle("GET /repos/acme/widgets/pulls/40", func(w http.ResponseWriter, _ *http.Request) {
 				reads.Add(1)
 				mustEncode(t, w, map[string]any{
-					"number": 40, "title": "LINK-1: the work", "body": "", "html_url": url,
+					"id": testPullRequestID("acme/widgets", 40), "number": 40, "title": "LINK-1: the work", "body": "", "html_url": url,
 					"state": "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
 					"head": map[string]any{"ref": "branch-40", "sha": "head-40", "repo": map[string]any{"full_name": "acme/widgets"}},
-					"base": map[string]any{"ref": "main"},
+					"base": windowRESTBase("main"),
 				})
 			})
 			fake.handle("GET /repos/acme/widgets/pulls/40/commits", func(w http.ResponseWriter, _ *http.Request) {

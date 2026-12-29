@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
@@ -146,6 +147,10 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 			return launcher.RoleLeftExit
 		} else if err != nil {
 			fmt.Fprintln(own, err)
+			var missing runtime.MissingCheckout
+			if errors.As(err, &missing) {
+				return launcher.RoleInitMissingCheckoutExit
+			}
 			return launcher.RoleInitSetupFailedExit
 		}
 		return 0

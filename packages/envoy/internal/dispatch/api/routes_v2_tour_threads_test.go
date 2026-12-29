@@ -334,18 +334,6 @@ func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
-	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Is the tour green?", "target": "session:" + tourRecipient, "delivery": "btw",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("post targeted message: %d %s", created.Code, created.Body.String())
-	}
-	id := decodeBody[model.Message](t, created).ID
-	return id
-}
-
 func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.targetedMessage(t, issue)

@@ -44,6 +44,241 @@ func primeReadiness(t *testing.T, r *WindowReconcile) {
 	}
 }
 
+func TestGitHubReadinessKeepsTheConflictPullIdentity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, observedBase string
+		wantAuthority      bool
+	}{
+		{"same base", "base", true},
+		{"base moved in the answer", "previous-base", false},
+		{"missing observed base", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testGitHubReadinessConflictPullIdentity(t, tc.observedBase, tc.wantAuthority)
+		})
+	}
+}
+
+func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, wantAuthority bool) {
+	t.Helper()
+	r, fake := newReadinessTestReconcile(t)
+	const repositoryID int64 = 3000000017
+	const pullID int64 = 9007199254740993
+	pull := func(repository, id string) map[string]any {
+		p := readinessTestPull("CONFLICTING", "base")
+		p["fullDatabaseId"] = id
+		p["repository"] = map[string]any{"fullDatabaseId": repository}
+		if observedBase != "" {
+			p["baseRefOid"] = observedBase
+		} else {
+			delete(p, "baseRefOid")
+		}
+		return p
+	}
+	fake.pulls = []map[string]any{pull("3000000017", "9007199254740993")}
+	fake.direct[7] = pull("3000000018", "9007199254740994")
+	fake.readinessQueryTime = func(_ string, query string) {
+		if strings.Contains(query, "reviewRequests{totalCount}") &&
+			(strings.Count(query, "fullDatabaseId") < 2 || !strings.Contains(query, "repository{fullDatabaseId}")) {
+			t.Errorf("the GitHub readiness query did not ask for both IDs of its pull: %s", query)
+		}
+	}
+	require := func(label string, wantRepository, wantPull int64) {
+		t.Helper()
+		if !wantAuthority {
+			wantRepository, wantPull = 0, 0
+		}
+		var repo, pull int64
+		var conflict, base string
+		err := r.pool.QueryRow(t.Context(), `select
+			coalesce((github_readiness->>'repository_id')::bigint, 0),
+			coalesce((github_readiness->>'pull_id')::bigint, 0),
+			github_readiness->>'conflict', github_readiness->>'base'
+			from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&repo, &pull, &conflict, &base)
+		if err != nil || conflict != "CONFLICTING" || base != "base" || repo != wantRepository || pull != wantPull {
+			t.Errorf("%s stored conflict %q at %q with IDs %d/%d, want CONFLICTING at base with %d/%d: %v",
+				label, conflict, base, repo, pull, wantRepository, wantPull, err)
+		}
+	}
+	primeReadiness(t, r)
+	require("census", repositoryID, pullID)
+	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	require("targeted repair", repositoryID+1, pullID+1)
+}
+
+func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, id                  string
+		native, replace, complete bool
+	}{
+		{"stable native identity", "700", true, false, true},
+		{"missing native pull identity", "", true, false, false},
+		{"wrong native pull identity", "701", true, false, false},
+		{"native pull replaced during confirmation", "700", true, true, false},
+		{"legacy conflict without identity", "", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			const repo = "acme/widgets"
+			r, fake := newReadinessTestReconcile(t)
+			seedWindowRepository(t, ctx, r.pool)
+			if tc.native {
+				seedNativeConflictReadinessSubject(t, r, repo)
+			}
+			pull := func(id string) map[string]any {
+				p := readinessTestPull("CONFLICTING", "base")
+				p["baseRefOid"] = "base"
+				p["repository"] = map[string]any{"fullDatabaseId": "300"}
+				if id != "" {
+					p["fullDatabaseId"] = id
+				}
+				return p
+			}
+			fake.pulls = []map[string]any{pull(tc.id)}
+			fake.direct[7] = fake.pulls[0]
+			if tc.replace {
+				for n := 8; n <= 107; n++ {
+					p := windowTestPull(n, "main")
+					p["mergeable"], p["reviewDecision"] = "UNKNOWN", "REVIEW_REQUIRED"
+					p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+					fake.pulls = append(fake.pulls, p)
+				}
+			}
+			confirmations := 0
+			fake.readinessQueryTime = func(_, query string) {
+				if !strings.Contains(query, "pullRequests(states:OPEN") || strings.Contains(query, "potentialMergeCommit") {
+					return
+				}
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				confirmations++
+				if tc.replace {
+					fake.pulls[0] = pull("701")
+				}
+			}
+			err := r.sweepGitHubReadiness(ctx)
+			fake.mu.Lock()
+			confirmed := confirmations
+			fake.mu.Unlock()
+			if tc.replace && confirmed < 2 {
+				t.Fatalf("the probe did not cover both confirmation pages: %d", confirmed)
+			}
+			if (err == nil) != tc.complete {
+				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
+			}
+			var complete bool
+			if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at is not null
+				from merge_window_repositories where repo=$1`, repo).Scan(&complete); err != nil || complete != tc.complete {
+				t.Errorf("the persisted completeness marker = %t, want %t: %v", complete, tc.complete, err)
+			}
+			if got := readGitHubReadinessTest(t, r)["conflict"]; got != "CONFLICTING" {
+				t.Errorf("the same native observation must still block a merge: %v", got)
+			}
+		})
+	}
+}
+
+func seedNativeConflictReadinessSubject(t *testing.T, r *WindowReconcile, repo string) {
+	t.Helper()
+	ctx := t.Context()
+	seedLinkIssues(t, ctx, r.pool, 1)
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{repo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		update pull_request_heads set pull_repository_id = 300, pull_request_id = 700
+		where repo = 'acme/widgets' and number = 7;
+		insert into workflow_task_slots (issue_key, task_key, task_id) values ('LINK-1', 'default/work', 'work');
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ('acme/widgets', 7, 'LINK-1', 'default/work')`); err != nil {
+		t.Fatal(err)
+	}
+	var state, head, base string
+	var repositoryID, pullID int64
+	if err := r.pool.QueryRow(ctx, `select state, head_sha, base_ref, pull_repository_id, pull_request_id
+		from pull_request_heads where repo = $1 and number = 7`, repo).Scan(&state, &head, &base, &repositoryID, &pullID); err != nil ||
+		state != "open" || head != "head-7" || base != "main" || repositoryID != 300 || pullID != 700 {
+		t.Fatalf("native conflict subject = %s %s %s %d/%d: %v", state, head, base, repositoryID, pullID, err)
+	}
+}
+
+func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, state, id  string
+		native, complete bool
+	}{
+		{"exact native closed pull", "CLOSED", "700", true, true},
+		{"native replacement closed", "CLOSED", "701", true, false},
+		{"native merge without pull ID", "MERGED", "", true, false},
+		{"legacy closed pull without identity", "CLOSED", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			const repo = "acme/widgets"
+			r, fake := newReadinessTestReconcile(t)
+			seedWindowRepository(t, ctx, r.pool)
+			if tc.native {
+				seedNativeConflictReadinessSubject(t, r, repo)
+			}
+			incomplete := readinessTestPull("CONFLICTING", "base")
+			delete(incomplete, "baseRef")
+			fake.pulls = []map[string]any{incomplete}
+			other := func(number int) map[string]any {
+				p := windowTestPull(number, "main")
+				p["mergeable"], p["reviewDecision"] = "UNKNOWN", "REVIEW_REQUIRED"
+				p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+				return p
+			}
+			for n := 8; n <= 107; n++ {
+				fake.pulls = append(fake.pulls, other(n))
+			}
+			terminal := windowTestPull(7, "main")
+			terminal["state"] = tc.state
+			terminal["repository"] = map[string]any{"fullDatabaseId": "300"}
+			if tc.id != "" {
+				terminal["fullDatabaseId"] = tc.id
+			}
+			fake.direct[7] = terminal
+			confirmations, direct := 0, 0
+			fake.readinessQueryTime = func(_, query string) {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				if strings.Contains(query, "pullRequests(states:OPEN") && !strings.Contains(query, "potentialMergeCommit") {
+					confirmations++
+					fake.pulls[0] = other(108)
+				}
+				if strings.Contains(query, "p0:pullRequest") {
+					direct++
+				}
+			}
+			err := r.sweepGitHubReadiness(ctx)
+			fake.mu.Lock()
+			confirmed, reread := confirmations, direct
+			fake.mu.Unlock()
+			if confirmed != 2 || reread != 1 {
+				t.Fatalf("wanted two confirmation pages and a direct terminal read, got %d and %d", confirmed, reread)
+			}
+			if (err == nil) != tc.complete {
+				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
+			}
+			var complete bool
+			if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at is not null
+				from merge_window_repositories where repo=$1`, repo).Scan(&complete); err != nil || complete != tc.complete {
+				t.Errorf("the persisted completeness marker = %t, want %t: %v", complete, tc.complete, err)
+			}
+		})
+	}
+}
+
 // TestReadinessCoverageUsesOnlyTheCompletionClock checks the migrated schema
 // and the sweep together: a successful sweep records coverage without storing a queue.
 func TestReadinessCoverageUsesOnlyTheCompletionClock(t *testing.T) {

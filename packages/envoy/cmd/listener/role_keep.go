@@ -37,11 +37,32 @@ var listenerRoleKeepWindow = listenerBuildDuration("roleKeepWindowBuild", roleKe
 
 const maxRoleKeepWindow = bus.KeptRoleWindowMax
 
+const directControllerKeepWindow = 3 * time.Hour
+
 func keptCopyWindow(stored bus.StoredMessage) time.Duration {
 	if stored.Keep.For > 0 {
 		return stored.Keep.For
 	}
 	return listenerRoleKeepWindow
+}
+
+func keepForDirectController(role string, item contracts.Envelope, sender requestSender, keep bus.Keep) bus.Keep {
+	if keep.For != 0 || item.Source != "agent" || item.SourceSession == "" ||
+		!sender.proven || sender.tokenSession != item.SourceSession {
+		return keep
+	}
+	topicRole, direct := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
+	if !direct {
+		return keep
+	}
+	claim, err := contracts.RoleClaimOf(topicRole)
+	if err != nil || claim.Key != role {
+		return keep
+	}
+	if _, controller := bus.ControllerNoticeLane(role); controller {
+		keep.For, keep.Key = directControllerKeepWindow, item.DedupeKey
+	}
+	return keep
 }
 
 func keptCopyStart(stored bus.StoredMessage) time.Time {
@@ -1342,9 +1363,11 @@ func claimReason(d rolenotice.Drop) string {
 }
 
 const receiptKeyPrefix = "envoy.receipt."
+const deadLetterKeyPrefix = rolenotice.KeyPrefix
 
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop rolenotice.Drop) (contracts.Envelope, string) {
 	reportTo, _ := daemonReports(item, stored.Keep)
+	drop.KeepFor = stored.Keep.For
 	return rolenotice.ListenerDeadLetter(rolenotice.Notice{
 		Role:      role,
 		Copy:      item,
@@ -1376,6 +1399,9 @@ func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep
 
 func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder string, storedAt, took time.Time) (contracts.Envelope, string, bool) {
 	topic, daemon := daemonReports(item, bus.Keep{Receipts: true})
+	if owed.Project != "" {
+		topic, daemon = bus.LegionReportSubject(owed.Project), true
+	}
 	if !daemon {
 		return contracts.Envelope{}, "", false
 	}

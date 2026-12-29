@@ -68,6 +68,7 @@ func (g *Grants) Mint(c supervise.Claim) (Grant, error) {
 		Tree:           c.Tree,
 		Role:           c.Role,
 		Claim:          c.Token,
+		Session:        c.Session,
 		ExpiresAt:      g.now().Add(ttl),
 		capabilityHash: append([]byte(nil), c.CapabilityHash...),
 	}

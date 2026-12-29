@@ -344,6 +344,32 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		measured.send(t, write(), "192.0.2.1")
 	})
 
+	for _, plan := range []struct {
+		form string
+		task map[string]any
+	}{
+		{"positional plan", map[string]any{"id": "work", "steps": []string{"implementer"}}},
+		{"task plan", map[string]any{"id": "work", "role": "implementer"}},
+	} {
+		t.Run("both calls of a keyed "+plan.form+" its gate refuses, by a token without the person scope naming a session", func(t *testing.T) {
+			rig := newRig(t)
+			handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+			issue := createInteractionIssue(t, handler, "ACT", "A "+plan.form+" by a session that is not its daemon", "A spec")
+			token := mintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
+			write := func() *http.Request {
+				req := jsonRequest(t, http.MethodPut, "/api/v2/issues/"+issue.Key+"/plans/6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12", token.Token, map[string]any{
+					"generation": 1, "source": "default", "tasks": []any{plan.task},
+					"actor": map[string]any{"kind": "session", "id": bodySession},
+				})
+				req.Header.Set("Idempotency-Key", "a-gated-plan")
+				return req
+			}
+			measured := measureCharges(handler, rig.logged, rig.charged, "token", http.StatusForbidden)
+			measured.send(t, write(), token.ID)
+			measured.send(t, write(), token.ID)
+		})
+	}
+
 	t.Run("both calls of a keyed controller write its gate refuses, by a token without the person scope naming a session", func(t *testing.T) {
 		rig := newRig(t)
 		handler, _, _, _ := newRegisteredTestServer(t, rig.options)

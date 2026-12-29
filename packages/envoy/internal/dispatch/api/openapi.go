@@ -31,6 +31,7 @@ import (
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -367,10 +368,10 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return nil
 	}
-	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
+	if p.PropertySchema != nil {
 		if p.Field.Tag.Get("nullable") == "true" {
 			p.PropertySchema.AddType(jsonschema.Null)
-		} else {
+		} else if !openAPIStatesItsSchema(p.Field.Type) {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
 	}
@@ -1005,6 +1006,15 @@ func (e *openAPIEmitter) parameters(
 		parameter := openapi31.Parameter{
 			Name:   name,
 			In:     openapi31.ParameterInPath,
+			Schema: map[string]any{"type": "string"},
+		}
+		parameter.WithRequired(true)
+		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &parameter})
+	}
+	if route.RequiresRequestKey {
+		parameter := openapi31.Parameter{
+			Name:   contracts.IdempotencyKeyHeader,
+			In:     openapi31.ParameterInHeader,
 			Schema: map[string]any{"type": "string"},
 		}
 		parameter.WithRequired(true)

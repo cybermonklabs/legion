@@ -8,6 +8,7 @@ import {
   useRef,
 } from "react";
 import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { usePaletteMark } from "./PaletteScope";
 
 interface FieldControl {
   readonly id: string;
@@ -34,7 +35,11 @@ export function Label({
   readonly children: string;
 }) {
   return (
-    <label className="text-xs font-semibold text-text-muted" htmlFor={htmlFor}>
+    <label
+      {...usePaletteMark()}
+      className="text-xs font-semibold text-text-muted"
+      htmlFor={htmlFor}
+    >
       {children}
     </label>
   );
@@ -42,7 +47,7 @@ export function Label({
 
 export function Description({ id, children }: { readonly id: string; readonly children: string }) {
   return (
-    <span className="text-xs text-text-muted" id={id}>
+    <span {...usePaletteMark()} className="text-xs text-text-muted" id={id}>
       {children}
     </span>
   );
@@ -50,7 +55,7 @@ export function Description({ id, children }: { readonly id: string; readonly ch
 
 export function ErrorText({ id, children }: { readonly id: string; readonly children: string }) {
   return (
-    <span className="text-xs text-danger" id={id}>
+    <span {...usePaletteMark()} className="text-xs text-danger" id={id}>
       {children}
     </span>
   );
@@ -135,6 +140,7 @@ export function Input({ type = "text", mono = false, ref, ...props }: InputProps
     >
       <input
         {...props}
+        {...usePaletteMark()}
         aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
         className={`relative ${CONTROL_FACE} ${CONTROL_LOOK} text-ellipsis ${mono ? "font-mono" : ""}`}
@@ -161,6 +167,7 @@ export function Textarea({ rows = 3, mono = false, ...props }: TextareaProps) {
   return (
     <textarea
       {...props}
+      {...usePaletteMark()}
       aria-describedby={describedBy}
       aria-invalid={invalid || undefined}
       className={`${CONTROL_LOOK} block py-1 ${mono ? "font-mono" : ""}`}

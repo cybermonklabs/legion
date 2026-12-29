@@ -977,10 +977,12 @@ export const QUESTION_MAP_RULES: Record<
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
+  "issue.eligibility_changed": "none",
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
   "issue.role_holders_changed": "none",
+  "issue.stopped": "none",
   "issue.updated": "none",
   "merge_bot.group_recorded": "none",
   "merge_window.stack_lending_changed": "none",
@@ -997,9 +999,11 @@ export const QUESTION_MAP_RULES: Record<
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "pull_request.finalized": "none",
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
+  "result.superseded": "none",
   "role.undelivered": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
@@ -1016,6 +1020,10 @@ export const QUESTION_MAP_RULES: Record<
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
   "workflow.report.accepted": "none",
+  "workflow.task.changed": "none",
+  "workflow.task.github_readiness.changed": "none",
+  "workflow.wait.acknowledged": "none",
+  "workflow.wait.declared": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1391,6 +1399,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.claimed" ||
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
+    event.type === "issue.stopped" ||
     event.type === "issue.role_holders_changed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
@@ -1485,11 +1494,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "check.state_changed") {
+  if (event.type === "check.state_changed" || event.type === "result.superseded") {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
-  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
+  if (
+    event.type === "issue.pull_request_attribution_changed" ||
+    event.type === "pull_request.finalized" ||
+    event.type === "deploy.recorded"
+  ) {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }

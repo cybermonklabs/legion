@@ -72,6 +72,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
 	sharedwait "github.com/sjawhar/envoy/testwait"
 )
 
@@ -96,6 +97,7 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
+// listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func runTests(m *testing.M) int {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -112,7 +114,9 @@ func runTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
-	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+	code := listenerservertest.Run(func() int {
+		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+	})
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -378,7 +382,7 @@ func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 		return ""
 	}
 	path := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(path, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(testEnvoyAccountToken+"\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
 	return path

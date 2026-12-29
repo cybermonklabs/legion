@@ -365,6 +365,15 @@ func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same
 	}
 }
 
+func manifestAsOf(t *testing.T, version int) []byte {
+	t.Helper()
+	manifest, err := pmdoc.ManifestAsOfForTest(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manifest
+}
+
 const sizedPlanLists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""
 
 func sizedPlanText(size string) string {
