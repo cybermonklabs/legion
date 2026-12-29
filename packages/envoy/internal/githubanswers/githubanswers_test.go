@@ -103,6 +103,7 @@ var gitHubAnswerPaths = []row{
 	// The Airlock's repository-owner lookup, GET /repositories/{id}: the one place its answer is read.
 	{key: ownerCall, is: observes},
 	{key: "internal/cipher/proxy/intermediate.go: http.Client literal in Pool.create", is: notGitHub + "the CA pool that issues the proxy's intermediate certificate"},
+	{key: "internal/cipher/proxy/slack.go: RoundTrip call in Server.slackChannelLookup", is: notGitHub + "Slack's conversations.info, asked whether a post's channel is a channel"},
 	{key: "internal/cipher/secrets/githubapp_operation.go: http.Client literal in GitHubApp.withoutRedirects", is: wrapsPre + "internal/cipher/appops: Executor.Do"},
 	{key: "internal/cipher/secrets/kubernetes.go: http.Client literal in KubernetesAPI.connect", is: notGitHub + "the Kubernetes API"},
 	{key: "internal/cipher/secrets/mintcall.go: http.Client literal in var ownClient", is: wrapsPre + "internal/cipher/secrets: GitHubApp.gitHubCall"},
