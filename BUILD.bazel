@@ -244,10 +244,13 @@ tool_harness_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
+        "ci_package_parts_test",
         "ci_required_test",
     ],
     data = [
+        ".github/scripts/ci-package-parts.py",
         ".github/scripts/ci-required.py",
+        ".github/scripts/ci_package_parts_test.py",
         ".github/scripts/ci_required_test.py",
         ".github/workflows/ci.yaml",
         ".github/workflows/ci-full.yaml",
