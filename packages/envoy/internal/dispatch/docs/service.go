@@ -1933,10 +1933,10 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 	}
 }
 
-// deletedRoomCloseTimeout is the longest that the close of a deleted document's room waits for the room to be free. A close
-// that has begun runs to its end and may outlive the document's lock. It closes only the room that it took.
 const deletedRoomCloseTimeout = time.Minute
 
+// CloseDeletedRoom waits at most a minute for a deleted document's room to be free. A close
+// that has begun runs to its end and may outlive the document's lock. It closes only the room that it took.
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
 	return s.closeRemovedRoom(ctx, artifactID)
 }
