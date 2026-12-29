@@ -1545,6 +1545,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
+		ctx = context.WithValue(ctx, store.ProbeFact{}, fmt.Sprintf("%T", fact))
 
 		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
 			return err

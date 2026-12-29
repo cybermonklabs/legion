@@ -26,6 +26,7 @@ func LockAdmission(ctx context.Context, tx pgx.Tx) error {
 	if InAdmission(ctx) {
 		return nil
 	}
+	probeLateAdmission(ctx, tx)
 	// Slot indexes are unique across projects in this database.
 	return pg.TakeLock(ctx, tx, pg.KeyEngine, "admission")
 }
