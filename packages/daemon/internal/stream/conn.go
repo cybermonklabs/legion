@@ -95,9 +95,9 @@ func (c *Conn) logCodeless(reason string) {
 	unlogged := c.codelessUnlogged
 	c.codelessAt, c.codelessUnlogged = now, 0
 	c.mu.Unlock()
-	c.log.Warn("worker-stream: the agent refused a prompt with no machine-readable code, so it is charged unless "+
-		"the daemon's record or the agent's get_state shows it in a turn: Legion reads a busy answer from code "+
-		"session_busy and never from a refusal's words (dispatch://INFRA-3538)",
+	c.log.Warn("worker-stream: the agent refused a prompt with no machine-readable code, so it is an answered failure, "+
+		"charged nothing, unless the daemon's record or the agent's get_state shows it in a turn, which makes it busy: "+
+		"Legion reads a busy answer from code session_busy and never from a refusal's words (dispatch://INFRA-3538)",
 		"claim", c.claim, "error", reason, "agent", fmt.Sprintf("RPC protocol v%d, release not named by the hello", protocolVersion),
 		"unloggedSinceLast", unlogged)
 }

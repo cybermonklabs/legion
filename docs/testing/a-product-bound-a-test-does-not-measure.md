@@ -20,6 +20,11 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `New` has no wait-arm option either: build with `NewKeys` and `NewWithKeys`.
   The `NewIAPVerifier` constructors inherit their key source's arm from `NewKeysAt`.
 
+- A test that reads its own issuer through the listener's binary builds it with `-X main.identityGiveUpBuild=none`: `armedListenerBinary` in `packages/envoy/cmd/listener`, and the armed builds of `infra/gcp` and `loadtest`, each of which `cmd/listener/BUILD.bazel` declares for Bazel.
+  Both of the binary's verifiers then wait on the issuer with no end of their own, in place of each read's 10 s and `identityBudget`, so the test's request, made on `testwait.Context(t)`, is what gives up.
+  The listener's 10 s write deadline still cuts off an answer written later than that, so an issuer delay a test forces stays under it.
+  A listener that must answer an unreachable issuer's token 503 at `identityBudget` stays on an unarmed build, as does `TestTheListenerServesWhileItsIssuersCannotBeDiscovered`, whose answers the write deadline decides.
+
 - The broker's Kubernetes identity provider reads its clusters' issuers itself, through an `oidc.NewIssuerSet` of its own, and never reads through the key source its boot hands it.
   Give the test's arm to `kubernetes.Config.WaitArm` where a test builds the provider with `kubernetes.New`, and to `boot.Settings.WithWaitArm` on the settings `boot.Load` answered where it builds the provider through `boot.Open`.
   The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.

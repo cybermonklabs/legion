@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -141,6 +142,7 @@ func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply Dispatch's migrations: %v", err)
@@ -267,6 +269,7 @@ func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Stor
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply Dispatch's migrations: %v", err)

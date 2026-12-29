@@ -78,8 +78,8 @@ go_vet(
     name = "go_vet_darwin",
     tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": [
-        "e2e,legion_move_fixture,legion_prepush_fixture,legion_stagefault",
-        "e2e,legion_move_fixture,legion_prepush_fixture",
+        "e2e,harnesslive,leancopy,legion_move_fixture,legion_prepush_fixture,legion_stagefault,simparts",
+        "e2e,harnesslive,legion_move_fixture,legion_prepush_fixture",
     ]},
 )
 
@@ -88,12 +88,6 @@ sh_binary(
     name = "gofmt_command",
     srcs = ["//bazel/go:gofmt-check.sh"],
     visibility = ["//packages/daemon:__subpackages__"],
-)
-
-# keep
-test_suite(
-    name = "gofmt",
-    tests = [":daemon_gofmt_subtree"],
 )
 
 # keep
@@ -227,6 +221,8 @@ go_srcs(
     ],
     deps = [
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legion-harness",
+        "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/cmd/legiond",
     ],
 )

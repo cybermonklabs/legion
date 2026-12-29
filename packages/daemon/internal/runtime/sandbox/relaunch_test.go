@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -1129,6 +1131,131 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 	}
 }
 
+func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *testing.T) {
+	t.Parallel()
+	pinned := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: testContracts.Daemon}
+	own := &runtime.PluginInstall{PiLegion: "9.7.1", PiEnvoy: "9.6.2", Contract: testContracts.Daemon}
+	daemons, older, newer := strconv.Itoa(testContracts.Daemon), strconv.Itoa(testContracts.Daemon-1), strconv.Itoa(testContracts.Daemon+1)
+	for name, tc := range map[string]struct {
+		spec               func(*testing.T) runtime.SpawnSpec
+		session            string
+		image              string
+		contract           string
+		resumeInCWDUnnamed bool
+		known, plugins     *runtime.PluginInstall
+		suspended          bool
+		refused, replaced  bool
+		installs           *runtime.PluginInstall
+	}{
+		"another image, an older record at or above the resume-in-cwd entry": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older, known: pinned, installs: pinned},
+		"the configured image, an older record": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: older, known: pinned, installs: pinned},
+		"another image, a newer record a pin moved back leaves": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: newer, known: pinned, installs: pinned},
+		"the configured image, a record that is no number": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: "v300", known: pinned, installs: pinned},
+		"another image, the daemon's record": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: daemons, known: pinned},
+		"the configured image, the daemon's record": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: daemons, known: pinned},
+		"the configured image, no record": {spec: workerSpec, session: resumeSession,
+			image: testImage, known: pinned},
+		"another image, no record, contracts naming no resume-in-cwd entry": {spec: workerSpec, session: resumeSession,
+			image: nextImage, resumeInCWDUnnamed: true, known: pinned, installs: pinned},
+		"another image, no record, refused as a resume whose directory is unknown": {spec: workerSpec, session: resumeSession,
+			image: nextImage, known: pinned, refused: true},
+		"a stale claim's own pair": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older, known: pinned, plugins: own, installs: own},
+		"a replaced pod": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older, known: pinned, suspended: true, replaced: true},
+		"a Spawn": {spec: workerSpec,
+			image: nextImage, contract: older, known: pinned},
+		"a daemon that pins no pair": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older},
+		"a Claude Code resume": {spec: claudeWorkerSpec, session: claudeTranscript(claim.RoleTester),
+			image: nextImage, contract: older, known: pinned},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			spec := tc.spec(t)
+			loc := g.spawn(spec)
+			r2 := secondRuntime(t, g, func(o *Options) {
+				o.Image, o.Plugins = tc.image, tc.known
+				if !tc.resumeInCWDUnnamed {
+					o.Contracts.ResumeInCWD = api.DaemonAPITaskBranchAdoption()
+				}
+			})()
+			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
+			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
+				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+				return connected && state.Child != nil
+			})
+			holdContract(t, g, r2, loc.Sandbox.Name, tc.contract)
+			if tc.suspended {
+				suspendSandbox(t, g, r2, loc.Sandbox.Name)
+			}
+			before := startsTo(g, spec.Claim)
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-g2", tc.session, tc.plugins
+			var newLoc runtime.Locator
+			var err error
+			if tc.session == "" {
+				newLoc, err = r2.Spawn(g.ctx, spec)
+			} else {
+				newLoc, err = r2.Resume(g.ctx, &loc, spec)
+			}
+			if tc.refused {
+				if !errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
+					t.Fatalf("the launch = %v, want runtime.ErrResumeDirectoryUnknown", err)
+				}
+				if after := startsTo(g, spec.Claim); after != before {
+					t.Fatalf("the refused launch sent %d start commands, want none", after-before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the launch: %v", err)
+			}
+			if replaced := newLoc.Sandbox.PodUID != loc.Sandbox.PodUID; replaced != tc.replaced {
+				t.Fatalf("the launch replaced the pod: %t, want %t (pod %s, then %s)", replaced, tc.replaced, loc.Sandbox.PodUID, newLoc.Sandbox.PodUID)
+			}
+			start := lastStart(t, g, spec.Claim)
+			if start.Generation != 2 {
+				t.Fatalf("the last start sent is generation %d's, want the launch's generation 2", start.Generation)
+			}
+			at := slices.Index(start.Argv, "--")
+			if at < 0 {
+				t.Fatalf("the start %q carries no -- before the agent's command", start.Argv)
+			}
+			agent := start.Argv[at+1:]
+			script := ""
+			if len(agent) > 2 && agent[0] == "/bin/sh" && agent[1] == "-c" {
+				script = agent[2]
+			}
+			slot, _ := spec.Claim.Slot()
+			_, installed := pluginRoots(pluginGenDir(roleStateHome(slot), spec.Generation))
+			if tc.installs == nil {
+				if strings.Contains(script, runtime.PiLegionPackage+"@") || slices.Contains(agent, installed) {
+					t.Fatalf("the start %q installs a plugin pair, want none", agent)
+				}
+				if runtime.Of(spec.Backend) != runtime.BackendClaude && !slices.Contains(agent, legionPlugin) {
+					t.Fatalf("the start %q loads no pi-legion of the image at %s", agent, legionPlugin)
+				}
+				return
+			}
+			for _, source := range []string{bunSpec(runtime.PiLegionPackage, tc.installs.PiLegion), bunSpec(runtime.PiEnvoyPackage, tc.installs.PiEnvoy)} {
+				if !strings.Contains(script, source) {
+					t.Errorf("the start's install names no %s, want the pair %+v installed:\n%s", source, *tc.installs, script)
+				}
+			}
+			if !slices.Contains(agent, installed) {
+				t.Errorf("the start's agent command %q loads no installed pi-legion at %s", agent, installed)
+			}
+		})
+	}
+}
+
 func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -2214,6 +2341,7 @@ func (*sandboxRelaunchClock) AtKind(supervise.TimerKind, time.Time, func()) supe
 type supervisedSandboxStore struct {
 	claim supervise.Claim
 	supervisetest.Holds
+	supervisetest.AnsweredMarks
 	retirementMark int64
 }
 

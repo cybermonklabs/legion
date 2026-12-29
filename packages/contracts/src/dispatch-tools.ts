@@ -9,6 +9,7 @@ import {
   MAX_ISSUE_COMPONENTS,
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
+  RESULT_CARRY_REASON_MAX,
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
@@ -636,6 +637,9 @@ const READ_MESSAGE_RULE =
   "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
+const READ_VIEWS = ["plan"] as const;
+const READ_VIEW_RULE =
+  "view reads one issue's Plan, so name it with issue alone: no project, artifact, ref, message, history, events, all_events or as_of.";
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -652,12 +656,28 @@ function readProblem(value: unknown): string | undefined {
     readonly artifact?: unknown;
     readonly ref?: unknown;
     readonly history?: unknown;
+    readonly view?: unknown;
+    readonly events?: unknown;
+    readonly all_events?: unknown;
+    readonly as_of?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
+  const viewKept =
+    input.view === undefined ||
+    (typeof input.issue === "string" &&
+      input.project === undefined &&
+      input.artifact === undefined &&
+      input.ref === undefined &&
+      input.message === undefined &&
+      input.history === undefined &&
+      input.events === undefined &&
+      input.all_events === undefined &&
+      input.as_of === undefined);
   if (typeof input.message !== "string") {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
+      [viewKept, READ_VIEW_RULE],
     ]);
   }
   const alone =
@@ -668,14 +688,16 @@ function readProblem(value: unknown): string | undefined {
   return brokenParts([
     [alone, READ_MESSAGE_RULE],
     [historyKept, READ_HISTORY_RULE],
+    [viewKept, READ_VIEW_RULE],
   ]);
 }
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
   refusal: (value) =>
-    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+    readProblem(value) ??
+    `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
 };
 
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
@@ -933,6 +955,23 @@ const RESULT_RECORD_FIELDS = [
   "excluded",
   "screenshots",
 ] as const;
+const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
+
+const RESULT_CARRY_REQUIRED = ["issue", "check", "commit"] as const;
+const RESULT_CARRY_REFUSED = [
+  ["verdict", "--verdict"],
+  ["run", "--run"],
+  ["surface", "--surface"],
+  ["observed", "--observed"],
+  ["negative_control", "--negative-control"],
+  ["failed", "--failed"],
+  ["skipped", "--skipped"],
+  ["excluded", "--excluded"],
+] as const;
+const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
+const RESULT_CARRY_RULE =
+  "Use --carried-from <earlier commit> with --issue, --check, --commit and --reason to carry a pass. " +
+  `Give a reason that the pass still holds. ${RESULT_CARRY_REASON} Omit ${RESULT_CARRY_REFUSED.map(([, flag]) => flag).join(", ")}.`;
 
 const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", "observed"];
 
@@ -948,14 +987,15 @@ const RESULT_PROJECT_RULE =
 
 const RESULT_NOT_PROJECT_FIELDS = [
   ...RESULT_RECORD_FIELDS.filter((field) => !RESULT_PROJECT_FIELDS.includes(field)),
+  "carried_from",
   "retract",
   "reason",
 ] as const;
 
 const RESULT_SHAPE_RULE =
-  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. A call ` +
-  "without retract records a result, and it takes issue, check, verdict and commit. " +
-  RESULT_PROJECT_RULE;
+  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. ` +
+  "A new result based on a run takes issue, check, verdict and commit. " +
+  `${RESULT_CARRY_RULE} ${RESULT_PROJECT_RULE}`;
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEPLOY_PROGRAM = /^[a-z0-9-]{1,64}$/;
@@ -1008,11 +1048,8 @@ function deployProblem(value: unknown): string | undefined {
 }
 
 function resultProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown> & {
-    readonly retract?: unknown;
-    readonly reason?: unknown;
-  };
-  const { project, verdict } = input;
+  const input = value as Record<string, unknown>;
+  const { carried_from, project, reason, retract, verdict } = input;
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
@@ -1024,22 +1061,39 @@ function resultProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  if (verdict === "could_not_run") {
-    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
-  }
-  const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
-  if (typeof input.retract === "string") {
-    const reason = input.reason;
+  if (typeof retract === "string") {
     if (typeof reason !== "string" || goTrimSpace(reason) === "") {
       return "retract needs reason, the words that say why the result is wrong.";
     }
+    const carried = RESULT_NOT_RETRACT_FIELDS.filter((field) => input[field] !== undefined);
     if (carried.length > 0) {
       return `retract takes reason alone, and this call also carries ${carried.join(", ")}. Retract the result, then record a new one with a call of its own.`;
     }
     return undefined;
   }
-  if (input.reason !== undefined) {
-    return "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.";
+  if (carried_from !== undefined) {
+    const refused = RESULT_CARRY_REFUSED.filter(([field]) => input[field] !== undefined);
+    if (refused.length > 0) {
+      return `--carried-from cannot be used with ${refused.map(([, flag]) => flag).join(", ")}.`;
+    }
+    if (
+      typeof reason !== "string" ||
+      goTrimSpace(reason) === "" ||
+      /[\r\n\u0085\u2028\u2029]/u.test(reason) ||
+      [...reason].length > RESULT_CARRY_REASON_MAX
+    ) {
+      return `--carried-from needs --reason. ${RESULT_CARRY_REASON}`;
+    }
+    const missing = RESULT_CARRY_REQUIRED.filter((field) => input[field] === undefined);
+    return missing.length === 0
+      ? undefined
+      : `--carried-from needs ${missing.map((field) => `--${field}`).join(", ")}.`;
+  }
+  if (verdict === "could_not_run") {
+    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
+  }
+  if (reason !== undefined) {
+    return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
   }
   const missing = RESULT_REQUIRED_FIELDS.filter((field) => input[field] === undefined);
   if (missing.length > 0) {
@@ -2394,8 +2448,9 @@ export const dispatchToolSpecs = [
       negative_control: "Removed the guard and the test failed.",
     },
     description:
-      "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints, under `Result line:`, the line Dispatch writes for it, " +
+      "Record one result of one check of an issue's Verification document. You can also carry a " +
+      "pass to a new commit or retract a result. A record prints the line Dispatch writes for it " +
+      "under `Result line:`, " +
       "then where the pull request body names the results: its one `Checks:` line names " +
       "`dispatch results --issue <KEY>` and the head, and the role that owns the body writes it " +
       "at its handoff, in place of a line per result. The result line carries no link to " +
@@ -2442,12 +2497,19 @@ export const dispatchToolSpecs = [
       "of the check's issue, the result is recorded as before only when every linked read " +
       "answers and no linked repository holds the commit: a linked read that does not answer " +
       "is 502 GITHUB_UNREADABLE and nothing is recorded. " +
+      `${RESULT_CARRY_RULE} Both commits must be heads or former heads of the same open or merged pull request of the issue. ` +
+      "Otherwise Dispatch refuses with 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST. A pass must still " +
+      "stand at the earlier commit for the current check revision. Otherwise Dispatch refuses " +
+      "with 409 CARRY_SOURCE_HAS_NO_PASS. Dispatch refuses live checks with 409 CHECK_CANNOT_BE_CARRIED. " +
+      "Dispatch does not compare the commits. It records the earlier commit, copies the run, " +
+      "surface and negative control, and records why the pass still holds. " +
       "The result is recorded against the check's own issue, so a child's run of a parent's " +
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
-      "A pass of a before_merge check requires a negative_control that breaks the behaviour proved: " +
-      "remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. " +
+      "A new pass of a before_merge check that does not use --carried-from requires a negative_control " +
+      "that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. " +
+      "Merely wrong, empty or missing input is insufficient. " +
       "For that pass, an absent, empty or whitespace-only negative_control is 400 NEGATIVE_CONTROL_REQUIRED, " +
       "which names the field and the check. A pass of an after_merge or default_branch check and any fail may omit it. " +
       "A check a document version rewords while the result is being written is 409 " +
@@ -2520,7 +2582,13 @@ export const dispatchToolSpecs = [
         .optional(),
       commit: z
         .string()
-        .describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`)
+        .describe(`The commit to record the result at: ${COMMIT_ID_RULE_WORDS}.`)
+        .optional(),
+      carried_from: z
+        .string()
+        .describe(
+          `The earlier pull request head where the pass still stands: ${COMMIT_ID_RULE_WORDS}. Use reason to say why the pass holds at commit.`
+        )
         .optional(),
       surface: z.string().describe("Where a person reaches the change.").optional(),
       run: z.string().describe("The command that proved it.").optional(),
@@ -2528,7 +2596,7 @@ export const dispatchToolSpecs = [
       negative_control: z
         .string()
         .describe(
-          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a pass on a before_merge check."
+          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a pass on a before_merge check unless it uses carried_from."
         )
         .optional(),
       failed: z
@@ -2557,7 +2625,9 @@ export const dispatchToolSpecs = [
         .optional(),
       reason: z
         .string()
-        .describe("Why the retracted result is wrong. It goes with retract and with nothing else.")
+        .describe(
+          `Why the pass still holds with carried_from, or why the result is wrong with retract. For a carry: ${RESULT_CARRY_REASON}`
+        )
         .optional(),
     }),
     validation: {
@@ -3035,6 +3105,8 @@ export const dispatchToolSpecs = [
       "and 10 MiB of them per read, each a PNG, JPEG, GIF or WebP of at most 3,750,000 bytes (5 MB of base64); a `Pictures:` section names each " +
       "one shown, in order, and the rest by reference, for dispatch doc-read. A picture this session was already shown is named, not sent again " +
       "(every request carries the session's history, and the provider refuses one over 32 MB); dispatch doc-read shows it again. " +
+      "--view plan, with issue alone, reads every page of the issue's Plan in place of the issue: one line for each plan task, its issue, block and words, " +
+      "after the tasks it needs, and one line for each issue's start and done positions. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3086,6 +3158,12 @@ export const dispatchToolSpecs = [
             "actor and time and no body. Name it with ref alone."
         )
         .optional(),
+      view: z
+        .enum(READ_VIEWS)
+        .describe(
+          "plan: read the Plan of the issue and of every issue under it in place of the issue: each plan task once, with its issue, in an order where a task follows the tasks it needs; each issue's start and done positions; the tasks of a cycle together and named as a cycle; and unscheduled tasks without a position. Name it with issue alone."
+        )
+        .optional(),
       as_of: asOfArgument(
         z,
         "It leaves out the parts that keep no history: the reference graph (the node line, Referenced by and Links), an issue's References and Coverage, and whether a session runs. It reads a block from its document, ask, comment or message at that time."
@@ -3107,6 +3185,10 @@ export const dispatchToolSpecs = [
       `and says so on a line of its own: "${SEARCH_BROADENED_NOTICE}" With that line, its hits are no proof that an item holds the phrase or lacks the word. ` +
       "Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +
+      "A live search lists an issue directly above the highest-ranked of its own documents that match, " +
+      "unless it already ranks higher, and, where the server turns that on, adds an issue that does not itself match there, unless the query " +
+      "writes a quoted phrase, an excluded word or OR; where one or more of those documents are on the page, " +
+      "the issue shows the matched passage of the highest-ranked of them on the page instead of its title. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +

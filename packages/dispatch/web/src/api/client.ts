@@ -100,6 +100,12 @@ import type {
   UserIssueState,
 } from "./types";
 
+type IssueReferenceRoute = "/api/v1/issues/{key}/references";
+export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
+export type IssueReferencePresentation =
+  | IssueReferencesAnswer
+  | Json200<Op<IssueReferenceRoute, "get">>;
+
 export type FetchImplementation = (
   input: RequestInfo | URL,
   init?: RequestInit
@@ -1497,6 +1503,18 @@ export class DispatchApiClient {
     return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
+  getGoingCapability() {
+    return this.read("/api/v1/going/capability", {});
+  }
+
+  createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/going-requests", {}, input, bounds);
+  }
+
+  cancelGoingRequest(id: string, reason: "stopped" | "superseded", bounds: WriteBounds) {
+    return this.put("/api/v2/going-requests/{id}/cancellation", { id }, { reason }, bounds);
+  }
+
   relatedItems(project: string, title: string, options: { signal?: AbortSignal } = {}) {
     return this.read(
       "/api/v1/projects/{key}/related",
@@ -1537,12 +1555,12 @@ export class DispatchApiClient {
     return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query));
   }
 
-  getIssueResults(key: string) {
-    return this.read("/api/v1/issues/{key}/results", { key });
+  getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {
+    return this.get("/api/v1/issues/{key}/results", { key }, query, { trees });
   }
 
-  getIssueCoverage(key: string) {
-    return this.read("/api/v1/issues/{key}/coverage", { key });
+  getIssueCoverage(key: string, trees = true) {
+    return this.get("/api/v1/issues/{key}/coverage", { key }, undefined, { trees });
   }
 
   listPriorities(query: Query<"/api/v1/priorities", "get"> = {}) {
@@ -2172,8 +2190,11 @@ export class DispatchApiClient {
     );
   }
 
-  getIssueReferences(key: string): Promise<IssueReferencesAnswer> {
-    return this.read("/api/v1/issues/{key}/references", { key }, { versions: "latest" });
+  getIssueReferences(
+    key: string,
+    shape?: IssueReferenceShape
+  ): Promise<IssueReferencePresentation> {
+    return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
   }
 
   getIssueCollaborators(key: string) {

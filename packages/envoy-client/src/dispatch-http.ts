@@ -18,6 +18,7 @@ import type {
   ArtifactVersionText,
   AskRead,
   AskWithTrees,
+  CarryCheckResultInput,
   CheckResultDryRun,
   CheckResultRecorded,
   CheckResultRetraction,
@@ -160,6 +161,7 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
+  IssueTreeRead,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
@@ -1946,6 +1948,26 @@ export class DispatchClient {
     }
   }
 
+  async carryResult(
+    issue: string,
+    input: CarryCheckResultInput
+  ): Promise<WithWriteRecipients<CheckResultRecorded>> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "result-carries"];
+    return this.#write("POST", path, WRITE_ROWS.carryResult, input);
+  }
+
+  async dryRunCarryResult(issue: string, input: CarryCheckResultInput): Promise<CheckResultDryRun> {
+    const path = [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "result-carries",
+      "dry-run",
+    ];
+    return this.#writingNothing(path, WRITE_ROWS.dryRunCarryResult, input);
+  }
+
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "results"],
@@ -1964,6 +1986,13 @@ export class DispatchClient {
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+  }
+
+  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+    return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
+      view: "plan",
+      ...(cursor === undefined ? {} : { cursor }),
+    });
   }
 
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {

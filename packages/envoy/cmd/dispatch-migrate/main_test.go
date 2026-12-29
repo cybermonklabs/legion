@@ -19,6 +19,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())
 	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 

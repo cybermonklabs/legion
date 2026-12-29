@@ -6213,6 +6213,12 @@ test("from 1280 px the Inbox is two columns: short rows in the list, the questio
     expect(within(row).getByText("CORE-1")).toBeTruthy();
     expect(row.querySelector("time")?.getAttribute("datetime")).toBe(first.created_at);
     expect(row.querySelector("time")?.textContent).toBe("1h");
+    expect(row.querySelectorAll("time")).toHaveLength(1);
+    expect(row.querySelector("time")?.parentElement).toBe(
+      row.querySelector<HTMLElement>("[data-inbox-row-head]")
+    );
+    expect(row.querySelector("time")).toHaveAttribute("data-list-part", "age");
+    expect(row.querySelector("time")).toHaveAttribute("data-list-form", "compact");
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
     expect(shortRow("ask-b").getAttribute("data-inbox-selected")).toBeNull();
@@ -6521,9 +6527,18 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
     expect(selectedIds()).toEqual([]);
     expect(address()).toBe("/?item=reply:c1");
 
-    await threads.land([replyRow("c1")]);
+    const thread = replyRow("c1");
+    await threads.land([thread]);
     await waitFor(() => expect(selectedIds()).toEqual(["reply:c1"]));
     expect(address()).toBe("/?item=reply:c1");
+    const row = shortRow("reply:c1");
+    expect(row.querySelectorAll("time")).toHaveLength(1);
+    expect(row.querySelector("time")).toHaveAttribute("datetime", thread.reply.created_at);
+    expect(row.querySelector("time")?.parentElement).toBe(
+      row.querySelector<HTMLElement>("[data-inbox-row-head]")
+    );
+    expect(row.querySelector("time")).toHaveAttribute("data-list-part", "age");
+    expect(row.querySelector("time")).toHaveAttribute("data-list-form", "relative");
   } finally {
     unmount();
     narrow();
@@ -10983,6 +10998,57 @@ function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () =>
     for (const mock of mocks) mock.mockRestore();
   };
 }
+
+test("Inbox list summaries are batched while the selected approval's document is pending", async () => {
+  const restoreWidth = widenToReadingPane();
+  const ask = inboxIssue("ask-a", "CORE-1", "Original question");
+  const approval = approvalRow("ask-c", "CORE-3");
+  const rows = [ask, approval];
+  const keys = Array.from({ length: 16 }, (_, index) => `CORE-${index + 10}`);
+  const changed = { ...ask, question: `Read ${keys.join(" ")}` };
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce(rows)
+    .mockResolvedValue([changed, approval]);
+  const restoreReads = mockReviewColumnReads(rows);
+  const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: `Issue ${key}`,
+  }));
+  const getBatches = spyOn(api, "getReferenceReads");
+  const { queryClient, unmount } = renderInbox("/?group=none", { pageReads: true });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(approval.id));
+    await userEvent.setup().click(shortRow(approval.id));
+    expect(await screen.findByText("Loading version…")).toBeVisible();
+    await act(async () => queryClient.refetchQueries({ exact: true, queryKey: ["inbox"] }));
+    const paths = keys.map((key) => `/api/v1/issues/${key}/summary`);
+    await waitFor(
+      () => {
+        const batches = getBatches.mock.calls
+          .map(([reads]) => reads.filter((path) => paths.includes(path)))
+          .filter((reads) => reads.length > 0);
+        expect(batches).toEqual([paths]);
+      },
+      { timeout: 1_000 }
+    );
+    await waitFor(() =>
+      expect(
+        shortRow(ask.id).querySelector('[data-dispatch-ref="dispatch://CORE-10"]')
+      ).not.toBeNull()
+    );
+    expect(screen.getByText("Loading version…")).toBeVisible();
+  } finally {
+    unmount();
+    restoreWidth();
+    getBatches.mockRestore();
+    getSummary.mockRestore();
+    restoreReads();
+    getInbox.mockRestore();
+  }
+});
 
 const LIST_COLUMN_PX = 600;
 
