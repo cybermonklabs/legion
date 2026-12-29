@@ -91,6 +91,8 @@ export function ToolFallback({
   duration,
   facts = [],
   kind,
+  onOpenChange,
+  open: controlledOpen,
   status,
   title,
 }: {
@@ -99,11 +101,13 @@ export function ToolFallback({
   duration?: string;
   facts?: readonly string[];
   kind?: AgentStreamToolKind;
+  onOpenChange?: (open: boolean) => void;
+  open?: boolean;
   status: ToolFallbackStatus;
   title: string;
 }): ReactNode {
   const [toggled, setToggled] = useState<boolean>();
-  const open = toggled ?? defaultOpen;
+  const open = controlledOpen ?? toggled ?? defaultOpen;
   const contentId = useId();
   const tone = status.tone ?? textMutedOnCanvas;
   return (
@@ -117,7 +121,10 @@ export function ToolFallback({
       <DisclosureToggle
         controls={contentId}
         expanded={open}
-        onToggle={() => setToggled(!open)}
+        onToggle={() => {
+          setToggled(!open);
+          onOpenChange?.(!open);
+        }}
         testId="agent-tool-header"
       >
         <KindMark kind={kind} />
