@@ -139,7 +139,7 @@ func socketRoom(r *http.Request) string {
 // The document's schema and delete-count fences also apply before the socket joins its room.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	caller, checkWrite, signIn := s.resolveSocketCaller(r)
-	w = WithUpgradeWriteBound(w)
+	w = withUpgradeWriteBound(w)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = WithUpgradeHeader(w, ProcessHeader, s.hostname)
@@ -363,17 +363,17 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 }
 
 // UpgradeWriteWait bounds the write of a socket's 101 Switching Protocols: the document socket's,
-// through WithUpgradeWriteBound, and the live socket's, whose upgrader takes it as its
+// through withUpgradeWriteBound, and the live socket's, whose upgrader takes it as its
 // HandshakeTimeout. An upgrade writes its 101 once it has taken the connection over, past net/http's
 // write deadline, so a page that stops reading holds its handler in that write without one.
 const UpgradeWriteWait = 10 * time.Second
 
-// WithUpgradeWriteBound is w with the first write to the connection a handler behind it takes
+// withUpgradeWriteBound is w with the first write to the connection a handler behind it takes
 // over, an upgrade's 101, bounded by UpgradeWriteWait: its write deadline is set right before
 // that write and cleared right after it, whether it succeeds or fails. ygo's upgrader sets no
 // deadline of its own there and clears the ones net/http left. Every later write keeps its
 // writer's deadline, and every other answer is w's own.
-func WithUpgradeWriteBound(w http.ResponseWriter) http.ResponseWriter {
+func withUpgradeWriteBound(w http.ResponseWriter) http.ResponseWriter {
 	return &upgradeWriteBoundWriter{ResponseWriter: w}
 }
 
