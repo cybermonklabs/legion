@@ -228,7 +228,7 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 }
 
 func classifyLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, githubrate.LimitKind) {
-	kind, wait := classifyLimit(status, header, body, now)
+	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
