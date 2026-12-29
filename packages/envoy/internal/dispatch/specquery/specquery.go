@@ -36,6 +36,7 @@ const (
 	attributeText   = "text"
 	attributeRank   = "rank"
 	stateSettled    = "settled"
+	stateGone       = "gone"
 )
 
 var baseAttributes = []string{"visibility", "state", "project", "parties"}

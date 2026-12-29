@@ -128,6 +128,7 @@ go_library(
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
+        "//packages/envoy/internal/dispatch/specquery",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/specsource",
         "//packages/envoy/internal/dispatch/store",

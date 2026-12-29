@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "head.go",
         "specquery.go",
+        "touch.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specquery",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -20,6 +21,7 @@ go_test(
         "export_test.go",
         "main_test.go",
         "specquery_test.go",
+        "touch_test.go",
     ],
     embed = [":specquery"],
     services = ["postgres_dispatch"],
