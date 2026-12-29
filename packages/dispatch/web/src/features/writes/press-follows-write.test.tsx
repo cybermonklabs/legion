@@ -1151,12 +1151,13 @@ function Unarmed({
     write: (name) => attempt(name),
   });
   const writes = writesOf(useQueryClient());
+  useQuery({ queryFn: async () => "read", queryKey: THINGS });
   const run = (label: string, presentation: "indicator" | "quiet") =>
     void writes
       .run({
         detail: null,
         inline: true,
-        kind: plainWrite,
+        kind: readsAgain,
         label,
         method: "POST",
         presentation,
@@ -1429,6 +1430,35 @@ const UNARMED_WRITES: Record<
       await answer();
     },
   },
+  "after the reader typed in a box and clicked in it once more, and the reads of the write then went out":
+    {
+      from: "Straight",
+      lands: "the page",
+      happens: async ({ answer, user }) => {
+        const box = screen.getByRole("textbox", { name: "Title" });
+        act(() => box.focus());
+        await user.keyboard("more");
+        focusOn("Actions");
+        await user.click(box);
+        await answer();
+        await tick(100, 50);
+      },
+    },
+  "after the reader typed in a box and clicked in it once more, and a write that had waited then started":
+    {
+      lands: "the page",
+      happens: async ({ answer, user }) => {
+        focusOn("Later");
+        await user.keyboard("{Enter}");
+        const box = screen.getByRole("textbox", { name: "Title" });
+        act(() => box.focus());
+        await user.keyboard("more");
+        await user.click(box);
+        await tick(LATER_MS, 100);
+        await answer();
+        await answer();
+      },
+    },
   "after the reader typed in two boxes and came back to the first": {
     lands: "the page",
     happens: async ({ answer, user }) => {
@@ -1525,7 +1555,10 @@ test.each(Object.keys(UNARMED_WRITES))(
         throughMenu={throughMenu ?? false}
       />
     );
-    const view = drawn(ui(false));
+    const view = drawn(
+      ui(false),
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+    );
     try {
       const user = userOnFakeClock();
       if (from !== "") {
@@ -1554,6 +1587,7 @@ test.each(Object.keys(UNARMED_WRITES))(
       disarm();
       endPressOnLeaving();
       view.unmount();
+      view.client.clear();
       realClock();
     }
   }

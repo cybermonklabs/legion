@@ -19,7 +19,7 @@ import {
   pressLive,
   pressOfSave,
   pressOfWrite,
-  pressSaveOut,
+  pressSaveStarts,
   pressWriteOut,
   type WritePress,
 } from "../../components/focus-place";
@@ -287,7 +287,7 @@ export function pressFollowsWrite(
   mayHaveLanded?: (refusal: Error) => boolean,
   quiet = false
 ): (end: WriteEnd) => void {
-  const out: (landed: boolean) => void = quiet ? pressWriteOut(press) : pressSaveOut(press);
+  const out: (landed: boolean) => void = quiet ? pressWriteOut(press) : pressSaveStarts(press);
   let seen: { out: number; mayHaveMade: boolean } | undefined;
   if (press !== null) {
     seen = writesOfPresses.get(press) ?? { mayHaveMade: false, out: 0 };

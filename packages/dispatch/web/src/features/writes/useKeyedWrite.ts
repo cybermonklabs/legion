@@ -31,7 +31,7 @@ import {
   notingReads,
   type ReadHold,
 } from "../../api/query-client";
-import { pressOfSave, pressSaveOut, type WritePress } from "../../components/focus-place";
+import { pressOfSave, pressSaveStarts, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
   refusedByDispatch,
@@ -183,7 +183,7 @@ const madeUnder = new WeakMap<
 
 function madeNow(made: object): void {
   const press = pressOfSave();
-  madeUnder.set(made, { out: pressSaveOut(press), press });
+  madeUnder.set(made, { out: pressSaveStarts(press), press });
 }
 
 const landingReads = new WeakMap<MutationFunctionContext, Promise<void>[]>();

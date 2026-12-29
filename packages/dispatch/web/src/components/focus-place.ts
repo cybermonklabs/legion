@@ -1217,6 +1217,11 @@ export function pressWriteOut(press: WritePress): () => void {
   return pressOf(press)?.beginWrite() ?? (() => undefined);
 }
 
+export function pressSaveStarts(press: WritePress): (landed: boolean) => void {
+  if (press !== null && pressedSinceTyping) typedSinceSave = new WeakSet();
+  return pressSaveOut(press);
+}
+
 export function pressSaveOut(press: WritePress): (landed: boolean) => void {
   const written = pressWriteOut(press);
   if (press === null) return written;
@@ -1224,7 +1229,6 @@ export function pressSaveOut(press: WritePress): (landed: boolean) => void {
   if (saves.out === 0 && armed === null && saves.lost !== lastFocused && focusLost()) {
     lastFocused = null;
   }
-  if (pressedSinceTyping) typedSinceSave = new WeakSet();
   let out = true;
   saves.out += 1;
   return (landed) => {
@@ -1452,8 +1456,10 @@ if (typeof window !== "undefined") {
   for (const press of ["click", "pointerdown"]) {
     document.addEventListener(
       press,
-      () => {
-        pressedSinceTyping = true;
+      ({ target }) => {
+        const box = document.activeElement;
+        const inOwnBox = box !== null && takesText(box) && box.contains(target as Node | null);
+        if (!inOwnBox) pressedSinceTyping = true;
       },
       listen
     );
