@@ -3,6 +3,7 @@ import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { GitHubOwnerDecision } from "./learning-github-answer.ts";
+import { hasProxyDisclosure } from "./learning-github-origin.ts";
 import { actorFields } from "./learning-ledger.ts";
 import { coverCutoff, decisionInterval } from "./learning-times.ts";
 import type { Ledger } from "./ledger.ts";
@@ -75,15 +76,14 @@ export async function observeDeploymentLearning(
       project,
       revision,
       login: reviewer,
-      action: outcome === "rejected" ? "CHANGES_REQUESTED" : "APPROVED",
+      action: outcome,
       link,
       at,
       body,
       interval,
       sourceEntry: entry.id,
       auditReceipt: typeof audit_receipt === "string" ? audit_receipt : undefined,
-      proxyAct:
-        source.proxy_act === true || /owner(?:'s)? proxy|X-Owner-Proxy-Judge-Session/i.test(body),
+      proxyAct: source.proxy_act === true || hasProxyDisclosure(body, "deployments"),
     };
     if (decision.proxyAct) continue;
     const cutoff = coverCutoff(records, decision);

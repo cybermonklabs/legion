@@ -32,6 +32,8 @@ for (const [scope, key, reviewPath, reviewRef] of [
     const program = `
       import assert from 'node:assert/strict';
       import { publishDirect } from ${JSON.stringify(modulePath)};
+      import { recordReviewIntent } from ${JSON.stringify(modulePath.replace("learning-direct.ts", "learning-review-ask.ts"))};
+      process.env.OMP_SESSION_ID = 'publication-agent';
       const ref = ${JSON.stringify(ref)};
       const lesson = ${JSON.stringify(lesson)};
       const reviewPath = ${JSON.stringify(reviewPath)};
@@ -39,6 +41,8 @@ for (const [scope, key, reviewPath, reviewRef] of [
       let markdown = ${JSON.stringify(baseline)};
       const asks = [];
       const requests = [];
+      const rows = [];
+      const ledger = { readDays: async () => rows, append: async (entry) => { rows.push(entry); return entry; } };
       Bun.spawn = ({ cmd, stdin }) => {
         assert.equal(cmd[0], 'dispatch');
         const arg = (name) => cmd[cmd.indexOf(name) + 1];
@@ -63,7 +67,11 @@ for (const [scope, key, reviewPath, reviewRef] of [
             const payload = JSON.parse(await stdin.text());
             assert.equal(payload.asked_of, lesson.owner.email);
             assert.ok(payload.question.includes(ref + '@v2'));
-            const row = { ...payload, id: ${JSON.stringify(ask)}, waiting_on_person: payload.asked_of, asked_of: null };
+            assert.equal(rows.at(-1).review_intent.question, payload.question);
+            const row = {
+              ...payload, id: ${JSON.stringify(ask)}, kind: 'question', author: {...payload.actor, proven:true},
+              waiting_on_person: payload.asked_of, asked_of: null
+            };
             asks.push(row);
             return { code: 0, body: row };
           }
@@ -79,7 +87,9 @@ for (const [scope, key, reviewPath, reviewRef] of [
           exited: response.then(({ code }) => code),
         };
       };
-      const publish = () => publishDirect({ kind: 'document', ref }, lesson, async () => {});
+      const target = { kind: 'document', ref };
+      const plan = { project: 'SMOKE', target, publication_id: lesson.id, principle_id: lesson.id };
+      const publish = () => publishDirect(target, lesson, async () => {}, recordReviewIntent(ledger, plan));
       const first = await publish();
       const repeated = await publish();
       console.log(JSON.stringify({ first, repeated, versions, asks, requests }));

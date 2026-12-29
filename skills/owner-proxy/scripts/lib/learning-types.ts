@@ -13,6 +13,7 @@ export type Lesson = {
   line: string;
   previousLine?: string;
   answerLinks: readonly string[];
+  answerLink?: string;
 };
 
 export function decisionAction(action: string): string {
@@ -22,7 +23,7 @@ export function decisionAction(action: string): string {
     .replace(/^request[ _]changes$/, "changes_requested");
 }
 
-export function renderLesson(lesson: Lesson): string {
+export function renderLesson(lesson: Pick<Lesson, "line" | "answerLinks">): string {
   return `- ${lesson.line} ${lesson.answerLinks.map((link) => `[Owner answer](${link})`).join(" ")}`;
 }
 

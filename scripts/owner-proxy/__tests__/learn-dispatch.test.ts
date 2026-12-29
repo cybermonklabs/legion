@@ -8,7 +8,7 @@ import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const owner = "owner@example.test";
-const issue = "CASE-2";
+const issue = "SMOKE-297";
 const ask = "861ed017-ac56-4ae6-9b40-65f4da98dd6b";
 const item = `dispatch://${issue}/ask/${ask}`;
 const sourceText = "Keep the old replica until the replacement passes the restore check.";
@@ -22,8 +22,9 @@ const request = new URL(path, 'http://dispatch.fixture.invalid');
 const route = request.pathname;
 let answer;
 if (args[0] !== 'api') throw new Error('Unexpected Dispatch command ' + args[0]);
-if (route === '/api/v1/events/log' && request.searchParams.get('after') === '10') {
-  answer = [{ id: 11, type: 'ask.answered', kind: 'question', project: 'CASE' }];
+if (route === '/api/v1/events/log') {
+  answer = request.searchParams.get('after') === '10'
+    ? [{ id: 11, type: 'ask.answered', kind: 'question', project: 'SMOKE' }] : [];
 } else if (route === '/api/v2/events/11' && request.searchParams.get('assignee') === 'me' && request.searchParams.get('kind') === 'ask') {
   answer = state;
 } else if (route === '/api/v1/inbox' && request.searchParams.get('kind') === 'ask' && request.searchParams.get('waiting_on') === 'human') {
@@ -41,46 +42,69 @@ async function executable(path: string, content: string) {
   await chmod(path, 0o700);
 }
 
-test("wake records native Dispatch answers and only schedules teaching for eligible answers", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-dispatch-fixture-"));
-  try {
-    await symlink(process.execPath, join(dir, "bun"));
-    await Promise.all([
-      executable(join(dir, "dispatch"), dispatchFixture),
-      executable(
-        join(dir, "agent-secrets"),
-        '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
-      ),
-      executable(
-        join(dir, "omp"),
-        `#!/usr/bin/env bun\nconst prompt = await Bun.stdin.text();\nif (!prompt.includes(${JSON.stringify(sourceText)})) throw new Error('Missing evidence from native answer');\nconsole.log(${JSON.stringify(JSON.stringify({ line: lesson }))});\n`
-      ),
-    ]);
-    const now = new Date();
-    const opened = new Date(now.getTime() - 500).toISOString();
-    const answered = now.toISOString();
-    const answer = {
-      id: "fd4ab8db-40b6-4653-abec-64071759f213",
-      user: owner,
-      selected: ["Keep"],
-      text: sourceText,
-      at: answered,
-    };
-    const tokenAct = {
-      session: "delegated-writer",
-      session_proven: true,
-      token_id: "79b2dd96-1d0f-4a49-922d-be74efed494b",
-    };
-    const previous = {
-      user: owner,
-      at: opened,
-      selected: ["Remove"],
-      text: "Remove the old replica as soon as traffic moves.",
-      act: tokenAct,
-    };
-    for (const variant of ["token", "browser", "correction", "agreeing_sample"] as const) {
+test.each([
+  "token",
+  "browser",
+  "correction",
+  "agreeing_sample",
+  "read_back",
+  "late_confirmation",
+  "wrong_token",
+] as const)(
+  "wake records native Dispatch answers and schedules eligible teaching for %s",
+  async (variant) => {
+    const dir = await mkdtemp(join(tmpdir(), "owner-proxy-dispatch-fixture-"));
+    try {
+      await symlink(process.execPath, join(dir, "bun"));
+      await Promise.all([
+        executable(join(dir, "dispatch"), dispatchFixture),
+        executable(
+          join(dir, "agent-secrets"),
+          '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
+        ),
+        executable(
+          join(dir, "omp"),
+          `#!/usr/bin/env bun\nconst prompt = await Bun.stdin.text();\nif (!prompt.includes(${JSON.stringify(sourceText)})) throw new Error('Missing evidence from native answer');\nconsole.log(${JSON.stringify(JSON.stringify({ line: lesson }))});\n`
+        ),
+      ]);
+      const now = new Date();
+      const opened = new Date(now.getTime() - 500).toISOString();
+      const answered = now.toISOString();
+      const answer = {
+        id: "fd4ab8db-40b6-4653-abec-64071759f213",
+        user: owner,
+        selected: ["Keep"],
+        text: sourceText,
+        at: answered,
+      };
+      const tokenAct = {
+        session: "delegated-writer",
+        session_proven: true,
+        token_id: "79b2dd96-1d0f-4a49-922d-be74efed494b",
+      };
+      const previous = {
+        user: owner,
+        at: opened,
+        selected: ["Remove"],
+        text: "Remove the old replica as soon as traffic moves.",
+        act: tokenAct,
+      };
       const delegated = variant === "token";
-      const correcting = variant === "correction";
+      const nativeReceipt =
+        variant === "read_back" || variant === "late_confirmation" || variant === "wrong_token";
+      const correcting = variant === "correction" || nativeReceipt;
+      const predecessor = nativeReceipt
+        ? {
+            ...previous,
+            act: {
+              ...previous.act,
+              session_proven: false,
+              ...(variant === "wrong_token" && {
+                token_id: "8dd598ee-cefc-4292-aa8a-3fedba025985",
+              }),
+            },
+          }
+        : previous;
       const agreeingSample = variant === "agreeing_sample";
       const statePath = join(dir, `${variant}.json`);
       const ledgerPath = join(dir, `${variant}.md`);
@@ -92,7 +116,7 @@ test("wake records native Dispatch answers and only schedules teaching for eligi
         JSON.stringify({
           id: 11,
           type: "ask.answered",
-          project: "CASE",
+          project: "SMOKE",
           issue_key: issue,
           created_at: answered,
           actor: { kind: "user", id: owner, proven: true, ...(delegated && { act: tokenAct }) },
@@ -105,7 +129,7 @@ test("wake records native Dispatch answers and only schedules teaching for eligi
             state: "answered",
             question: "When should the rollout remove the old replica?",
             answer,
-            ...(correcting && { previous_answer: previous }),
+            ...(correcting && { previous_answer: predecessor }),
           },
         })
       );
@@ -119,31 +143,49 @@ test("wake records native Dispatch answers and only schedules teaching for eligi
           session: "fixture",
         })
       );
-      const confirmed = correcting
-        ? await ledger.append(
-            newEntry({
-              type: "confirmed",
-              kind: "questions",
-              item,
-              project: "CASE",
-              revision: null,
-              mode: "shadow",
-              state: "final",
-              at: opened,
-              session: tokenAct.session,
-              judge_session: tokenAct.session,
-              actor: "agent:fixture",
-              receipt: { answer: { ...previous, id: "0955e090-c6b0-4ddb-ab63-b94a67b7118f" } },
-            })
-          )
-        : undefined;
+      const confirm = async () =>
+        ledger.append(
+          newEntry({
+            type: "confirmed",
+            kind: "questions",
+            item,
+            project: "SMOKE",
+            revision: null,
+            mode: "shadow",
+            state: "final",
+            at: opened,
+            session: "confirmation-recovery-agent",
+            judge_session: tokenAct.session,
+            actor: "agent:fixture",
+            ...(nativeReceipt
+              ? {
+                  at:
+                    variant === "late_confirmation"
+                      ? new Date(Date.parse(answered) + 1).toISOString()
+                      : opened,
+                  acted_at: opened,
+                  source_id: "10",
+                  source_event_id: 10,
+                  source_id_kind: "event",
+                  token_id: tokenAct.token_id,
+                  read_back: {
+                    ask: { id: ask, answer },
+                    answer: { ...previous, act: { ...tokenAct, session_proven: false } },
+                  },
+                }
+              : {
+                  receipt: { answer: { ...previous, id: "0955e090-c6b0-4ddb-ab63-b94a67b7118f" } },
+                }),
+          })
+        );
+      let confirmed = correcting && variant !== "late_confirmation" ? await confirm() : undefined;
       if (agreeingSample) {
         await ledger.append(
           newEntry({
             type: "verdict",
             kind: "questions",
             item,
-            project: "CASE",
+            project: "SMOKE",
             revision: null,
             mode: "shadow",
             at: opened,
@@ -176,8 +218,14 @@ test("wake records native Dispatch answers and only schedules teaching for eligi
         if (exit !== 0) throw new Error(`${args[0]} fixture failed: ${stdout}${stderr}`);
         return JSON.parse(stdout);
       };
-      const wake = await invoke("wake");
+      let wake = await invoke("wake");
       expect(wake.cursor).toBe(11);
+      if (variant === "late_confirmation") {
+        expect(wake.work.filter((row: { reason: string }) => row.reason === "teach")).toEqual([]);
+        confirmed = await confirm();
+        wake = await invoke("wake");
+        expect(wake.cursor).toBe(11);
+      }
       const afterWake = await ledger.readDays();
       expect(afterWake.find((entry) => entry.type === "handled")).toMatchObject({
         item,
@@ -192,7 +240,7 @@ test("wake records native Dispatch answers and only schedules teaching for eligi
             (entry) => entry.type === "owner_answer" || entry.type === "principle_line"
           )
         ).toEqual([]);
-      } else if (agreeingSample) {
+      } else if (agreeingSample || variant === "wrong_token") {
         expect(teaching).toEqual([]);
         const recorded = afterWake.filter((entry) => entry.type === "owner_answer");
         expect(recorded).toHaveLength(1);
@@ -211,7 +259,7 @@ test("wake records native Dispatch answers and only schedules teaching for eligi
         if (confirmed) {
           expect(afterWake.find((entry) => entry.id === teaching[0].entry_id)).toMatchObject({
             corrects: confirmed.id,
-            previous_answer: previous,
+            previous_answer: predecessor,
           });
         } else {
           const learned = await invoke("learn", "--entry", teaching[0].entry_id);
@@ -226,8 +274,9 @@ test("wake records native Dispatch answers and only schedules teaching for eligi
         }
       }
       expect(await readFile(config, "utf8")).toBe(configText);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}, 30_000);
+  },
+  30_000
+);

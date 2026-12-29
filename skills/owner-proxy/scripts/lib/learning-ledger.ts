@@ -6,6 +6,7 @@ import type { DirectReceipt } from "./learning-direct.ts";
 import { checkDirect } from "./learning-direct-review.ts";
 import { checkGitHub, type GitHubReceipt } from "./learning-github.ts";
 import { activePrincipleLines } from "./learning-records.ts";
+import type { ReviewState } from "./learning-types.ts";
 import type { Ledger } from "./ledger.ts";
 
 export function actorFields() {
@@ -33,7 +34,8 @@ export async function reconcileLearning(
   config: ProxyConfig,
   ledger: Ledger,
   records: ProxyEntry[],
-  project?: string
+  project?: string,
+  onReviewError?: (entry: ProxyEntry, error: unknown) => void | Promise<void>
 ) {
   for (const line of activePrincipleLines(records)) {
     if (project !== undefined && line.project !== project) continue;
@@ -44,10 +46,17 @@ export async function reconcileLearning(
     const stop = async () => {
       await requireLearningLive(config, ledger, line);
     };
-    const review =
-      publication.destination === "github"
-        ? await checkGitHub(publication.receipt as GitHubReceipt, config.owner)
-        : await checkDirect(publication.receipt as DirectReceipt, config.owner, stop);
+    let review: ReviewState;
+    try {
+      review =
+        publication.destination === "github"
+          ? await checkGitHub(publication.receipt as GitHubReceipt, config.owner)
+          : await checkDirect(publication.receipt as DirectReceipt, config.owner, stop);
+    } catch (error) {
+      if (!onReviewError) throw error;
+      await onReviewError(publication, error);
+      continue;
+    }
     if (review.state === "retired") {
       await stop();
       records.push(

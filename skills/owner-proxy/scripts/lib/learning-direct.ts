@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { captureCommand, type DispatchGet, dispatchApiAnswer } from "./commands.ts";
+import { captureCommand } from "./commands.ts";
 import { asObject } from "./json.ts";
 import { updatePrinciplesFile } from "./learning-file.ts";
-import { type DirectDestination, type Lesson, type Owner, renderLesson } from "./learning-types.ts";
+import { learningDispatchGet, type ReviewPublisher } from "./learning-review-ask.ts";
+import { type DirectDestination, type Lesson, renderLesson } from "./learning-types.ts";
 import { readDocumentText } from "./record-doc.ts";
 
 export type DirectReceipt = {
@@ -14,10 +15,7 @@ export type DirectReceipt = {
   documentVersion?: number;
 };
 
-export const learningDispatchGet: DispatchGet = async (path) => {
-  const result = await captureCommand(["dispatch", "api", "--path", path], { timeoutMs: 30_000 });
-  return dispatchApiAnswer(result.code, result.stdout, result.stderr);
-};
+export { learningDispatchGet } from "./learning-review-ask.ts";
 
 function artifactLocation(ref: string) {
   const match =
@@ -89,49 +87,11 @@ async function ensureSnapshot(
   return ref;
 }
 
-async function ensureReviewAsk(
-  parent: string,
-  ref: string,
-  question: string,
-  owner: Owner,
-  stop: () => Promise<void>,
-  options?: { label: string; description: string }[]
-) {
-  const read = async () => {
-    const response = await learningDispatchGet(`${parent}/asks?state=all`);
-    const asks = asObject(response.body)?.asks ?? response.body;
-    if (response.status !== 200 || !Array.isArray(asks))
-      throw new Error(`Cannot read prior review asks for ${ref}`);
-    return asks
-      .map(asObject)
-      .find(
-        (ask) =>
-          ask?.question === question &&
-          String(ask.asked_of ?? ask.waiting_on_person ?? "").toLowerCase() ===
-            owner.email.toLowerCase()
-      );
-  };
-  let found = await read();
-  if (!found) {
-    await stop();
-    await captureCommand(
-      ["dispatch", "api", "--method", "POST", "--path", `${parent}/asks`, "--body-file", "-"],
-      {
-        stdin: JSON.stringify({ asked_of: owner.email, question, options }),
-        timeoutMs: 30_000,
-      }
-    );
-    found = await read();
-  }
-  if (typeof found?.id !== "string")
-    throw new Error(`The owner review ask for ${ref} did not read back`);
-  return `${ref}/ask/${found.id}`;
-}
-
 export async function publishDirect(
   destination: DirectDestination,
   lesson: Lesson,
-  stop: () => Promise<void>
+  stop: () => Promise<void>,
+  publishReview: ReviewPublisher
 ): Promise<DirectReceipt> {
   const publishedLine = renderLesson(lesson);
   const previousLine = lesson.previousLine;
@@ -150,8 +110,8 @@ export async function publishDirect(
     await updatePrinciplesFile(destination.path, publishedLine, previousLine);
     if (!(await readFile(destination.path, "utf8")).split(/\r?\n/).includes(publishedLine))
       throw new Error("The principles file did not read back");
-    const reviewAsk = await ensureReviewAsk(
-      `/api/v1/issues/${lesson.issue}`,
+    const reviewAsk = await publishReview(
+      `/api/v1/issues/${lesson.issue}/asks`,
       `dispatch://${lesson.issue}`,
       `Keep the learned principle in the principles file or restore the previous text?\n\n[Previous text](${previous}) · [New text](${link})`,
       lesson.owner,
@@ -187,14 +147,15 @@ export async function publishDirect(
       { stdin: JSON.stringify([op]), timeoutMs: 30_000 }
     );
   }
-  return finishDocumentReview(destination, lesson, publishedLine, stop);
+  return finishDocumentReview(destination, lesson, publishedLine, stop, publishReview);
 }
 
 async function finishDocumentReview(
   destination: Extract<DirectDestination, { kind: "document" }>,
   lesson: Lesson,
   publishedLine: string,
-  stop: () => Promise<void>
+  stop: () => Promise<void>,
+  publishReview: ReviewPublisher
 ): Promise<DirectReceipt> {
   const { ref } = destination;
   const doc = await learningArtifact(ref);
@@ -210,8 +171,8 @@ async function finishDocumentReview(
     throw new Error("The principles document did not read back");
   }
   const link = `${ref}@v${version}`;
-  const reviewAsk = await ensureReviewAsk(
-    doc.issue ? `/api/v1/issues/${doc.issue}` : `/api/v1/artifacts/${doc.id}`,
+  const reviewAsk = await publishReview(
+    doc.issue ? `/api/v1/issues/${doc.issue}/asks` : `/api/v1/artifacts/${doc.id}/asks`,
     doc.issue ? `dispatch://${doc.issue}` : ref,
     `Review the learned principle. Keep it if it reflects your answer, or restore the previous version if it does not.\n\n[Principles edit](${link})`,
     lesson.owner,

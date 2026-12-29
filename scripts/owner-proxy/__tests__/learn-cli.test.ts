@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { writeJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { pendingLearningWork } from "../../../skills/owner-proxy/scripts/lib/learning-command.ts";
 import { reportablePrinciples } from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
@@ -201,10 +201,22 @@ test("a standalone ledger reader accepts learning receipts and rejects a malform
       expect.arrayContaining([publication, skipped])
     );
     const markdown = await readFile(path, "utf8");
-    expect(markdown).toContain(renderEntry(skipped).trim());
+    const blocks = Array.from(markdown.matchAll(/^```json\n([\s\S]*?)\n```$/gm));
+    const receipts = blocks.filter(([, json]) => JSON.parse(json).type === "learning_skipped");
+    expect(receipts).toHaveLength(1);
+    const [receipt] = receipts;
+    if (!receipt) throw new Error("The learning receipt was not written");
+    const [receiptBlock, payload] = receipt;
+    expect(JSON.parse(payload)).toMatchObject({
+      id: skipped.id,
+      answer_id: "known-answer",
+      reason: "owner_rejected_lesson",
+    });
+    const reason = /"reason"\s*:\s*"owner_rejected_lesson"/g;
+    expect(Array.from(payload.matchAll(reason))).toHaveLength(1);
     await writeFile(
       path,
-      markdown.replace(renderEntry(skipped).trim(), renderEntry({ ...skipped, reason: "" }).trim())
+      markdown.replace(receiptBlock, receiptBlock.replace(reason, '"reason":""'))
     );
     const malformed = read();
     expect(malformed.exitCode).toBe(1);

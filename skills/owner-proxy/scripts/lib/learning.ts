@@ -1,12 +1,15 @@
 import type { ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
+import { asObject } from "./json.ts";
+import { recoverRejectedGitHubAnswer } from "./learning-closed-pull.ts";
 import { publishDirect } from "./learning-direct.ts";
-import { publishGitHub } from "./learning-github.ts";
 import { actorFields, latestPublication, requireLearningLive } from "./learning-ledger.ts";
 import { draftLearning, sourceIssue } from "./learning-plan.ts";
-import { planPublication } from "./learning-publication.ts";
+import { planPublication, publishPlannedGitHub } from "./learning-publication.ts";
 import { activePrincipleLines, answerText, learningAnswer } from "./learning-records.ts";
+import { recordReviewIntent } from "./learning-review-ask.ts";
 import type { Destination, Lesson } from "./learning-types.ts";
+import { learningWebLink } from "./learning-web-link.ts";
 import type { Ledger } from "./ledger.ts";
 
 function matchingLine(answer: ProxyEntry, line: ProxyEntry) {
@@ -21,10 +24,26 @@ async function recordLesson(
 ) {
   const scope = { project: answer.project, answer_kind: answer.kind };
   const live = { ...answer, ...scope };
+  if (
+    await recoverRejectedGitHubAnswer(ledger, records, answer, config.owner, async () => {
+      await requireLearningLive(config, ledger, live);
+    })
+  )
+    records = await ledger.readDays();
   const active = activePrincipleLines(records).filter((entry) => matchingLine(answer, entry));
-  const sameAnswer = (entry: ProxyEntry) =>
-    entry.answer_id === answer.id ||
-    (Array.isArray(entry.answer_links) && entry.answer_links.includes(answer.link));
+  const sameAnswer = (entry: ProxyEntry) => {
+    if (entry.answer_id === answer.id) return true;
+    const publication = latestPublication(records, entry.id);
+    if (publication?.destination === "github") {
+      const receipt = asObject(publication.receipt);
+      if (Array.isArray(receipt?.answerLinks)) return receipt.answerLinks.includes(answer.link);
+      if (typeof receipt?.publishedLine === "string")
+        return receipt.publishedLine.includes(
+          `[Owner answer](${learningWebLink(String(answer.link))})`
+        );
+    }
+    return Array.isArray(entry.answer_links) && entry.answer_links.includes(answer.link);
+  };
   const rejected = records.find(
     (entry) =>
       entry.type === "principle_line" &&
@@ -139,11 +158,12 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
     line: String(line.line),
     previousLine: answerText(plan.previous_line),
     answerLinks: line.answer_links as string[],
+    answerLink: link,
   };
   const receipt =
     target.kind === "github"
-      ? await publishGitHub(target, lesson, stop)
-      : await publishDirect(target, lesson, stop);
+      ? await publishPlannedGitHub(ledger, records, line, plan, target, lesson, stop)
+      : await publishDirect(target, lesson, stop, recordReviewIntent(ledger, plan));
   await ledger.append(
     newEntry({
       ...actorFields(),

@@ -5,6 +5,7 @@ import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { deploymentAnswerLink, observeDeploymentLearning } from "./learning-deployment.ts";
 import { github } from "./learning-github-api.ts";
+import { hasProxyDisclosure } from "./learning-github-origin.ts";
 import { coverHadStopped, type DecisionInterval } from "./learning-times.ts";
 import { decisionAction } from "./learning-types.ts";
 import type { Ledger } from "./ledger.ts";
@@ -26,6 +27,11 @@ export interface GitHubOwnerDecision {
   sourceEntry?: string;
   auditReceipt?: string;
   coverCutoffAt?: string;
+}
+
+function actionFor(kind: GitHubOwnerDecision["kind"], action: string): string {
+  const normalized = decisionAction(action);
+  return kind === "deployments" && normalized === "reject" ? "rejected" : normalized;
 }
 
 export async function recordGitHubLearning(
@@ -80,8 +86,9 @@ export async function recordGitHubLearning(
   const earlier = sameItem.filter((entry) => Date.parse(entry.at) <= eventAt);
   const verdict = earlier.findLast((entry) => entry.type === "verdict");
   const confirmed = earlier.findLast((entry) => entry.type === "confirmed");
-  const proposal = typeof verdict?.action === "string" ? decisionAction(verdict.action) : undefined;
-  const action = decisionAction(decision.action);
+  const proposal =
+    typeof verdict?.action === "string" ? actionFor(decision.kind, verdict.action) : undefined;
+  const action = actionFor(decision.kind, decision.action);
   const priorLink = confirmed?.link ?? confirmed?.act_link;
   if (
     priorLink === decision.link ||
@@ -125,7 +132,8 @@ export async function recordGitHubLearning(
 export async function observeGitHubLearning(
   config: ProxyConfig,
   ledger: Ledger,
-  records: ProxyEntry[]
+  records: ProxyEntry[],
+  onReviewError?: (entry: ProxyEntry, error: unknown) => void | Promise<void>
 ) {
   await observeDeploymentLearning(config, ledger, records, recordGitHubLearning);
   const found = records.filter(
@@ -146,7 +154,15 @@ export async function observeGitHubLearning(
     )
       continue;
     if (
-      records.some((row) => row.type === "owner_answer" && row.link === receipt) ||
+      records.some(
+        (row) =>
+          row.link === receipt &&
+          (row.type === "owner_answer" ||
+            (row.type === "confirmed" &&
+              row.kind === "code_owner_reviews" &&
+              row.item === entry.item &&
+              row.revision === head))
+      ) ||
       effectiveMode(config, records, "code_owner_reviews", entry.project) === "off" ||
       !coverHadStopped(records, { kind: "code_owner_reviews", project: entry.project, at })
     )
@@ -156,9 +172,14 @@ export async function observeGitHubLearning(
         receipt
       );
     if (!match || receipt.split("#")[0] !== entry.item) continue;
-    const review = asObject(
-      await github(`repos/${match[1]}/pulls/${match[2]}/reviews/${match[3]}`)
-    );
+    let review: Record<string, unknown> | null;
+    try {
+      review = asObject(await github(`repos/${match[1]}/pulls/${match[2]}/reviews/${match[3]}`));
+    } catch (error) {
+      if (!onReviewError) throw error;
+      await onReviewError(entry, error);
+      continue;
+    }
     const login = asObject(review?.user)?.login;
     const action = review?.state;
     const body = typeof review?.body === "string" ? review.body : "";
@@ -181,7 +202,7 @@ export async function observeGitHubLearning(
       link: receipt,
       at,
       body,
-      proxyAct: /owner(?:'s)? proxy|X-Owner-Proxy-Judge-Session/i.test(body),
+      proxyAct: hasProxyDisclosure(body, "code_owner_reviews"),
     });
     if (answer) records.push(answer);
   }

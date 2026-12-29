@@ -2,6 +2,13 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+
+const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
+const repo = "sjawhar/legion-smoke";
+const firstLine = "Check both replicas before switching traffic.";
+const secondLine = "Verify each replica before moving live traffic.";
 
 const modulePath = new URL(
   "../../../skills/owner-proxy/scripts/lib/learning-github.ts",
@@ -9,20 +16,47 @@ const modulePath = new URL(
 ).pathname;
 const base =
   "# Architecture\n\n## Design principles\n\n- Keep deployments reversible.\n\n## Components\n\nThe runner applies the plan.\n";
-const initial = { base, text: base, branch: null, pull: null, reviewers: [], writes: 0 };
-const first = "dispatch://EX-18/comment/f581f933-7ae9-4515-99d7-bbe7d90edae9";
-const second = "dispatch://EX-21/comment/b117bd3f-1981-4fb9-b2be-218c54932ad9";
+const initial = { branches: {}, pulls: [], reviewers: {}, writes: 0, base };
+const first = "dispatch://SMOKE-297/comment/f581f933-7ae9-4515-99d7-bbe7d90edae9";
+const second = "dispatch://SMOKE-297/comment/b117bd3f-1981-4fb9-b2be-218c54932ad9";
 
 const fakeGh = `
 import assert from 'node:assert/strict';
-Bun.spawn = (options) => {
-if (!['gh', 'gh-app-token'].includes(options.cmd[0]))
+const spawn = Bun.spawn;
+Bun.spawn = (options, settings) => {
+if (Array.isArray(options)) {
+  assert.equal(options[0], 'flock');
+  const ledgerAppend = options.some((value) => value.endsWith('/lib/ledger-file.ts'));
+  const [lock, shell, flag, script] = options.slice(-4);
+  const locationLock = lock?.endsWith('/owner-proxy.yaml.ledger-location.lock') &&
+    shell === 'sh' && flag === '-c' && script === ${JSON.stringify("printf 'locked\\n' && exec cat >/dev/null")};
+  assert.ok(ledgerAppend || locationLock, 'unexpected flock subprocess');
+  return spawn(options, settings);
+}
+if (options.cmd[0] === 'flock') {
+  const child = options.cmd.indexOf(process.execPath);
+  return spawn({
+    ...options,
+    cmd: options.cmd.toSpliced(child + 1, 0, '--preload', process.env.LEARNING_PRELOAD),
+  });
+}
+if (!['gh', 'gh-app-token', 'omp'].includes(options.cmd[0]))
   throw new Error('Unexpected local command ' + options.cmd[0]);
 const args = options.cmd.slice(1);
 const run = async () => {
 const state = await Bun.file(process.env.LEARNING_FIXTURE).json();
+if (options.cmd[0] === 'omp') {
+  const [prompt, json] = (await options.stdin.text()).split('\\n');
+  const input = JSON.parse(json);
+  const later = input.item.endsWith('/25');
+  const answer = prompt.startsWith('Choose the ARCHITECTURE.md')
+    ? { path: later && !state.keepPath ? 'runner/ARCHITECTURE.md' : 'ARCHITECTURE.md' }
+    : later ? { line: ${JSON.stringify(secondLine)}, replaces: state.replaceId }
+      : { line: ${JSON.stringify(firstLine)} };
+  return { code: 0, body: JSON.stringify(answer) };
+}
 if (options.cmd[0] === 'gh-app-token') {
-  assert.deepEqual(args, ['agent', '--owner', 'example', '--repo', 'system']);
+  assert.deepEqual(args, ['agent', '--owner', 'sjawhar', '--repo', 'legion-smoke']);
   assert.equal(options.env.GH_TOKEN, undefined);
   return state.denyApp ? { code: 77, body: '' } : { code: 0, body: 'ghs_fixture_agent' };
 }
@@ -32,33 +66,76 @@ const method = args[args.indexOf('--method') + 1];
 if (method !== 'GET' && options.env.GH_TOKEN === 'ghs_fixture_agent')
   state.appWrites = (state.appWrites ?? 0) + 1;
 const data = args.includes('--input') ? JSON.parse(await options.stdin.text()) : null;
-const root = '/repos/example/system';
+const root = '/repos/${repo}';
+const branchRef = 'refs/heads/';
+const head = route.searchParams.get('head')?.split(':')[1];
+const filePath = path.slice((root + '/contents/').length);
+const ref = route.searchParams.get('ref');
+const pull = state.pulls.find((entry) => path === root + '/pulls/' + entry.number ||
+  path.startsWith(root + '/pulls/' + entry.number + '/') ||
+  path === root + '/issues/' + entry.number + '/timeline');
+const ledger = process.env.LEARNING_LEDGER;
+if (ledger && state.closeAfterTarget && state.pulls[0]?.state === 'open') {
+  const markdown = await Bun.file(ledger).text();
+  if ([...markdown.matchAll(/^\`{3}json\\n([^\\n]+)\\n\`{3}$/gm)].some(([, json]) => {
+    const row = JSON.parse(json);
+    return row.type === 'principle_target' && row.principle_id !== state.replaceId;
+  })) state.pulls[0].state = 'closed';
+}
 let result;
 if (path === root && method === 'GET') result = { default_branch: 'main' };
-else if (path === root + '/pulls' && method === 'GET') result = state.pull ? [state.pull] : [];
-else if (path === root + '/git/ref/heads/main' && method === 'GET') result = { object: { sha: 'main' } };
-else if (path.startsWith(root + '/git/ref/heads/owner-proxy/') && method === 'GET') result = state.branch;
-else if (path === root + '/git/refs' && method === 'POST' && !state.branch && data.sha === 'main') result = state.branch = { ref: data.ref };
-else if (path === root + '/contents/ARCHITECTURE.md' && method === 'GET') result = {
-  encoding: 'base64', content: Buffer.from(state.text).toString('base64'), sha: String(state.writes),
+else if (path === root + '/git/trees/main' && method === 'GET') result = {
+  truncated: false,
+  tree: ['ARCHITECTURE.md', 'runner/ARCHITECTURE.md'].map((path) => ({ path, type: 'blob', mode: '100644' })),
 };
-else if (path === root + '/contents/ARCHITECTURE.md' && method === 'PUT' && data.sha === String(state.writes) && state.branch.ref === 'refs/heads/' + data.branch) {
-  state.text = Buffer.from(data.content, 'base64').toString('utf8');
-  state.writes++;
-  result = {};
-}
-else if (path === root + '/pulls' && method === 'POST' && !state.pull && data.base === 'main' && state.branch.ref === 'refs/heads/' + data.head) {
-  result = state.pull = { number: 8, body: data.body, state: 'open', user: { login: 'integration[bot]' } };
-}
-else if (path === root + '/pulls/8/requested_reviewers') {
-  if (method === 'POST') state.reviewers.push(...data.reviewers);
-  result = { users: state.reviewers.map((login) => ({ login })) };
-}
-else if (path === root + '/pulls/8/reviews' && method === 'GET') result = state.reviews ?? [];
-else if (path === root + '/pulls/8' && method === 'GET') result = state.pull;
-else if (path === root + '/issues/8/timeline' && method === 'GET') result = [{ event: 'closed', actor: { login: state.closer } }];
-if (!result) return { code: 1, body: 'HTTP/2.0 404 Not Found\\n\\n{}' };
+else if (path === root + '/pulls' && method === 'GET') {
+  assert.ok(head);
+  result = state.pulls.filter((entry) => entry.head.ref === head);
+} else if (path === root + '/git/ref/heads/main' && method === 'GET') result = { object: { sha: 'main' } };
+else if (path.startsWith(root + '/git/ref/heads/') && method === 'GET') {
+  const ref = path.slice((root + '/git/ref/heads/').length);
+  if (state.branches[ref]) result = { ref: branchRef + ref, object: { sha: state.branches[ref].sha } };
+} else if (path === root + '/git/refs' && method === 'POST' && data.sha === 'main') {
+  const ref = data.ref.slice(branchRef.length);
+  if (!state.branches[ref]) result = state.branches[ref] = { sha: 'main', files: {} };
+} else if (path.startsWith(root + '/contents/') && ['ARCHITECTURE.md', 'runner/ARCHITECTURE.md'].includes(filePath)) {
+  if (method === 'GET') {
+    const snapshot = state.branches[ref] ?? state.snapshots?.[ref];
+    if (snapshot || ref === 'main') {
+      const file = snapshot?.files[filePath];
+      result = { encoding: 'base64', content: Buffer.from(file?.text ?? state.base).toString('base64'), sha: file?.sha ?? 'base' };
+    }
+  } else if (method === 'PUT') {
+    const branch = state.branches[data.branch];
+    if (branch && data.sha === (branch.files[filePath]?.sha ?? 'base')) {
+      const sha = 'commit-' + ++state.writes;
+      branch.sha = sha;
+      branch.files[filePath] = { text: Buffer.from(data.content, 'base64').toString('utf8'), sha };
+      (state.snapshots ??= {})[sha] = branch;
+      const reviewed = state.pulls.find((entry) => entry.head.ref === data.branch && entry.state === 'open');
+      if (reviewed) {
+        reviewed.head.sha = sha;
+        if (state.closeAfterWrite) reviewed.state = 'closed';
+      }
+      result = {};
+    }
+  }
+} else if (path === root + '/pulls' && method === 'POST' && data.base === 'main' &&
+  state.branches[data.head] && !state.pulls.some((entry) => entry.head.ref === data.head)) {
+  result = { number: 8 + state.pulls.length, body: data.body, state: 'open', user: { login: 'integration[bot]' },
+    head: { ref: data.head, sha: state.branches[data.head].sha, repo: { full_name: '${repo}' } } };
+  state.pulls.push(result);
+} else if (pull && path.endsWith('/requested_reviewers')) {
+  if (state.unreadableReviewers) return { code: 1, body: 'HTTP/2.0 503 Service Unavailable\\n\\n{}' };
+  const reviewers = (state.reviewers[pull.number] ??= []);
+  if (method === 'POST') reviewers.push(...data.reviewers);
+  result = { users: reviewers.map((login) => ({ login })) };
+} else if (pull && path.endsWith('/reviews') && method === 'GET') result = state.reviews ?? [];
+else if (pull && path.endsWith('/timeline') && method === 'GET') {
+  result = [{ event: 'closed', actor: { login: state.closer ?? 'test-owner' } }];
+} else if (pull && method === 'GET') result = pull;
 await Bun.write(process.env.LEARNING_FIXTURE, JSON.stringify(state));
+if (!result) return { code: 1, body: 'HTTP/2.0 404 Not Found\\n\\n{}' };
 return { code: 0, body: 'HTTP/2.0 200 OK\\n\\n' + JSON.stringify(result) };
 };
 const response = run();
@@ -103,13 +180,13 @@ test("repeated teaching changes one existing pull request, with both source link
       if (exit !== 0) throw new Error(stderr || stdout);
       return JSON.parse(stdout);
     };
-    const destination = { kind: "github", repo: "example/system", path: "ARCHITECTURE.md" };
+    const destination = { kind: "github", repo, path: "ARCHITECTURE.md" };
     const lesson = {
       id: "01KDX2C4000000000000000000",
       project: "EX",
-      issue: "EX-18",
+      issue: "SMOKE-297",
       owner: { email: "owner@example.test", github: "test-owner" },
-      line: "Check both replicas before switching traffic.",
+      line: firstLine,
       answerLinks: [first],
     };
     const result = await run(`
@@ -127,14 +204,14 @@ test("repeated teaching changes one existing pull request, with both source link
       const repeated = { ...lesson, answerLinks: ${JSON.stringify([first, second])}, previousLine: firstReceipt.publishedLine };
       const repeatedReceipt = await publish(repeated);
       await publish(repeated);
-      const deniedPublication = { denied, branch: afterDenied.branch, pull: afterDenied.pull, writes: afterDenied.writes };
+      const deniedPublication = { denied, branches: afterDenied.branches, pulls: afterDenied.pulls, writes: afterDenied.writes };
       const state = await Bun.file(path).json();
       const readReview = () => checkGitHub(repeatedReceipt, lesson.owner);
       state.reviews = [{ user: { login: lesson.owner.github }, state: "CHANGES_REQUESTED" }];
       await Bun.write(path, JSON.stringify(state));
       const openReview = await readReview();
       state.reviews = [];
-      state.pull.state = "closed";
+      state.pulls[0].state = "closed";
       state.closer = "different-reviewer";
       await Bun.write(path, JSON.stringify(state));
       const unrelatedClosure = (await readReview()).state;
@@ -148,19 +225,22 @@ test("repeated teaching changes one existing pull request, with both source link
     expect(result.repeatedReceipt.link).toBe(result.firstReceipt.link);
     expect(result.deniedPublication).toEqual({
       denied: expect.stringContaining("GitHub agent identity"),
-      branch: null,
-      pull: null,
+      branches: {},
+      pulls: [],
       writes: 0,
     });
     const state = result.state;
-    const learned = state.text
-      .split("\n")
-      .filter((line: string) => !base.split("\n").includes(line));
+    const text = state.branches[state.pulls[0].head.ref].files["ARCHITECTURE.md"].text;
+    const learned = text.split("\n").filter((line: string) => !base.split("\n").includes(line));
     expect(learned).toHaveLength(1);
-    expect(learned[0]).toContain("https://decisions.example.test/issues/EX-18/comments/");
-    expect(learned[0]).toContain("https://decisions.example.test/issues/EX-21/comments/");
-    expect(state.text.replace(`${learned[0]}\n`, "")).toBe(base);
-    expect(state.reviewers).toEqual([lesson.owner.github]);
+    expect(learned[0]).toContain(
+      "https://decisions.example.test/issues/SMOKE-297/comments/f581f933-7ae9-4515-99d7-bbe7d90edae9"
+    );
+    expect(learned[0]).toContain(
+      "https://decisions.example.test/issues/SMOKE-297/comments/b117bd3f-1981-4fb9-b2be-218c54932ad9"
+    );
+    expect(text.replace(`${learned[0]}\n`, "")).toBe(base);
+    expect(state.reviewers).toEqual({ 8: [lesson.owner.github] });
     expect(state.writes).toBe(2);
     expect(state.appWrites).toBe(5);
     expect(result.openReview).toEqual({ state: "active", open: true });
@@ -171,3 +251,182 @@ test("repeated teaching changes one existing pull request, with both source link
     await rm(dir, { recursive: true, force: true });
   }
 }, 20_000);
+
+test.each([
+  "open paraphrase",
+  "open replacement",
+  "open without first receipt",
+  "closed before target",
+  "closed without first receipt",
+  "closed without first receipt, replayed first",
+  "closed after target",
+  "closed after write",
+])(
+  "learn publishes two same-kind owner corrections with %s",
+  async (scenario) => {
+    const dir = await mkdtemp(join(tmpdir(), "owner-proxy-learn-github-"));
+    try {
+      const fixture = join(dir, "github.json");
+      const path = join(dir, "record.md");
+      const preload = join(dir, "github-preload.ts");
+      const config = join(dir, "owner-proxy.yaml");
+      const replayedFirst = scenario === "closed without first receipt, replayed first";
+      const closedWithoutReceipt = scenario === "closed without first receipt" || replayedFirst;
+      const noFirstReceipt = scenario === "open without first receipt" || closedWithoutReceipt;
+      const closedBeforeWrite =
+        scenario === "closed before target" ||
+        scenario === "closed after target" ||
+        closedWithoutReceipt;
+      const replacement =
+        scenario !== "open paraphrase" && scenario !== "open without first receipt";
+      await writeFile(fixture, JSON.stringify({ ...initial, unreadableReviewers: noFirstReceipt }));
+      await writeFile(preload, fakeGh);
+      await writeFile(
+        config,
+        `owner:\n  email: owner@example.test\n  github: test-owner\nmodel: example/model\nledger: ${path}\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: shadow\n  deployments: off\n`
+      );
+      const ledger = openLedger(path);
+      const appendAnswer = (number: number, answer: string) =>
+        ledger.append(
+          newEntry({
+            type: "owner_answer",
+            kind: "code_owner_reviews",
+            item: `https://github.com/${repo}/pull/${number}`,
+            project: "SMOKE",
+            revision: "reviewed-head",
+            mode: "shadow",
+            session: "fixture",
+            actor: "person:owner@example.test",
+            trigger: "correction",
+            source: "github",
+            answered_at: new Date().toISOString(),
+            answer,
+            link: `https://github.com/${repo}/pull/${number}#pullrequestreview-${number}`,
+          })
+        );
+      const learn = (id: string) =>
+        Bun.spawnSync(
+          [process.execPath, "--preload", preload, cli, "learn", "--config", config, "--entry", id],
+          {
+            env: {
+              ...process.env,
+              XDG_STATE_HOME: dir,
+              OMP_SESSION_ID: "fixture",
+              LEARNING_PRELOAD: preload,
+              LEARNING_FIXTURE: fixture,
+              LEARNING_LEDGER: path,
+            },
+          }
+        );
+      const save = (state: object) => writeFile(fixture, JSON.stringify(state));
+      const read = () => Bun.file(fixture).json();
+      const earlier = await appendAnswer(24, "Check both replicas before switching.");
+      const one = learn(earlier.id);
+      if (noFirstReceipt) {
+        expect(one.exitCode).toBe(1);
+        expect(one.stdout.toString()).toContain("503");
+      } else if (one.exitCode !== 0)
+        throw new Error(one.stderr.toString() || one.stdout.toString());
+      const history = await ledger.readDays();
+      expect(history.filter((row) => row.type === "principle_update")).toHaveLength(
+        noFirstReceipt ? 0 : 1
+      );
+      const prior = history.find((row) => row.type === "principle_line");
+      expect(prior?.answer_id).toBe(earlier.id);
+      const state = await read();
+      expect(state.pulls).toHaveLength(1);
+      const original = state.pulls[0].head.ref;
+      if (scenario === "closed before target" || closedWithoutReceipt)
+        state.pulls[0].state = "closed";
+      await save({
+        ...state,
+        unreadableReviewers: false,
+        replaceId: replacement ? prior?.id : undefined,
+        keepPath: scenario !== "open paraphrase" && scenario !== "open replacement",
+        closeAfterTarget: scenario === "closed after target",
+        closeAfterWrite: scenario === "closed after write",
+      });
+      if (replayedFirst) {
+        const repeated = await appendAnswer(24, "Check both replicas before switching.");
+        const replay = learn(repeated.id);
+        expect(replay.exitCode).toBe(0);
+        expect(JSON.parse(replay.stdout.toString())).toMatchObject({
+          skipped: true,
+          reason: "owner_rejected_lesson",
+        });
+        expect((await read()).pulls).toHaveLength(1);
+        return;
+      }
+
+      const later = await appendAnswer(25, "Verify every replica before moving traffic.");
+      const two = learn(later.id);
+      if (two.exitCode !== 0) throw new Error(two.stderr.toString() || two.stdout.toString());
+      const result = await read();
+      expect(result.pulls.map((pull: { number: number }) => pull.number)).toEqual(
+        closedBeforeWrite ? [8, 9] : [8]
+      );
+      const expectedPull = closedBeforeWrite ? 9 : 8;
+      expect(JSON.parse(two.stdout.toString()).link).toBe(
+        `https://github.com/${repo}/pull/${expectedPull}`
+      );
+      const current = result.pulls.at(-1).head.ref;
+      const updated = result.branches[current].files["ARCHITECTURE.md"].text;
+      const link24 = `https://github.com/${repo}/pull/24#pullrequestreview-24`;
+      const link25 = `https://github.com/${repo}/pull/25#pullrequestreview-25`;
+      const published = `- ${secondLine} [Owner answer](${closedBeforeWrite || !replacement ? link25 : `${link24}) [Owner answer](${link25}`})`;
+      expect(updated.split("\n")).toContain(published);
+      if (closedBeforeWrite) {
+        const old = result.branches[original].files["ARCHITECTURE.md"].text;
+        expect(old.split("\n")).toContain(`- ${firstLine} [Owner answer](${link24})`);
+        expect(old).not.toContain(link25);
+        expect(updated).not.toContain(link24);
+      } else if (replacement) {
+        expect(updated).not.toContain(firstLine);
+      } else {
+        expect(updated.split("\n")).toContain(`- ${firstLine} [Owner answer](${link24})`);
+      }
+      expect(result.branches[current].files["runner/ARCHITECTURE.md"]).toBeUndefined();
+      const records = await ledger.readDays();
+      const learned = records.find(
+        (row) => row.type === "principle_line" && row.answer_id === later.id
+      );
+      const targets = records.filter(
+        (row) => row.type === "principle_target" && row.principle_id === learned?.id
+      );
+      expect(targets.map((row) => row.publication_id)).toEqual(
+        scenario === "closed after target"
+          ? [earlier.id, later.id]
+          : [closedBeforeWrite ? later.id : earlier.id]
+      );
+      expect(
+        records.filter((row) => row.type === "principle_update" && row.principle_id === learned?.id)
+      ).toMatchObject([
+        {
+          link: `https://github.com/${repo}/pull/${expectedPull}`,
+          receipt: { publishedLine: published },
+        },
+      ]);
+      if (closedWithoutReceipt) {
+        expect(
+          records.filter(
+            (row) =>
+              row.type === "principle_retired" && row.reason === "owner_rejected_pull_request"
+          )
+        ).toMatchObject([{ principle_id: prior?.id, link: `https://github.com/${repo}/pull/8` }]);
+        const replay = await appendAnswer(24, "Check both replicas before switching.");
+        const replayed = learn(replay.id);
+        expect(replayed.exitCode).toBe(0);
+        expect(JSON.parse(replayed.stdout.toString())).toMatchObject({
+          skipped: true,
+          reason: "owner_rejected_lesson",
+        });
+        expect((await read()).pulls).toHaveLength(2);
+      }
+      expect(learn(later.id).exitCode).toBe(0);
+      expect((await read()).writes).toBe(result.writes);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  90_000
+);

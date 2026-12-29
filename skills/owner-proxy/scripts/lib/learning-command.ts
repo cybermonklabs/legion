@@ -4,10 +4,12 @@ import type { JsonValue, SourceEvent, WorkItem } from "../kinds/registry.ts";
 import { registerCommand } from "./cli.ts";
 import { captureCommand } from "./commands.ts";
 import { effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
-import { report } from "./failure-report.ts";
+import type { ProxyEntry } from "./entry.ts";
+import { type ProxyFailure, reportParent, reportUsingLedger } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { learnEntry } from "./learning.ts";
+import { recoverDispatchCorrections } from "./learning-corrections.ts";
 import { learningEvidence } from "./learning-evidence.ts";
 import { observeGitHubLearning } from "./learning-github-answer.ts";
 import { reconcileLearning } from "./learning-ledger.ts";
@@ -17,6 +19,8 @@ import {
   dispatchLesson,
   learningAnswer,
 } from "./learning-records.ts";
+import { recoverReviewAsks } from "./learning-review-ask.ts";
+import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import { registerDispatchDecisionObserver, registerWakeHooks } from "./wake-hooks.ts";
 import type { WakeScope, WakeState } from "./wake-state.ts";
@@ -29,7 +33,14 @@ export async function observeDispatchAnswer(
 ) {
   const mode = scope.mode(event.item.project);
   if (mode === "off") return;
-  const fields = dispatchLesson(event, scope.kind, config.owner.email, state.records);
+  let records = state.records;
+  if (scope.kind === "questions" && event.ownerAnswer !== undefined) {
+    const ledger = openLedger(config.ledger);
+    const current = await ledger.readDays();
+    await recoverReviewAsks(ledger, current, event.item.item);
+    records = current;
+  }
+  const fields = dispatchLesson(event, scope.kind, config.owner.email, records);
   if (fields) await state.append({ ...fields, mode, state: "final" });
 }
 
@@ -40,22 +51,39 @@ export async function pendingLearningWork(
 ): Promise<readonly WorkItem[]> {
   const records = await ledger.readDays();
   if (stopIsCurrent(records)) return [];
-  try {
-    await reconcileLearning(config, ledger, records);
-    await observeGitHubLearning(config, ledger, records);
-  } catch (error) {
-    const message = `Learning could not check a decision or principle review: ${String(error)}`;
+  await recoverDispatchCorrections(config, ledger, records);
+  const failed = new Map<string, ProxyFailure>();
+  const readFailure = (entry: Pick<ProxyEntry, "id" | "kind" | "item">, error: unknown) => {
+    const key = `learning-read:${entry.id}`;
     if (
-      !records.some(
-        (entry) =>
-          entry.type === "report" &&
-          entry.message === message &&
-          entry.at.slice(0, 10) === now.toISOString().slice(0, 10)
+      records.some(
+        (row) =>
+          row.type === "report" &&
+          row.attempted_key === key &&
+          row.at.slice(0, 10) === now.toISOString().slice(0, 10)
       )
-    ) {
-      await report(config, { type: "source_unreadable", message, at: now.toISOString() });
-    }
+    )
+      return;
+    failed.set(key, {
+      type: "source_unreadable",
+      key,
+      kind: entry.kind,
+      item: entry.item,
+      at: now.toISOString(),
+      message: `Learning could not check a decision or principle review: ${String(error)}`,
+    });
+  };
+  await reconcileLearning(config, ledger, records, undefined, readFailure);
+  try {
+    await observeGitHubLearning(config, ledger, records, readFailure);
+  } catch (error) {
+    readFailure({ id: "observation", kind: "proxy" }, error);
   }
+  if (failed.size) {
+    const parent = await reportParent(config, ledger);
+    for (const failure of failed.values()) await reportUsingLedger(config, failure, parent, ledger);
+  }
+  const ownerReviews = new Set(records.map(learningReviewAskId).filter(Boolean));
   const retired = new Set(
     records.filter((entry) => entry.type === "principle_retired").map((entry) => entry.principle_id)
   );
@@ -76,6 +104,7 @@ export async function pendingLearningWork(
   );
   return records.flatMap((entry) => {
     if (
+      (entry.kind === "questions" && ownerReviews.has(reviewAskId(entry.item))) ||
       finished.has(entry.id) ||
       !learningAnswer(entry, config.owner.email) ||
       !entry.project ||
@@ -138,7 +167,12 @@ export function registerLearningCommands() {
   registerCommand("learn", learnCommand);
   registerCommand("learning-evidence", learningEvidence);
   registerDispatchDecisionObserver(observeDispatchAnswer);
-  registerWakeHooks({ learningWork: pendingLearningWork });
+  registerWakeHooks({
+    async beforeWork({ ledger }) {
+      await recoverReviewAsks(ledger, await ledger.readDays());
+    },
+    learningWork: pendingLearningWork,
+  });
 }
 
 if (import.meta.main) {

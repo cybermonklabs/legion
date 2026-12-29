@@ -5,7 +5,7 @@ import type { Principles, ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { learningDispatchGet } from "./learning-direct.ts";
-import { architecturePaths, githubRepo, resolveGitHubPath } from "./learning-github-api.ts";
+import { githubRepo, resolveGitHubPath } from "./learning-github-api.ts";
 import { answerText } from "./learning-records.ts";
 import type { Destination } from "./learning-types.ts";
 import { readProjectRepositories } from "./lifecycle.ts";
@@ -38,11 +38,11 @@ export async function learningDestination(
   config: ProxyConfig,
   answer: ProxyEntry,
   principles: Principles | undefined
-) {
+): Promise<Destination> {
   if (principles?.document) {
     if (principles.document === config.ledger)
       throw new Error("The principles document must differ from the proxy ledger");
-    return { target: { kind: "document", ref: principles.document } as const, architecture: [] };
+    return { kind: "document", ref: principles.document } as const;
   }
   if (principles?.path) {
     const path = await realpath(resolve(dirname(config.path), principles.path));
@@ -55,13 +55,11 @@ export async function learningDestination(
       throw new Error("The principles file must differ from the proxy config and ledger");
     }
     const git = await resolveGitHubPath(path);
-    const target: Destination = git ?? { kind: "file", path };
-    return { target, architecture: [] };
+    return git ?? ({ kind: "file", path } as const);
   }
-  if (principles?.text) return { target: { kind: "report" } as const, architecture: [] };
+  if (principles?.text) return { kind: "report" } as const;
   const repo = await projectRepository(answer);
-  const architecture = await architecturePaths(repo);
-  return { target: { kind: "github", repo, path: "ARCHITECTURE.md" } as const, architecture };
+  return { kind: "github", repo, path: "ARCHITECTURE.md" } as const;
 }
 
 type LearningDraft = { line: string; replaces?: string };

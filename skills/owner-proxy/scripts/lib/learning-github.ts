@@ -9,40 +9,74 @@ import {
   repository,
 } from "./learning-github-api.ts";
 import {
+  findLearningPull,
+  type GitHubReceipt,
+  type LearningPull,
+  learningBranch,
+  learningMarker,
+  ownerLogin,
+  readGitHubPull,
+  readLearningPullFile,
+} from "./learning-github-review.ts";
+import {
   type GitHubDestination,
   type Lesson,
-  type Owner,
-  type ReviewState,
   renderLesson,
   replacePrinciple,
 } from "./learning-types.ts";
 import { learningWebLink } from "./learning-web-link.ts";
 
-export interface GitHubReceipt {
-  destination: GitHubDestination;
-  number: number;
-  link: string;
-  publishedLine: string;
+export { checkGitHub, type GitHubReceipt } from "./learning-github-review.ts";
+
+export class UnpublishedOnClosedPull extends Error {
+  constructor(readonly number: number) {
+    super(`Learning pull request ${number} closed before the new principle was visible`);
+  }
 }
 
-function ownerLogin(value: unknown, owner: Owner): boolean {
-  const login = asObject(value)?.login;
-  return typeof login === "string" && login.toLowerCase() === owner.github.toLowerCase();
+export function githubLessonLine(lesson: Pick<Lesson, "line" | "answerLinks">) {
+  return renderLesson({ ...lesson, answerLinks: lesson.answerLinks.map(learningWebLink) });
 }
 
-function pullReceipt(
+type LessonContent = Pick<Lesson, "line" | "answerLinks" | "answerLink" | "previousLine">;
+
+function publicationLines(lesson: LessonContent) {
+  const answerLinks = lesson.answerLink ? [lesson.answerLink] : lesson.answerLinks;
+  const retainedLinks = lesson.answerLink
+    ? lesson.answerLinks.filter(
+        (link) =>
+          link === lesson.answerLink ||
+          lesson.previousLine?.includes(`[Owner answer](${learningWebLink(link)})`)
+      )
+    : lesson.answerLinks;
+  return {
+    answerLinks,
+    retainedLinks,
+    withPrevious: githubLessonLine({ line: lesson.line, answerLinks: retainedLinks }),
+    ownLine: githubLessonLine({ line: lesson.line, answerLinks }),
+  };
+}
+
+export async function readPublishedGitHubLesson(
   destination: GitHubDestination,
-  pull: Record<string, unknown>,
-  publishedLine: string
-): GitHubReceipt {
-  const number = pull.number;
-  if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1)
-    throw new Error("Learning pull request has no number");
+  pull: LearningPull,
+  lesson: LessonContent
+): Promise<GitHubReceipt | undefined> {
+  const { answerLinks, retainedLinks, ownLine, withPrevious } = publicationLines(lesson);
+  const file = await readLearningPullFile(destination, pull);
+  const lines = file?.text.split(/\r?\n/) ?? [];
+  const exact = lines.includes(withPrevious)
+    ? withPrevious
+    : lines.includes(ownLine)
+      ? ownLine
+      : undefined;
+  if (!exact) return;
   return {
     destination,
-    number,
-    link: `https://github.com/${destination.repo}/pull/${number}`,
-    publishedLine,
+    number: pull.number,
+    link: `https://github.com/${destination.repo}/pull/${pull.number}`,
+    publishedLine: exact,
+    answerLinks: exact === withPrevious ? retainedLinks : answerLinks,
   };
 }
 
@@ -52,148 +86,109 @@ export async function publishGitHub(
   stop: () => Promise<void>
 ): Promise<GitHubReceipt> {
   const root = repository(destination.repo);
-  const base = await defaultBranch(destination.repo);
-  const branch = `owner-proxy/learn-${lesson.id.toLowerCase()}`;
-  if (!/^owner-proxy\/learn-[0-9a-hjkmnp-tv-z]{26}$/.test(branch))
-    throw new Error("Learning branch needs a valid entry ID");
-  const marker = `<!-- owner-proxy-learning:${lesson.id} -->`;
-  const answerLinks = lesson.answerLinks.map(learningWebLink);
-  const publishedLine = renderLesson({ ...lesson, answerLinks });
-  const pullPath = `${root}/pulls?state=all&head=${encodeURIComponent(`${destination.repo.split("/")[0]}:${branch}`)}`;
-  async function readPull() {
-    const matches = await githubList(pullPath);
-    if (matches.length > 1) throw new Error("More than one pull request uses the learning branch");
-    const pull = matches[0];
-    if (
-      pull &&
-      (typeof pull.body !== "string" ||
-        !pull.body.includes(marker) ||
-        typeof asObject(pull.user)?.login !== "string" ||
-        ownerLogin(pull.user, lesson.owner))
-    ) {
-      throw new Error("GitHub learning pull request does not belong to the proxy's agent identity");
+  const branch = learningBranch(lesson.id);
+  const { answerLinks, retainedLinks, withPrevious, ownLine } = publicationLines(lesson);
+  let pull = await findLearningPull(destination.repo, lesson.id, lesson.owner);
+  const refresh = () =>
+    pull
+      ? readGitHubPull(destination.repo, pull.number)
+      : findLearningPull(destination.repo, lesson.id, lesson.owner);
+  const verify = async (review: LearningPull): Promise<GitHubReceipt> => {
+    const receipt = await readPublishedGitHubLesson(destination, review, lesson);
+    if (receipt) return receipt;
+    if (review.state === "closed") throw new UnpublishedOnClosedPull(review.number);
+    throw new Error("The proposed principle did not read back from its GitHub pull request head");
+  };
+  if (pull?.state === "closed") return verify(pull);
+  const guardOpenPull = async () => {
+    await stop();
+    pull = await refresh();
+    if (pull?.state === "closed") throw new UnpublishedOnClosedPull(pull.number);
+  };
+  try {
+    const base = await defaultBranch(destination.repo);
+    const refPath = `${root}/git/ref/heads/${encodeURIComponent(branch)}`;
+    if (!(await github(refPath, true))) {
+      const baseRef = asObject(await github(`${root}/git/ref/heads/${encodeURIComponent(base)}`));
+      const sha = asObject(baseRef?.object)?.sha;
+      if (typeof sha !== "string")
+        throw new Error("GitHub did not return the learning branch base");
+      try {
+        await githubWrite(
+          `${root}/git/refs`,
+          "POST",
+          { ref: `refs/heads/${branch}`, sha },
+          guardOpenPull
+        );
+      } catch (error) {
+        if (!(await github(refPath, true))) throw error;
+      }
     }
-    return pull;
-  }
-  let pull = await readPull();
-  if (pull?.state === "closed") return pullReceipt(destination, pull, publishedLine);
-  const refPath = `${root}/git/ref/heads/${encodeURIComponent(branch)}`;
-  if (!(await github(refPath, true))) {
-    const baseRef = asObject(await github(`${root}/git/ref/heads/${encodeURIComponent(base)}`));
-    const sha = asObject(baseRef?.object)?.sha;
-    if (typeof sha !== "string") throw new Error("GitHub did not return the learning branch base");
-    try {
-      await githubWrite(`${root}/git/refs`, "POST", { ref: `refs/heads/${branch}`, sha }, stop);
-    } catch (error) {
-      if (!(await github(refPath, true))) throw error;
-    }
-  }
-  const file = await githubFile(destination, branch);
-  if (!file) throw new Error(`GitHub did not read ${destination.path} before writing it`);
-  const next = replacePrinciple(file.text, publishedLine, lesson.previousLine);
-  if (next !== file.text) {
-    await githubWrite(
-      fileEndpoint(destination),
-      "PUT",
-      {
-        branch,
-        sha: file.sha,
-        message: "Record an owner principle",
-        content: Buffer.from(next).toString("base64"),
-      },
-      stop
-    );
-  }
-  if (!(await githubFile(destination, branch))?.text.split(/\r?\n/).includes(publishedLine)) {
-    throw new Error("The proposed principle did not read back from its GitHub branch");
-  }
-  if (!pull) {
-    const body = `${marker}\n\nReview the proposed principle in \`${destination.path}\`.\n\n${answerLinks.join("\n")}`;
-    try {
+    const file = await githubFile(destination, branch);
+    if (!file) throw new Error(`GitHub did not read ${destination.path} before writing it`);
+    const lines = file.text.split(/\r?\n/);
+    const previous =
+      lesson.previousLine && lines.includes(lesson.previousLine) ? lesson.previousLine : undefined;
+    const publishedLine = previous || lines.includes(withPrevious) ? withPrevious : ownLine;
+    const next = replacePrinciple(file.text, publishedLine, previous);
+    if (next !== file.text) {
       await githubWrite(
-        `${root}/pulls`,
-        "POST",
-        { head: branch, base, title: "Review an owner principle", body },
-        stop
+        fileEndpoint(destination),
+        "PUT",
+        {
+          branch,
+          sha: file.sha,
+          message: "Record an owner principle",
+          content: Buffer.from(next).toString("base64"),
+        },
+        guardOpenPull
       );
-    } catch (error) {
-      pull = await readPull();
-      if (!pull) throw error;
     }
-    pull ??= await readPull();
-  }
-  if (!pull) throw new Error("The learning pull request did not read back");
-  const receipt = pullReceipt(destination, pull, publishedLine);
-  const prPath = `${root}/pulls/${receipt.number}`;
-  const requested = asObject(await github(`${prPath}/requested_reviewers`))?.users;
-  if (!Array.isArray(requested))
-    throw new Error("Could not read the learning pull request's requested reviewers");
-  const reviewed = (await githubList(`${prPath}/reviews`)).some((review) =>
-    ownerLogin(review.user, lesson.owner)
-  );
-  if (!reviewed && !requested.some((user) => ownerLogin(user, lesson.owner))) {
-    await githubWrite(
-      `${prPath}/requested_reviewers`,
-      "POST",
-      { reviewers: [lesson.owner.github] },
-      stop
+    if (!pull) {
+      const readback = await githubFile(destination, branch);
+      if (!readback?.text.split(/\r?\n/).includes(publishedLine))
+        throw new Error("The proposed principle did not read back from its GitHub branch");
+      const links = publishedLine === withPrevious ? retainedLinks : answerLinks;
+      const body = `${learningMarker(lesson.id)}\n\nReview the proposed principle in \`${destination.path}\`.\n\n${links.map(learningWebLink).join("\n")}`;
+      try {
+        await githubWrite(
+          `${root}/pulls`,
+          "POST",
+          { head: branch, base, title: "Review an owner principle", body },
+          stop
+        );
+      } catch (error) {
+        pull = await refresh();
+        if (!pull) throw error;
+      }
+    }
+    pull = await refresh();
+    if (!pull) throw new Error("The learning pull request did not read back");
+    const receipt = await verify(pull);
+    if (pull.state === "closed") return receipt;
+    const prPath = `${root}/pulls/${receipt.number}`;
+    const requested = asObject(await github(`${prPath}/requested_reviewers`))?.users;
+    if (!Array.isArray(requested))
+      throw new Error("Could not read the learning pull request's requested reviewers");
+    const reviewed = (await githubList(`${prPath}/reviews`)).some((review) =>
+      ownerLogin(review.user, lesson.owner)
     );
-    const check = asObject(await github(`${prPath}/requested_reviewers`))?.users;
-    if (!Array.isArray(check) || !check.some((user) => ownerLogin(user, lesson.owner))) {
-      throw new Error("The owner review request did not read back");
+    if (!reviewed && !requested.some((user) => ownerLogin(user, lesson.owner))) {
+      await githubWrite(
+        `${prPath}/requested_reviewers`,
+        "POST",
+        { reviewers: [lesson.owner.github] },
+        guardOpenPull
+      );
+      const check = asObject(await github(`${prPath}/requested_reviewers`))?.users;
+      if (!Array.isArray(check) || !check.some((user) => ownerLogin(user, lesson.owner))) {
+        throw new Error("The owner review request did not read back");
+      }
     }
+    return receipt;
+  } catch (error) {
+    pull = await refresh();
+    if (pull?.state === "closed") return verify(pull);
+    throw error;
   }
-  return receipt;
-}
-
-export async function checkGitHub(receipt: GitHubReceipt, owner: Owner): Promise<ReviewState> {
-  const root = repository(receipt.destination.repo);
-  const prPath = `${root}/pulls/${receipt.number}`;
-  const pull = asObject(await github(prPath));
-  if (!pull || (pull.state !== "open" && pull.state !== "closed"))
-    throw new Error("Learning pull request state is unreadable");
-  if (pull.merged !== true) {
-    if (pull.state === "closed") {
-      const timeline = await githubList(`${root}/issues/${receipt.number}/timeline`);
-      const closure = timeline.findLast((entry) => entry.event === "closed");
-      if (ownerLogin(closure?.actor, owner))
-        return { state: "retired", reason: "owner_rejected_pull_request" };
-    }
-    return { state: "active", open: pull.state === "open" };
-  }
-  const base = await defaultBranch(receipt.destination.repo);
-  const hasLine = (file?: { text: string }) =>
-    file?.text.split(/\r?\n/).includes(receipt.publishedLine) ?? false;
-  if (hasLine(await githubFile(receipt.destination, base, true)))
-    return { state: "active", open: false };
-  if (typeof pull.merged_at !== "string") throw new Error("Learning merge time is unreadable");
-  const query = new URLSearchParams({
-    path: receipt.destination.path,
-    sha: base,
-    since: pull.merged_at,
-  });
-  const commits = await githubList(`${root}/commits?${query}`);
-  for (const commit of commits) {
-    const sha = typeof commit.sha === "string" && commit.sha;
-    const parents = commit.parents;
-    const parent = Array.isArray(parents) && asObject(parents[0])?.sha;
-    if (!sha || typeof parent !== "string" || sha === pull.merge_commit_sha) continue;
-    if (
-      hasLine(await githubFile(receipt.destination, sha, true)) ||
-      !hasLine(await githubFile(receipt.destination, parent, true))
-    )
-      continue;
-    const authored = ownerLogin(commit.author, owner) || ownerLogin(commit.committer, owner);
-    const proposals = authored
-      ? []
-      : await githubList(`${root}/commits/${encodeURIComponent(sha)}/pulls`);
-    if (
-      authored ||
-      proposals.some((proposal) => ownerLogin(proposal.user, owner) && Boolean(proposal.merged_at))
-    ) {
-      return { state: "retired", reason: "owner_reverted_merge" };
-    }
-    break;
-  }
-  return { state: "active", open: false };
 }

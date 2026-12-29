@@ -58,6 +58,7 @@ test("an answer to a learning review uses the same ask ID in a slug or UUID refe
   const publication = {
     ...prior,
     type: "principle_update",
+    destination: "document",
     review_ask: `dispatch://TEST/artifact/principles-md/ask/${id}`,
   };
   expect(dispatchLesson(observed, "questions", owner, [])).toMatchObject({ trigger: "direct" });
