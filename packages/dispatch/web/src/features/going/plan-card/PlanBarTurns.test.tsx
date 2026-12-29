@@ -451,6 +451,9 @@ test("words typed after a stop that beat the run id start the change again", asy
     await tick(300, 50);
     expect(writes(bar, "POST", "/api/v2/going-runs")).toHaveLength(before + 1);
     expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    const asking = runView().textContent ?? "";
+    expect(asking).toContain("and set DEMO-16 to P2");
+    expect(asking).toContain("set DEMO-15 to P3 instead");
   } finally {
     release();
     bar.restore();
@@ -523,6 +526,57 @@ test("Continue after a stopped first request starts the conversation again", asy
     expect(Reflect.get(started[started.length - 1] as object, "continues")).toBeUndefined();
   } finally {
     held.resolve();
+    bar.restore();
+  }
+});
+
+test("Continue pressed before the server names the stopped run still carries the turns", async () => {
+  const { bar, release } = await stoppedBeforeItStarted();
+  try {
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped card says nothing");
+    await bar.user.click(within(end).getByRole("button", { name: "Continue" }));
+    await flush();
+    expect(writes(bar, "POST", "/api/v2/going-runs")).toHaveLength(2);
+    release();
+    await flush();
+    await tick(600, 50);
+    const started = writes(bar, "POST", "/api/v2/going-runs");
+    expect(started).toHaveLength(3);
+    expect(Reflect.get(started[2] as object, "continues")).toBe("run-2");
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("Continue pressed while the stop is still in flight waits for it", async () => {
+  const { bar, release } = await stoppedBeforeItStarted();
+  const stopping = Promise.withResolvers<void>();
+  try {
+    bar.answers.set("PUT /api/v2/going-runs/run-2/state", async () => {
+      await stopping.promise;
+      return { ...runOf(bar, "run-2"), state: "stopped" as const };
+    });
+    release();
+    await flush();
+    await tick(300, 50);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-2/state")).toHaveLength(1);
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped card says nothing");
+    await bar.user.click(within(end).getByRole("button", { name: "Continue" }));
+    await flush();
+    await tick(300, 50);
+    expect(writes(bar, "POST", "/api/v2/going-runs")).toHaveLength(2);
+    stopping.resolve();
+    await flush();
+    await tick(600, 50);
+    const started = writes(bar, "POST", "/api/v2/going-runs");
+    expect(started).toHaveLength(3);
+    expect(Reflect.get(started[2] as object, "continues")).toBe("run-2");
+  } finally {
+    stopping.resolve();
+    release();
     bar.restore();
   }
 });

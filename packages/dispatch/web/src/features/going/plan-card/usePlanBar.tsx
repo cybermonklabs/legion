@@ -98,6 +98,7 @@ export interface PlanBar {
 
 interface Ticket {
   cancelled: boolean;
+  ending?: Promise<string | undefined>;
   readonly continues: string | undefined;
   readonly key: string;
   readonly line: RunLine;
@@ -115,7 +116,6 @@ interface Shown {
   readonly lostEarlier: boolean;
   readonly lostPlan: boolean;
   readonly retryKey: string | undefined;
-  readonly startedId: string | undefined;
   readonly stopped: boolean;
   readonly ticket: Ticket;
   readonly turns: readonly string[];
@@ -126,6 +126,7 @@ interface Start {
   readonly context?: RunContext;
   readonly continues: string | undefined;
   readonly earlier: readonly string[];
+  readonly after?: Promise<string | undefined>;
   readonly key?: string;
   readonly lostEarlier?: boolean;
   readonly lostPlan?: boolean;
@@ -360,6 +361,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   };
 
   const start = ({
+    after,
     choices,
     context = input.context,
     continues,
@@ -383,23 +385,37 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       lostPlan,
       opened: false,
       retryKey: undefined,
-      startedId: undefined,
       stopped: false,
       ticket,
       turns,
     });
-    startChangeRun({ context, continues, key, line, words }, input.login).then(
-      (made) => {
-        if (ticket.cancelled) {
-          void stopChangeRun(made.id, input.login)
-            .then(() =>
-              setShown((current) =>
-                current?.ticket === ticket ? { ...current, startedId: made.id } : current
-              )
+    const asked =
+      after === undefined
+        ? startChangeRun({ context, continues, key, line, words }, input.login)
+        : after.then((stopped) =>
+            startChangeRun(
+              {
+                context,
+                continues: continues === undefined ? undefined : (stopped ?? continues),
+                key,
+                line,
+                words,
+              },
+              input.login
             )
-            .catch(() => undefined);
-          return;
-        }
+          );
+    ticket.ending = asked.then(
+      async (made) => {
+        if (!ticket.cancelled) return undefined;
+        await stopChangeRun(made.id, input.login).catch(() => undefined);
+        return made.id;
+      },
+      () => undefined
+    );
+    void ticket.ending;
+    asked.then(
+      (made) => {
+        if (ticket.cancelled) return;
         if (choices !== undefined) keepChoices(made.id, choices);
         if (input.login !== undefined) {
           keepRun({
@@ -473,12 +489,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       if (shown.error === undefined && !shown.stopped) return;
       setDraft("");
       start({
+        after: shown.stopped ? shown.ticket.ending : undefined,
         choices: shown.choices,
         context: shown.context,
-        continues: shown.startedId ?? shown.ticket.continues,
+        continues: shown.ticket.continues,
         earlier: shown.earlier,
         line: "do",
-        turns: [...shown.turns.slice(0, -1), words],
+        turns: shown.stopped ? [...shown.turns, words] : [...shown.turns.slice(0, -1), words],
         typed: shown.ticket.typed,
         words,
       });
@@ -529,7 +546,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       lostPlan: false,
       opened: true,
       retryKey: undefined,
-      startedId: undefined,
       stopped: false,
       ticket: {
         cancelled: false,
@@ -646,13 +662,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           label: ACTION_LABELS.continue,
           run: () =>
             start({
+              after: ticket.ending,
               choices: shown.choices,
               context: shown.context,
-              continues:
-                ticket.continues === undefined ? undefined : (shown.startedId ?? ticket.continues),
+              continues: ticket.continues,
               earlier: shown.earlier,
               line: ticket.line,
-              lostPlan: shown.lostPlan,
+              lostPlan: false,
               turns,
               typed: ticket.typed,
               words: ticket.words,

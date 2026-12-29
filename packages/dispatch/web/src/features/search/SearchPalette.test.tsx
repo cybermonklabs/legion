@@ -2699,6 +2699,9 @@ async function askAServerThatSays(
     model_configured: true,
     ...capabilityAnswer,
   });
+  const asked = spyOn(api, "createGoingRequest").mockImplementation(
+    () => new Promise(() => undefined)
+  );
   const view = renderPalette({ queryClient: signedInClient() });
   try {
     await searchFor(user, "where does the astrolabe log stand");
@@ -2713,6 +2716,7 @@ async function askAServerThatSays(
     window.localStorage.removeItem(ANSWER_CARD_KEY);
     search.mockRestore();
     capability.mockRestore();
+    asked.mockRestore();
     view.unmount();
     view.queryClient.clear();
   }

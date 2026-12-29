@@ -271,6 +271,7 @@ test("the issue page on a phone opens the bar with one tap of its own header", a
     );
     expect(crumb?.className).toContain("md:inline");
     expect(crumb?.className).toContain("hidden");
+    expect(crumb?.parentElement?.className).toContain("overflow-hidden");
     await user.click(search);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
   } finally {

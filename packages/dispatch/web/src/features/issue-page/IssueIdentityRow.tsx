@@ -28,7 +28,7 @@ export function IssueIdentityRow({
       <ShellNavigationButton className={pageHeaderControl} />
       <ShellSearchButton className={pageHeaderControl} />
       <div
-        className={`flex min-w-0 flex-nowrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
+        className={`flex min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden text-xs leading-[18px] font-medium ${pageQuietText}`}
       >
         <span className="hidden min-w-0 truncate md:inline" {...authorText}>
           {project}
@@ -40,7 +40,7 @@ export function IssueIdentityRow({
           <>
             {}
             <Link
-              className={`min-w-0 shrink-0 truncate underline underline-offset-2 ${linkHoverText}`}
+              className={`min-w-0 max-w-24 truncate underline underline-offset-2 ${linkHoverText}`}
               to={buildIssuePath({ key: parent, kind: "issue" })}
               {...authorText}
             >
