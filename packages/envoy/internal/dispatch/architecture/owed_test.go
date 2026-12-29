@@ -253,6 +253,50 @@ func TestAReadGitHubFailsBacksOffThenReadsOnceGitHubAnswers(t *testing.T) {
 	}
 }
 
+// A source whose stored repository is no owner/name GitHub allows fails on its name, before the read
+// asks GitHub anything: the read records the name's failure on the row and takes the backoff, as a
+// read GitHub did not answer does, and the source keeps its mark.
+func TestAReadOfAMalformedRepositoryNameRecordsItBacksOffAndAsksGitHubNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	const malformed = "legion/arch/notes"
+	if _, err := database.Pool.Exec(ctx, `
+		update architecture_sources set repo = $1, read_owed_at = now(), read_marks = read_marks + 1
+		where project_key = 'CORE'
+	`, malformed); err != nil {
+		t.Fatalf("store the repository name %q and mark the source: %v", malformed, err)
+	}
+	before := countsOf(fake)
+	drainOwed(t, importer)
+	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
+		t.Fatalf("the read of the source named %q made %+v GitHub calls; want none", malformed, made)
+	}
+	var (
+		owed      bool
+		failures  int
+		retry     *float64
+		lastError string
+	)
+	if err := database.Pool.QueryRow(ctx, `
+		select read_owed_at is not null, read_failures, extract(epoch from read_retry_at - now())::float8, coalesce(last_error, '-')
+		from architecture_sources where project_key = 'CORE'
+	`).Scan(&owed, &failures, &retry, &lastError); err != nil {
+		t.Fatalf("read CORE's source: %v", err)
+	}
+	if !strings.Contains(lastError, malformed) || !strings.Contains(lastError, "not an owner/name GitHub allows") {
+		t.Fatalf("after the read the source records the failure %q; want the failure of the name %q", lastError, malformed)
+	}
+	if !owed || failures != 1 || retry == nil || *retry < (time.Minute-10*time.Second).Seconds() || *retry > time.Minute.Seconds()+1 {
+		t.Fatalf("after the read the source is owed %t with %d failed reads and its retry %v s away; want owed, 1, and about 1m0s", owed, failures, retry)
+	}
+	drainOwed(t, importer)
+	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
+		t.Fatalf("a wake before the retry time made %+v GitHub calls; want none", made)
+	}
+}
+
 // The hourly mark of two processes whose own clocks stand two days apart from the database's marks
 // a source by the database's time, once: each process makes the mark, the second finds the source
 // owed or answered already, and one read serves both. The mark counts from GitHub's last answer,

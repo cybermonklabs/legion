@@ -1491,6 +1491,7 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 	t.Parallel()
 	const v2 = "/api/v2/projects/CORE/architecture-syncs"
+	const archHead, infraHead = "abababababababababababababababababababab", "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 	both := []string{"legion/arch", "acme/infra"}
 	for _, route := range []struct {
 		name, target string
@@ -1509,16 +1510,20 @@ func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 		} {
 			t.Run(route.name+", the commit "+commit.name, func(t *testing.T) {
 				t.Parallel()
-				handler, database := newArchitectureSourceServer(t, twoSourceFake())
+				fake := twoSourceFake()
+				handler, database := newArchitectureSourceServer(t, fake)
 				createTestProject(t, handler, "CORE")
 				putSource(t, handler, "CORE", "legion/arch", "main")
 				putSource(t, handler, "CORE", "acme/infra", "main")
 				// Each save imported its source (putSource waits for that import). The syncs below
 				// start from the sources as a save leaves them before that import: no commit and no
-				// components, and they count only the events after the saves' imports.
+				// components. The branches move to heads no import has stored, so each try imports a
+				// commit with no snapshot yet, and the syncs count only the events after the saves'
+				// imports.
 				seedExec(t, database, "the sources before their saves' imports", `delete from components where project_key = 'CORE'`)
 				seedExec(t, database, "installations that GitHub has replaced",
 					`update architecture_sources set installation_id = 1, last_sync_at = null, last_commit = null, last_tree_sha = null`)
+				fake.repos["legion/arch"].commit, fake.repos["acme/infra"].commit = archHead, infraHead
 				var savesEvents int64
 				if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&savesEvents); err != nil {
 					t.Fatalf("read the last event of the saves: %v", err)
@@ -1560,10 +1565,10 @@ func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 				}
 				want := []string{
 					"CORE legion/arch@main enabled=true commit=- error=- components=0",
-					"CORE acme/infra@main enabled=true commit=" + shaInfra + " error=- components=1",
+					"CORE acme/infra@main enabled=true commit=" + infraHead + " error=- components=1",
 				}
 				if len(route.imports) == 2 {
-					want[0] = "CORE legion/arch@main enabled=true commit=" + shaArch + " error=- components=2"
+					want[0] = "CORE legion/arch@main enabled=true commit=" + archHead + " error=- components=2"
 				}
 				if got := sourceStrings(listSources(t, handler, "CORE")); !reflect.DeepEqual(got, want) {
 					t.Errorf("both tries left the sources %q, want %q", got, want)
