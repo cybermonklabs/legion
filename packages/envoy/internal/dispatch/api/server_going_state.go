@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"sync"
+	"sync/atomic"
 )
 
 type serverGoingState struct {
@@ -14,6 +15,9 @@ type serverGoingState struct {
 	goingReaders       goingRunReaders
 	shortCardSlotsOnce sync.Once
 	shortCardSlots     chan struct{}
+	// goingCallsInUse is how many command-bar calls hold one of an AgentListener's call slots now
+	// (callWith): in production, the slots of the server's planner.
+	goingCallsInUse atomic.Int64
 }
 
 func registerGoingRunEvents(s *server, deps Deps) {

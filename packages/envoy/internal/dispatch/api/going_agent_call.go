@@ -29,7 +29,11 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	}
 	select {
 	case a.slots <- struct{}{}:
-		defer func() { <-a.slots }()
+		a.s.goingCallsInUse.Add(1)
+		defer func() {
+			a.s.goingCallsInUse.Add(-1)
+			<-a.slots
+		}()
 	case <-ctx.Done():
 		return answer, goingAgentRefusal(agentwire.CodeCallFailed, "the agent stopped waiting for a call slot")
 	}
