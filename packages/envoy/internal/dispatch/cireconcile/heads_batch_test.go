@@ -388,6 +388,16 @@ func TestHeadEvidenceBatchKeepsAnotherCommitSuiteOnItsOwnRecord(t *testing.T) {
 	t.Parallel()
 	h := newHeadBatchRig(t)
 	const otherSHA = "0123456789abcdef0123456789abcdef01234567"
+	partial, err := json.Marshal(cistore.State{
+		Owner: h.head.owner, Repo: h.head.repo, Number: h.head.number, SHA: otherSHA, Generation: 1, Schema: 1,
+		Checks: map[string]cistore.Check{"test": {Name: "test", CheckRunID: 17, SuiteID: "101", Status: "completed", Conclusion: "success"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.kv.Put(cistore.Key(h.head.owner, h.head.repo, h.head.number, otherSHA), partial); err != nil {
+		t.Fatal(err)
+	}
 	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
 		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success"), headBatchSuite(101, otherSHA, "success"), headBatchSuite(102, headSHA, "failure")},
 		statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")},
@@ -399,6 +409,9 @@ func TestHeadEvidenceBatchKeepsAnotherCommitSuiteOnItsOwnRecord(t *testing.T) {
 	other, _ := h.stored(otherSHA)
 	if len(st.Suites) != 2 || st.Suites["100"].ID != "100" || st.Suites["102"].ID != "102" || len(st.Statuses) != 1 || len(other.Suites) != 1 || other.Suites["101"].ID != "101" || len(other.Statuses) != 0 {
 		t.Fatalf("asked record suites %+v, statuses %+v; other record suites %+v, statuses %+v", st.Suites, st.Statuses, other.Suites, other.Statuses)
+	}
+	if other.RunsWhole || len(other.Checks) != 1 || other.Checks["test"].CheckRunID != 17 || len(other.Runs) != 0 {
+		t.Fatalf("other record whole %v, checks %+v, runs %+v; want its incomplete run list as it was, with run 17 alone", other.RunsWhole, other.Checks, other.Runs)
 	}
 }
 
@@ -453,7 +466,7 @@ func TestAListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion(t *testin
 			t.Fatalf("%s: not recorded", write.name)
 		}
 		if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 2 || cistore.SettlementReady(st) {
-			t.Errorf("%s: suite %+v, ready %v; want the count of 2 kept and the commit held for its second run", write.name, st.Suites["101"], cistore.SettlementReady(st))
+			t.Fatalf("%s: suite %+v, ready %v; want the count of 2 kept and the commit held for its second run", write.name, st.Suites["101"], cistore.SettlementReady(st))
 		}
 	}
 	fewer, mapped := githubCheckSuiteObservation(&listed(1)[0], h.head.owner, h.head.repo, h.head.number)

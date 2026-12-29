@@ -1772,6 +1772,17 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 	if observation.CheckName == "" {
 		apply = s.applySuite
 	}
+	return s.recordHeldObservation(ctx, observation, apply)
+}
+
+// RecordListedSuiteHeld is RecordHeld for a check suite that a listing of its commit gave. It keeps
+// the run count that a record already holds for the same completion (applyListedSuite), which a
+// webhook or a read of that one suite corrects through RecordHeld.
+func (s *Store) RecordListedSuiteHeld(ctx context.Context, suite contracts.CIObservation) ([]HeldRecord, error) {
+	return s.recordHeldObservation(ctx, suite, s.applyListedSuite)
+}
+
+func (s *Store) recordHeldObservation(ctx context.Context, observation contracts.CIObservation, apply func(*State, contracts.CIObservation) (bool, Decision)) ([]HeldRecord, error) {
 	return s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, "", observation.Repository, func(head contracts.CIHead) func(*State) (bool, Decision) {
 		held := observation
 		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
