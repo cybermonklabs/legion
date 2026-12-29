@@ -59,7 +59,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words, and so hides no event of the source.
   An attempt is named as Dispatch's own key names it, by the message, its recipient and the number, so a copy in another mode is the same attempt.
   The mode counts in one case: an attempt that was passed over, such as a late side question, hides only copies in its own mode, since nobody saw it and it started nothing.
-  A corrected text of an attempt is a message of its own, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
+  A corrected text of an attempt is a message of its own, also under the same key, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
   A different attempt repeats only within 72 hours of the time when the agent saw the first one, which is the line's own time and not the time of its record.
   A copy that only the 72 hours hide gets a record of its own, so that it stays hidden after them.
   A copy that shows to nobody by rule hides only copies that show to nobody too, since the same event can also come by a route that shows it.

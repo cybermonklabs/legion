@@ -326,7 +326,7 @@ attempt was passed over: nobody saw it and it started nothing, so a copy in anot
 An identity of a comment says `direct` where the comment is a direct post, which a host handles as
 a message, and not a mention.
 A different attempt with the same eligible key is suppressed for 72 hours after a shown effect
-or answered side question. A durably started or answered command never launches again, and no
+or answered side question, unless its words were corrected since. A durably started or answered command never launches again, and no
 other text of its attempt launches either.
 Refused, withdrawn, failed and passed-over deliveries record no shown effect. A `withdrawn` one says
 `knownToDispatch` where Dispatch itself told of the withdrawal, so no later start asks about it.

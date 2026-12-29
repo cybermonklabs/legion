@@ -545,5 +545,19 @@ export function repeatLineConformance(factory: RepeatLineFactory): void {
       expect(await shows(records, binding, attempt(1), at + 73 * HOUR)).toBe(false);
       expect(await shows(records, binding, attempt(3), at + 73 * HOUR)).toBe(true);
     });
+
+    test("older words that come after the line of newer ones, and before its record, show once at most", async () => {
+      const harness = await factory.create();
+      const { binding } = harness;
+      const [post] = REPEAT_CASES.flatMap(({ held }) => (held.person === undefined ? [] : [held]));
+      if (post?.person === undefined) throw new Error("no case holds a person's post");
+      const newer = { ...post, person: { ...post.person, edited_at: "2026-12-27T12:01:00Z" } };
+      const older = addressed({ ...post, eventId: "older-words" }, binding);
+      const at = Date.now() - HOUR;
+      await leave(harness, addressed(newer, binding), at);
+      const records = await harness.open();
+      await shows(records, binding, older, at + 1);
+      expect(await shows(records, binding, older, at + 2)).toBe(false);
+    });
   });
 }

@@ -76,16 +76,15 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
   if (identity.publicationDigest !== undefined)
     names.push(name("publication", identity.publicationDigest));
   if (identity.eventId !== undefined) names.push(name("event", origin, identity.eventId));
+  const editedAt = person?.edited_at === undefined ? undefined : Date.parse(person.edited_at);
   if (person !== undefined) {
-    const { id, target, attempt, edited_at } = person;
-    names.push({
-      ...name("attempt", origin, id, target, attempt),
-      editedAt: edited_at === undefined ? undefined : Date.parse(edited_at),
-    });
+    const { id, target, attempt } = person;
+    names.push({ ...name("attempt", origin, id, target, attempt), editedAt });
   } else if (key !== undefined) names.push(name("message", origin, key));
   if (key !== undefined && (person !== undefined || source === "dispatch"))
-    names.push(name("later-attempt", origin, "key", key));
-  else if (person !== undefined) names.push(name("later-attempt", origin, person.id));
+    names.push({ ...name("later-attempt", origin, "key", key), editedAt });
+  else if (person !== undefined)
+    names.push({ ...name("later-attempt", origin, person.id), editedAt });
   return names;
 }
 

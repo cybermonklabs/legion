@@ -261,6 +261,7 @@ export function sessionMail(
 export interface PersonMail {
   readonly attempt?: number;
   readonly body?: string;
+  readonly editedAt?: string;
   readonly event?: string;
   readonly issuedAt?: number;
   readonly message?: string;
@@ -305,6 +306,7 @@ export function personMail(mail: PersonMail = {}): string {
           body,
           created_at: new Date(issuedAt).toISOString(),
           deliveries: [],
+          ...(mail.editedAt !== undefined && { edited_at: mail.editedAt }),
           id: message,
           issue_key: null,
           ...owner,

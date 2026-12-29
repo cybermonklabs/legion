@@ -1167,6 +1167,37 @@ describe("a person's shell command runs at most once", () => {
       })()
   );
 
+  test(
+    "a command whose corrected words the take brought runs once, also when a copy and a Retry with the time of the edit follow, and a Retry that is no command shows",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const ran = () => readFileSync(join(cwd, "runs"), "utf8");
+      const body = "!echo run >> runs";
+      const host = await bootRecordedHost("command-corrected", new ConfirmedJournal(), { cwd });
+      host.dispatch.oncePerMessage = true;
+      const first = host.relay(1, personMail());
+      host.dispatch.stores(personMail({ body }));
+      await settlement(host, first);
+      expect(ran()).toBe("run\n");
+
+      const edited = { body, editedAt: new Date().toISOString() };
+      const copy = host.relay(2, personMail({ ...edited, event: "dispatch-send-corrected" }));
+      await settlement(host, copy);
+      const retry = host.relay(3, personMail({ ...edited, attempt: 2 }));
+      await settlement(host, retry);
+      expect(ran()).toBe("run\n");
+      expect([copy, retry].map((inbox) => host.settled(inbox))).toEqual([["done"], ["done"]]);
+      expect(host.shown("echo run >> runs")).toEqual([]);
+
+      const words = "Where is the log of that run?";
+      const editedAt = new Date(Date.now() + 1_000).toISOString();
+      const text = host.relay(4, personMail({ body: words, editedAt, attempt: 3 }));
+      await settlement(host, text);
+      expect(host.shown(words)).toHaveLength(1);
+      expect(ran()).toBe("run\n");
+    })
+  );
+
   test.each([
     ["a copy of the attempt in another mode", 1, "aside", 0],
     ["a Retry", 2, "steer", 0],
