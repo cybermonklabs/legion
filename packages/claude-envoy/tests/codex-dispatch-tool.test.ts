@@ -343,9 +343,69 @@ describe("Codex dispatch tool subcommand classification", () => {
         "tryExec's call of that exec, bounded in time; its only callers are the three fixed-argv lookups below",
       "../envoy-client/src/dispatch-proxy.ts: started = Bun.spawn([...run.command], {":
         "dispatch proxy's caller-named command, which the tool refuses (`proxy.process`)",
-      "../envoy-client/src/dispatch-launcher-cli.ts: const gitChild = execFile(":
+    }
+
+    // The bundler may alias child_process imports (e.g. execFile as execFile2)
+    // when multiple modules import the same name. Discover those aliases so the
+    // scanner catches every process start regardless of the suffix number.
+    const bundleText = await readFile(dispatchBundle, "utf8")
+    const bundleLines = bundleText.split("\n")
+
+    const childProcessAliases = new Set<string>()
+    const aliasToOriginal = new Map<string, string>()
+    const processStartBaseNames = [
+      "execFile",
+      "execFileSync",
+      "execFileAsync",
+      "execSync",
+      "spawnSync",
+      "spawn",
+      "exec",
+    ]
+    for (const line of bundleLines) {
+      // Match: import { execFile as execFile2 } from "child_process"
+      // Also handles: import { execFile as execFile2, spawn as spawn3 } from "child_process"
+      if (/from "(?:node:)?child_process"/.test(line)) {
+        for (const m of line.matchAll(/\b(\w+)\s+as\s+(\w+)/g)) {
+          if (processStartBaseNames.includes(m[1])) {
+            childProcessAliases.add(m[2])
+            aliasToOriginal.set(m[2], m[1])
+          }
+        }
+      }
+    }
+
+    // Build the process-start regex including discovered aliases
+    const basePattern =
+      /\bBun\.spawn(?:Sync)?\(|\b(?:execFile|execFileSync|execFileAsync|execSync|spawnSync)\(|(?<![.\w])(?:spawn|exec)\(/
+    let processStart: RegExp
+    if (childProcessAliases.size > 0) {
+      const aliasAlternation = [...childProcessAliases]
+        .map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join("|")
+      processStart = new RegExp(`${basePattern.source}|\\b(?:${aliasAlternation})\\(`)
+    } else {
+      processStart = basePattern
+    }
+
+    // Reviewed sites that use aliased names. The alias depends on the
+    // bundler's renaming, so look up the actual alias for execFile.
+    const execFileAlias = [...aliasToOriginal.entries()].find(
+      ([, orig]) => orig === "execFile",
+    )?.[0]
+    const launcherGitSite =
+      execFileAlias !== undefined
+        ? `../envoy-client/src/dispatch-launcher-cli.ts: const gitChild = ${execFileAlias}("git", ["ls-remote", "--heads", "--", repository], {`
+        : '../envoy-client/src/dispatch-launcher-cli.ts: const gitChild = execFile("git", ["ls-remote", "--heads", "--", repository], {'
+    const launcherGhSite =
+      execFileAlias !== undefined
+        ? `../envoy-client/src/dispatch-launcher-cli.ts: const ghChild = ${execFileAlias}("gh", [`
+        : '../envoy-client/src/dispatch-launcher-cli.ts: const ghChild = execFile("gh", ['
+    const allReviewedSites: Readonly<Record<string, string>> = {
+      ...reviewedSites,
+      [launcherGitSite]:
         'gitLsRemote, called from checkCommitPushed; the only caller is runReportCommand for implementer role; the repository argument is validated by isValidRepoPath (/^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/, no . or .. segments) and prefixed with "https://github.com/"; argv is the fixed ["ls-remote", "--heads", "--", url]; execFile runs without shell',
-      "../envoy-client/src/dispatch-launcher-cli.ts: const ghChild = execFile(":
+      [launcherGhSite]:
         'ghQueryPull, called from checkCommitPushed; the only caller is runReportCommand for implementer role; the repository argument is validated by isValidRepoPath and feeds into a fixed API path "repos/{validated}/pulls/{int}"; argv is the fixed ["api", path, "--jq", "{merged: .merged, head_sha: .head.sha}"]; GH_HOST is pinned to "github.com"; execFile runs without shell',
     }
     const reviewedExecCalls = [
@@ -355,14 +415,12 @@ describe("Codex dispatch tool subcommand classification", () => {
     ]
     const reviewedWatchedSpawns = ['watched = spawnWatched(["/bin/sh", "-c", command], {']
 
-    const processStart =
-      /\bBun\.spawn(?:Sync)?\(|\b(?:execFile|execFileSync|execFileAsync|execSync|spawnSync)\(|(?<![.\w])(?:spawn|exec)\(/
     const sites: string[] = []
     const execCalls: string[] = []
     const watchedSpawns: string[] = []
     const childProcessImporters: string[] = []
     let module = ""
-    for (const line of (await readFile(dispatchBundle, "utf8")).split("\n")) {
+    for (const line of bundleLines) {
       const marker = /^\/\/ (\S+\.(?:ts|js|mjs|cjs|json))$/.exec(line)
       if (marker?.[1] !== undefined)
         module = relative(packageRoot, resolve(process.cwd(), marker[1]))
@@ -372,7 +430,7 @@ describe("Codex dispatch tool subcommand classification", () => {
       if (/\bawait tryExec\(exec, /.test(source)) execCalls.push(source)
       if (/\bspawnWatched\(\[/.test(source)) watchedSpawns.push(source)
     }
-    expect(sites.sort()).toEqual(Object.keys(reviewedSites).sort())
+    expect(sites.sort()).toEqual(Object.keys(allReviewedSites).sort())
     expect(execCalls.sort()).toEqual([...reviewedExecCalls].sort())
     expect(watchedSpawns).toEqual(reviewedWatchedSpawns)
     expect(childProcessImporters.sort()).toEqual(
@@ -396,6 +454,23 @@ describe("Codex dispatch tool subcommand classification", () => {
       )
       expect({ command: name, steering }).toEqual({ command: name, steering: [] })
     }
+  })
+
+  test("control: the alias-aware scanner detects an unreviewed aliased execFile call", () => {
+    // This test verifies the scanner would catch an additional aliased
+    // process start that is NOT in reviewedSites. It synthesizes a bundle
+    // fragment containing a known alias call and confirms the regex matches.
+    const basePattern =
+      /\bBun\.spawn(?:Sync)?\(|\b(?:execFile|execFileSync|execFileAsync|execSync|spawnSync)\(|(?<![.\w])(?:spawn|exec)\(/
+    const fakeAlias = "execFile99"
+    const aliasPattern = new RegExp(`${basePattern.source}|\\b(?:${fakeAlias})\\(`)
+    // The base regex does NOT match the alias
+    expect(basePattern.test(`const x = ${fakeAlias}("node", []);`)).toBe(false)
+    // The alias-extended regex DOES match it
+    expect(aliasPattern.test(`const x = ${fakeAlias}("node", []);`)).toBe(true)
+    // The alias-extended regex still matches the originals
+    expect(aliasPattern.test('const y = execFile("git", []);')).toBe(true)
+    expect(aliasPattern.test('const z = Bun.spawn(["cmd"], {')).toBe(true)
   })
 })
 
