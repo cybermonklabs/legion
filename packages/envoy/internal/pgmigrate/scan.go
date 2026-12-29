@@ -144,15 +144,28 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 }
 
 func WithoutComments(text string) string {
+	return withoutSQLText(text, false)
+}
+
+// WithoutCommentsAndStrings blanks comments and single-quoted strings while
+// retaining SQL in dollar-quoted bodies for statement inspection.
+func WithoutCommentsAndStrings(text string) string {
+	return withoutSQLText(text, true)
+}
+
+func withoutSQLText(text string, stringsToo bool) string {
 	out := []byte(text)
-	blankComments(text, out, 0, false)
+	blankSQLText(text, out, 0, false, stringsToo)
 	return string(out)
 }
 
-func blankComments(text string, out []byte, at int, body bool) {
+func blankSQLText(text string, out []byte, at int, body, stringsToo bool) {
 	lexSQL(text, true, func(token sqlToken) {
 		switch token.kind {
-		case sqlComment:
+		case sqlComment, sqlString:
+			if token.kind == sqlString && !stringsToo {
+				return
+			}
 			for i := token.start; i < token.end; i++ {
 				if c := text[i]; c != '\n' && c != '\r' {
 					out[at+i] = ' '
@@ -168,7 +181,7 @@ func blankComments(text string, out []byte, at int, body bool) {
 			if len(inner) >= len(tag) && strings.HasSuffix(inner, tag) {
 				inner = inner[:len(inner)-len(tag)]
 			}
-			blankComments(inner, out, at+token.start+len(tag), true)
+			blankSQLText(inner, out, at+token.start+len(tag), true, stringsToo)
 		}
 	}, nil)
 }

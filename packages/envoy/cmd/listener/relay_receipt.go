@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 const relayReceiptPublishBound = 10 * time.Second
@@ -23,13 +24,17 @@ const (
 
 func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame) time.Time {
 	sessionID := frame.run.sessionID
+	sender := frame.item.SourceSession
+	if frame.receipt.Project != "" {
+		sender = ciphertoken.LegionDaemonSessionPrefix + frame.receipt.Project
+	}
 	receipt, msgID, daemon := keptRoleReceipt(frame.receipt, frame.item, sessionID, frame.storedAt, m.clk().Now())
 	attrs := []slog.Attr{slog.String("role", frame.receipt.Role), slog.String("event_id", frame.item.EventID),
 		slog.String("source_session", frame.item.SourceSession), slog.String("holder", sessionID),
 		slog.String("receipt", frame.receipt.ID), slog.Uint64("delivered", frame.delivered)}
 	err := errors.New("the message's sender is no Legion daemon's session, so its receipt has no report subject")
 	if daemon {
-		err = deadLetterRefusal(frame.item.SourceSession, receipt)
+		err = deadLetterRefusal(sender, receipt)
 	}
 	if daemon && err == nil {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
