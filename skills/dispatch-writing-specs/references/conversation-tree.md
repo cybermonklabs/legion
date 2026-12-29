@@ -6,7 +6,7 @@ Write the spec as a conversation with the person in the issue's conversation tre
 
 ## Where you write
 
-Pass the node you respond to as `--under`: `dispatch://KEY` for the top of the tree, `dispatch://KEY/comment/<id>` for a post, `dispatch://KEY/ask/<id>` for a question and its answer, `dispatch://requirement/<uuid>` or `dispatch://check/<uuid>` for a requirement or check.
+Pass the node you respond to as `--under`: `dispatch://KEY` for the top of the tree, `dispatch://KEY/comment/<id>` for a post, `dispatch://KEY/ask/<id>` for a question and its answer, `dispatch://requirement/<uuid>` or `dispatch://check/<uuid>` for a requirement or check. A requirement never goes under another requirement.
 
 | To | Run |
 | --- | --- |
@@ -17,11 +17,10 @@ Pass the node you respond to as `--under`: `dispatch://KEY` for the top of the t
 | Propose a check | `dispatch check --issue KEY --serves REF [--under REF] --text T (--run R \| --ci-check JOB) --surface S --negative-control T [--when W]` |
 | Change your requirement or check, or take back one that still waits for the person | `dispatch requirement --issue KEY --node REF --revision N` with the new `--text`, `--informed-by` list or `--under`, or with `--delete`; `dispatch check` the same way, also with a new field such as `--negative-control`. Any change but a new `--informed-by` list puts an accepted one back to waiting for the person |
 | Close your own open question | `dispatch resolve-ask --ask <id> --kind resolved --reason R` |
-| Reword your own open question | `dispatch edit-ask --ask <id> --question Q [--option "<label>: <description>"]...`; the options you give replace all the old ones. Dispatch refuses it on an answered or closed question with 409 `ASK_NOT_OPEN` |
+| Reword your own open question | `dispatch edit-ask --ask <id> --question Q [--option "<label>: <description>"]...`; the options you give replace all the old ones, and an answered or closed question refuses it |
 
 Name with `--informed-by` each other answer or post that also informed a requirement.
 Give `--revision` as your last read or write printed it: Dispatch refuses a stale one with 409 `NODE_CHANGED`; then read the tree again.
-Dispatch refuses a move under the node itself, or under any node below it, with 409 `NODE_UNDER_ITSELF`.
 
 ## Each time the person writes
 
@@ -35,11 +34,12 @@ Dispatch refuses a move under the node itself, or under any node below it, with 
    Ask each question by itself, under the answer or post that raised it.
    A question in the tree goes to a person, so `skill://asking-well`, `skill://plain-words` and `skill://dispatch-decision-support` bind it. Do their fresh reader's work yourself, because the person waits: check that it asks one thing, also in each option, in the person's words, defines each other term, and holds nothing the person does not need to answer it.
    When the person's own words answer an open question of yours, close it with `dispatch resolve-ask` and the reason "Answered in <the address of their words>", and propose the requirement under those words. Ask there only what stays open; never ask the person to answer the question too.
-   Go on with work that does not need the answer, such as reading code, while you wait.
+   Meanwhile, do work that needs no answer, such as reading code.
 
 4. **Propose a requirement when an answer, or a post that plainly states an outcome, settles it.** Propose it at once, under those words.
    When an open question of yours decides a part of it, wait for that answer, then propose it under the answer and name the earlier words with `--informed-by`.
-   Write one outcome in one plain sentence, with a second sentence only to make that outcome exact. Propose each other outcome, case or option as its own requirement: one command, one requirement.
+   Write one outcome in one plain sentence, with a second only to make it exact. Each other outcome, case or option is its own requirement: one command, one requirement.
+   Keep at most one of your requirements waiting under each answer or post: propose its next once the person accepts, edits or rejects that one.
    Write requirement and check text in `skill://asd-ste100`'s strict mode.
    A requirement is a sentence of the spec: it stands alone in the Spec view, with no word about questions, answers or this conversation, and no part still open.
    When a post's outcome rests on questions you ask under it, propose no requirement that sums it up beside them.
