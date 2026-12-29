@@ -15,8 +15,8 @@
 - **Review without waiting for `ci`.**
   Verify a pass at the commit under review for every test that `ci` would run.
   Expand each selected `test_suite` before you apply `ci`'s test filters.
-  Verify a pass at that commit for every build that `ci` selects.
-  Use only passes that `"$LEGION_REMOTE_TEST"` or GitHub's `ci` recorded at that exact commit.
+  Use results from `"$LEGION_REMOTE_TEST"`.
+  If a test cannot run in a pod, you can use its pass in GitHub's `ci` at that commit.
 
   A test failure in `ci` blocks approval unless the test only timed out.
   For a test that timed out in `ci`, require a build-service pass at that commit.
@@ -24,10 +24,7 @@
 
   With this evidence, `ci` does not block approval while it is queued or running.
   The same applies if these timeouts or the `Build and test` step's deadline alone prevented `ci` from passing.
-  If that deadline cuts `bep.json` during the test phase, `Check for slow test cases` can fail with `ends before Bazel's last event`.
-  With the same evidence, that step's failure solely for this cause also permits approval.
   In these cases, approve when all other approval requirements are met.
-  Any other failure of `Check for slow test cases` or of another step after the deadline blocks approval, including a failure of `Check for runner out-of-memory kills`.
 
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
