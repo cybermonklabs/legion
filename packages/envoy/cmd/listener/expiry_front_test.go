@@ -691,8 +691,8 @@ func TestAMessageRestoredDuringTheExpiryWalkOutlivesTheReadBeforeTheWalk(t *test
 			met := countOutcomes(relay)
 			rig := unwalkedExpiryRigOn(t, relay, session.WithKnownSessionBucketWrap(reads.wrap))
 			reads.open(t, rig.url)
-			rig.pass(t, 0)
 			rig.relays.setOwned(true)
+			rig.pass(t, 0)
 			item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
 			standIn := startSessionStandIn(t, rig.url, holder, nil)
 			storedAt7 := func() {
@@ -820,6 +820,8 @@ func TestACycleThatCannotReadTheFrontStillRecordsWhatExpired(t *testing.T) {
 	t.Parallel()
 	rig := newExpiryRig(t)
 	lost := rig.store(t, rig.inbox())
+	rig.runSessions(t, expirySession)[0].receive(t, 1)
+	rig.awaitStartJudged(t)
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
 	now := time.Now().Add(walkedAge + time.Minute)

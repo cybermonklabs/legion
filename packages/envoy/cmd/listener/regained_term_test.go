@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestARegainedTermKnowsWhetherAnotherPodHeldTheLeaseBetween(t *testing.T) {
@@ -71,7 +72,7 @@ func TestARegainedTermKnowsWhetherAnotherPodHeldTheLeaseBetween(t *testing.T) {
 				r.awaitState(t, receiveStandby, 10*time.Second)
 				bustest.Close(t, other.client)
 				awaitPushBound(t, r.client, r.consumer, false, "the durable to lose the other subscriber's binding")
-				r.clock.Advance(2 * r.timing.standbyPoll)
+				r.takesBack(t)
 				return podB
 			},
 		},
@@ -98,7 +99,7 @@ func TestARegainedTermKnowsWhetherAnotherPodHeldTheLeaseBetween(t *testing.T) {
 				r.givesUp(t)
 				awaitPushBound(t, r.client, r.consumer, false, "the durable to lose pod-a's binding")
 				held := r.durable(t)
-				r.clock.Advance(2 * r.timing.standbyPoll)
+				r.takesBack(t)
 				return held
 			},
 		},
@@ -108,6 +109,30 @@ func TestARegainedTermKnowsWhetherAnotherPodHeldTheLeaseBetween(t *testing.T) {
 				r.keepSubscription(t)
 				held := r.durable(t)
 				r.clock.Advance(r.timing.ttl)
+				return held
+			},
+		},
+		{
+			name: "the record before is unreadable, and the server still shows a subscription on the pod's own subject", branch: bindBranchHolder, source: bindReadConsumerInfo,
+			loses: func(t *testing.T, r *regainedTermRig) *natsgo.ConsumerInfo {
+				old, held := r.takesBackAfter(t, func() { r.put(t, "not a lease record") })
+				r.awaitState(t, receiveAwaitingBinding, 10*time.Second)
+				old.Close()
+				return held
+			},
+		},
+		{
+			name: "the record before is gone, and the server still shows a subscription on the pod's own subject", branch: bindBranchHolder, source: bindReadConsumerInfo,
+			loses: func(t *testing.T, r *regainedTermRig) *natsgo.ConsumerInfo {
+				_, held := r.takesBackAfter(t, func() {
+					kv, err := r.client.JS().KeyValue(bus.ListenerStateBucket)
+					if err != nil {
+						t.Fatalf("open the listener state bucket: %v", err)
+					}
+					if err := kv.Purge(bus.ListenerLeaseKey(regainedTermBox)); err != nil {
+						t.Fatalf("remove the lease record: %v", err)
+					}
+				})
 				return held
 			},
 		},
@@ -177,8 +202,8 @@ func TestALeaseNamesThePodBetweenUntilTheRelaysTakeTheBind(t *testing.T) {
 	config := productionLeaseConfig()
 	l := testLease(kv, "pod-a", config, clock.now)
 	l.step()
-	if status := l.Status(); !status.Holding || status.Between != nil {
-		t.Fatalf("a first lease = %+v, want it held after nobody", status)
+	if status := l.Status(); !status.Holding || status.Between == nil || !status.Between.unread {
+		t.Fatalf("a first lease = %+v, want it held after a holder that no record names", status)
 	}
 	putLease(t, kv, `{"holder":"pod-b","boot":"00000000000000bb","acquisition_id":"b1","deliver_subject":"deliver-to-pod-b","released":true}`)
 	l.step()
@@ -213,37 +238,56 @@ func TestALeaseNamesThePodBetweenUntilTheRelaysTakeTheBind(t *testing.T) {
 func TestATermThatEndsBeforeItsBindKeepsWhatWasMarkedSince(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_term_without_bind"
+	const releasedBy = `{"holder":"pod-%[1]s","boot":"00000000000000%[1]s%[1]s","acquisition_id":"%[1]s1","deliver_subject":"deliver-to-pod-%[1]s","released":true}`
 	holder := &bindEvidenceHolder{}
+	kv := leaseBucket(t)
+	l := testLease(kv, "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
+	l.heldBetween = holder.heldBetween
+	takesAfter := func(pod string) {
+		t.Helper()
+		putLease(t, kv, fmt.Sprintf(releasedBy, pod))
+		l.step()
+		l.step()
+		if status := l.Status(); !status.Holding || status.Between == nil || status.Between.deliverSubject != "deliver-to-pod-"+pod {
+			t.Fatalf("the lease taken after pod-%s = %+v, want it held and that pod named", pod, status)
+		}
+	}
 	met := metrics.New()
 	marks := &relayMoveMarks{epoch: holder.holderEpoch}
 	gaps := &gapNotices{epoch: holder.holderEpoch, delivery: &sessionDelivery{outcomes: newDeliveryOutcomes(met)}}
-	term := func(between *leaseBetween) *bindAcquisition {
+	term := func() *bindAcquisition {
 		acquisition := holder.acquire()
-		acquisition.underLease(between, func(*natsgo.ConsumerInfo) bool { return false })
+		acquisition.underLease(l.Status().Between, func(*natsgo.ConsumerInfo) bool { return false })
 		return acquisition
+	}
+	binds := func() {
+		acquisition := term()
+		acquisition.bound("deliver-to-pod-a")
+		l.relayedAfter(acquisition.between)
 	}
 	start := func() string {
 		return judgeMove(marks.take(sessionID, holder.holderEpoch()), holder.evidence(), bus.SessionConsumerStart{}).kind
 	}
-	term(nil).bound("deliver-to-pod-a")
+	l.step()
+	binds()
 
-	podB := &leaseBetween{deliverSubject: "deliver-to-pod-b"}
-	unbound := term(podB)
+	takesAfter("b")
 	marks.cacheChanged(sessionID)
-	gaps.answerFound(sessionID)
-	gaps.answered(sessionID, true, 1)
-	unbound.discard()
-	term(podB).bound("deliver-to-pod-a")
+	gaps.registrationBegins(sessionID)
+	gaps.registrationEnds(sessionID, true, 1)
+	term().discard()
+	binds()
 	if got := start(); got != moveMachine {
-		t.Errorf("a session that came from another machine between the two terms counts a %q move, want %q", got, moveMachine)
+		t.Errorf("a session that came from another machine once this pod had taken the lease back counts a %q move, want %q", got, moveMachine)
 	}
 	gaps.frameSent(sessionID, true)
 	if got := seriesValue(t, met, gapSeries); got != 1 {
-		t.Errorf("a gap that a registration answered between the two terms, and the next frame told, counts %g notices, want 1", got)
+		t.Errorf("a gap that a registration answered once this pod had taken the lease back, and the next frame told, counts %g notices, want 1", got)
 	}
 
 	marks.cacheChanged(sessionID)
-	term(&leaseBetween{deliverSubject: "deliver-to-pod-c"}).bound("deliver-to-pod-a")
+	takesAfter("c")
+	binds()
 	if got := start(); got != moveBinding {
 		t.Errorf("a session marked before a later pod held the lease counts a %q move, want %q", got, moveBinding)
 	}
@@ -371,7 +415,7 @@ func startTermRig(t *testing.T, uri, instance string, relays *sessionRelays) *re
 	r.takeFrom = r.processStart
 	relays.bindings.started(r.processStart)
 	r.receiver.relays, r.receiver.bindings = relays, relays.bindings
-	r.lease.now = r.clock.Now
+	r.lease.now, r.lease.heldBetween = r.clock.Now, relays.bindings.heldBetween
 	r.lease.Start(context.Background(), nil)
 	r.receiver.Start(nil)
 	return r
@@ -397,15 +441,16 @@ func (r *regainedTermRig) durable(t *testing.T) *natsgo.ConsumerInfo {
 	return info
 }
 
-func (r *regainedTermRig) keepSubscription(t *testing.T) {
+func (r *regainedTermRig) keepSubscription(t *testing.T) (old *natsgo.Conn) {
 	t.Helper()
-	old := testnats.Connect(t, r.uri)
+	old = testnats.Connect(t, r.uri)
 	if _, err := old.Subscribe(r.durable(t).Config.DeliverSubject, func(*natsgo.Msg) {}); err != nil {
 		t.Fatalf("keep the old subscription: %v", err)
 	}
 	if err := old.Flush(); err != nil {
 		t.Fatalf("send the old subscription: %v", err)
 	}
+	return old
 }
 
 func (r *regainedTermRig) put(t *testing.T, record string) {
@@ -428,8 +473,28 @@ func (r *regainedTermRig) givesUpTo(t *testing.T, take func(*releasedBuild) erro
 		t.Fatalf("take the durable without a lease: %v", err)
 	}
 	awaitPushBound(t, other.client, r.consumer, true, "the other subscriber's binding to stand")
-	r.clock.Advance(2 * r.timing.standbyPoll)
+	r.takesBack(t)
 	return other
+}
+
+func (r *regainedTermRig) takesBackAfter(t *testing.T, loseRecord func()) (old *natsgo.Conn, held *natsgo.ConsumerInfo) {
+	t.Helper()
+	old, held = r.keepSubscription(t), r.durable(t)
+	r.givesUp(t)
+	loseRecord()
+	r.takesBack(t)
+	return old, held
+}
+
+func (r *regainedTermRig) takesBack(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "pod-a to take the lease back", func() bool {
+		if r.lease.Status().Holding {
+			return true
+		}
+		r.clock.Advance(2 * r.timing.standbyPoll)
+		return false
+	})
 }
 
 func (r *regainedTermRig) awaitActive(t *testing.T, instance string) {

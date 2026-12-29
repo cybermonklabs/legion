@@ -212,6 +212,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	}
 	unlock := m.locks.lock(sessionID)
 	defer func() { unlock() }()
+	defer m.looks.keepThroughDelete(sessionID)()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)

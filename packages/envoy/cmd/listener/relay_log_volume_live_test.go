@@ -26,7 +26,8 @@ import (
 // completed, 9 s after it first held the message, so the ordinary window waits for all of them and
 // the next term finds none to report. Each restart of the lifecycle finds an unconfirmed message: the
 // first keeps the consumer, and the others make it again, since another pull request waits on it
-// (leavePullWaiting). The main build carries the lease too. The separate ownership row compares
+// (leavePullWaiting). The main build carries the lease too. The observed build writes the lines of the
+// normal one. The separate ownership row compares
 // tagged head's coalesced loss and gain of the lease with that build's ordered loss: another
 // holder's lease record stands at main until both empty-pull hand-overs finish, and at head it
 // comes and goes while the relay loop is held.
@@ -42,15 +43,20 @@ func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 	var baseline [2]volumeLifecycle
 	for i := range baseline {
 		t.Run(fmt.Sprintf("main baseline %d", i+1), func(t *testing.T) {
-			baseline[i] = runVolumeLifecycle(t, mainBinary)
+			baseline[i] = runVolumeLifecycle(t, mainBinary, false)
 		})
 	}
 	compareVolume(t, "main baseline stability: ordinary lifecycle", baseline[0].ordinary, baseline[1].ordinary)
 	compareVolume(t, "main baseline stability: rebind", baseline[0].rebind, baseline[1].rebind)
 	t.Run("normal head lifecycle and rebind", func(t *testing.T) {
-		got := runVolumeLifecycle(t, head)
+		got := runVolumeLifecycle(t, head, false)
 		compareVolume(t, "ordinary lifecycle", baseline[0].ordinary, got.ordinary)
 		compareVolume(t, "rebind", baseline[0].rebind, got.rebind)
+		t.Run("observed core", func(t *testing.T) {
+			observed := runVolumeLifecycle(t, moveListenerBinary(t), true)
+			compareVolume(t, "ordinary lifecycle with observation", got.ordinary, observed.ordinary)
+			compareVolume(t, "rebind with observation", got.rebind, observed.rebind)
+		})
 	})
 	var ordered, coalesced volumeCounts
 	t.Run("main ordered loss", func(t *testing.T) {
@@ -197,12 +203,12 @@ func awaitVolumeLines(t *testing.T, l *listenertest.Listener, message string, wh
 	})
 }
 
-func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
+func runVolumeLifecycle(t *testing.T, binary string, observe bool) volumeLifecycle {
 	uri := testnats.URL(t)
 	publisher := connectPublisher(t, uri)
 	const machineA, machineB = "volume-a", "volume-b"
-	a := startVolumeListener(t, binary, uri, machineA, false)
-	b := startVolumeListener(t, binary, uri, machineB, false)
+	a := startVolumeListener(t, binary, uri, machineA, observe)
+	b := startVolumeListener(t, binary, uri, machineB, observe)
 	a.WaitForOutput(t, `"msg":"durable receiving"`)
 	b.WaitForOutput(t, `"msg":"durable receiving"`)
 	window := openVolumeWindow(a, b)

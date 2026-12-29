@@ -194,6 +194,7 @@ func (f *orderFixture) relay(message orderMessage) *orderRelay {
 		logger:         f.logger,
 		inbox:          orderInbox,
 		replyPrefix:    orderInbox + ".",
+		handOverCtx:    context.Background(),
 		nakDelay:       relayNakDelay,
 		frames:         map[string]*relayFrame{},
 		noticeFrames:   map[string]string{},

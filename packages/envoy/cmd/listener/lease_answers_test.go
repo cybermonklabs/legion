@@ -1574,6 +1574,9 @@ func (r *leaseAnswerRig) requireBetween(pod *leaseAnswerPod, status leaseStatus)
 		previous = entry
 	}
 	got := status.Between
+	if got != nil && got.unread {
+		got = nil
+	}
 	switch {
 	case want == nil && got != nil:
 		r.t.Errorf("%s's term %d names a holder between, %+v, and its bucket shows none", pod.instance, status.Term, *got)

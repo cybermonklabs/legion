@@ -590,6 +590,15 @@ func (r *restartRig) passes(t *testing.T, interval time.Duration, timers, n int)
 	r.fake.AwaitArmedCountAt(t, "the timers to wait again once their last pass returned", at.Add(interval), timers)
 }
 
+func (r *restartRig) losesTheLease(t *testing.T) {
+	t.Helper()
+	r.relays.setOwned(false)
+	r.relays.looks.relaysBy(r.relays.wantedInOrder)
+	if ours, why, _ := r.relays.wantedInOrder(landedCreateSession); ours || why != relayCancelTermEnded {
+		t.Fatalf("the plant did not take: the listener relays the session %t, %v, want the term ended", ours, why)
+	}
+}
+
 func (r *restartRig) prunesAlone(t *testing.T) {
 	t.Helper()
 	r.awaitEnded(t)
@@ -911,6 +920,18 @@ func restartRows() []restartRow {
 			}
 			r.deletes(t)
 		}},
+		{name: "a repair after a delete makes the consumer, and the ended session is due to be forgotten between the two", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			entry := r.recordNow(t)
+			r.ends(t)
+			r.deps.consumers.beforeDeleteRepair = func(string) {
+				r.deps.consumers.beforeDeleteRepair = nil
+				r.awaitEnded(t)
+				r.relays.looks.prune(r.fake.Now().Add(24 * time.Hour))
+				r.returnsElsewhere(t, entry)
+				r.reads(t, byRepair)
+			}
+			r.deletes(t)
+		}},
 		{name: "a delete finds the consumer that another process made", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.ends(t); r.deletes(t) }},
 		{name: "a delete reads the consumer and fails, and its retry finds none", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) {
 			r.replacedElsewhere(t)
@@ -939,12 +960,24 @@ func restartRows() []restartRow {
 			r.ends(t)
 			r.sweeps(t, nil)
 		}},
-		{name: "a registration makes the consumer after the relay's end, and the session ends at a listener without the lease", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+		{name: "a registration makes the consumer after the relay's end, the session ends, and the listener loses the lease", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			r.relays.runExited(r.run, relayCancelTermEnded)
 			r.vanishes(t)
 			r.registers(t)
 			r.ends(t)
+			r.awaitEnded(t)
+			r.losesTheLease(t)
+			r.vanishes(t)
 			r.prunesAlone(t)
+		}},
+		{name: "a registration makes the consumer after the relay's end, the listener loses the lease, and the session ends", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.runExited(r.run, relayCancelTermEnded)
+			r.vanishes(t)
+			r.registers(t)
+			r.losesTheLease(t)
+			r.ends(t)
+			testwait.Eventually(t, "the standby to forget the session at its end", func() bool { return !r.relays.looks.remembers(landedCreateSession) })
+			r.vanishes(t)
 		}},
 		{name: "a registration makes the consumer, and the session ends once the hub refuses this listener its consumers", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			r.vanishes(t)

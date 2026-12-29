@@ -88,6 +88,7 @@ type leaseStatus struct {
 }
 
 type leaseBetween struct {
+	unread         bool
 	deliverSubject string
 	readAt         time.Time
 }
@@ -184,6 +185,8 @@ type lease struct {
 	drainedUnbound bool
 	deliverSubject string
 	between        *leaseBetween
+	noted          string
+	heldBetween    func()
 	giveUpTerm     uint64
 	receiveUp      func() bool
 	reopen         func(context.Context) (bus.KeyValue, error)
@@ -310,10 +313,22 @@ func (l *lease) Subscribed(term uint64) {
 }
 
 func (l *lease) noteBetweenLocked(claim *leaseClaim, replacedAt time.Time) {
-	if boot := claim.replaced.boot; boot != "" && boot != l.boot {
-		l.between = &leaseBetween{deliverSubject: claim.replaced.deliverSubject, readAt: replacedAt}
+	if claim.record.AcquisitionID == l.noted {
+		return
 	}
-	claim.replaced.boot = ""
+	l.noted = claim.record.AcquisitionID
+	switch claim.replaced.boot {
+	case l.boot:
+	case "":
+		if l.between == nil {
+			l.between = &leaseBetween{unread: true}
+		}
+	default:
+		l.between = &leaseBetween{deliverSubject: claim.replaced.deliverSubject, readAt: replacedAt}
+		if l.heldBetween != nil {
+			l.heldBetween()
+		}
+	}
 }
 
 func (l *lease) relayedAfter(between *leaseBetween) {
@@ -1096,6 +1111,9 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	claim := &leaseClaim{how: how, replaced: l.before}
 	l.mu.Unlock()
 	claim.replaced.at = time.Time{}
+	if claim.replaced.boot == l.boot {
+		claim.replaced.boot = ""
+	}
 	if previous != nil {
 		claim.rev = previous.Revision()
 		claim.replaced = sightingOf(record, claim.rev, previous.Created())

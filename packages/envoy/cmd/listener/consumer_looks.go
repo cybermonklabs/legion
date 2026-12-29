@@ -231,6 +231,7 @@ type consumerLooks struct {
 
 	mu        sync.Mutex
 	keepEnded time.Duration
+	deleting  map[string]int
 	seen      map[string]*consumerSeen
 	latest    map[string]*relayLooks
 	holds     int
@@ -405,11 +406,11 @@ func (l *consumerLooks) forget(sessionID string) {
 	l.writeOwed(owed)
 }
 
-func (l *consumerLooks) forgetWhere(drops func(*consumerSeen) bool) {
+func (l *consumerLooks) forgetWhere(drops func(string, *consumerSeen) bool) {
 	var owed []relayRecreation
 	l.mu.Lock()
 	for sessionID, seen := range l.seen {
-		if drops(seen) {
+		if drops(sessionID, seen) {
 			owed = append(owed, l.dropLocked(sessionID)...)
 		}
 	}
@@ -421,7 +422,7 @@ func (l *consumerLooks) forgetAll() {
 	if l == nil {
 		return
 	}
-	l.forgetWhere(func(*consumerSeen) bool { return true })
+	l.forgetWhere(func(string, *consumerSeen) bool { return true })
 }
 
 func (l *consumerLooks) keepEndedFor(kept time.Duration) {
@@ -437,9 +438,28 @@ func (l *consumerLooks) prune(now time.Time) {
 	if l == nil {
 		return
 	}
-	l.forgetWhere(func(seen *consumerSeen) bool {
-		return !seen.ended.IsZero() && now.Sub(seen.ended) >= l.keepEnded
+	l.forgetWhere(func(sessionID string, seen *consumerSeen) bool {
+		return !seen.ended.IsZero() && now.Sub(seen.ended) >= l.keepEnded && l.deleting[sessionID] == 0
 	})
+}
+
+func (l *consumerLooks) keepThroughDelete(sessionID string) (done func()) {
+	if l == nil {
+		return func() {}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.deleting == nil {
+		l.deleting = map[string]int{}
+	}
+	l.deleting[sessionID]++
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.deleting[sessionID]--; l.deleting[sessionID] == 0 {
+			delete(l.deleting, sessionID)
+		}
+	}
 }
 
 func (l *consumerLooks) remembers(sessionID string) bool {

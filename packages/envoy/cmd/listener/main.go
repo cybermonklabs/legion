@@ -1460,6 +1460,7 @@ func main() {
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	if deliveryLease != nil {
+		deliveryLease.heldBetween = bindings.heldBetween
 		deliveryLease.Start(context.Background(), receiver.receiveUp)
 	}
 	receiver.observeSessionConsumerEnds = loops.observeSessionConsumerEnds

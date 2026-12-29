@@ -1077,7 +1077,7 @@ A new run of the same relay counts none, so a reconnect to the same listener cou
   A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a pending mark before the entry's write, since the cache's watch can start the run before the handler answers; once the write has taken effect, the registration stamps its mark with the process's bind epoch, where no later mark replaced it.
   This process's session cache, when it applies a change whose previous entry names consumer delivery on another machine id and whose new entry names this machine, sets a mark stamped at once, so the process that relays the session judges its move also where another process of the machine served the registration, as during a rolling deploy; an entry the cache first loads, with no previous entry, sets none.
   A later mark of a session replaces an earlier one, so one hand-over counts once.
-  The bind epoch starts at 0 and advances on each actual acquisition read that finds another process holding the binding, and once for each lease record of another process that this process's take replaced; losing the binding or completing a bind does not change it, and a process stamps with it whether or not it holds the binding.
+  The bind epoch starts at 0 and advances on each actual acquisition read that finds another process holding the binding, and once for each lease record of another process that this process's take replaced, when the take is confirmed and before its term starts; losing the binding or completing a bind does not change it, and a process stamps with it whether or not it holds the binding.
   The relay's first successful start takes the mark: a pending mark, or one stamped with the current epoch, counts the move, and any other is dropped, since another process of the machine may have relayed the session since it was stamped.
   So a mark is kept until a relay start takes it, under a bind of this process none of whose reads found another holder after the mark was made.
   No relay loop pass that finds the session not this process's to relay retires a mark, since the entry write that brings the session here can still be in flight.
@@ -1093,7 +1093,7 @@ A new run of the same relay counts none, so a reconnect to the same listener cou
   The listener takes a record of another process to mean that that process held the binding between, except at a first bind that finds the durable not push-bound, which stays a first bind that found no holder; either way it ends the marks made before it.
   It keeps that until a bind finishes and hands the binding to the relay loop, also where its own write got no answer or its term ended first.
   A record of this process says that no process with a lease held the binding between, also where the server still shows this process's own earlier subscription.
-  A record that cannot be read names no process.
+  A record that cannot be read, or that is gone, names no process and does not stand for this process either: whatever subscription the durable then shows at the start of the term is another holder's.
   A bind within a term, as after the durable was deleted, publishes new bind evidence and starts no relay, so it counts no move.
 
 - `other`: a kind outside the list.
@@ -1640,7 +1640,7 @@ It forgets what it last found:
 
 - when it binds again, unless the bind finds no other holder (branch `same`);
 
-- when the session's record ends, except for its own delete of the consumer and the repair after that delete, and at the latest two to three consumer sweep intervals after that end, on a timer of the process's own (`startEndedSessionPrune`), which runs also where this listener makes no delete or holds no lease.
+- when the session's record ends, except for its own delete of the consumer and the repair after that delete, and at the latest two to three consumer sweep intervals after that end, on a timer of the process's own (`startEndedSessionPrune`), which runs also where this listener makes no delete or holds no lease and leaves a session whose delete is under way to its next pass.
 
 Each relay keeps its own creates and the `consumer_recreated` records that it owes (`relayLooks`).
 It writes those records at its next start or its end, also where the session's next relay has begun by then, so a record has the boundary of the relay that owed it.

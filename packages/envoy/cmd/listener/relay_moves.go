@@ -226,7 +226,6 @@ type bindEvidenceHolder struct {
 	acquisitions uint64
 	bound        bool
 	latest       *bindEvidence
-	judged       *leaseBetween
 }
 
 func (h *bindEvidenceHolder) started(at time.Time) {
@@ -258,6 +257,15 @@ func (h *bindEvidenceHolder) evidence() *bindEvidence {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.latest
+}
+
+func (h *bindEvidenceHolder) heldBetween() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.epoch++
 }
 
 func (h *bindEvidenceHolder) holderEpoch() uint64 {
@@ -307,21 +315,15 @@ func (a *bindAcquisition) underLease(between *leaseBetween, otherBuild func(*nat
 	if h.acquiring != a {
 		return
 	}
-	if between == nil {
-		if h.bound {
-			own := h.latest.deliverSubject
-			a.otherBuild = func(info *nats.ConsumerInfo) bool {
-				return info.Config.DeliverSubject != own || otherBuild(info)
-			}
-		}
-		return
-	}
-	if h.judged != between {
-		h.judged = between
-		h.epoch++
-	}
 	a.between = between
-	if h.bound {
+	switch {
+	case !h.bound:
+	case between == nil:
+		own := h.latest.deliverSubject
+		a.otherBuild = func(info *nats.ConsumerInfo) bool {
+			return info.Config.DeliverSubject != own || otherBuild(info)
+		}
+	case !between.unread:
 		a.held = &bindRead{found: true, deliverSubject: between.deliverSubject, readAt: between.readAt, source: bindReadLease}
 		observeBindHolderRead(a.ordinal)
 	}

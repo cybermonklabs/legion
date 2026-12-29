@@ -436,6 +436,7 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 		rig.relays.setOwned(true)
 		rig.awaitRelay(t, sessionID, "have a run", func(relayView) bool { return true })
 		run := rig.ownerOf(t, sessionID)
+		outlastMissingConsumer(t, rig.fake, rig.fake.Now())
 		awaitEnded(t, run)
 		unstarted(t, rig, sessionID)
 		return run.id
