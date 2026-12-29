@@ -19,7 +19,7 @@ import (
 )
 
 var quickTurns = TurnLimits{
-	Wait: 10 * time.Second, Requests: 32, Places: 8,
+	Release: 10 * time.Second, Requests: 32, Places: 8,
 	GiveWay: 300 * time.Millisecond, Round: 600 * time.Millisecond, Partial: 200 * time.Millisecond, Hold: 5 * time.Second,
 }
 
@@ -42,13 +42,13 @@ func (p *turnProcess) startStep(ctx context.Context, step BackgroundStep) <-chan
 	return done
 }
 
-func (p *turnProcess) writesThatKnow(locks int) int {
+func (p *turnProcess) writesWhere(is func(write *turn) bool) int {
 	p.pool.turns.mu.Lock()
 	defer p.pool.turns.mu.Unlock()
 	writes := map[*turn]bool{}
 	for _, turns := range p.pool.turns.byLock {
 		for _, turn := range turns {
-			if turn.request != nil && len(turn.known) == locks {
+			if turn.request != nil && is(turn) {
 				writes[turn] = true
 			}
 		}
@@ -290,6 +290,18 @@ func (s *stepSight) triesBefore(mark string, wanted, held Owner) int {
 	return tries
 }
 
+func (s *stepSight) timesAsked(mark string, owners ...Owner) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	asked := 0
+	for _, args := range s.sent[slices.Index(s.sent, mark):] {
+		if !slices.ContainsFunc(owners, func(owner Owner) bool { return !strings.Contains(args, owner.LockKey()) }) {
+			asked++
+		}
+	}
+	return asked
+}
+
 func TestAStepThatGivesItsLocksBackLetsEachWaitingWriteGoFirst(t *testing.T) {
 	t.Parallel()
 	limits := quickTurns
@@ -346,16 +358,14 @@ func TestAStepKeepsItsPlaceBeforeAWriteThatNeedsTheHeldIssueToo(t *testing.T) {
 	held, free := issues[0], issues[1]
 	limits := quickTurns
 	limits.GiveWay, limits.Round = -1, time.Hour
-	process := newTurnProcess(t, database, "step-place", limits)
+	sight := &stepSight{}
+	process := newTracedTurnProcess(t, database, "step-place", limits, sight)
 	release := holdOutside(t, database, held)
-	turns, tries := make(chan string, 2), make(chan bool, 1000)
+	turns := make(chan string, 2)
 	done := process.startStep(turnBackground(t), BackgroundStep{
-		Name: "deploy-fan-out",
-		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			tries <- process.writesThatKnow(2) > 0
-			return LockOwners(ctx, tx, issues...)
-		},
-		Work: func(context.Context, pgx.Tx) error { turns <- "the step"; return nil },
+		Name:    "deploy-fan-out",
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return LockOwners(ctx, tx, issues...) },
+		Work:    func(context.Context, pgx.Tx) error { turns <- "the step"; return nil },
 	})
 	process.awaitCounts("the step in line for the held issue", turnCounts{inLine: 1})
 	granted := make(chan turnWriteResult, 1)
@@ -365,17 +375,20 @@ func TestAStepKeepsItsPlaceBeforeAWriteThatNeedsTheHeldIssueToo(t *testing.T) {
 		turns <- "the write"
 		granted <- got
 	}()
-	for gaveBack := 0; gaveBack < 3; {
-		if testwait.Receive(t, "the step to try again while the write waits for both issues", tries) {
-			gaveBack++
-		}
-	}
+	testwait.Eventually(t, "the write to wait for both issues", func() bool {
+		return process.writesWhere(func(write *turn) bool { return len(write.known) == 2 }) == 1
+	})
+	const mark = "the write waits"
+	sight.note([]any{mark})
+	testwait.Eventually(t, "the step to give its locks back while the write waits, or the write to stand in line", func() bool {
+		return sight.timesAsked(mark, free, held) >= 6 || process.writesWhere(func(write *turn) bool { return write.state == turnInLine }) > 0
+	})
 	release()
 	if first := testwait.Receive(t, "the first turn after the held issue is free", turns); first != "the step" {
 		t.Errorf("%s had the first turn, want the step, which came first", first)
 	}
-	requireStep(t, "the step", done)
 	requireTurnCommit(t, process.granted(granted, "the write that needs the held issue too"))
+	requireStep(t, "the step", done)
 	process.requireNobodyLeft()
 }
 
