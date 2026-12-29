@@ -2329,7 +2329,7 @@ lets a later reader check a fact.
 ## build-dispatch-build.sh
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
-test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
+test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
@@ -2360,7 +2360,7 @@ Bare reservation tags therefore never become comparison builds.
 `--commit` reads no release.
 `--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
-A full build also refuses a commit older than the release `legion-envoy-v51.5.9`, the rollback floor and so the oldest build that either test takes as the earlier side.
+A full build also refuses a commit older than the release `legion-envoy-v51.5.9`, the oldest build either test can run as the earlier side: an earlier release reads tables that this tree's migrations drop, so it does not start on the database the two share.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from

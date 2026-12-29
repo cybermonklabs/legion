@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -78,19 +78,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func (p *dispatchPair) start(t *testing.T, env map[string]string) {
-	t.Helper()
-	p.startSettling(t, env, 0, 0)
-}
-
-func (p *dispatchPair) startSettling(t *testing.T, env map[string]string, settleA, settleB time.Duration) {
-	t.Helper()
-	p.a = p.startProcessSettling(t, env, settleA)
-	p.b = p.startProcessSettling(t, env, settleB)
-	p.a.waitHealthy(t)
-	p.b.waitHealthy(t)
-}
-
 func (p *dispatchPair) startEach(t *testing.T, envA, envB map[string]string) {
 	t.Helper()
 	p.a = p.startProcess(t, envA)
@@ -105,10 +92,6 @@ func (p *dispatchProcess) kill(t *testing.T) {
 		t.Fatalf("kill the process: %v", err)
 	}
 	<-p.Exited
-}
-
-func (p *dispatchPair) proxy(one *dispatchProcess) *testnats.Proxy {
-	return p.proxies[one]
 }
 
 func startPair(t *testing.T, env map[string]string) *dispatchPair {
